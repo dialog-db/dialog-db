@@ -1070,8 +1070,8 @@ mod tests {
     #[dialog_common::test]
     async fn it_lands_what_it_did_nothing_for_at_no_read() -> Result<()> {
         use super::{SpineSlot, Stamp};
-        use crate::Cardinality;
         use crate::helpers::CountingBlocks;
+        use crate::{Cardinality, ValueDataType};
         use dialog_search_tree::helpers::Holding;
 
         let store = CountingBlocks::new();
@@ -1081,11 +1081,16 @@ mod tests {
             of: of.parse().unwrap(),
             is,
         };
-        let (four, near) = (Value::UnsignedInt(4), Value::Float(4.0));
+        // Two numbers, one of which reads as the other to two places.
+        let near = Value::Float(4.369);
+        let written = near
+            .clone()
+            .viewed_as(ValueDataType::DecimalPlaces(2))
+            .expect("a number is read to two places");
         let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
         let mut tree = Corpus::empty_in(test_subject());
         let mut delta = ArchiveDelta::zero();
-        for (edition, is) in [(1, &four), (2, &near)] {
+        for (edition, is) in [(1, &written), (2, &near)] {
             let writes: Vec<_> = entities
                 .iter()
                 .map(|of| Instruction::Assert(count(of, is.clone()), Cardinality::Many))
@@ -1107,15 +1112,15 @@ mod tests {
         let held = Holding::new(&store);
         let of = "user:300";
         let retract = |is: &Value| Instruction::Retract(count(of, is.clone()));
-        let assert = |cardinality| Instruction::Assert(count(of, four.clone()), cardinality);
+        let assert = |cardinality| Instruction::Assert(count(of, written.clone()), cardinality);
         let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
-        // The newest claim, 4.0, is the number written.
+        // The newest claim, 4.369, reads as the `decimal:2` 4.36 written.
         let batch = BufferedBatch::apply_telling(
             &SpineSlot::new(),
             &tree,
             &held,
             Stamp::Fresh(version(3)),
-            stream::iter(vec![retract(&four), assert(Cardinality::One)]),
+            stream::iter(vec![retract(&written), assert(Cardinality::One)]),
             WriteScope::Application,
             Told {
                 unchanged: Some(&mut unchanged),
@@ -1124,7 +1129,7 @@ mod tests {
             },
         )
         .await?;
-        assert_eq!(unchanged, [count(of, four.clone())]);
+        assert_eq!(unchanged, [count(of, written.clone())]);
         store.reset();
         let batch = batch
             .then_apply_telling(
@@ -1147,7 +1152,7 @@ mod tests {
             &held,
             Some(version(3)),
             stream::iter(vec![
-                retract(&four),
+                retract(&written),
                 retract(&near),
                 assert(Cardinality::Many),
             ]),

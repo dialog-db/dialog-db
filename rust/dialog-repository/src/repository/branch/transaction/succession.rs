@@ -66,6 +66,9 @@ use std::mem::take;
 use std::slice::from_ref;
 use std::sync::Arc;
 
+/// The rules set aside in settling a write, each with why.
+pub(crate) type Aside = Vec<(Entity, String)>;
+
 /// Settle a transaction's writes for its commit against `sources`,
 /// read with `overlay`. A write under cardinality one succeeds the
 /// newest claim of the primary. Where no rule is involved and the session
@@ -86,7 +89,7 @@ pub(crate) async fn settle<'a>(
     overlay: Ephemeral,
     staged: &'a Staged,
     env: &'a Erased,
-) -> Result<(Changes, Vec<(Entity, String)>, Option<Deferred<'a>>), CommitError> {
+) -> Result<(Changes, Aside, Option<Deferred<'a>>), CommitError> {
     if !staged.has_successions() {
         return Ok((staged.export(), Vec::new(), None));
     }
@@ -138,7 +141,7 @@ async fn settle_whole(
     overlay: &Ephemeral,
     staged: &Staged,
     env: &Erased,
-) -> Result<(Settled, Vec<(Entity, String)>), CommitError> {
+) -> Result<(Settled, Aside), CommitError> {
     let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
     // Some write needs the transactor: the settlement a read of the
     // transaction keeps, advanced over the whole log. A read under the
@@ -353,9 +356,7 @@ impl Deferred<'_> {
 
     /// Settle every write now, where a rule concludes some relation written.
     /// Answers nothing where none does: the writes stand as they are.
-    pub(crate) async fn settle(
-        &mut self,
-    ) -> Result<Option<(Settled, Vec<(Entity, String)>)>, CommitError> {
+    pub(crate) async fn settle(&mut self) -> Result<Option<(Settled, Aside)>, CommitError> {
         let env = self.env;
         self.open = false;
         let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
@@ -379,7 +380,7 @@ impl Deferred<'_> {
     pub(crate) async fn judge(
         &self,
         unchanged: Vec<Fact>,
-    ) -> Result<(Vec<Instruction>, Vec<(Entity, String)>), CommitError> {
+    ) -> Result<(Vec<Instruction>, Aside), CommitError> {
         let env = self.env;
         let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
         let mut derived: HashMap<CorpusRelation, bool> = HashMap::new();
@@ -415,8 +416,8 @@ impl Deferred<'_> {
             )
             .await?;
         // What each cell settles to, over what the tree made of its other
-        // writes: a value it is settled to retract, which is the number
-        // written (4.0 for 4) or was kept in its place, and the value the tree
+        // writes: a value it is settled to retract, which reads as the one
+        // written (4.369 as the `decimal:2` 4.36) or was kept in its place, and the value the tree
         // did nothing for. A retraction the tree made already does nothing.
         let mut landing = Vec::new();
         for Fact { the, of, .. } in &asked {
@@ -470,7 +471,7 @@ pub(crate) struct ReadSettlement {
     /// Which relations rules derive as the settlement proceeds.
     derives: Derives,
     /// The rules a write was settled without, each with why.
-    aside: Vec<(Entity, String)>,
+    aside: Aside,
 }
 
 impl ReadSettlement {
@@ -644,7 +645,7 @@ pub(crate) async fn resolve_against(
     head: &mut Changes,
     held_claims: &mut Changes,
     derives: &mut Derives,
-    aside: &mut Vec<(Entity, String)>,
+    aside: &mut Aside,
 ) -> Result<Vec<Fact>, CommitError> {
     let mut news = Vec::new();
     let cells = head.cells_with_successions();
@@ -1052,7 +1053,7 @@ impl Raised {
 
     /// Note each rule in `aside` with why, once however many cells it is
     /// read for.
-    fn set_aside(&self, aside: &mut Vec<(Entity, String)>) {
+    fn set_aside(&self, aside: &mut Aside) {
         let Self {
             rules,
             concludes,
@@ -1395,9 +1396,9 @@ impl Cell {
                 let newest = self
                     .newest(value)
                     .map(|newest| (newest.value.clone(), newest.stands_at(edition)));
-                // The newest claim is of the written value's number already,
-                // in whatever type, as 4.0 is of the integer 4 and 4.3 is
-                // not (#1145). Where a read returns it, the write changes
+                // The newest claim reads as the written value already (see
+                // `Value::reads_as`), as 4.0 does for the integer 4 and 4.3
+                // does not (#1145). Where a read returns it, the write changes
                 // nothing. Where a rule raised, what a read returns is not
                 // known, and the write lands (see [`Concluded`]).
                 if let Some((newest, committed)) = &newest

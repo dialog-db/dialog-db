@@ -6,9 +6,11 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash;
-use dialog_corpus::{Changes, DialogCorpusError, Entity, Selector, Statement as _, Value};
+use dialog_corpus::{
+    Changes, DialogCorpusError, Entity, Selector, Statement as _, Value, ValueDataType,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -462,9 +464,9 @@ async fn it_withdraws_the_claim_under_a_derived_one_on_the_filesystem() -> Resul
     withdraws_the_claim_under_a_derived_one(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// A number written over the same number in another type, under a newer one a
-/// rule concludes, replaces it: 4 over 4.0 leaves the integer alone.
-async fn replaces_a_number_of_another_type<S: PeerSpace>(
+/// A number written over another that reads as it, under a newer one a rule
+/// concludes, replaces it: a `decimal:2` 4.36 over 4.369 leaves 4.36 alone.
+async fn replaces_a_number_that_reads_alike<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
@@ -472,33 +474,34 @@ async fn replaces_a_number_of_another_type<S: PeerSpace>(
         let context = format!("{cell:?}, stacked {stacked}");
         let line = line(&peers, cell, stacked).await?;
         let the = cell.relation()?.to_string();
-        let mut near = Changes::new();
-        AttributeStatement {
-            the: Relation::from(cell.relation()?),
-            of: entity("doc:1"),
-            is: Value::Float(4.0),
-            cardinality: Some(Cardinality::One),
-        }
-        .assert(&mut near);
-        line.commit(env, near).await?;
+        let near = Value::Float(4.369);
+        let written = near
+            .clone()
+            .viewed_as(ValueDataType::DecimalPlaces(2))
+            .context("a number is read to two places")?;
+        assert!(near.reads_as(&written) && !near.same_number(&written));
+        line.commit(env, number(&the, near)?).await?;
         line.commit(env, count("doc/label", 9)?).await?;
-        line.commit(env, count(&the, 4)?).await?;
+        line.commit(env, number(&the, written.clone())?).await?;
         let stored = line.stored(env, cell).await?;
-        assert_eq!(stored, [Value::UnsignedInt(4)], "{context}");
+        assert!(
+            matches!(&stored[..], [only] if only.same_number(&written)),
+            "{context}: {stored:?}"
+        );
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_replaces_a_number_of_another_type() -> Result<()> {
-    replaces_a_number_of_another_type(test_session_with_peer().await).await
+async fn it_replaces_a_number_that_reads_alike() -> Result<()> {
+    replaces_a_number_that_reads_alike(test_session_with_peer().await).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_replaces_a_number_of_another_type_on_the_filesystem() -> Result<()> {
+async fn it_replaces_a_number_that_reads_alike_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
-    replaces_a_number_of_another_type(filesystem_session_with_peer(root.path()).await?).await
+    replaces_a_number_that_reads_alike(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// A rule's write into a layer that holds the value already, under a newer
@@ -716,7 +719,7 @@ async fn merges_a_claim_withdrawn_unread<S: PeerSpace>(
             for branch in order {
                 branch.pull(Download::MinimalRanges).perform(env).await?;
             }
-            let mut stands = vec![text("w"), text(theirs)].concat();
+            let mut stands = [text("w"), text(theirs)].concat();
             stands.sort_by_key(|value| format!("{value:?}"));
             stands.dedup();
             assert_eq!(our.stored(env, cell).await?, stands, "ours: {context}");
@@ -1722,11 +1725,15 @@ fn counting_up(cell: Cell) -> Result<DeductiveRule> {
 
 /// `the` of `doc:1` counting `n`, in place of what it counted.
 fn count(the: &str, n: u128) -> Result<Changes> {
+    number(the, Value::UnsignedInt(n))
+}
+
+fn number(the: &str, is: Value) -> Result<Changes> {
     let mut changes = Changes::new();
     AttributeStatement {
         the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
         of: entity("doc:1"),
-        is: Value::UnsignedInt(n),
+        is,
         cardinality: Some(Cardinality::One),
     }
     .assert(&mut changes);

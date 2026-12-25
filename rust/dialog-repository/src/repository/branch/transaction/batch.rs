@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Induction, Reads, induce, read_triggers};
+use super::induce::{Induction, Reads, Writes, induce, read_triggers};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -1885,53 +1885,35 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let mut induction = beside(
-        induce(
+    // Twice at most: once the writes are settled they are not again.
+    let mut stimulus = transients;
+    let ran = loop {
+        let induction = Box::pin(induce(
             &view,
             Reads {
                 composite: &composite,
                 durables: stack.map_or(&[], |stack| &stack.durables),
             },
-            &mut changes,
-            transients,
+            Writes {
+                changes: &mut changes,
+                deferred: deferred.as_mut(),
+            },
+            stimulus,
             Some(Held {
                 layers: &held,
                 creates: through_stack,
                 durable: &durable,
             }),
             written.declarations(),
-            deferred.as_mut(),
             env,
-        ),
-        &mut ahead,
-    )
-    .await?;
-    if let Induction::Settled(start, without) = induction {
-        aside.extend(without);
-        induction = beside(
-            induce(
-                &view,
-                Reads {
-                    composite: &composite,
-                    durables: stack.map_or(&[], |stack| &stack.durables),
-                },
-                &mut changes,
-                start,
-                Some(Held {
-                    layers: &held,
-                    creates: through_stack,
-                    durable: &durable,
-                }),
-                written.declarations(),
-                None,
-                env,
-            ),
-            &mut ahead,
-        )
-        .await?;
-    }
-    let Induction::Ran(ran) = induction else {
-        unreachable!("writes settled once are not settled again");
+        ));
+        match beside(induction, &mut ahead).await? {
+            Induction::Ran(ran) => break ran,
+            Induction::Settled(start, without) => {
+                aside.extend(without);
+                stimulus = start;
+            }
+        }
     };
     let (induced, rounds, ran, induced_aside, asserted) = *ran;
     aside.extend(induced_aside);

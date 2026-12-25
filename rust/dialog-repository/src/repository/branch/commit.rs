@@ -850,7 +850,7 @@ where
                     unchanged: self.deferred.is_some().then_some(&mut unchanged),
                     recorded: self.deferred.is_some().then_some(&mut recorded),
                 };
-                dialog_corpus::BufferedBatch::apply_telling(
+                Box::pin(dialog_corpus::BufferedBatch::apply_telling(
                     source.spine(),
                     &tree,
                     &store,
@@ -858,29 +858,29 @@ where
                     changes,
                     self.scope,
                     told,
-                )
+                ))
                 .await?
             }
             (_, Some(_)) => {
-                dialog_corpus::BufferedBatch::amend_reusing(
+                Box::pin(dialog_corpus::BufferedBatch::amend_reusing(
                     source.spine(),
                     &tree,
                     &store,
                     version,
                     changes,
                     self.scope,
-                )
+                ))
                 .await?
             }
             (_, None) => {
-                dialog_corpus::BufferedBatch::apply_reusing(
+                Box::pin(dialog_corpus::BufferedBatch::apply_reusing(
                     source.spine(),
                     &tree,
                     &store,
                     Some(version),
                     changes,
                     self.scope,
-                )
+                ))
                 .await?
             }
         };

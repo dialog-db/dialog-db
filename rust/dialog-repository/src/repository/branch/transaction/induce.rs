@@ -177,6 +177,14 @@ pub(crate) struct Reads<'a> {
     pub(crate) durables: &'a [DurableLayer],
 }
 
+/// The writes an induction reacts to and adds to.
+pub(crate) struct Writes<'w, 'a> {
+    pub(crate) changes: &'w mut Changes,
+    /// Those of them still left to the tree, to be settled before a rule
+    /// reads what they leave.
+    pub(crate) deferred: Option<&'w mut Deferred<'a>>,
+}
+
 /// Run commit-time induction over `changes` + `transients`, folding
 /// durable novelty into `changes`. Transients never enter `changes`;
 /// they are visible to rule bodies for exactly one round, as rows of
@@ -200,11 +208,10 @@ pub(crate) struct Reads<'a> {
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
     reads: Reads<'_>,
-    changes: &mut Changes,
+    writes: Writes<'_, '_>,
     mut transients: Changes,
     layers: Option<Held<'_>>,
     declarations: &Declarations,
-    mut deferred: Option<&mut Deferred<'_>>,
     env: &Env,
 ) -> Result<Induction, CommitError>
 where
@@ -228,6 +235,10 @@ where
         + 'static,
 {
     let composite = reads.composite;
+    let Writes {
+        changes,
+        mut deferred,
+    } = writes;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -5542,11 +5553,13 @@ mod tests {
                 composite: &Composite::of(view.to_source()),
                 durables: &[],
             },
-            &mut changes,
+            super::Writes {
+                changes: &mut changes,
+                deferred: None,
+            },
             transients,
             None,
             &super::Declarations::none(),
-            None,
             &operator,
         )
         .await?;
