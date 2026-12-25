@@ -102,6 +102,8 @@ struct Cost {
     requests: u64,
     answers: Vec<Vec<String>>,
     failed: usize,
+    /// The GETs the remote answered, with a block or an error.
+    answered: u64,
 }
 
 /// What answering each of `texts` costs a replica of its own, which pulled
@@ -257,6 +259,7 @@ async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Ve
             }
         };
         let trips = started.elapsed().as_millis();
+        let answered = simulation::get_ledger().requests();
         let requests = simulation::tally().since(&tally).total().0;
         simulation::fail_gets(0..0);
         simulation::lockstep(false);
@@ -274,6 +277,7 @@ async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Ve
             requests,
             answers,
             failed,
+            answered,
         });
     }
     Ok(costs)
@@ -356,8 +360,9 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
 }
 
 /// Whichever GET a link drops, once, no select fails of it: those that wait
-/// for its block are read again, which asks for that block once more and for
-/// nothing else.
+/// for its block are read again, and only that block is asked for twice.
+/// `requests` can count one more: a read that fails drops the GET it has in
+/// flight beside, which is issued and brings nothing.
 #[tokio::test(start_paused = true)]
 async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -373,10 +378,16 @@ async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
                 assert_eq!(cost.failed, 0, "{said}");
                 assert_eq!(cost.answers, whole.answers, "{said}");
                 assert!(
-                    cost.requests <= whole.requests + 1,
+                    cost.answered <= whole.answered + 1,
+                    "{} GETs answered, not {}: {said}",
+                    cost.answered,
+                    whole.answered + 1
+                );
+                assert!(
+                    cost.requests <= whole.requests + 2,
                     "{} requests, not {}: {said}",
                     cost.requests,
-                    whole.requests + 1
+                    whole.requests + 2
                 );
             }
             assert_eq!(whole.failed, 0, "{kind:?}, {layers} layers");
