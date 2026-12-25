@@ -16,6 +16,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
+use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Term,
 };
@@ -53,42 +54,44 @@ fn concluding(attribute: &str) -> Result<DeductiveRule> {
 /// The fold counting the titles of a thing, under the name made from it.
 fn counting() -> Result<DeductiveRule> {
     let under = |attribute: &str| -> Result<DeductiveRule> {
-        Ok(serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "text": { "the": attribute, "as": "natural:" } } },
+        let stored: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": attribute, "cardinality": "one" },
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "title" } },
+                "fold": { "apply": "count" }
+            }],
             "when": [{
                 "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
                 "where": {
                     "this": { "?": { "name": "this" } },
                     "title": { "?": { "name": "title" } }
                 }
-            }],
-            "reduce": {
-                "text": { "apply": "count", "of": { "?": { "name": "title" } } }
-            }
-        }))?)
+            }]
+        }))?;
+        Ok(stored.compile()?)
     };
     let name = dialog_query::notation::fold::name(&under("dialog.n.f.a/count")?);
     under(&name.expect("a fold by count has a name"))
 }
 
 /// What a read of `rule`'s conclusion answers on `branch`, `rule` laid
-/// over it or not: each subject and its text.
+/// over it or not: each subject and its text, whatever the rule names it.
 async fn answered<S: PeerSpace>(
     branch: &crate::Branch,
     session: &Peer<S, Session>,
     rule: &DeductiveRule,
     laid: bool,
 ) -> Result<Vec<(Entity, Value)>> {
+    let (_, field) = rule.conclusion().with().iter().next().expect("one field");
+    let predicate = serde_json::from_value(serde_json::json!({ "with": { "text": field } }))?;
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("text".into(), Term::var("text"));
     let query = branch.query();
     let query = if laid { query.with(rule) } else { query };
     let rows = query
-        .select(ConceptQuery {
-            predicate: rule.conclusion().clone(),
-            terms,
-        })
+        .select(ConceptQuery { predicate, terms })
         .perform(session)
         .try_vec()
         .await?;

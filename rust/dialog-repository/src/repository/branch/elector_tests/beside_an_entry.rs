@@ -1,0 +1,353 @@
+//! An elector whose rule reads an entry of a keyed collection, or concludes
+//! one, beside a rule of another entry of it.
+
+use std::slice::from_ref;
+
+use super::*;
+use crate::{CommitError, RuleError};
+
+/// `(?p :app/top ?t)` for each `e/at`, electing as `apply` says, where
+/// `:app.best/z` holds something.
+fn top_with_an_entry(apply: &str) -> Result<DeductiveRule> {
+    let z = json!({
+        "assert": { "the": best(), "cardinality": "one" },
+        "where": { "of": variable("p"), "is": variable("u"), "key": { "text:": "z" } }
+    });
+    rule(
+        json!({
+            "attribute": { "the": "app/top", "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t"),
+            "elect": { "apply": apply }
+        }),
+        vec![each("e/at", "t"), z],
+    )
+}
+
+/// The entry `key` of the collection, for each `from`.
+fn entry_of(key: &str, elect: Option<&str>, from: &str) -> Result<DeductiveRule> {
+    entry(json!({ "text:": key }), elect, vec![each(from, "t")])
+}
+
+/// `app/top`, read by a premise under one and by a concept that names its
+/// field otherwise.
+async fn tops<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<[Vec<u128>; 2]> {
+    let named = Premise::Assert(serde_json::from_value::<Proposition>(json!({
+        "assert": { "with": { "summit": { "the": "app/top", "cardinality": "one" } } },
+        "where": { "this": variable("p"), "summit": variable("value") }
+    }))?);
+    let named = PremiseQuery::new(vec![named], ["p", "value"])?.this("p")?;
+    Ok([
+        numbers(branch, session, read("app/top")?).await?,
+        numbers(branch, session, named).await?,
+    ])
+}
+
+/// How `rules` reach `branch`: each in a commit, all in one, or as a peer's.
+#[derive(Clone, Copy, Debug)]
+enum Arrival {
+    Each,
+    Together,
+    Peer,
+}
+
+const ARRIVALS: [Arrival; 3] = [Arrival::Each, Arrival::Together, Arrival::Peer];
+
+async fn land<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rules: &[DeductiveRule],
+    arrival: Arrival,
+) -> Result<Result<(), CommitError>> {
+    let commits: Vec<&[DeductiveRule]> = match arrival {
+        Arrival::Each => rules.chunks(1).collect(),
+        Arrival::Together => vec![rules],
+        Arrival::Peer => {
+            arriving(branch, session, rules).await?;
+            branch.refresh(session).await?;
+            return Ok(Ok(()));
+        }
+    };
+    for commit in commits {
+        let mut transaction = branch.transaction();
+        for rule in commit {
+            transaction = transaction.assert(rule);
+        }
+        if let Err(refused) = transaction.commit().publish().perform(session).await {
+            return Ok(Err(refused));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// A rule of another entry of a collection says nothing of how a rule that
+/// reads an entry of it elects.
+async fn elects_beside_an_entry<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    for (apply, expected) in [("max", 5), ("min", 1)] {
+        let elector = top_with_an_entry(apply)?;
+        let beside = entry_of("x", None, "p/lo")?;
+        for (order, rules) in [
+            ("alone", vec![elector.clone()]),
+            ("elector first", vec![elector.clone(), beside.clone()]),
+            ("elector last", vec![beside, elector]),
+        ] {
+            for arrival in ARRIVALS {
+                let why = format!("{apply}, {order}, {arrival:?}");
+                let branch = repo.branch(why.replace([',', ' '], "-").as_str());
+                let branch = branch.open().perform(session).await?;
+                // Not in order, so that the newest is neither.
+                write(&branch, session, &[("e/at", 1)]).await?;
+                write(&branch, session, &[("e/at", 5), ("p/lo", 7)]).await?;
+                write(&branch, session, &[("e/at", 3), ("app.best/z", 4)]).await?;
+                land(&branch, session, &rules, arrival).await??;
+                assert_eq!(
+                    tops(&branch, session).await?,
+                    [vec![expected], vec![expected]],
+                    "{why}"
+                );
+                assert_eq!(set_aside(&branch, session).await?, 0, "{why}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An elector that reads what it elects is seen to, whether or not a rule
+/// derives another entry of a collection its rule reads.
+async fn refuses_beside_an_entry<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let itself = rule(
+        json!({
+            "attribute": { "the": "app/top", "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t"),
+            "elect": { "apply": "max" }
+        }),
+        vec![
+            one("app/top", variable("t")),
+            json!({
+                "assert": { "the": best(), "cardinality": "one" },
+                "where": { "of": variable("p"), "is": variable("u"), "key": { "text:": "z" } }
+            }),
+        ],
+    )?;
+    let beside = entry_of("x", None, "p/lo")?;
+    for (order, rules) in [
+        ("alone", vec![itself.clone()]),
+        ("elector first", vec![itself.clone(), beside.clone()]),
+        ("elector last", vec![beside, itself.clone()]),
+    ] {
+        for arrival in ARRIVALS {
+            let why = format!("{order}, {arrival:?}");
+            let branch = repo.branch(why.replace([',', ' '], "-").as_str());
+            let branch = branch.open().perform(session).await?;
+            let landed = land(&branch, session, &rules, arrival).await?;
+            match arrival {
+                Arrival::Peer => {
+                    assert_eq!(
+                        rules_set_aside(&branch, session).await?,
+                        [itself.this()],
+                        "{why}"
+                    );
+                }
+                _ => assert!(
+                    matches!(
+                        &landed,
+                        Err(CommitError::InvalidRule {
+                            rule,
+                            reason: RuleError::ElectedRecursion { .. },
+                        }) if *rule == itself.this()
+                    ),
+                    "{why}: {landed:?}"
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An entry that elects, read by the rule of every entry of its collection:
+/// the elector is on a loop through the entries that rule concludes. A
+/// commit is refused, and a peer's rules leave the branch working. Both
+/// went on without end.
+async fn ends_over_the_rule_of_every_entry<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let greatest = entry_of("z", Some("max"), "e/at")?;
+    let every = entry(
+        variable("k"),
+        None,
+        vec![
+            best_of("p", "z"),
+            json!({
+                "assert": { "the": { "symbol:": "p/key" }, "cardinality": "many" },
+                "where": { "of": variable("p"), "is": variable("k") }
+            }),
+        ],
+    )?;
+    let key = AttributeStatement {
+        is: Value::String("y".into()),
+        ..claim("p/key", 0)?
+    };
+    for (order, rules) in [
+        ("elector first", [greatest.clone(), every.clone()]),
+        ("elector last", [every, greatest]),
+    ] {
+        for arrival in ARRIVALS {
+            let why = format!("{order}, {arrival:?}");
+            let name = why.replace([',', ' '], "-");
+            let branch = repo.branch(name.as_str()).open().perform(session).await?;
+            write(&branch, session, &FACTS).await?;
+            let landed = land(&branch, session, &rules, arrival).await?;
+            if !matches!(arrival, Arrival::Peer) {
+                assert!(
+                    matches!(
+                        &landed,
+                        Err(CommitError::InvalidRule {
+                            reason: RuleError::ElectedRecursion { .. },
+                            ..
+                        })
+                    ),
+                    "{why}: {landed:?}"
+                );
+                continue;
+            }
+            // The branch opens, and one of the two is reported.
+            let branch = repo.branch(name.as_str()).open().perform(session).await?;
+            let aside = rules_set_aside(&branch, session).await?;
+            assert_eq!(aside.len(), 1, "{why}");
+            assert!(rules.iter().any(|rule| rule.this() == aside[0]), "{why}");
+            // What does not read the collection answers as before, and
+            // commits land, a rule of another entry's among them.
+            branch
+                .transaction()
+                .assert(key.clone())
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            install(&branch, session, from_ref(&top("max")?)).await?;
+            assert_eq!(
+                numbers(&branch, session, read("app/top")?).await?,
+                [5],
+                "{why}"
+            );
+            install(&branch, session, &[entry_of("x", None, "p/dflt")?]).await?;
+            assert_eq!(entries(&branch, session, "x").await?, first(2), "{why}");
+            assert_eq!(set_aside(&branch, session).await?, 1, "{why}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule that elects at each key it binds ranks every entry, one on a loop
+/// too, whether or not another entry elects by a rule of its own: a commit is
+/// refused, and of a peer's rules the one that makes the loop is set aside,
+/// in every order. With all three kept the entry had the newest.
+async fn elects_every_entry_beside_one<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let z = entry_of("z", Some("max"), "r/d")?;
+    let mut itself = best_of("p", "x");
+    itself["assert"]["cardinality"] = json!("many");
+    let itself = entry(json!({ "text:": "x" }), None, vec![itself])?;
+    let every = entry(
+        variable("k"),
+        Some("max"),
+        vec![
+            each("r/c", "t"),
+            json!({
+                "assert": { "the": { "symbol:": "p/key" }, "cardinality": "many" },
+                "where": { "of": variable("p"), "is": variable("k") }
+            }),
+        ],
+    )?;
+    let key = AttributeStatement {
+        is: Value::String("x".into()),
+        ..claim("p/key", 0)?
+    };
+    for (at, order) in orders(&[z, itself.clone(), every]).into_iter().enumerate() {
+        for arrival in ARRIVALS {
+            let why = format!("{at}, {arrival:?}");
+            let name = why.replace(", ", "-");
+            let branch = repo.branch(name.as_str()).open().perform(session).await?;
+            for fact in [("r/c", 4), ("r/c", 9), ("r/c", 6), ("r/d", 2)] {
+                write(&branch, session, &[fact]).await?;
+            }
+            write(&branch, session, &[("app.best/x", 7)]).await?;
+            branch
+                .transaction()
+                .assert(key.clone())
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            let landed = land(&branch, session, &order, arrival).await?;
+            if !matches!(arrival, Arrival::Peer) {
+                assert!(
+                    matches!(
+                        &landed,
+                        Err(CommitError::InvalidRule {
+                            reason: RuleError::ElectedRecursion { .. },
+                            ..
+                        })
+                    ),
+                    "{why}: {landed:?}"
+                );
+                continue;
+            }
+            // The loop is the entry's own rule, which alone goes.
+            let aside = rules_set_aside(&branch, session).await?;
+            assert_eq!(aside, [itself.this()], "{why}");
+            assert_eq!(entries(&branch, session, "x").await?, first(9), "{why}");
+            assert_eq!(entries(&branch, session, "z").await?, first(2), "{why}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_elects_every_entry_beside_one_that_elects() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    elects_every_entry_beside_one(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_elects_beside_a_rule_of_another_entry() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    elects_beside_an_entry(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_an_elector_reading_itself_beside_a_rule_of_another_entry() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    refuses_beside_an_entry(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_ends_over_a_rule_of_every_entry_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    ends_over_the_rule_of_every_entry(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run of
+/// `it_ends_over_a_rule_of_every_entry_on_a_volatile_branch` pins the same
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_ends_over_a_rule_of_every_entry_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    ends_over_the_rule_of_every_entry(&session, &peer).await
+}

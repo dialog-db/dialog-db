@@ -1364,8 +1364,8 @@ impl<'a> Entries<'a> {
         wholes
     }
 
-    /// The collections an entry, the any node or the node of which is in
-    /// `recursive`, and which are not analysed whole yet.
+    /// The collections not analysed whole yet, an entry, the any node or the
+    /// node of which is in `recursive`.
     fn on(&self, recursive: &HashSet<Node>) -> HashSet<Entity> {
         let mut folded = HashSet::new();
         for node in recursive {
@@ -1375,10 +1375,12 @@ impl<'a> Entries<'a> {
                 {
                     folded.insert(entity.clone());
                 }
-                Node::Entry { collection, .. } | Node::Any(collection) => {
+                Node::Entry { collection, .. } | Node::Any(collection)
+                    if !self.whole.contains_key(collection) =>
+                {
                     folded.insert(collection.clone());
                 }
-                Node::Concept(_) => {}
+                _ => {}
             }
         }
         folded
@@ -1399,20 +1401,23 @@ impl<'a> Entries<'a> {
             .collect();
         if !folds.is_empty() {
             // An entry that elects off every cycle is kept apart from its
-            // collection's.
+            // collection's. None is where a rule elects at a key it binds: it
+            // ranks every entry, so each read of one on the cycle reads what
+            // it elects, which is seen where the collection is one node.
             for node in graph.elected.keys() {
                 if let Node::Entry { collection, key } = node
                     && !recursive.contains(node)
+                    && !(graph.elected).contains_key(&Node::Any(collection.clone()))
                     && let Some(apart) = folds.get_mut(collection)
                 {
                     apart.insert(key.clone());
                 }
             }
-            return folds;
+            return narrower(self.whole, folds);
         }
-        // What is left of a cycle here is a collection's analysed whole, and
-        // no entry or any node of it: one that is keeps none apart.
-        recursive
+        // What is left on a cycle is of collections analysed whole. One with
+        // an entry or the any node there keeps none apart.
+        let left = recursive
             .iter()
             .filter_map(|node| match node {
                 Node::Entry { collection, .. } | Node::Any(collection) => {
@@ -1420,8 +1425,32 @@ impl<'a> Entries<'a> {
                 }
                 Node::Concept(_) => None,
             })
-            .collect()
+            .collect();
+        narrower(self.whole, left)
     }
+}
+
+/// What of `folds` changes `whole`, the collections analysed whole with the
+/// entries each keeps apart: one not whole yet, and one that keeps fewer
+/// apart, with the entries it keeps still.
+///
+/// A collection taken whole stays so and only ever keeps fewer apart. The
+/// program is drawn again for what this answers alone, so it is drawn a
+/// bounded number of times whatever its rules are.
+fn narrower(
+    whole: &HashMap<Entity, HashSet<Entity>>,
+    folds: HashMap<Entity, HashSet<Entity>>,
+) -> HashMap<Entity, HashSet<Entity>> {
+    let changed = folds.into_iter().filter_map(|(collection, mut apart)| {
+        if let Some(kept) = whole.get(&collection) {
+            apart.retain(|entry| kept.contains(entry));
+            if apart.len() == kept.len() {
+                return None;
+            }
+        }
+        Some((collection, apart))
+    });
+    changed.collect()
 }
 
 /// An absence test inside a cycle: the rule making it (`None` for a
@@ -1613,7 +1642,8 @@ impl Graph {
         &self,
         whole: &HashMap<Entity, HashSet<Entity>>,
     ) -> HashMap<Entity, HashSet<Entity>> {
-        self.nodes
+        let beside = self
+            .nodes
             .iter()
             .filter_map(|node| match node {
                 Node::Entry { collection, .. } | Node::Any(collection) => {
@@ -1624,7 +1654,8 @@ impl Graph {
                 }
                 Node::Concept(_) => None,
             })
-            .collect()
+            .collect();
+        narrower(whole, beside)
     }
 
     /// The rules to set aside for giving a relation on a cycle a second

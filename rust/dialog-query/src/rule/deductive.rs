@@ -418,7 +418,9 @@ impl DeductiveRule {
             .iter()
             .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
             .collect();
-        if !self.is_shaped()
+        // A head that elects says so in its write alone, so it is written
+        // again as it is, though it has the shape of a concept.
+        if (!self.is_shaped() || self.write_elect().is_some())
             && let Some(writes) = self.writes()
         {
             return compile_writes_internal::<Self>(writes.clone(), premises).map(Some);
