@@ -767,10 +767,6 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
         Syntax::Blank => held,
         layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
         layer => {
-            let at = match *layer == super::primitive::every() {
-                true => Syntax::Blank,
-                false => layer.clone(),
-            };
             Syntax::Application(
                 Box::new(Syntax::Constant(syntax::entity(&format!(
                     "{}:",
@@ -778,7 +774,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
                 ))?)),
                 Parameters {
                     items: vec![held],
-                    terms: BTreeMap::from([("at".into(), at)]),
+                    terms: BTreeMap::from([("at".into(), layer.clone())]),
                 },
             )
         }

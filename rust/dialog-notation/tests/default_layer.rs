@@ -568,7 +568,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
 
 /// A view read in a layer a variable names, by a select or by a call
 /// from another view, is refused at the check,
-/// `ShapeError::LayerVariable`, naming the remedies, a constant layer or
+/// `ShapeError::InNoLayer`, naming the remedies, a constant layer or
 /// `:in _`, and nothing of the document is written: a shape's body is
 /// read in one layer the read names, and a variable would read it in one
 /// layer nothing says.
@@ -594,7 +594,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
         assert!(
             checked.refusals().any(|refused| matches!(
                 &refused.refusal,
-                Some(Error::Shape(ShapeError::LayerVariable { layer, .. })) if layer == "?l"
+                Some(Error::Shape(ShapeError::InNoLayer { layer, .. })) if layer == "?l"
             )),
             "{read}: {:?}",
             checked.diagnostics()
@@ -607,7 +607,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
         assert!(
             matches!(
                 refused,
-                Err(Ok(Error::Shape(ShapeError::LayerVariable { .. })))
+                Err(Ok(Error::Shape(ShapeError::InNoLayer { .. })))
             ),
             "{read}: {refused:?}"
         );

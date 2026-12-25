@@ -139,7 +139,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         && types_a_blank(first)
     {
         for member in super::read::split(first, &vec![Segment::Item(0)])? {
-            super::resolve::body(&member, relations, super::resolve::Unmarked::Memory)?;
+            super::resolve::body(&member, relations)?;
         }
     }
     // A select reports its first part, and a report holds a value in each
@@ -464,10 +464,17 @@ fn fact_terms(read: &Syntax) -> BTreeMap<String, Syntax> {
 
 /// Whether a field of `terms` is read where it may be missing.
 fn optional(terms: &BTreeMap<String, Syntax>) -> bool {
-    terms.values().any(|term| {
-        matches!(term, Syntax::Application(operator, _)
-            if operator.as_label() == Some(crate::primitive::OPTIONAL))
-    })
+    // The layer the field is read in is written around the rest.
+    fn missing(term: &Syntax) -> bool {
+        match (term, term.operand().map(|operand| operand.items.as_slice())) {
+            (Syntax::Application(operator, _), Some([inner])) => {
+                operator.as_label() == Some(crate::primitive::OPTIONAL)
+                    || (operator.as_label() == Some(crate::primitive::IN) && missing(inner))
+            }
+            _ => false,
+        }
+    }
+    terms.values().any(missing)
 }
 
 /// `read`, the premises as the engine reads them, with every read of a
@@ -593,9 +600,7 @@ impl Asking<'_> {
                 let member = Member::at(item.clone(), at);
                 let (premise, _) = super::resolve::premise(
                     &member,
-                    self.relations,
-                    super::resolve::Unmarked::Memory,
-                )?;
+                    self.relations)?;
                 let lowered = super::compile::engine_premise(&premise)
                     .map_err(|error| (member.written(&[]), error))?;
                 read.push(lowered);
@@ -664,9 +669,7 @@ impl Asking<'_> {
             // may be missing by the type the claim gives it.
             let resolved = super::resolve::body(
                 &member(value.clone()),
-                self.relations,
-                super::resolve::Unmarked::Memory,
-            )?;
+                self.relations)?;
             let entry = matches!(resolved.the, super::primitive::The::Entry { .. });
             // A relation written with a pattern is read whole, into a
             // variable of its own, and the pattern taken apart from that
@@ -713,9 +716,7 @@ impl Asking<'_> {
             };
             let fact = super::resolve::body(
                 &member(value.clone()),
-                self.relations,
-                super::resolve::Unmarked::Memory,
-            )?;
+                self.relations)?;
             let reported = super::compile::engine_reported(&fact)
                 .map_err(|error| (member(value.clone()).written(&[]), error))?;
             let Some(reported) = reported else {
@@ -748,7 +749,7 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
-        let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)
+        let fact = super::resolve::body(member, self.relations)
             .map_err(|(at, error)| match error {
             // A select's head of no subject reports nothing, whatever
             // it reads: that is what is wrong with it, before what it

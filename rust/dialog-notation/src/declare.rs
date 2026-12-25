@@ -76,9 +76,7 @@ impl DeclaredClaim {
         let (fact, _) = resolve::fact(
             &Member::at(read, Vec::new()),
             &relations,
-            resolve::Role::Read,
-            resolve::Unmarked::Within,
-        )
+            resolve::Role::Read)
         .map_err(|(_, error)| error)?;
         let read = crate::primitive::read(&crate::phase::compile::engine_read(&fact)?)?;
         let [field] = read.fields.as_slice() else {
@@ -211,9 +209,7 @@ fn fact_concept(
             let member = Member::at(part.clone(), Vec::new());
             let fact = phase::resolve::body(
                 &member,
-                analyzer.relations(),
-                phase::resolve::Unmarked::Within,
-            )
+                analyzer.relations())
             .map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
             // A read of one relation is one field; one that is not is no
@@ -270,8 +266,7 @@ fn fact_concept(
                 ),
                 optional: field.optional,
                 layer: match &fact.layer {
-                    Syntax::Blank => None,
-                    layer if *layer == phase::primitive::every() => Some("_".into()),
+                    Syntax::Blank => Some("_".into()),
                     layer => Some(
                         layer
                             .as_label()

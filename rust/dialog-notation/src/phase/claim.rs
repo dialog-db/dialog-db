@@ -14,8 +14,7 @@
 //! saying `:in` in its map, is refused, [`Error::ClaimLayer`]. Where a
 //! fact is kept is said on the fact, `(?t :grocery/done ?d :in
 //! :session)`; a write naming none is written into the primary, and a
-//! read naming none reads where it is evaluated
-//! ([`super::resolve::Unmarked`]).
+//! read naming none reads the primary, in a definition as anywhere.
 //!
 //! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
 //! subject, and any other one: an `assert` of it adds a value, and of
@@ -1987,6 +1986,14 @@ impl Relations {
     /// derives into it any more.
     pub(crate) fn underive(&mut self, attribute: &str) {
         self.derived.remove(attribute);
+    }
+
+    /// The relation of `attribute`, `:todo/open`, where a concept or a view
+    /// derives into it ([`derive`](Self::derive)): it holds what is
+    /// concluded, and nothing written.
+    pub(crate) fn concluded(&self, attribute: &str) -> Option<String> {
+        let (name, _) = self.derived.get(attribute)?;
+        Some(format!(":{name}"))
     }
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
