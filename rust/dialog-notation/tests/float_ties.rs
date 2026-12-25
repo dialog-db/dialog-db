@@ -604,10 +604,7 @@ async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> R
         ("(?p :h/v* 9007199254740992)".to_string(), set(&["y:1"])),
         ("(?p :h/v* ?n) (?q :a/f ?n)".to_string(), set(&["y:1"])),
         (format!("(?p :k/d {{:v {k}}})"), set(&[])),
-        (
-            "(?p :k/d {:v 9007199254740992})".to_string(),
-            set(&["y:1"]),
-        ),
+        ("(?p :k/d {:v 9007199254740992})".to_string(), set(&["y:1"])),
         ("(?p :k/d {:v ?n}) (?q :a/f ?n)".to_string(), set(&["y:1"])),
         (fallback.clone(), set(&["y:2"])),
         (format!("{fallback} (?q :a/f ?x)"), set(&[])),
