@@ -4233,7 +4233,8 @@ What this changes for you:
   definition back.
 - A concept is read and never written from a later document too: an `assert`, a
   `retract` or an effect that writes it is refused, `Error::Derived`. Where a
-  claim of ours has the name as well, a write or a retraction means the claim.
+  claim of ours has the name as well, a write or a retraction means the claim, one
+  of `any` too, where a read is `Error::Contested`.
 - A claim that is stored for the relation a concept keeps its rows under,
   `:concept.todo/card`, types nothing: a read of the concept is the same with it
   there. One the document writes itself types what that document reads.

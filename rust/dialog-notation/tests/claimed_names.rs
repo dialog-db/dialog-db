@@ -970,6 +970,47 @@ async fn never_writes_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit("(retract (todo:1 :todo/size 3))").await?;
     let sizes = "(claim (:todo/size integer) :app.todo/size) (select (?t :todo/size ?x))";
     assert_eq!(desk.submit(sizes).await?, ["(todo:2 :todo/size 4)"]);
+
+    // Of `any`, no value tells ours from the concept, so a read is refused
+    // until the document claims the name. A write means ours all the same.
+    for name in ["todo/one", "todo/some*"] {
+        let claim = format!("(claim (:{name} any) :app.{})", name.trim_end_matches('*'));
+        desk.submit(&claim).await?;
+        let theirs = check(
+            &Analyzer::new()?,
+            &format!("{CLAIMS} (concept (?t :{name} {{:v ?x}}) (?t :todo/title ?x))"),
+        );
+        let rule = theirs.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        });
+        let rule = rule.ok_or_else(|| anyhow!("a concept is a rule"))?;
+        desk.arrive(|changes| rule.assert(changes)).await?;
+        let read = format!("(select (?t :{name} ?x))");
+        assert!(matches!(&desk.refused(&read).await?, Error::Contested(..)));
+        desk.submit(&format!(
+            "(assert (z:1 :{name} 5)) (assert (z:2 :{name} {{:v 1}}))"
+        ))
+        .await?;
+        desk.submit(&format!("(retract (z:2 :{name} {{:v 1}}))"))
+            .await?;
+        no_refusal(
+            &desk
+                .check(&format!(
+                    "(effect (?t :todo/title ?x) (assert (?t :{name} ?x)))"
+                ))
+                .await?,
+        );
+        let rows = desk.submit(&format!("{claim} {read}")).await?;
+        assert_eq!(rows, [format!("(z:1 :{name} 5)")]);
+    }
+    // Two claims that no value tells apart leave a write open too.
+    let other = stored("(claim (:todo/one any) :peer.todo/one)")?;
+    desk.arrive(|changes| other.assert(changes)).await?;
+    assert!(matches!(
+        &desk.refused("(assert (z:3 :todo/one 5))").await?,
+        Error::Contested(..)
+    ));
     Ok(())
 }
 
