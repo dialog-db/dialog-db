@@ -115,6 +115,40 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
+### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
+
+[#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
+[#1546](https://github.com/dialog-db/dialog-db/issues/1546).
+
+`(?x :k/r (max ?v))` elects among the values a subject holds, and a
+relation whose name has no `*` holds one. Such a premise is refused where
+it is written.
+
+What this changes for you:
+
+- `(max ?v)` or `(min ?v)` in a premise over a relation with no star is
+  refused with the new `Error::ElectsOne`, in a rule, a concept, an
+  effect, a select, a view and under `unless`. Take the `max` away and
+  keep the rest, a layer too, or claim the relation as `:k/r*`.
+- It is refused with any `:in`. In a free layer, `:in ?layer`, it answered
+  each layer's one value, as the plain read does.
+- To elect one among the layers' values, which `:in _` was for, elect in a
+  concept's head,
+  `(concept (?e :my/pick {:v (max ?v)}) (?e :k/r ?v :in ?layer))`. The
+  `unless` of a rule takes no premise that reads a record, so under it read a
+  `deduce` of the concept, `(deduce (?e :my/top* ?v) (?e :my/pick {:v ?v}))`.
+
+Why: the election could answer a value the relation does not hold. Where
+two replicas wrote 5 and 3 at the same time and 3 won the merge, `:k/r`
+read 3 and its `max` read 5, also after 4 was written over it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A rule of this
+  kind that an older release or a peer stored keeps its identity and its
+  answers, and an older release reads what this one writes. A document that
+  holds such a premise is refused when it is submitted again.
+
 ### A fact written with no subject says its layer
 
 [#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
@@ -138,6 +172,30 @@ the `!` form derives.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
 
+### A cold read of a stack asks its layers together
+
+[#1601](https://github.com/dialog-db/dialog-db/pull/1601), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
+
+A read through a stack asked each layer in turn for its rows, for whether a
+rule derives the relation, for the rules, and for how broad a range is. It now
+asks all layers at once and takes what they answer in the layers' order.
+
+What this changes for you:
+
+- On a replica that holds none of the layers, the round trips of a lookup no
+  longer follow how many there are: 3 over 2, 3 or 8 layers. It took 4, 6
+  and 16.
+- A read that names one layer took a round trip for every other layer too. It
+  takes 3 over 8 layers, where it took 9.
+- A read of a whole relation still waits for the next leaf of each layer where
+  it reaches it: 7 round trips over 8 layers, where it took 20.
+- After a pull that moved every layer, a commit whose write triggers a derived
+  head takes 6 round trips. It took 7, 9 and 16 with 1, 3 and 10 layers.
+- No read fetches more blocks, and the answers are the same. Where several
+  layers do not read, the error is that of the first of them.
+
+Why: no layer's answer depends on another's, so a stack this replica has not
+read yet was as slow as it is deep.
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

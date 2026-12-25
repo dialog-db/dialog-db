@@ -202,6 +202,8 @@ mod paged_query;
 mod pages;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_of_one_value.rs"]
+mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
 #[path = "policy.rs"]
