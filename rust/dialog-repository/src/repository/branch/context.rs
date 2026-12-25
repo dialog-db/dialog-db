@@ -24,6 +24,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::Cache;
 
+use crate::repository::branch::dropped::Dropped;
 use crate::{Index, Revision};
 
 #[cfg(test)]
@@ -198,6 +199,9 @@ pub(crate) struct Successor {
     /// How many of its own origin's revisions the new head's ancestry
     /// holds, itself included.
     pub(crate) count: u64,
+    /// The records the new head has to carry, of merges its line dropped:
+    /// `count` counts them, and `region` and `context` hold them.
+    pub(crate) carried: Vec<RevisionRecord>,
     /// The context region entries the new head's tree must gain.
     pub(crate) region: Vec<(Key, State<Datum>)>,
     /// The new head's full context, for the memo, when the parent's was
@@ -238,6 +242,7 @@ pub(crate) struct Successor {
 pub(crate) async fn successor<S, H>(
     parent: Option<&Revision>,
     version: Version,
+    dropped: &Dropped,
     contexts: &ContextCache,
     subject: &Subject,
     store: &S,
@@ -258,9 +263,10 @@ where
 {
     let Some(parent) = parent else {
         let mut context = Context::new();
-        context.record(version);
+        let carried = dropped.advance(&mut context, version);
         return Ok(Successor {
-            count: 1,
+            count: 1 + carried.len() as u64,
+            carried,
             region: region_writes(version, &context, &[None]),
             context: Some(Arc::new(context)),
         });
@@ -271,21 +277,38 @@ where
         && let Some(theirs) = parent.own_watermark()
     {
         if parent.origin() == version.origin {
+            let carried = dropped.since(Some(theirs.edition), &version);
+            let ours = Watermark {
+                edition: version.edition,
+                count: theirs.count.saturating_add(1 + carried.len() as u64),
+            };
+            ours.check()?;
+            // The stored entry derives one revision per edition, which the
+            // records carried are not.
+            let region = match carried.is_empty() {
+                true => Vec::new(),
+                false => vec![context_entry(&version.origin, &ours)],
+            };
             return Ok(Successor {
-                count: theirs.count.saturating_add(1),
-                region: Vec::new(),
+                count: ours.count,
+                carried,
+                region,
                 context: None,
             });
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
         let held = region_entry(&tree, &version.origin, store).await?;
+        let carried = dropped.since(held.as_ref().map(|held| held.edition), &version);
         let ours = Watermark {
             edition: version.edition,
-            count: held.map_or(0, |held| held.count).saturating_add(1),
+            count: held
+                .map_or(0, |held| held.count)
+                .saturating_add(1 + carried.len() as u64),
         };
         ours.check()?;
         return Ok(Successor {
             count: ours.count,
+            carried,
             region: vec![
                 context_entry(&parent.origin(), &theirs),
                 context_entry(&version.origin, &ours),
@@ -298,9 +321,10 @@ where
         None => full_context(parent, contexts, subject, store, &history()).await?,
     };
     let mut context = Context::clone(&before);
-    context.record(version);
+    let carried = dropped.advance(&mut context, version);
     let region = region_writes(version, &context, &[held(parent, &before)]);
     Ok(Successor {
+        carried,
         count: context.get(&version.origin).map_or(1, |own| own.count),
         region,
         context: Some(Arc::new(context)),
@@ -394,7 +418,9 @@ where
     );
     let raw = context_in(&source.tree(), &env).await?;
     let read = head.context_from_region(raw.clone())?;
-    let walked = context_of(&head.version(), &source.history(env)).await?;
+    let walked = context_of(&head.version(), &source.history(env))
+        .await?
+        .whole()?;
     assert_eq!(
         read, walked,
         "{what}: the region reads as the ancestry walk"

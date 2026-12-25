@@ -104,8 +104,8 @@ use dialog_capability::{Command, Did, Provider, Resume, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, Edition, History as _, REVISION_ATTRIBUTE,
-    RevisionRecord, TreeHistory, Version, novelty,
+    CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
+    TreeHistory, Version, novelty,
 };
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
@@ -1750,12 +1750,15 @@ type Side = (Revision, Arc<Context>);
 /// merges' own records. This is the branch pull's rival merges (two
 /// replicas that pulled each other at the same moment), for any number
 /// of sides and any number of merges apart: three replicas that each
-/// merge the other two at once mint two merges each.
+/// merge the other two at once mint two merges each. Answers the merges
+/// that some of them hold and others do not, or `None` when the sides are
+/// not rivals.
 async fn rivals(
     sides: &[Side],
     subject: &Subject,
     store: &dyn TreeEnv,
-) -> Result<bool, CommitError> {
+) -> Result<Option<Vec<RevisionRecord>>, CommitError> {
+    let mut merges = Vec::new();
     for (index, (ours, ours_context)) in sides.iter().enumerate() {
         for (other, (theirs, theirs_context)) in sides.iter().enumerate() {
             if other == index || ours_context.divergence(theirs_context) == 0 {
@@ -1763,15 +1766,21 @@ async fn rivals(
             }
             let mine = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
             let held = TreeHistory::from_root(subject.clone(), theirs.tree.hash(), store);
-            for (version, _) in novelty(&ours.version(), &mine, &held).await? {
-                let record = mine.revision_record(&version).await?;
-                if record.is_none_or(|record| record.parents.len() <= 1) {
-                    return Ok(false);
+            let (novel, missing) = novelty(&ours.version(), &mine, &held).await?.into_parts();
+            // What a revision with no record claims is not known, so it is
+            // not taken for a merge.
+            if !missing.is_empty() {
+                return Ok(None);
+            }
+            for (_, record) in novel {
+                if record.parents.len() <= 1 {
+                    return Ok(None);
                 }
+                merges.push(record);
             }
         }
     }
-    Ok(true)
+    Ok(Some(merges))
 }
 
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
@@ -1829,10 +1838,17 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         .merge(&theirs, tree, lineage.clone(), authority.did())
         .map_err(DialogCorpusError::from)?;
     let mut context = context;
-    context.record(revision.version());
+    let carried = durables
+        .caches
+        .dropped
+        .advance(&mut context, revision.version());
     let revision = record_merge::<_, CommitError>(
         revision,
-        (authority.profile(), vec![ours.version(), theirs.version()]),
+        (
+            authority.profile(),
+            vec![ours.version(), theirs.version()],
+            &carried,
+        ),
         &context,
         &[held(&ours, &ours_context)],
         (&mut merged, &mut delta),
@@ -2239,9 +2255,14 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             // merge finds which of them it cannot read through.
             Err(error) => judge(error, rivals(&plain, &subject, &local))
                 .await?
-                .unwrap_or(false),
+                .unwrap_or(None),
         };
-        if rival {
+        if let Some(merges) = rival {
+            // Another replica may have taken one of those dropped already.
+            // The next revision of its line carries its record (see
+            // `dropped`).
+            let contexts = plain.iter().map(|(_, context)| &**context);
+            durables.caches.dropped.keep(merges, contexts);
             return Ok(Ok(plain
                 .into_iter()
                 .map(|(revision, _)| revision)
