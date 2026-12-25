@@ -425,6 +425,44 @@ where
         Ok(Some(total))
     }
 
+    /// Read the nodes that the route to `one` and the route to `other` have
+    /// in common, from the root to where the two part, or to their leaf where
+    /// they do not.
+    ///
+    /// For a caller about to read both keys at once: each read then finds
+    /// this part of its route in the node cache the environment holds, where
+    /// two reads setting out together would each read it from storage. It
+    /// waits for nothing the reads would not: it goes down one node at a
+    /// time as they do, and they go on, side by side, from where it stops.
+    /// Nothing is read of an empty tree.
+    pub async fn read_shared_route<Env>(
+        &self,
+        one: &[u8],
+        other: &[u8],
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut next = self.stored_root().cloned();
+        while let Some(hash) = next {
+            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
+            next = match node.as_index() {
+                Ok(index) => {
+                    let at = index.route(one)?;
+                    match at == index.route(other)? {
+                        true => Some(index.hash_at(at)?.clone()),
+                        false => None,
+                    }
+                }
+                Err(_) => None,
+            };
+        }
+        Ok(())
+    }
+
     /// The first answer `accept` gives to an op still buffered on the route
     /// to `start`, for a key from `start` to `end`, read from what this
     /// replica holds and from no leaf.
@@ -860,7 +898,7 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::Blocks;
+    use crate::helpers::{Blocks, Holding, JournaledBlocks};
     use anyhow::Result;
 
     use crate::{Delta, PersistentTree, Scale};
@@ -920,6 +958,66 @@ mod tests {
             "scale drifted more than an order of magnitude: {estimate} vs {COUNT}"
         );
 
+        Ok(())
+    }
+
+    /// Two keys' shared route is read once and no further: the nodes read
+    /// are those both routes hold, and reading the two keys afterwards, at
+    /// once, reads only the rest, each node once. Asked of a key against
+    /// itself, it reads the route whole; of an empty tree, nothing.
+    #[dialog_common::test]
+    async fn it_reads_what_two_routes_share_once() -> Result<()> {
+        let storage = JournaledBlocks::new();
+        let mut delta = Delta::zero();
+        const COUNT: u32 = 2_000;
+        let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
+        tree.read_shared_route(&[0; 4], &[1; 4], &storage).await?;
+        assert_eq!(storage.read_count(), 0, "an empty tree has no route");
+        let mut edit = tree.edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        tree = edit.persist(&mut delta)?;
+        storage.flush(&mut delta);
+
+        let route = async |key: u32| -> Result<Vec<_>> {
+            storage.clear_journal();
+            let key = key.to_be_bytes();
+            tree.read_shared_route(&key, &key, &storage).await?;
+            Ok(storage.get_reads())
+        };
+        let mut parted = 0;
+        for (one, other) in [(0, 1), (0, COUNT - 1), (700, 900), (1000, 1001)] {
+            let (first, second) = (route(one).await?, route(other).await?);
+            let shared: Vec<_> = first
+                .iter()
+                .zip(&second)
+                .take_while(|(one, other)| one == other)
+                .map(|(one, _)| one.clone())
+                .collect();
+            parted += usize::from(shared.len() < first.len());
+
+            let holding = Holding::new(&storage);
+            let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
+            storage.clear_journal();
+            tree.read_shared_route(&one, &other, &holding).await?;
+            assert_eq!(storage.get_reads(), shared);
+
+            let (found, beside) = futures_util::future::try_join(
+                tree.get(&one, &holding),
+                tree.get(&other, &holding),
+            )
+            .await?;
+            assert_eq!(found, Some(one.to_vec()));
+            assert_eq!(beside, Some(other.to_vec()));
+            let read = storage.get_reads();
+            let each: std::collections::BTreeSet<_> = read.iter().collect();
+            assert_eq!(read.len(), each.len(), "no node is read twice");
+            assert_eq!(read.len(), first.len() + second.len() - shared.len());
+        }
+        assert!(parted > 0, "fixture: some two keys lie in two leaves");
         Ok(())
     }
 

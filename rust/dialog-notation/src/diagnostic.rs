@@ -25,7 +25,9 @@ pub enum Severity {
 }
 
 /// What a read left out: something its derivation reached and did not
-/// take part, so the read may answer fewer rows than the document says.
+/// take part, so the read may answer differently than the document says: fewer
+/// rows, or a row under `unless` and another fold than what is left out
+/// would give.
 /// Never a refusal: a write whose read left something out is applied
 /// with the rows its read gave (`design/macros/design-partial-writes.md`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,10 +79,9 @@ pub struct Diagnostic {
 /// What is said of a send of a command no rule reads.
 pub const UNREAD: &str = "no rule reads this command";
 
-/// What the warning on an `induce` written with `:name` and no `:on`
-/// says after the rule's name: the name is stored nowhere, and no revoke
-/// takes the rule (`check.rs`, `unlabeled`).
-pub const UNREVOCABLE: &str = "is written with no `:on`, so its name is not stored";
+/// What the warning on an `induce` given a name and no `:on` says after the
+/// name (`check.rs`, `unrevocable`).
+pub const UNREVOCABLE: &str = "is written with no `:on`, so no revoke finds it by its name";
 
 impl Diagnostic {
     /// A refusal of `form`, which is at `path`.

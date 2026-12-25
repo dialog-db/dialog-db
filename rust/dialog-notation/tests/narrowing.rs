@@ -17,7 +17,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -51,10 +51,10 @@ const VALUES: &str = r#"
 
 /// The refusals of `document` checked whole after [`HELD`].
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{HELD}\n{document}"));
+    let checked = check(&analyzer, &format!("{HELD}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -339,5 +339,324 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
         matches!(refused.as_slice(), [Error::Mistyped(_)]),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// Records under claims that say nothing of their members, or of one deeper,
+/// and claims of records to write what a pattern takes out of them into.
+const RECORDS: &str = r#"
+(claim (:any/v* any) :demo.any/v)
+(claim (:any/in* {:r any}) :demo.any/in)
+(claim (:any/odd* any) :demo.any/odd)
+(assert (x:1 :any/odd* {:a 1}))
+(claim (:any/by* {text any}) :demo.any.by)
+(concept (?x :any/whole* ?v) (?x :any/v* ?v))
+(concept (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
+(claim (:out/t* {:v text}) :demo.out/t)
+(claim (:out/o* {:v (option text)}) :demo.out/o)
+(claim (:out/o text) :demo.out/none)
+(claim (:out/n* {:v natural}) :demo.out/n)
+(claim (:out/two* {:v text :w natural}) :demo.out/two)
+(claim (:out/k* {:v keyword}) :demo.out/k)
+(claim (:do/copy {:on entity}) :demo.do/copy)
+(assert (x:1 :any/v* {:a "t"})) (assert (x:1 :any/v* {:a 1})) (assert (x:1 :any/v* {:a :zz}))
+(assert (x:1 :any/v* {:b "only b"})) (assert (x:1 :any/v* "word"))
+(assert (x:1 :any/v* {:a "p" :b 2})) (assert (x:1 :any/v* {:a 3 :b "q"}))
+(assert (x:1 :any/v* {:r {:a "deep"}})) (assert (x:1 :any/v* {:r {:a 4}}))
+(assert (x:1 :any/v* [:w "listed"])) (assert (x:1 :any/v* [:w 5]))
+(assert (x:1 :any/in* {:r {:a "in"}})) (assert (x:1 :any/in* {:r {:a 6}}))
+(assert (x:1 :any/by* {"k" {:a "kept"}})) (assert (x:1 :any/by* {"l" {:a 7}}))"#;
+
+/// A variable a pattern takes out of a value of `any` is narrowed to where it
+/// is written as one read alone is, however deep the pattern is and whatever
+/// it is written into: from a claim of `any`, from a member or an entry of
+/// one, through a concept with no claim that gives the record whole, by an
+/// equality, and as the source of a `coalesce`. A
+/// value of another type is no match, so it is neither concluded nor stored
+/// nor reported.
+#[dialog_common::test]
+async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
+    for (read, write, expected) in [
+        (
+            "(?x :any/v* {:a ?a})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "p"}"#, r#"{:v "t"}"#],
+        ),
+        (
+            "(?x :any/v* {:a ?b}) (?a = ?b)",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "p"}"#, r#"{:v "t"}"#],
+        ),
+        (
+            "(?x :any/v* {:a ?a})",
+            "(?x :out/n* {:v ?a})",
+            vec!["{:v 1}", "{:v 3}"],
+        ),
+        (
+            "(?x :any/v* {:a ?a :b ?b})",
+            "(?x :out/two* {:v ?a :w ?b})",
+            vec![r#"{:v "p" :w 2}"#],
+        ),
+        (
+            "(?x :any/whole* {:a ?a})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "p"}"#, r#"{:v "t"}"#],
+        ),
+        (
+            "(?x :any/v* {:r {:a ?a}})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "deep"}"#],
+        ),
+        (
+            "(?x :any/in* {:r {:a ?a}})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "in"}"#],
+        ),
+        (
+            "(?x :any/inner* {:r {:a ?a}})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "p"}"#, r#"{:v "t"}"#],
+        ),
+        (
+            "(?x :any/v* [:w ?a])",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "listed"}"#],
+        ),
+        (
+            "(?x :any/odd* {:a (option ?a)})",
+            "(?x :out/o* {:v (option ?a)})",
+            vec![],
+        ),
+        (
+            // An equality compares the value whole, `{:a "p" :b 2}` is none.
+            "(?x :any/v* ?w) (?w = {:a ?a})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "t"}"#],
+        ),
+        (
+            "([:w ?a] = ?w) (?x :any/v* ?w)",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "listed"}"#],
+        ),
+        (
+            "(?x :any/v* {:a (option ?u)}) ({:source ?u :fallback \"f\"} coalesce ?a)",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "f"}"#, r#"{:v "p"}"#, r#"{:v "t"}"#],
+        ),
+        (
+            "(?x :any/v* {:r ?w}) (?w = {:a ?a})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "deep"}"#],
+        ),
+        (
+            "(?x :any/by* {?k {:a ?a}})",
+            "(?x :out/t* {:v ?a})",
+            vec![r#"{:v "kept"}"#],
+        ),
+        (
+            "(?x :any/v* {:a ?a})",
+            "(?x :out/k* {:v ?a})",
+            vec!["{:v :zz}"],
+        ),
+        (
+            "(?x :any/v* {:a (option ?a)})",
+            "(?x :out/o* {:v (option ?a)})",
+            // A record with no `:a` keeps its row; one of another type has none.
+            vec![r#"{:v "p"}"#, r#"{:v "t"}"#, "{}"],
+        ),
+    ] {
+        let out = write.split_whitespace().nth(1).expect("a relation");
+        for rule in [
+            format!("(deduce {write} {read})"),
+            format!("(induce {{:when #{{(_ :do/copy! {{:on ?x}}) {read}}} :assert #{{{write}}}}})"),
+            format!("(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {read} (assert {write}))"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(RECORDS).await?;
+            let (_, said) = notebook.submit(&rule).await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            notebook
+                .submit("(assert (d:1 :do/copy! {:on x:1}))")
+                .await?;
+            let (mut rows, _) = notebook.submit(&format!("(select (x:1 {out} ?v))")).await?;
+            rows.sort();
+            let expected: Vec<String> = expected
+                .iter()
+                .map(|value| format!("(x:1 {out} {value})"))
+                .collect();
+            assert_eq!(rows, expected, "{rule}");
+        }
+    }
+    Ok(())
+}
+
+/// A fallback of another type takes no row away whose source is there: what a
+/// pattern takes out as the fallback of a `coalesce` alone is not narrowed.
+/// Where the source is missing it is written as it is, as before (#1640).
+#[dialog_common::test]
+async fn it_keeps_the_row_of_a_source_whose_fallback_does_not_fit() -> Result<()> {
+    for read in [
+        "(?x :any/odd* {:a ?f})",
+        "(?x :any/odd* {:a ?g}) (?f = ?g)",
+        "(?x :any/odd* ?w) (?w = {:a ?f})",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RECORDS).await?;
+        notebook
+            .submit(
+                "(assert (x:2 :any/odd* {:a 1})) (assert (x:2 :out/o \"here\"))
+                 (assert (x:3 :any/odd* {:a \"f\"}))",
+            )
+            .await?;
+        notebook
+            .submit(&format!(
+                "(deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
+                   ({{:source ?u :fallback ?f}} coalesce ?a))"
+            ))
+            .await?;
+        let (mut rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                "(x:1 :out/t* {:v 1})",
+                r#"(x:2 :out/t* {:v "here"})"#,
+                r#"(x:3 :out/t* {:v "f"})"#,
+            ],
+            "{read}"
+        );
+    }
+    Ok(())
+}
+
+/// A record written whole is not narrowed: a rule that gives one a member a
+/// pattern took out of a value of `any` is refused where the record is tied by
+/// an equality, and taken where it is written out, as each member is narrowed
+/// there.
+#[dialog_common::test]
+async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
+    for read in ["(?x :any/v* {:a ?a})", "(?x :any/v* ?w) (?w = {:a ?a})"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RECORDS).await?;
+        let tied = format!("(deduce (?x :out/t* ?r) {read} (?r = {{:v ?a}}))");
+        let error = notebook.submit(&tied).await.expect_err(&tied);
+        assert!(
+            matches!(
+                error.downcast_ref::<dialog_notation::Error>(),
+                Some(dialog_notation::Error::Mistyped(_))
+            ),
+            "{tied}: {error:#}"
+        );
+        notebook
+            .submit(&format!("(deduce (?x :out/t* {{:v ?a}}) {read})"))
+            .await?;
+        let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+        assert!(
+            !rows.is_empty() && rows.iter().all(|row| row.contains("{:v \"")),
+            "{read}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule narrowed is the rule that writes the type itself, and one that takes
+/// apart what a claim types is the rule it was: no type is added to it.
+#[dialog_common::test]
+fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
+    let identity = |rule: &str| -> Result<String> {
+        let text = format!("{RECORDS} (claim (:ty/t* {{:a text}}) :demo.ty/t) {rule}");
+        let checked = check(&Analyzer::new()?, &text);
+        assert_eq!(checked.refusals().next(), None, "{rule}");
+        checked
+            .steps()
+            .iter()
+            .rev()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{rule} is a rule"))
+    };
+    for (inferred, written) in [
+        ("(?x :any/v* {:a ?a})", "(?x :any/v* {:a (text ?a)})"),
+        (
+            "(?x :any/v* ?w) (?w = {:a ?a})",
+            "(?x :any/v* ?w) (?w = {:a (text ?a)})",
+        ),
+    ] {
+        let rule = |read: &str| identity(&format!("(deduce (?x :out/t* {{:v ?a}}) {read})"));
+        assert_eq!(rule(inferred)?, rule(written)?, "{inferred}");
+    }
+    let typed = "(?x :ty/t* ?w) (?w = {:a ?a})";
+    let asked = identity(&format!("(deduce (?x :out/t* {{:v ?a}}) {typed})"))?;
+    let named = identity(&format!(
+        "(deduce (?x :out/t* {{:v ?a}}) {})",
+        typed.replace("?a", "(text ?a)")
+    ))?;
+    assert_ne!(asked, named, "a type is added where the claim says it");
+    Ok(())
+}
+
+/// A replica that stored a rule before what its pattern takes out of `any`
+/// was narrowed holds one that asks no type. The claim of `any` it is written
+/// under here gives that body. Written again, the source is a second rule
+/// beside the first, and both answer or fire, whether or not the upgrade of
+/// rules has run, as nothing says that one is the other. Retracted first, by
+/// its name for an effect and by its entity for a deduction, one is left.
+#[dialog_common::test]
+async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result<()> {
+    let untyped = "(claim (:out/t* {:v any}) :demo.out/t)";
+    let typed = "(claim (:out/t* {:v text}) :demo.out/t)";
+    let effect = "(effect (?x :do/copy! {:on _}) @name :demo.do/run (?x :any/odd* {:a ?a}) (assert (?x :out/t* {:v ?a})))";
+    let deduce = "(deduce (?x :out/t* {:v ?a}) (?x :any/odd* {:a ?a}))";
+    let before =
+        "(claim (:any/odd* any) :demo.any/odd) (claim (:do/copy {:on entity}) :demo.do/copy)
+         (assert (x:1 :any/odd* {:a 1})) (assert (x:1 :any/odd* {:a \"t\"}))";
+    let (one, both) = (
+        vec![r#"(x:1 :out/t* {:v "t"})"#],
+        vec![r#"(x:1 :out/t* {:v "t"})"#, "(x:1 :out/t* {:v 1})"],
+    );
+    for rule in [effect, deduce] {
+        for (upgrade, retract, expected) in [
+            (false, false, &both),
+            (true, false, &both),
+            (false, true, &one),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(before).await?;
+            let stored = format!("{untyped} {rule}");
+            notebook.submit(&stored).await?;
+            let entity = check(&Analyzer::new()?, &format!("{before} {stored}"))
+                .steps()
+                .iter()
+                .find_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this().to_string()),
+                    _ => None,
+                });
+            if upgrade {
+                let upgraded = notebook
+                    .branch
+                    .upgrade_rules()
+                    .perform(&notebook.operator)
+                    .await?;
+                assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+            }
+            if retract {
+                let gone = match &entity {
+                    Some(rule) => format!("(retract {rule})"),
+                    None => "(retract (effect :do/copy! @name :demo.do/run))".to_string(),
+                };
+                notebook.submit(&gone).await?;
+            }
+            notebook.reopen(&[before])?;
+            notebook.submit(&format!("{typed} {rule}")).await?;
+            notebook
+                .submit("(assert (x:1 :do/copy! {:on x:1}))")
+                .await?;
+            let (mut rows, _) = notebook.submit("(select (x:1 :out/t* ?v))").await?;
+            rows.sort();
+            assert_eq!(rows, *expected, "{rule} {upgrade} {retract}");
+        }
+    }
     Ok(())
 }

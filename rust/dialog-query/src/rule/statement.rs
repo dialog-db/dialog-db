@@ -21,25 +21,28 @@
 //! stored under and treats mismatched entries as inert.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use crate::attribute::The;
 use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::is_rule_storage;
+use dialog_corpus::tree::{META, is_rule_storage, is_source_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
 /// Shared by both rule kinds — hydration dispatches on the decoded
 /// descriptor's head field.
 pub fn source_attr() -> CorpusRelation {
-    the!("dialog.rule/source").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/source").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/conclusion` index attribute, validated at compile time.
 pub fn conclusion_attr() -> CorpusRelation {
-    the!("dialog.rule/conclusion").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/conclusion").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/induces` index attribute: one claim per relation an
@@ -48,29 +51,37 @@ pub fn conclusion_attr() -> CorpusRelation {
 /// deductive resolution never hydrates (and discards) an inductive
 /// rule.
 pub fn induces_attr() -> CorpusRelation {
-    the!("dialog.rule/induces").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/induces").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/on` trigger-index attribute: one claim per attribute an
 /// inductive rule's premises read, valued `on:<domain>/<name>`.
-/// This is the index commit-time dispatch probes by touched attribute.
+/// This is the index commit-time dispatch probes by touched attribute. An
+/// effect is under every attribute it reads, as any rule is, and fires on
+/// its [trigger](trigger_attr) alone, which dispatch reads from its body.
 pub fn on_attr() -> CorpusRelation {
-    the!("dialog.rule/on").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/on").into());
+    THE.clone()
 }
 
-/// The `dialog.rule/name` attribute: what an inductive rule written as
-/// an effect is called, a symbol, beside its body, which holds it too
-/// (see [`InductiveRule::labeled`]).
+/// The `dialog.rule/name` attribute: what an effect was called, a symbol,
+/// while its name was part of its body. Nothing writes it now, a name
+/// being a fact of [`META_NAME`](dialog_corpus::tree::META_NAME); it is
+/// read so that an effect stored so is found by its name, and moved with
+/// it by an upgrade.
 pub fn name_attr() -> CorpusRelation {
-    the!("dialog.rule/name").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/name").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
 /// body, which holds it too. A writer finds an effect to revoke by it
-/// and its name.
+/// and the name beside it.
 pub fn trigger_attr() -> CorpusRelation {
-    the!("dialog.rule/trigger").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/reads` reverse index for *deductive* rules: one claim
@@ -81,7 +92,8 @@ pub fn trigger_attr() -> CorpusRelation {
 /// supports. Per-rule and derived from the rule's own immutable body,
 /// so an entry is never stale; the closure itself is never stored.
 pub fn reads_attr() -> CorpusRelation {
-    the!("dialog.rule/reads").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/reads").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/derives` head index for *deductive* rules: one claim
@@ -90,7 +102,8 @@ pub fn reads_attr() -> CorpusRelation {
 /// is found by every concept selecting any attribute it derives, not
 /// only by the concept it was written against.
 pub fn derives_attr() -> CorpusRelation {
-    the!("dialog.rule/derives").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/derives").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
@@ -98,7 +111,8 @@ pub fn derives_attr() -> CorpusRelation {
 /// stored: a branch answers it from the rules its layers hold, so it
 /// moves as rules are installed and retracted.
 pub fn quarantined_attr() -> CorpusRelation {
-    the!("dialog.rule/quarantined").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/quarantined").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/invalid` attribute: a stored rule body a branch does
@@ -106,10 +120,13 @@ pub fn quarantined_attr() -> CorpusRelation {
 /// release reads is waiting for `Branch::upgrade_rules`; one in a newer
 /// format, for a newer release; one that does not decode, or is stored
 /// under an identity it does not hash to, is not a rule. None of them
-/// is evaluated, and no query fails over one. Never stored: a branch
+/// is evaluated, and no query fails over one. Where such a body stands
+/// beside the rule's own, the rule is evaluated as if it were not there,
+/// and the reason begins with `beside`. Never stored: a branch
 /// answers it from the rule bodies its layers hold.
 pub fn invalid_attr() -> CorpusRelation {
-    the!("dialog.rule/invalid").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/invalid").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/dormant` attribute: an effect a branch holds that
@@ -119,17 +136,21 @@ pub fn invalid_attr() -> CorpusRelation {
 /// it from the revocations, the declarations and the effects it holds,
 /// so a peer's revocation or declaration moves it as it arrives.
 pub fn dormant_attr() -> CorpusRelation {
-    the!("dialog.rule/dormant").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/dormant").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
-/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`). It answers
+/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`), and `beside`
+/// for another body stored under the entity of a rule that is evaluated
+/// by its own. It answers
 /// every rule `dialog.rule/invalid` and `dialog.rule/quarantined` answer,
 /// as one kind of thing: a rule that did not compile here. Never stored:
 /// a branch answers it from the rules its layers hold.
 pub fn error_attr() -> CorpusRelation {
-    the!("dialog.rule/error").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/error").into());
+    THE.clone()
 }
 
 /// The `on:<domain>/<name>` trigger-index entity for an attribute.
@@ -165,6 +186,15 @@ pub enum Reach {
     },
 }
 
+/// What the rule indexes call the half of a domain whose names have
+/// `shape`: no stored name begins so.
+pub(crate) fn half_name(shape: NameShape) -> &'static str {
+    match shape {
+        NameShape::Position => "_position",
+        NameShape::Symbol => "_symbol",
+    }
+}
+
 impl Reach {
     /// The reach of a concept field.
     pub fn of(relation: &The) -> Reach {
@@ -179,11 +209,7 @@ impl Reach {
 
     /// The cover key for one half of a domain.
     fn cover_entity(domain: &str, shape: NameShape) -> Option<Entity> {
-        let half = match shape {
-            NameShape::Position => "_position",
-            NameShape::Symbol => "_symbol",
-        };
-        format!("on:{domain}/{half}").parse().ok()
+        format!("on:{domain}/{}", half_name(shape)).parse().ok()
     }
 
     /// Whether `attribute` is inside this reach.
@@ -297,7 +323,9 @@ fn premise_trigger_entities<'p>(
 /// any premise reads, through a concept or directly, `when` and
 /// `unless` alike. `unless`
 /// premises are indexed because a *retraction* can newly enable a rule
-/// (the guard it failed on clears).
+/// (the guard it failed on clears). A rule written with a trigger is
+/// indexed alike: what it fires on is decided where it is dispatched, so
+/// an index an older release or a peer wrote decides nothing.
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor().induce;
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
@@ -350,38 +378,32 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// The facts of what an inductive rule is called and fires on, where it
-/// is written with them: its `dialog.rule/name` and `dialog.rule/trigger`,
-/// each a symbol.
-fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
-    let label = rule.label();
-    // Each was checked as a relation's name when the rule was labeled or
+/// What an inductive rule fires on, where it is written with a trigger:
+/// the value of its `dialog.rule/trigger`, a symbol.
+fn trigger(rule: &InductiveRule) -> Option<Value> {
+    // It was checked as a relation's name when the rule was labeled or
     // its body decoded (`InductiveRule::labeled`), by a parse stricter
     // than this one.
-    let symbol = |name: &String| {
+    rule.label().trigger.as_ref().map(|trigger| {
         Value::Symbol(
-            name.parse::<CorpusRelation>()
-                .expect("a label is a relation's name, checked when it is set"),
+            trigger
+                .parse::<CorpusRelation>()
+                .expect("a trigger is a relation's name, checked when it is set"),
         )
-    };
-    label
-        .name
-        .iter()
-        .map(|name| (name_attr(), symbol(name)))
-        .chain(
-            label
-                .trigger
-                .iter()
-                .map(|trigger| (trigger_attr(), symbol(trigger))),
-        )
-        .collect()
+    })
 }
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
 /// engine's own ([`Update::record`]): what an upgrade or a `(retract
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
-/// A fact under any other attribute is written as an application's, so a
+/// A fact of a rule's source map
+/// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
+/// own too, but asserted as an application's: no rule a commit installs
+/// carries a map, so a map asserted one fact at a time is no rule's. What
+/// is said of a definition ([`dialog_corpus::tree::META`]) is written and
+/// withdrawn as the engine's own, so that an upgrade moves it with its
+/// rule. A fact under any other attribute is written as an application's, so a
 /// commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
@@ -395,7 +417,7 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) || self.the.as_str().starts_with(META) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
@@ -403,7 +425,10 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str())
+            || is_source_storage(self.the.as_str())
+            || self.the.as_str().starts_with(META)
+        {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
@@ -416,8 +441,11 @@ impl Statement for RuleFact {
 /// resolution looks the rule up by, the `conclusion` concept it was
 /// written against, the `source` body, and the `reads` reverse index
 /// over the body's attributes that lets commit-time dispatch close its
-/// trigger footprint over derivation. Retracting the same rule erases
-/// those facts, uninstalling it.
+/// trigger footprint over derivation. Beside them, the rule's source
+/// map, where it has one ([`SourceMap`](crate::rule::source::SourceMap)):
+/// its variables as its author wrote them, one `dialog.source/names` fact
+/// on the rule's own entity that is no part of the rule's identity.
+/// Retracting the same rule erases those facts, uninstalling it.
 ///
 /// A rule that holds a pattern is stored as any other, its body in
 /// format 5 (see [`body`](crate::rule::body)).
@@ -461,6 +489,9 @@ impl Statement for &DeductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
+        if let Some(map) = self.source_map() {
+            map.record(&rule_entity, update);
+        }
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -481,6 +512,9 @@ impl Statement for &DeductiveRule {
         for derives in derives_entities(self) {
             update.unrecord(derives_attr(), rule_entity.clone(), Value::Entity(derives));
         }
+        if let Some(map) = self.source_map() {
+            map.unrecord(&rule_entity, update);
+        }
     }
 }
 
@@ -496,8 +530,9 @@ impl Statement for DeductiveRule {
 
 /// Asserting an [`InductiveRule`] installs it as `dialog.rule/*` facts:
 /// the `source` body (shared attribute with deductive rules — hydration
-/// dispatches on the head field), the `induces` head index, and the
-/// `on` trigger index dispatch probes by touched attribute. Retracting
+/// dispatches on the head field), the `induces` head index, and the `on`
+/// trigger index dispatch probes by touched attribute. No report prints
+/// an induction's variables, so it writes no source map. Retracting
 /// the same rule erases those facts, uninstalling it. A rule that holds
 /// a pattern is stored in format 5.
 impl Statement for &InductiveRule {
@@ -525,9 +560,9 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        for (the, is) in labels(self) {
+        if let Some(is) = trigger(self) {
             update.record(
-                the,
+                trigger_attr(),
                 rule_entity.clone(),
                 is,
                 dialog_corpus::Cardinality::Many,
@@ -548,8 +583,8 @@ impl Statement for &InductiveRule {
         for on in on_entities(self) {
             update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
         }
-        for (the, is) in labels(self) {
-            update.unrecord(the, rule_entity.clone(), is);
+        if let Some(is) = trigger(self) {
+            update.unrecord(trigger_attr(), rule_entity.clone(), is);
         }
     }
 }

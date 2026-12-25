@@ -129,6 +129,11 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
                 ),
                 reason: reason.to_string(),
             },
+            Entry::Unplaced(unplaced) => LeftOut::Other(unplaced.to_string()),
+            // The rule itself is said beside it, in its stored names.
+            Entry::NamesUnread { rule, error } => LeftOut::Other(format!(
+                "the names the author of `{rule}` wrote could not be read: {error}"
+            )),
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

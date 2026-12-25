@@ -47,51 +47,51 @@ const SHAPES: &[Shape] = &[
     (
         "an effect that asserts",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
-            "(effect (?e :n/go! {:x ?v}) :name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
+            "(effect (?t :n/go! {:x ?x}) @name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
+            "(effect (?e :n/go! {:x ?v}) @name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
         ],
-        &["induce rule:AXpS58saGf7zvbR4CLEK9XsPRopkcHAidYTBkTRQKraB"],
+        &["induce rule:5DEXdXVGbdDTxBqPrgMbpj1emCP5tALqcNoJY8MWEb7A"],
     ),
     (
         "an effect that retracts",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
-            "(effect (?p :n/go! {:x ?q}) :name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
+            "(effect (?t :n/go! {:x ?x}) @name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
+            "(effect (?p :n/go! {:x ?q}) @name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
         ],
-        &["induce rule:8a8eSSpYHMZQRKJ2XR6ELHhXjXXrauwM8E5v26MLbAhC"],
+        &["induce rule:3zrSEYHCfn9DasbgDftQdmSveQfRrZRfNcWyp5sVDN2B"],
     ),
     (
         "an effect that does both, and negates",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/swap
+            "(effect (?t :n/go! {:x ?x}) @name :app/swap
                (?s :n/a ?x) (unless (?s :n/b ?x)) (unless (?s :n/c ?x))
                (retract (?s :n/a ?x)) (assert (?s :n/out ?x)) (assert (?s :n/more ?x)))",
-            "(effect (?z :n/go! {:x ?b}) :name :app/swap
+            "(effect (?z :n/go! {:x ?b}) @name :app/swap
                (assert (?a :n/more ?b)) (unless (?a :n/c ?b)) (assert (?a :n/out ?b))
                (retract (?a :n/a ?b)) (unless (?a :n/b ?b)) (?a :n/a ?b))",
         ],
-        &["induce rule:4XA9c4TcCWbYrWwa3GkT9Z2GEq5EesDUygfgPskg6iL3"],
+        &["induce rule:HV4AemU372g6ptRMyY6bUvxApx25y11qB9wneqzJMwTj"],
     ),
     (
         "an effect that sends",
         &[
-            "(effect (?t :n/a ?x) :name :app/send (assert (:n/go! {:x ?x})))",
-            "(effect (?invocation :n/a ?y) :name :app/send (assert (:n/go! {:x ?y})))",
+            "(effect (?t :n/a ?x) @name :app/send (assert (:n/go! {:x ?x})))",
+            "(effect (?invocation :n/a ?y) @name :app/send (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:F169MFiFyJRe3htK3zN6gdbhBL1zifQuSq93ShUWopeM"],
+        &["induce rule:bYA3MNa9imXNT2udkmgLcwUByM2XELaGtB8V44Crtaw"],
     ),
     (
         "an effect that sends twice",
         &[
-            "(effect (?t :n/a ?x) :name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
-            "(effect (?u :n/a ?y) :name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
+            "(effect (?t :n/a ?x) @name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
+            "(effect (?u :n/a ?y) @name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:46hTCrjmaHJm1irjUJtz4NHDRCRU5FTDzLbZNBdA6oGg"],
+        &["induce rule:Eomgc8jFjK7uVHiRj4ACKqgmYd6ZbsYMfACrmFRBWfq8"],
     ),
     (
         "an effect that sends a constant",
-        &["(effect (?t :n/a ?x) :name :app/hello (assert (:n/say! \"hello\")))"],
-        &["induce rule:CiEv8ET6LQxYtYX8z5gSiprGmJJqBFRpqmXxQ6GnwVwz"],
+        &["(effect (?t :n/a ?x) @name :app/hello (assert (:n/say! \"hello\")))"],
+        &["induce rule:CRWxtF8Xs3vFxpgejBvpTgvQh1Gjsx7tRXvhRqkP53EF"],
     ),
     (
         "a short deduce",
@@ -222,8 +222,8 @@ const SHAPES: &[Shape] = &[
 /// The rules `text` compiles to beside [`CLAIMS`], in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
     }
@@ -253,7 +253,8 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
     Ok(())
 }
 
-/// Rules as the build before this change stored them: what each is
+/// Rules as the build before this change stored them, the two effects as
+/// they are stored since their names left their bodies (#1481): what each is
 /// written as, and its body, the bytes under `dialog.rule/source`, in
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
@@ -266,14 +267,14 @@ const STORED: &[(&str, &str)] = &[
         "a26472756c65a2647768656e82a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1636d61708182a165746578743a6178a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6b78797a2e6e2f6e6f74653a666173736572746b656e746974792f66726f6d6664656475636581a3626973a1656d61746368a1636d61708182a165746578743a6178a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a1637468656a78797a2e6e2f6e6f746566666f726d617406",
     ),
     (
-        "(effect (?t :n/go! {:x ?x}) :name :app/swap
+        "(effect (?t :n/go! {:x ?x}) @name :app/swap
            (?s :n/a ?x) (unless (?s :n/b ?x))
            (retract (?s :n/a ?x)) (assert (?s :n/more ?x)) (assert (:n/say! ?x)))",
-        "a26472756c65a5646e616d65686170702f73776170647768656e83a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e326474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6a78797a2e6e2f7361793a666173736572746b656e746974792f66726f6da2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1656d61746368a2632e2e2ea1613fa0636d61708182a165746578743a6178a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6878797a2e6e2f676f6b63617264696e616c697479636f6e6566696e64756365a26661737365727482a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656a78797a2e6e2f6d6f7265a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3269617474726962757465a262696ea167656e746974793a686368616e6e656c3a637468656978797a2e6e2f736179677265747261637481a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656778797a2e6e2f6166756e6c65737381a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e6567747269676765726878797a2e6e2f676f66666f726d617406",
+        "a26472756c65a4647768656e83a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e326474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6a78797a2e6e2f7361793a666173736572746b656e746974792f66726f6da2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1656d61746368a2632e2e2ea1613fa0636d61708182a165746578743a6178a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6878797a2e6e2f676f6b63617264696e616c697479636f6e6566696e64756365a26661737365727482a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656a78797a2e6e2f6d6f7265a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3269617474726962757465a262696ea167656e746974793a686368616e6e656c3a637468656978797a2e6e2f736179677265747261637481a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656778797a2e6e2f6166756e6c65737381a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e6567747269676765726878797a2e6e2f676f66666f726d617406",
     ),
     (
-        "(effect (_ :n/say! ?x) :name :app/heard (assert (heard:it :n/heard ?x)))",
-        "a26472756c65a4646e616d65696170702f6865617264647768656e81a2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6978797a2e6e2f7361796b63617264696e616c697479636f6e6566696e64756365a16661737365727481a3626973a1613fa1646e616d65627e30626f66a167656e746974793a6868656172643a697469617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656b78797a2e6e2f686561726467747269676765726978797a2e6e2f73617966666f726d617406",
+        "(effect (_ :n/say! ?x) @name :app/heard (assert (heard:it :n/heard ?x)))",
+        "a26472756c65a3647768656e81a2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6978797a2e6e2f7361796b63617264696e616c697479636f6e6566696e64756365a16661737365727481a3626973a1613fa1646e616d65627e30626f66a167656e746974793a6868656172643a697469617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656b78797a2e6e2f686561726467747269676765726978797a2e6e2f73617966666f726d617406",
     ),
 ];
 
@@ -286,7 +287,7 @@ enum Stored {
 
 /// The one rule `text` compiles to.
 fn rule(text: &str) -> Result<Step> {
-    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",

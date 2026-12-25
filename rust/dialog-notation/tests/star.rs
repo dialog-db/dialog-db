@@ -46,8 +46,8 @@ fn the_claim(text: &str, name: &str) -> Result<Claim> {
 
 /// The refusals `text` meets.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -720,7 +720,7 @@ async fn it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality() 
                     && known.contains(first.split_whitespace().nth(1).unwrap_or_default())),
             "{first} then {second}: {refused:?}"
         );
-        let checked = check(&mut Analyzer::new()?, &format!("{first}\n{second}"));
+        let checked = check(&Analyzer::new()?, &format!("{first}\n{second}"));
         assert!(checked.steps().is_empty(), "nothing is kept");
         let mut notebook = Notebook::open().await?;
         notebook.submit(first).await?;

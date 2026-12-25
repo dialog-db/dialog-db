@@ -1,11 +1,16 @@
 mod conjunction;
 mod disjunction;
 mod feasibility;
+pub(crate) mod fit;
 mod plan;
+mod segments;
 
 pub use conjunction::*;
 pub use disjunction::*;
+use feasibility::Needs;
 pub(crate) use feasibility::categorize;
+pub use fit::{Check, PlanChecks};
+use fit::{Fit, Given};
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -18,6 +23,7 @@ use crate::pattern;
 use crate::proposition::Proposition;
 use crate::rule::types::TypeEnv;
 use crate::schema::{RANGE_SCAN_COST, Requirement};
+use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::{Environment, Premise};
 use core::mem;
@@ -86,7 +92,90 @@ impl Planner {
     /// Repeatedly selects the cheapest feasible premise until all
     /// premises have been ordered. Returns an error if some premise's
     /// prerequisites can never be satisfied by the others.
-    pub fn plan(mut self, scope: &Environment) -> Result<Conjunction, TypeError> {
+    pub fn plan(self, scope: &Environment) -> Result<Conjunction, TypeError> {
+        self.plan_about(scope, Given::Entities(&[]), false)
+    }
+
+    /// The variables a plan of `premises` at an empty scope binds, and the
+    /// error it fails with where they cannot be ordered.
+    ///
+    /// A premise that can run once some variables are bound can run once
+    /// more are, and then leaves all of its own bound. So what the whole
+    /// binds is the same in every order that runs, and it is found here
+    /// without choosing the cheapest. Only a body that has no order, or
+    /// that holds a formula, whose outputs planning may read through a type,
+    /// is planned.
+    pub(crate) fn binds(
+        premises: &[Premise],
+        types: &Arc<TypeEnv>,
+    ) -> Result<Environment, TypeError> {
+        let planned = || {
+            Planner::with_types(premises.to_vec(), types.clone())
+                .plan(&Environment::new())
+                .map(|plan| plan.binds)
+        };
+        let formulas = premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Assert(Proposition::Formula(_))
+                    | Premise::Unless(Negation(Proposition::Formula(_)))
+            )
+        });
+        if formulas {
+            return planned();
+        }
+        let mut bound = Environment::new();
+        let mut waiting: Vec<Needs> = premises.iter().map(Needs::of).collect();
+        while !waiting.is_empty() {
+            let before = waiting.len();
+            waiting.retain(|premise| match premise.feasible(&bound) {
+                Ok(binds) => {
+                    bound.absorb(&binds);
+                    false
+                }
+                Err(_) => true,
+            });
+            if waiting.len() == before {
+                return planned();
+            }
+        }
+        debug_assert!(
+            planned().is_ok_and(|planned| planned == bound),
+            "a plan binds what its premises do"
+        );
+        Ok(bound)
+    }
+
+    /// [`plan`](Self::plan) for the one row `seed`, which binds what `scope`
+    /// tells. `None` where it holds a value that a premise reads by and
+    /// cannot take, so that it matches nothing.
+    pub fn plan_seeded(
+        self,
+        scope: &Environment,
+        seed: &Match,
+    ) -> Result<Option<Conjunction>, TypeError> {
+        if let Some(types) = &self.types
+            && !fit::fits(types.typed_slots(), seed)
+        {
+            return Ok(None);
+        }
+        let given = match self.types {
+            Some(_) => Given::Fitting,
+            None => Given::Entities(&[]),
+        };
+        self.plan_about(scope, given, false).map(Some)
+    }
+
+    /// [`plan`](Self::plan), where the scope binds its variables to values
+    /// as `given`. With `concludes`, the rows are also what a rule
+    /// concludes about `this`, and one that holds no entity there is left
+    /// out ([`Conjunction::checks`]).
+    pub(crate) fn plan_about(
+        mut self,
+        scope: &Environment,
+        given: Given<'_>,
+        concludes: bool,
+    ) -> Result<Conjunction, TypeError> {
         // A concept premise that holds a map or a list of
         // terms is planned as the concept over the whole value and an
         // equality between the whole and the pattern. A rule's body
@@ -96,7 +185,7 @@ impl Planner {
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
-        self.narrow()?;
+        let types = self.narrow()?;
 
         let env = scope.clone();
         let mut bound = scope.clone();
@@ -107,13 +196,18 @@ impl Planner {
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
-        let mut cost = 0;
+        let mut cost: usize = 0;
+        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         // What each remaining negation was found to be, its cost or, inside,
         // `None` where it is not feasible, until something more is bound. A
         // negation binds nothing and has no range, so its verdict is of the
         // bound set alone, and a rule of many is planned without asking
         // each of them again after each of them.
-        let mut asked: Vec<Option<Option<usize>>> = vec![None; remaining.len()];
+        // Beside it, what each remaining premise needs, read off it once.
+        let mut asked: Vec<(Needs, Option<Option<usize>>)> = remaining
+            .iter()
+            .map(|premise| (Needs::of(premise), None))
+            .collect();
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
@@ -122,9 +216,10 @@ impl Planner {
             // premise's own estimate over the bound variables.
             let mut best: Option<(usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
+                let (needs, asked) = &mut asked[index];
                 if matches!(premise, Premise::Unless(_)) {
-                    let verdict = *asked[index].get_or_insert_with(|| {
-                        premise
+                    let verdict = *asked.get_or_insert_with(|| {
+                        needs
                             .feasible(&bound)
                             .is_ok()
                             .then(|| premise.estimate(&bound).unwrap_or(usize::MAX))
@@ -138,7 +233,7 @@ impl Planner {
                     }
                     continue;
                 }
-                let Ok(binds) = premise.feasible(&bound) else {
+                let Ok(binds) = needs.feasible(&bound) else {
                     continue;
                 };
                 let narrowed = narrowed_cost(premise, &bound, proved);
@@ -182,18 +277,31 @@ impl Planner {
             let premise = remaining.remove(index);
             asked.remove(index);
             if !binds.is_empty() {
-                asked.fill(None);
+                for (_, verdict) in &mut asked {
+                    *verdict = None;
+                }
             }
             // The variables already bound when this step runs, before
             // it contributes its own binds.
             let step_env = bound.clone();
-            cost += step_cost;
-            bound.extend(&binds);
+            // A premise with no estimate costs `usize::MAX`.
+            cost = cost.saturating_add(step_cost);
+            bound.absorb(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                // A negated premise takes no type from the rule. A listing
+                // is its own term's, and says which values it asks about, and
+                // so does the constant a variable of it is tied to
+                // ([`TypeEnv::tied`]).
+                Premise::Unless(Negation(Proposition::Concept(query)))
+                    if query.lists() || query.reads_any(|name| types.tied(name).is_some()) =>
+                {
+                    query.narrowing()
+                }
                 _ => None,
             };
+            fit.step(&premise, |name| step_env.contains(name));
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -214,11 +322,14 @@ impl Planner {
             }
         }
 
+        let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
         Ok(Conjunction {
             steps,
             cost,
             binds,
             env,
+            checks: fit.finish(concludes),
+            placed,
         })
     }
 
@@ -258,7 +369,7 @@ impl Planner {
     /// then just once: `take()` leaves `types` as `None`, but a
     /// `Planner` is consumed by a single `plan` call, so `narrow`
     /// runs at most once per planner.
-    fn narrow(&mut self) -> Result<(), TypeError> {
+    fn narrow(&mut self) -> Result<Arc<TypeEnv>, TypeError> {
         let types = match self.types.take() {
             Some(types) => types,
             None => Arc::new(TypeEnv::infer(&self.premises).map_err(|err| {
@@ -323,7 +434,7 @@ impl Planner {
                 .map(|(name, kind)| (name.clone(), kind.clone()))
                 .collect();
         }
-        Ok(())
+        Ok(types)
     }
 
     /// Of `premise`, a formula under `unless`, each output variable the
@@ -1043,6 +1154,51 @@ mod plan_ordering {
             Premise::Assert(Proposition::Attribute(Box::new(name))),
             Premise::Assert(Proposition::Attribute(Box::new(age))),
         ]
+    }
+
+    /// What a body binds is what its plan binds, in whatever order its
+    /// premises are listed, and a body with no order fails as its plan does.
+    #[dialog_common::test]
+    fn it_finds_what_a_plan_binds_without_the_plan() -> anyhow::Result<()> {
+        let holds = |value: serde_json::Value| -> anyhow::Result<Premise> {
+            Ok(Premise::Assert(serde_json::from_value(value)?))
+        };
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let equal = |this: &str, is: &str| {
+            holds(serde_json::json!({
+                "assert": "==", "where": { "this": var(this), "is": var(is) }
+            }))
+        };
+        let mut chained = name_age_premises();
+        chained.push(equal("copy", "name")?);
+        chained.push(equal("again", "copy")?);
+        for turn in 0..chained.len() {
+            let mut premises = chained.clone();
+            premises.rotate_left(turn);
+            let types = Arc::new(TypeEnv::infer(&premises)?);
+            let plan =
+                Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+            let binds = Planner::binds(&premises, &types)?;
+            assert_eq!(binds, plan.binds);
+            assert!(binds.contains("again") && binds.contains("cause"));
+        }
+
+        let mut stuck = name_age_premises();
+        stuck.push(equal("one", "other")?);
+        let types = Arc::new(TypeEnv::infer(&stuck)?);
+        let planned = Planner::with_types(stuck.clone(), types.clone()).plan(&Environment::new());
+        let (Err(TypeError::RequiredBindings { required }), Err(planned)) =
+            (Planner::binds(&stuck, &types), planned)
+        else {
+            panic!("neither variable is bound");
+        };
+        assert!(
+            matches!(&planned, TypeError::RequiredBindings { required: by_plan }
+                if *by_plan == required),
+            "{planned:?}"
+        );
+        assert!(!required.is_empty());
+        Ok(())
     }
 
     /// Planning a two-premise rule yields a stable order and binds.

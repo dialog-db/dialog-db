@@ -22,6 +22,7 @@ const CLAIMS: &str = r#"(claim (:r/o text) :xyz.r/o)
 /// The steps of `text`, refused if any form of it is.
 fn steps(analyzer: &mut Analyzer, text: &str) -> Vec<Step> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_none(),
         "{text}: {:?}",
