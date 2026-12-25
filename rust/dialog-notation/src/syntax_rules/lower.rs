@@ -661,6 +661,24 @@ pub(super) fn dots(node: &Syntax) -> bool {
     matches!(node, Syntax::Reference(name) if name == REST)
 }
 
+impl Conclusion {
+    /// Refuse `written`, what a rule concludes by `label`, where it is a
+    /// form written with no backtick: it would be read as a value, and a
+    /// form is no value.
+    fn written_as_syntax(self, label: &str, written: &Syntax) -> Result<(), Error> {
+        if matches!(self, Conclusion::Error | Conclusion::Warning)
+            || !matches!(written, Syntax::Application(..))
+            || written.applies() == Some(QUOTE)
+        {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "{written} is the form `:{label}` gives, and a template is syntax, written after a \
+             backtick: `(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))`"
+        )))
+    }
+}
+
 /// The syntax a backtick holds; `None` for anything else.
 fn held(part: &Syntax) -> Option<&Syntax> {
     let operand = part
@@ -2218,15 +2236,7 @@ impl Lowering {
             self.concludes.push(conclusion);
         }
         let Some(template) = template else {
-            if !matches!(conclusion, Conclusion::Error | Conclusion::Warning)
-                && matches!(written, Syntax::Application(..))
-                && written.applies() != Some(QUOTE)
-            {
-                return Err(Error::Refused(format!(
-                    "{written} is the form `:{label}` gives, and a template is syntax, written \
-                     after a backtick: `(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))`"
-                )));
-            }
+            conclusion.written_as_syntax(label, written)?;
             return Ok(fact(
                 subject,
                 conclusion.concluded(),

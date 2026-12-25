@@ -476,6 +476,12 @@ against a branch:
   endless. The bound of 32 steps is of one chain, so a rule that gives 33 forms
   at once is no longer refused for it; the bound on size holds.
 
+**On the engine alone** (`SYNTAX_EVAL=engine`), seven of the tests moved to the
+driver fail, by limits `engine-gaps.md` lists: a pattern of more than three keys
+a form may leave out, which the core-form fixtures have, a template that writes a
+whole part once for each part, and the words of the refusal of a form nested too
+deep. The driver's usual way passes them all.
+
 What became of the tests:
 
 - **Moved to the driver:** the cases of `inner_forms.rs`, `rule_relations.rs`
