@@ -48,6 +48,10 @@ mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
 #[cfg(not(target_arch = "wasm32"))]
+mod probe_fact;
+#[cfg(not(target_arch = "wasm32"))]
+mod probe_push;
+#[cfg(not(target_arch = "wasm32"))]
 mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
