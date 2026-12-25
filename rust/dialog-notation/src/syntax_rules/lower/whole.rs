@@ -1198,14 +1198,6 @@ impl Lowering {
                 "{premise}: a backtick in a premise that does not read a form by `:{FORM}`"
             )));
         }
-        if let Some((_, relation, _)) = phase::fact_parts(premise)
-            && let Some(label) = relation.as_label()
-            && (Conclusion::of(label).is_some() || label == REWRITE)
-        {
-            return Err(unsupported(format!(
-                "{premise}: a premise that reads what the rules about syntax conclude"
-            )));
-        }
         Ok(())
     }
 
@@ -1259,9 +1251,6 @@ impl Lowering {
             }
             None => written.clone(),
         };
-        if label == REWRITE {
-            return Err(rewrite(conclusion));
-        }
         match Conclusion::of(label) {
             Some(conclusion) => {
                 if !self.concludes.contains(&conclusion) {

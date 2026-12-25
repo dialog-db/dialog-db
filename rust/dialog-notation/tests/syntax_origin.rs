@@ -3,11 +3,11 @@
 //! (`dialog_notation::syntax_rules`).
 //!
 //! The driver gives, beside each conclusion, a row on the form that was
-//! compiled: what was concluded, by which relation, and the entity of
-//! the rule that concluded it,
-//! `(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind ?kind})`.
-//! Two rules that give one form two different expansions are told by
-//! those rows; the rows are the same whichever way the rules are
+//! compiled: what was concluded and the entity of the rule that
+//! concluded it, `(?form :syntax/origin* {:concluded ?expansion :rule
+//! ?rule})`, and what was concluded under the relation it was concluded
+//! by. Two rules that give one form two different expansions are told by
+//! those rows, in a warning that names both; the rows are the same whichever way the rules are
 //! evaluated; and a query reads them from the store the driver holds
 //! them in.
 
@@ -31,26 +31,26 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// A rule: one pattern and one expansion.
-const OVERDUE: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+const OVERDUE: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// The same rule with other names for its variables and another name.
-const OVERDUE_RESPELLED: &str = r#"(deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/behind
+const OVERDUE_RESPELLED: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true)) :name :app/behind
   (?form :syntax/form `(app/overdue ?todo)))"#;
 
 /// Another rule for the same form: it concludes another expansion.
-const LATE: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/late true)) :name :app/late
+const LATE: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/late true)) :name :app/late
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// Another rule for the same form that concludes the expansion
 /// [`OVERDUE`] does: it leaves a shape out, so it is another rule.
-const NARROWED: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/narrowed
+const NARROWED: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/narrowed
   (?f :syntax/form `(app/overdue ?t))
   (unless (?f :syntax/form `(app/overdue :never))))"#;
 
 /// A rule for another form that concludes the expansion [`OVERDUE`]
 /// does.
-const BEHIND: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/behind
+const BEHIND: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/behind
   (?f :syntax/form `(app/behind ?t)))"#;
 
 /// The tree of the one form `text` writes.
@@ -90,7 +90,7 @@ fn shown(rows: &[Origin]) -> BTreeSet<(String, &'static str, String, String)> {
         .map(|row| {
             (
                 row.form.to_string(),
-                row.kind.kind(),
+                row.relation.kind(),
                 row.concluded.to_string(),
                 row.rule.to_string(),
             )
@@ -98,18 +98,21 @@ fn shown(rows: &[Origin]) -> BTreeSet<(String, &'static str, String, String)> {
         .collect()
 }
 
-/// Two rules that give one form two different expansions refuse the
-/// form, the refusal naming both rules by entity, and the form's origin
-/// holds the two rows the refusal is told by: one form, two things
-/// concluded, each beside the rule that concluded it.
+/// The example of #1692: two rules that give one form two different
+/// expansions are both compiled, and one warning at the form names both
+/// rules by entity. The form's origin holds the two rows the warning is
+/// told by: one form, two things concluded, each beside the rule that
+/// concluded it. The order the rules are written in changes nothing.
 #[dialog_common::test]
-async fn two_rules_that_give_one_form_two_expansions_are_refused_by_its_origin() -> Result<()> {
-    let text = format!("{OVERDUE}\n{LATE}");
-    for eval in WAYS {
-        let entities = told(&text, eval)?;
-        let [overdue, late] = entities.as_slice() else {
-            bail!("two rules: {entities:?}");
-        };
+async fn two_rules_that_give_one_form_two_expansions_are_both_kept_with_a_warning() -> Result<()> {
+    for (text, eval) in [
+        (format!("{OVERDUE}\n{LATE}"), Eval::Inverted),
+        (format!("{OVERDUE}\n{LATE}"), Eval::Engine),
+        (format!("{LATE}\n{OVERDUE}"), Eval::Inverted),
+        (format!("{LATE}\n{OVERDUE}"), Eval::Engine),
+    ] {
+        let overdue = &told(OVERDUE, eval)?[0];
+        let late = &told(LATE, eval)?[0];
         assert_ne!(overdue, late, "{eval:?}");
 
         let (operator, _profile) = test_session_with_peer().await;
@@ -117,17 +120,25 @@ async fn two_rules_that_give_one_form_two_expansions_are_refused_by_its_origin()
         let (expanded, rows) = rules
             .expand_with_origin(&[tree("(app/overdue todo:1)")?], &operator)
             .await?;
-        let [Err(Error::Several(form, named, why))] = expanded.as_slice() else {
-            bail!("{eval:?}: refused as ambiguous: {expanded:?}");
+        let [Ok(expanded)] = expanded.as_slice() else {
+            bail!("{eval:?}: expanded: {expanded:?}");
         };
-        assert_eq!(form, "(app/overdue todo:1)", "{eval:?}");
-        assert!(why.contains("different expansions"), "{eval:?}: {why}");
-        let mut expected = vec![
-            format!("`app/late#{}`", segment(late)?),
-            format!("`app/overdue#{}`", segment(overdue)?),
-        ];
-        expected.sort();
-        assert_eq!(named, &expected, "{eval:?}");
+        let made: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            made,
+            ["(todo:1 :todo/late true)", "(todo:1 :todo/overdue true)"],
+            "{eval:?}"
+        );
+        let [warning] = expanded.warnings.as_slice() else {
+            bail!("{eval:?}: one warning: {:?}", expanded.warnings);
+        };
+        let named = format!(
+            "(app/overdue todo:1): the rules `app/late#{}` and `app/overdue#{}` conclude \
+             different forms of it",
+            segment(late)?,
+            segment(overdue)?
+        );
+        assert!(warning.starts_with(&named), "{eval:?}: {warning}");
 
         assert_eq!(
             shown(&rows),
@@ -151,11 +162,10 @@ async fn two_rules_that_give_one_form_two_expansions_are_refused_by_its_origin()
     Ok(())
 }
 
-/// Two rules that give one form the same expansion disagree about
-/// nothing: the form is expanded, and its origin has two rows, one a
-/// rule.
+/// Two rules that give one form the same expansion give it once, with no
+/// warning, and its origin has two rows, one a rule.
 #[dialog_common::test]
-async fn two_rules_that_give_one_form_one_expansion_are_two_rows_and_no_refusal() -> Result<()> {
+async fn two_rules_that_give_one_form_one_expansion_are_two_rows_and_no_warning() -> Result<()> {
     let text = format!("{OVERDUE}\n{NARROWED}");
     for eval in WAYS {
         let entities = told(&text, eval)?;
@@ -174,6 +184,7 @@ async fn two_rules_that_give_one_form_one_expansion_are_two_rows_and_no_refusal(
         };
         let made: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
         assert_eq!(made, ["(todo:1 :todo/overdue true)"], "{eval:?}");
+        assert!(expanded.warnings.is_empty(), "{:?}", expanded.warnings);
 
         let row = |rule: &Entity| {
             (
@@ -258,14 +269,14 @@ async fn one_rule_in_two_variable_namings_is_one_row() -> Result<()> {
     Ok(())
 }
 
-/// One relation holds the origin of every kind of conclusion, and each
-/// row says its kind: an expansion, a claim, an induction, a deduction,
+/// One relation holds the origin of every kind of conclusion, and a host
+/// is told of each row by which relation it was concluded: an expansion, a claim, an induction, a deduction,
 /// an error and a warning each give a row beside the rule that
 /// concluded it.
 #[dialog_common::test]
-async fn every_kind_of_conclusion_has_an_origin_that_says_its_kind() -> Result<()> {
+async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Result<()> {
     let text = r#"
-(deduce (?f :syntax/expansion `(app/made ?x)) :name :app/expand
+(deduce (?f :syntax/expansion* `(app/made ?x)) :name :app/expand
   (?f :syntax/form `(app/expand ?x)))
 (deduce (?f :syntax/claim* `(claim (?name text) ?the)) :name :app/claim
   (?f :syntax/form `(app/text ?name ?the)))
@@ -277,7 +288,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_kind() -> Result<(
   (?f :syntax/form `(app/no ?x)))
 (deduce (?f :syntax/warning* "app/old is old") :name :app/old
   (?f :syntax/form `(app/old ?x)))
-(deduce (?f :syntax/expansion `(app/made ?x)) :name :app/old-expand
+(deduce (?f :syntax/expansion* `(app/made ?x)) :name :app/old-expand
   (?f :syntax/form `(app/old ?x)))
 "#;
     let forms = [
@@ -309,7 +320,13 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_kind() -> Result<(
         let rows = origin(text, &forms, eval).await?;
         let kinds: BTreeSet<(String, &'static str, String)> = rows
             .iter()
-            .map(|row| (row.form.to_string(), row.kind.kind(), row.rule.to_string()))
+            .map(|row| {
+                (
+                    row.form.to_string(),
+                    row.relation.kind(),
+                    row.rule.to_string(),
+                )
+            })
             .collect();
         assert_eq!(
             kinds,
@@ -326,7 +343,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_kind() -> Result<(
         );
         let said = |kind: Conclusion| -> Vec<String> {
             rows.iter()
-                .filter(|row| row.kind == kind)
+                .filter(|row| row.relation == kind)
                 .map(|row| row.concluded.to_string())
                 .collect()
         };
@@ -348,8 +365,9 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_kind() -> Result<(
 
 /// The origin is read by a query: the rows of a compile, held as facts
 /// under `dialog.syntax/origin` of each form's entity, answer a read of
-/// that relation, and an ambiguity is one read of it, a form with two
-/// rows whose `concluded` differ.
+/// that relation, a form two rules differ about is one read of it, a form
+/// with two rows whose `concluded` differ, and what was concluded is read
+/// by the relation it was concluded by.
 #[dialog_common::test]
 async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
     let text = format!("{OVERDUE}\n{LATE}\n{BEHIND}");
@@ -377,7 +395,7 @@ async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
             .await?;
         // Each form's rows, as the query gave them: what was concluded
         // and the rule.
-        let mut by_form: std::collections::BTreeMap<String, BTreeSet<(String, String, String)>> =
+        let mut by_form: std::collections::BTreeMap<String, BTreeSet<(String, String)>> =
             Default::default();
         for row in answered {
             let (Some(Value::Entity(form)), Some(origin)) = (row.get("form"), row.get("origin"))
@@ -385,18 +403,17 @@ async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
                 bail!("a row names its form and its origin");
             };
             let fields = dialog_notation::value::record(origin)?.context("a record")?;
-            let (Some(concluded), Some(Value::Entity(rule)), Some(Value::Entity(kind))) = (
+            let (Some(concluded), Some(Value::Entity(rule)), 2) = (
                 fields.get("concluded"),
                 fields.get("rule"),
-                fields.get("kind"),
+                fields.iter().count(),
             ) else {
-                bail!("an origin says what was concluded, the rule and the kind: {origin:?}");
+                bail!("an origin says what was concluded and the rule: {origin:?}");
             };
-            by_form.entry(form.to_string()).or_default().insert((
-                Syntax::entity_of(concluded)?.to_string(),
-                rule.to_string(),
-                kind.to_string(),
-            ));
+            by_form
+                .entry(form.to_string())
+                .or_default()
+                .insert((Syntax::entity_of(concluded)?.to_string(), rule.to_string()));
         }
         let entity = |form: &Syntax| -> Result<String> { Ok(form.entity()?.to_string()) };
         let told = rules.told();
@@ -406,14 +423,9 @@ async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
             Some(&BTreeSet::from([
                 (
                     concluded("(todo:1 :todo/overdue true)")?,
-                    told[0].to_string(),
-                    "expansion:".to_string()
+                    told[0].to_string()
                 ),
-                (
-                    concluded("(todo:1 :todo/late true)")?,
-                    told[1].to_string(),
-                    "expansion:".to_string()
-                ),
+                (concluded("(todo:1 :todo/late true)")?, told[1].to_string()),
             ])),
             "{eval:?}"
         );
@@ -421,25 +433,43 @@ async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
             by_form.get(&entity(&forms[1])?),
             Some(&BTreeSet::from([(
                 concluded("(todo:2 :todo/overdue true)")?,
-                told[2].to_string(),
-                "expansion:".to_string()
+                told[2].to_string()
             )])),
             "{eval:?}"
         );
-        // The ambiguity, as one read: the forms with two rows whose
+        // The forms two rules differ about, as one read: those with two rows whose
         // `concluded` differ.
-        let ambiguous: Vec<&String> = by_form
+        let differing: Vec<&String> = by_form
             .iter()
             .filter(|(_, rows)| {
                 rows.iter()
-                    .map(|(concluded, _, _)| concluded)
+                    .map(|(concluded, _)| concluded)
                     .collect::<BTreeSet<_>>()
                     .len()
                     > 1
             })
             .map(|(form, _)| form)
             .collect();
-        assert_eq!(ambiguous, [&entity(&forms[0])?], "{eval:?}");
+        assert_eq!(differing, [&entity(&forms[0])?], "{eval:?}");
+        // By which relation: each expansion is held under the relation of
+        // an expansion, and nothing under that of a claim.
+        for (relation, count) in [(Conclusion::Expansion, 3), (Conclusion::Claim, 0)] {
+            let the: dialog_corpus::Relation = relation.attribute().parse()?;
+            let read = AttributeQuery::new(
+                Term::from(dialog_query::Relation::from(the)),
+                Term::<Entity>::var("form"),
+                Term::var("made"),
+                Term::blank(),
+                Some(Cardinality::Many),
+            );
+            let select = PremiseQuery::new(vec![read.into()], ["form", "made"])?;
+            let (answered, _) = QueryLayer::from(&memory)
+                .select(select)
+                .perform(&operator)
+                .try_report()
+                .await?;
+            assert_eq!(answered.len(), count, "{eval:?}: {relation:?}");
+        }
         both.push(by_form);
     }
     assert_eq!(both[0], both[1], "both ways give the same facts");
@@ -572,7 +602,7 @@ const OTHER: &str = "(app/other todo:1)";
 /// not depend on the name being a rule's, so any text stands for it), one
 /// that names no rule, a premise that reads the relation, and a rule that
 /// concludes an expansion by the driver's relation and not by
-/// `:syntax/expansion`.
+/// `:syntax/expansion*`.
 #[dialog_common::test]
 fn no_rule_an_author_writes_names_a_relation_of_the_drivers_own() -> Result<()> {
     let cases: [(&str, String); 8] = [
@@ -695,7 +725,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
 /// origin of the form.
 const SEEN: &str = r#"(deduce (?f :syntax/warning* "app/overdue is expanded by a rule") :name :app/seen
   (?f :syntax/form `(app/overdue ?t))
-  (?f :syntax/origin* {:concluded ?made :kind :expansion :rule ?rule}))"#;
+  (?f :syntax/origin* {:concluded ?made :rule ?rule})
+  (?f :syntax/expansion* ?made))"#;
 
 /// A rule about syntax reads `:syntax/origin*` during the compile, with
 /// no `:in`: the rows the other rules concluded about the forms of the
@@ -775,7 +806,7 @@ async fn a_rule_reads_the_origin_through_a_relation_of_its_authors_own() -> Resu
         r#"(claim (:app/expanded-by* entity) :demo.app/expanded-by)
 {OVERDUE}
 (deduce (?f :app/expanded-by* ?rule) :name :app/by
-  (?f :syntax/origin* {{:concluded ?made :kind :expansion :rule ?rule}}))
+  (?f :syntax/origin* {{:concluded ?made :rule ?rule}}))
 (deduce (?f :syntax/warning* "a rule expands this form") :name :app/warned
   (?f :syntax/form `(app/overdue ?t))
   (?f :app/expanded-by* ?rule))"#
@@ -800,7 +831,7 @@ async fn a_rule_reads_the_origin_through_a_relation_of_its_authors_own() -> Resu
 /// are evaluated.
 #[dialog_common::test]
 fn a_rule_about_syntax_cannot_conclude_the_origin() -> Result<()> {
-    let text = r#"(deduce (?f :syntax/origin* {:concluded "mine" :kind :error :rule rule:mine})
+    let text = r#"(deduce (?f :syntax/origin* {:concluded "mine" :rule rule:mine})
   (?f :syntax/form `(app/other ?t)))"#;
     for eval in WAYS {
         let read = Rules::read_by(text, eval);
@@ -815,7 +846,7 @@ fn a_rule_about_syntax_cannot_conclude_the_origin() -> Result<()> {
 
 /// The check of a text that defines rules and uses them hands the rows
 /// of the compile on beside what the text compiles to: a row for each
-/// conclusion, and the rows of a form the rules refuse as well.
+/// conclusion, those of a form two rules differ about as well.
 #[dialog_common::test]
 async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
@@ -841,24 +872,44 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
         checked.diagnostics()
     );
 
-    // Two rules that disagree: the form is refused, and its rows are
-    // what the refusal is told by.
-    let text = format!("{claims}\n{OVERDUE}\n{LATE}\n(app/overdue todo:1)");
+    // Two rules that differ, the example of #1692: both are compiled, and
+    // the one warning is said at the form, where it is written.
+    let both = r#"
+(deduce (?f :syntax/expansion* `(assert (?who :app/greeting ?text))) :name :app/greets
+  (?f :syntax/form `(app/greet ?who ?text)))
+(deduce (?f :syntax/expansion* `(assert (?who :app/log ?text))) :name :app/logs
+  (?f :syntax/form `(app/greet ?who ?text)))"#;
+    let greet = r#"(app/greet person:ada "Hello")"#;
+    let text = format!(
+        "(claim (:app/greeting text) :demo.app/greeting)\n\
+         (claim (:app/log text) :demo.app/log){both}\n{greet}"
+    );
+    let told = Rules::read(both)?.told().to_vec();
     let mut analyzer = Analyzer::new()?;
     let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
-    assert!(
-        matches!(
-            checked.refusals().collect::<Vec<_>>().as_slice(),
-            [refusal] if matches!(&refusal.refusal, Some(Error::Several(..)))
-        ),
-        "{:?}",
-        checked.diagnostics()
-    );
+    let [warning] = checked.diagnostics() else {
+        bail!("one warning and no refusal: {:?}", checked.diagnostics());
+    };
+    assert!(checked.refusals().next().is_none(), "{warning:?}");
+    let span = warning.span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some(greet));
+    for rule in &told {
+        assert!(warning.message.contains(&segment(rule)?), "{warning:?}");
+    }
+    assert_eq!(checked.steps().len(), 2, "both are compiled");
+    let row = |concluded: &str, rule: &Entity| {
+        (
+            greet.to_string(),
+            "expansion",
+            concluded.to_string(),
+            rule.to_string(),
+        )
+    };
     assert_eq!(
         shown(checked.origin()),
         BTreeSet::from([
-            row("(todo:1 :todo/overdue true)", &told[0]),
-            row("(todo:1 :todo/late true)", &told[1]),
+            row(r#"(assert (person:ada :app/greeting "Hello"))"#, &told[0]),
+            row(r#"(assert (person:ada :app/log "Hello"))"#, &told[1]),
         ])
     );
 
@@ -871,7 +922,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
 /// `:concluded` holds the value as it was concluded: the text of an
 /// error or a warning is a text, and a form is the value a form is kept
-/// as. `:kind` is a keyword and `:rule` the rule's entity. A query that
+/// as. `:rule` is the rule's entity, and the record says nothing more. A
+/// query that
 /// reads the rows a host holds reads the same.
 #[dialog_common::test]
 async fn what_was_concluded_is_held_as_it_was_concluded() -> Result<()> {
@@ -880,7 +932,7 @@ async fn what_was_concluded_is_held_as_it_was_concluded() -> Result<()> {
   (?f :syntax/form `(app/no ?x)))
 (deduce (?f :syntax/warning* "app/old is old") :name :app/old
   (?f :syntax/form `(app/old ?x)))
-(deduce (?f :syntax/expansion `(app/made ?x)) :name :app/old-expand
+(deduce (?f :syntax/expansion* `(app/made ?x)) :name :app/old-expand
   (?f :syntax/form `(app/old ?x)))
 "#;
     let mut both = Vec::new();
@@ -890,32 +942,29 @@ async fn what_was_concluded_is_held_as_it_was_concluded() -> Result<()> {
         for row in &rows {
             let record = row.record()?;
             let fields = dialog_notation::value::record(&record)?.context("a record")?;
-            let (Some(concluded), Some(Value::Entity(rule)), Some(Value::Entity(kind))) = (
+            let (Some(concluded), Some(Value::Entity(rule)), 2) = (
                 fields.get("concluded"),
                 fields.get("rule"),
-                fields.get("kind"),
+                fields.iter().count(),
             ) else {
-                bail!("{eval:?}: an origin says what was concluded, the rule and the kind");
+                bail!("{eval:?}: an origin says what was concluded and the rule: {record:?}");
             };
             assert_eq!(rule, &row.rule, "{eval:?}");
             assert_eq!(concluded, &row.value()?, "{eval:?}");
-            held.insert((kind.to_string(), format!("{concluded:?}")));
+            held.insert((row.relation.kind(), format!("{concluded:?}")));
         }
         assert_eq!(
             held,
             BTreeSet::from([
                 (
-                    "error:".to_string(),
+                    "error",
                     format!("{:?}", Value::String("app/no is refused".into()))
                 ),
                 (
-                    "warning:".to_string(),
+                    "warning",
                     format!("{:?}", Value::String("app/old is old".into()))
                 ),
-                (
-                    "expansion:".to_string(),
-                    format!("{:?}", tree("(app/made 1)")?.value()?)
-                ),
+                ("expansion", format!("{:?}", tree("(app/made 1)")?.value()?)),
             ]),
             "{eval:?}"
         );
@@ -939,7 +988,7 @@ async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
   (unless (?f :syntax/origin* _)))"#;
     let apart = r#"(deduce (?f :syntax/warning* "no rule expands this form") :name :app/unseen
   (?f :syntax/form `(app/overdue ?t))
-  (unless (?f :syntax/origin* {:concluded _ :kind :expansion :rule _})))"#;
+  (unless (?f :syntax/origin* {:concluded _ :rule _})))"#;
     for eval in WAYS {
         let (operator, _profile) = test_session_with_peer().await;
         // With a rule that expands the form, nothing is warned.
@@ -947,14 +996,14 @@ async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
         let rows = rules
             .origin(&[&tree("(app/overdue todo:1)")?], &operator)
             .await?;
-        let kinds: Vec<&str> = rows.iter().map(|row| row.kind.kind()).collect();
+        let kinds: Vec<&str> = rows.iter().map(|row| row.relation.kind()).collect();
         assert_eq!(kinds, ["expansion"], "{eval:?}: {rows:?}");
         // With none, the form is warned of.
         let rules = Rules::read_by(&format!("{BEHIND}\n{unseen}"), eval)?;
         let rows = rules
             .origin(&[&tree("(app/overdue todo:1)")?], &operator)
             .await?;
-        let kinds: Vec<&str> = rows.iter().map(|row| row.kind.kind()).collect();
+        let kinds: Vec<&str> = rows.iter().map(|row| row.relation.kind()).collect();
         assert_eq!(kinds, ["warning"], "{eval:?}: {rows:?}");
 
         let read = Rules::read_by(&format!("{OVERDUE}\n{apart}"), eval);
@@ -963,6 +1012,173 @@ async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
             "{eval:?}: {:?}",
             read.as_ref().map(|_| "read").map_err(ToString::to_string)
         );
+    }
+    Ok(())
+}
+
+/// A rule reads what other rules concluded by the relation it was
+/// concluded by, under `unless` too: a rule that gives an expansion where
+/// no other does is a default, and both ways of evaluating agree.
+#[dialog_common::test]
+async fn a_rule_reads_whether_a_form_has_an_expansion() -> Result<()> {
+    let default = r#"(deduce (?f :syntax/expansion* `(?t :todo/plain true)) :name :app/default
+  (?f :syntax/form `(app/overdue ?t))
+  (unless (?f :syntax/expansion* _)))"#;
+    let errs = r#"(deduce (?f :syntax/warning* "said") :name :app/errs
+  (?f :syntax/form `(app/overdue ?t)))"#;
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        for (rules, expected) in [
+            (
+                format!("{default}\n{OVERDUE}"),
+                "(todo:1 :todo/overdue true)",
+            ),
+            // A warning is no expansion.
+            (format!("{default}\n{errs}"), "(todo:1 :todo/plain true)"),
+        ] {
+            let expanded = Rules::read_by(&rules, eval)?
+                .expand(&[tree("(app/overdue todo:1)")?], &operator)
+                .await?;
+            let [Ok(expanded)] = expanded.as_slice() else {
+                bail!("{eval:?}: expanded: {expanded:?}");
+            };
+            let made: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
+            assert_eq!(made, [expected], "{eval:?}");
+        }
+    }
+    Ok(())
+}
+
+/// What the warning of two rules is of and what it is not (#1692), each
+/// case with how many warnings the form has, whichever way the rules are
+/// evaluated.
+#[dialog_common::test]
+async fn two_rules_that_differ_are_warned_of_and_nothing_else_is() -> Result<()> {
+    let rule = |name: &str, relation: &str, value: &str| {
+        format!(
+            "(deduce (?f :syntax/{relation}* {value}) :name :app/{name}
+               (?f :syntax/form `(app/x ?t)))"
+        )
+    };
+    let both = |name: &str, one: &str, other: &str| {
+        format!(
+            "(deduce {{:when #{{(?f :syntax/form `(app/x ?t))}}
+                      :assert #{{(?f :syntax/expansion* {one}) (?f :syntax/expansion* {other})}}
+                      :name :app/{name}}})"
+        )
+    };
+    let (one, two) = ("`(?t :a/one 1)", "`(?t :a/two 2)");
+    let cases: Vec<(&str, String, usize)> = vec![
+        ("one rule that gives two", both("a", one, two), 0),
+        (
+            "two rules that give the same two",
+            format!(
+                "{}\n{}",
+                both("a", one, two),
+                // Another rule, since it leaves a shape out.
+                both("b", one, two).replace(
+                    "`(app/x ?t))}",
+                    "`(app/x ?t)) (unless (?f :syntax/form `(app/x :never)))}"
+                )
+            ),
+            0,
+        ),
+        (
+            "a rule that gives one of the two another gives",
+            format!("{}\n{}", both("a", one, two), rule("b", "expansion", one)),
+            1,
+        ),
+        (
+            "three rules, each its own",
+            [
+                rule("a", "expansion", one),
+                rule("b", "expansion", two),
+                rule("c", "expansion", "`(?t :a/three 3)"),
+            ]
+            .join("\n"),
+            3,
+        ),
+        (
+            "a claim and a deduction",
+            format!(
+                "{}\n{}",
+                rule("a", "claim", "`(claim (:a/one any))"),
+                rule("b", "deduction", "`(deduce (?t :a/two true) (?t :a/one _))")
+            ),
+            1,
+        ),
+        (
+            "an expansion and an induction",
+            format!(
+                "{}\n{}",
+                rule("a", "expansion", one),
+                rule("b", "induction", "`(induce {:assert #{(?t :a/two 2)}})")
+            ),
+            1,
+        ),
+        (
+            "an expansion and a warning, which is the one warning",
+            format!(
+                "{}\n{}",
+                rule("a", "expansion", one),
+                rule("b", "warning", "\"old\"")
+            ),
+            1,
+        ),
+        (
+            "two warnings",
+            [
+                rule("a", "expansion", one),
+                rule("b", "warning", "\"old\""),
+                rule("c", "warning", "\"older\""),
+            ]
+            .join("\n"),
+            2,
+        ),
+    ];
+    for (what, text, count) in cases {
+        let mut said = Vec::new();
+        for eval in WAYS {
+            let (operator, _profile) = test_session_with_peer().await;
+            let rules = Rules::read_by(&text, eval).with_context(|| what.to_string())?;
+            let expanded = rules.expand(&[tree("(app/x thing:1)")?], &operator).await?;
+            let [Ok(expanded)] = expanded.as_slice() else {
+                bail!("{what}: {eval:?}: expanded: {expanded:?}");
+            };
+            assert_eq!(
+                expanded.warnings.len(),
+                count,
+                "{what}: {eval:?}: {:?}",
+                expanded.warnings
+            );
+            said.push(expanded.clone());
+        }
+        assert_eq!(said[0], said[1], "{what}: both ways give the same");
+    }
+    Ok(())
+}
+
+/// The relation of an expansion with no star is refused where the rule is
+/// written, saying to write the star, and a fact of it inside a backtick
+/// is what the rule makes and is left alone.
+#[dialog_common::test]
+fn an_expansion_is_written_with_its_star() -> Result<()> {
+    for eval in WAYS {
+        for text in [
+            "(deduce (?f :syntax/expansion `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
+            "(deduce (?f :syntax/warning* \"w\") (?f :syntax/form `(a/c ?x)) (unless (?f :syntax/expansion _)))",
+        ] {
+            let read = Rules::read_by(text, eval);
+            assert!(
+                matches!(&read, Err(Error::Refused(why)) if why.contains("`:syntax/expansion*`")),
+                "{eval:?}: {:?}",
+                read.as_ref().map(|_| "read").map_err(ToString::to_string)
+            );
+        }
+        Rules::read_by(
+            "(deduce (?f :syntax/expansion* `(a/b :syntax/expansion ?x)) (?f :syntax/form `(a/c ?x)))",
+            eval,
+        )?;
     }
     Ok(())
 }

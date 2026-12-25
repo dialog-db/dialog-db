@@ -189,19 +189,41 @@ pub const LATER_CLAIMS: &str = "(claim (:syntax-rule/later* any) :syntax.rule/la
 
 /// The relation a rule about syntax reads which rule concluded what of
 /// a form by, as its author writes it:
-/// `(?f :syntax/origin* {:concluded ?what :kind ?kind :rule ?rule})`.
+/// `(?f :syntax/origin* {:concluded ?what :rule ?rule})`. By which
+/// relation it was concluded is read from that relation, which is given
+/// beside it: `(?f :syntax/expansion* ?what)`.
 pub const READ: &str = "syntax/origin*";
 
 /// The attribute the rows of [`READ`] are given under: the notation's
 /// own, which no document writes and no rule concludes.
 pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
 
-/// The claim of [`READ`], beside [`CLAIMS`] where a rule reads it.
-pub const READ_CLAIMS: &str = "(claim (:syntax/origin* any) :dialog.syntax/origin)\n";
+/// The claims of [`READ`] and of each relation of the notation's own a
+/// rule concludes about a form ([`Conclusion::attribute`]), beside
+/// [`CLAIMS`] where a rule reads one of them.
+pub const READ_CLAIMS: &str = r#"
+(claim (:syntax/origin* any) :dialog.syntax/origin)
+(claim (:syntax/expansion* any) :dialog.syntax/expansion)
+(claim (:syntax/claim* any) :dialog.syntax/claim)
+(claim (:syntax/induction* any) :dialog.syntax/induction)
+(claim (:syntax/deduction* any) :dialog.syntax/deduction)
+(claim (:syntax/error* any) :dialog.syntax/error)
+(claim (:syntax/warning* any) :dialog.syntax/warning)
+"#;
+
+/// Whether `relation` is one a rule reads what other rules concluded
+/// about a form by: which rule concluded ([`READ`]), or what was
+/// concluded, by the relation it was concluded by. A rule that reads one
+/// is asked after the others.
+pub(super) fn reads_concluded(relation: &str) -> bool {
+    relation == READ || Conclusion::of(relation).is_some()
+}
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
 pub const ORIGIN_CONCLUDED: &str = "concluded";
-/// The field that says by which relation: [`Conclusion::kind`].
+/// The field of what a copy concludes that says by which relation the
+/// rule concluded: [`Conclusion::kind`]. The driver reads it, and it is
+/// no field of what a rule reads by [`READ`].
 pub const ORIGIN_KIND: &str = "kind";
 /// The field that says which rule: what the copy was made with.
 pub const ORIGIN_RULE: &str = "rule";
@@ -464,7 +486,7 @@ impl Read {
 /// the notation's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Conclusion {
-    /// `(?f :syntax/expansion `form)`: the form compiled in its place,
+    /// `(?f :syntax/expansion* `form)`: a form compiled in its place,
     /// which may be a form a rule takes again.
     Expansion,
     /// `(?f :syntax/claim* `(claim …))`: a claim the form stands for.
@@ -494,7 +516,7 @@ impl Conclusion {
     /// The relation an author concludes it by.
     pub fn written(self) -> &'static str {
         match self {
-            Conclusion::Expansion => "syntax/expansion",
+            Conclusion::Expansion => "syntax/expansion*",
             Conclusion::Claim => "syntax/claim*",
             Conclusion::Induction => "syntax/induction*",
             Conclusion::Deduction => "syntax/deduction*",
@@ -515,8 +537,29 @@ impl Conclusion {
         }
     }
 
-    /// What the origin of a conclusion calls its kind: the name of the
-    /// relation with no namespace and no star.
+    /// The attribute what is concluded by it is given under to a rule
+    /// that reads the relation ([`READ_CLAIMS`]): the notation's own,
+    /// which no document writes.
+    pub fn attribute(self) -> &'static str {
+        match self {
+            Conclusion::Expansion => "dialog.syntax/expansion",
+            Conclusion::Claim => "dialog.syntax/claim",
+            Conclusion::Induction => "dialog.syntax/induction",
+            Conclusion::Deduction => "dialog.syntax/deduction",
+            Conclusion::Error => "dialog.syntax/error",
+            Conclusion::Warning => "dialog.syntax/warning",
+        }
+    }
+
+    /// Whether what is concluded by it is compiled: an expansion, a
+    /// claim, an induction or a deduction, and not what is said of the
+    /// form.
+    pub fn compiles(self) -> bool {
+        !matches!(self, Conclusion::Error | Conclusion::Warning)
+    }
+
+    /// What the copy of a rule says of the relation the rule concludes
+    /// by: its name with no namespace and no star.
     pub fn kind(self) -> &'static str {
         match self {
             Conclusion::Expansion => "expansion",
@@ -550,10 +593,10 @@ impl Conclusion {
 /// reads the value back names it apart for the use it stands in.
 pub const FRESH: &str = "fresh";
 
-/// The relation today's rules about syntax conclude an expansion by,
-/// one rewrite a rule. A rule on the engine concludes one form in the
-/// form's place, by [`Conclusion::Expansion`].
-const REWRITE: &str = "syntax/expansion*";
+/// The relation of an expansion written with no star. A form may have
+/// several expansions, which is what the star says, so a rule that says
+/// it has the one is refused where it is written ([`starless`]).
+const STARLESS: &str = "syntax/expansion";
 
 /// The formula that reads each member of a collection.
 const MEMBER: &str = "collection/member";
@@ -574,13 +617,55 @@ fn refusal(conclusion: &Syntax) -> Error {
     ))
 }
 
-/// The refusal of a conclusion by the relation of today's rewrites.
-fn rewrite(conclusion: &Syntax) -> Error {
-    unsupported(format!(
-        "{conclusion}: `:{REWRITE}`, a rewrite concluded once a rule (a rule on the engine \
-         concludes the one form compiled in the form's place by `:syntax/expansion`, and \
-         several forms a rule by a relation of a result, `:syntax/induction*`),"
+/// The refusal of `fact`, which names the relation of an expansion with
+/// no star.
+fn starless(fact: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{fact}: a form may have several expansions, so the relation is written with a star, \
+         `:{}`",
+        Conclusion::Expansion.written()
     ))
+}
+
+/// `form`, a `deduce`, with each fact of it that names the relation
+/// `from` naming `to` in its place. What a backtick or a quote holds is
+/// syntax and no fact of the rule: it stands as written.
+fn renamed(form: &Syntax, from: &str, to: &str) -> Syntax {
+    if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
+        return form.clone();
+    }
+    match form {
+        Syntax::Application(operator, operand) => {
+            let mut items: Vec<Syntax> = operand
+                .items
+                .iter()
+                .map(|item| renamed(item, from, to))
+                .collect();
+            if let Some(relation) = items.first_mut()
+                && relation.as_label() == Some(from)
+            {
+                *relation = phase::keyword(to);
+            }
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items,
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(key, term)| (key.clone(), renamed(term, from, to)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), renamed(value, from, to)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Whether `node` is `...`, the key of a map that stands before what
@@ -805,6 +890,12 @@ impl Survey {
         let mut concluded: BTreeMap<String, (bool, bool)> = BTreeMap::new();
         for rule in rules {
             for relation in &rule.concludes {
+                // What is concluded by a relation of the notation's own is
+                // read as the driver gives it, in the layer of the forms,
+                // whichever rule concludes it.
+                if Conclusion::of(relation).is_some() {
+                    continue;
+                }
                 let entry = concluded.entry(relation.clone()).or_default();
                 entry.0 |= rule.folds;
                 entry.1 |= !rule.folds;
@@ -814,15 +905,45 @@ impl Survey {
     }
 }
 
+/// The first fact of `form`, a `deduce`, that names `relation`, outside
+/// a backtick and a quote.
+fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
+    if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
+        return None;
+    }
+    match form {
+        Syntax::Application(_, operand) => {
+            if operand.items.first().and_then(Syntax::as_label) == Some(relation) {
+                return Some(form);
+            }
+            operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .find_map(|part| names(part, relation))
+        }
+        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| names(value, relation)),
+        _ => None,
+    }
+}
+
 /// The rule about syntax `form` is, read.
 pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error> {
-    let core = match Core::read(form).map_err(|(_, error)| error)? {
+    // The notation's own expander takes a `deduce` that concludes an
+    // expansion for one of its rewrites and leaves it as it is written.
+    // Here it is a rule like any other, so it is brought to its core form
+    // with the relation under a name the expander does not know, and the
+    // facts of the core form are given the name back.
+    let expansion = Conclusion::Expansion.written();
+    let written = form;
+    let form = &renamed(form, expansion, STARLESS);
+    if let Some(fact) = names(written, STARLESS) {
+        return Err(starless(fact));
+    }
+    let mut core = match Core::read(form).map_err(|(_, error)| error)? {
         Some(core) => core,
         // Written with its head first, it is the core form the
         // prelude's rule for `deduce` makes of it.
-        // One of today's rules about syntax is not rewritten by the
-        // prelude: it says what a rule on the engine says otherwise.
-        None if phase::Rule::is(form) => return Err(rewrite(form)),
         None if form.applies() == Some(Kind::Deduce.word()) => {
             if let Some(head) = form.operand().and_then(|operand| operand.items.first())
                 && head.applies() == Some("refusal")
@@ -833,13 +954,21 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
             let made = steps.last().map(|step| &step.form).unwrap_or(form);
             Core::read(made)
                 .map_err(|(_, error)| error)?
-                .ok_or_else(|| Error::Refused(format!("{form} is no rule")))?
+                .ok_or_else(|| Error::Refused(format!("{written} is no rule")))?
         }
-        None => return Err(Error::Refused(format!("{form} is no rule about syntax"))),
+        None => return Err(Error::Refused(format!("{written} is no rule about syntax"))),
     };
+    for member in core
+        .when
+        .iter_mut()
+        .chain(&mut core.unless)
+        .chain(&mut core.assert)
+    {
+        member.form = renamed(&member.form, STARLESS, expansion);
+    }
     if core.kind != Kind::Deduce {
         return Err(Error::Refused(format!(
-            "{form} is no rule about syntax: a rule about syntax is a `deduce`"
+            "{written} is no rule about syntax: a rule about syntax is a `deduce`"
         )));
     }
     // A set pattern whose parts do not say which of them holds a
@@ -910,6 +1039,10 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
         syntax: quoted(form),
         ..Said::default()
     };
+    // Read as [`read`] reads it, the relation of an expansion under a name
+    // the expander does not know.
+    let expansion = Conclusion::Expansion.written();
+    let form = &renamed(form, expansion, STARLESS);
     let core = match Core::read(form) {
         Ok(Some(core)) => Some(core),
         Ok(None) => prelude.steps(form).ok().and_then(|steps| {
@@ -923,7 +1056,11 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
     };
     let relation = |member: &phase::Member| {
         phase::fact_parts(&member.form)
-            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+            .and_then(|(_, relation, _)| relation.as_label())
+            .map(|label| match label == STARLESS {
+                true => expansion.to_string(),
+                false => label.to_string(),
+            })
     };
     said.concludes = core.assert.iter().filter_map(relation).collect();
     said.reads = core
@@ -1684,14 +1821,6 @@ impl Lowering {
                 "{premise}: a backtick in a premise that does not read a form by `:{FORM}`"
             )));
         }
-        if let Some((_, relation, _)) = phase::fact_parts(premise)
-            && let Some(label) = relation.as_label()
-            && (Conclusion::of(label).is_some() || label == REWRITE)
-        {
-            return Err(unsupported(format!(
-                "{premise}: a premise that reads what the rules about syntax conclude"
-            )));
-        }
         Ok(())
     }
 
@@ -1738,9 +1867,6 @@ impl Lowering {
             return Err(unsupported(format!(
                 "{conclusion}: a conclusion that names a layer"
             )));
-        }
-        if label == REWRITE {
-            return Err(rewrite(conclusion));
         }
         let template = held(written);
         if template.is_none() && quoted(written) {
@@ -2412,7 +2538,7 @@ mod tests {
     /// a premise under `unless`, a relation of the author's own and a run
     /// read member by member.
     const RULES: [&str; 6] = [
-        "(deduce (?f :syntax/expansion `(?t :todo/overdue true))
+        "(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
            (?f :syntax/form `(app/overdue ?t))
            (unless (?f :syntax/form `(app/overdue :never))))",
         "(deduce (?f :syntax/claim* `(claim (?name text) ?the))
@@ -2508,7 +2634,7 @@ mod tests {
                 Some("syntax-rule/origin*"),
             ),
             (
-                "(deduce (?f :syntax/expansion `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
+                "(deduce (?f :syntax/expansion* `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
                 None,
             ),
             (
@@ -2533,19 +2659,19 @@ mod tests {
             Ok(read(&crate::parse(text)?.remove(0), &prelude)?.canonical())
         };
         let first = spelled(
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y)) :name :a/one
+            "(deduce (?f :syntax/expansion* `(a/made ?x ?y)) :name :a/one
                (?f :syntax/form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y)
                (unless (?f :syntax/form `(a/b :never :never))))",
         )?;
         for text in [
-            "(deduce (?g :syntax/expansion `(a/made ?a ?b)) :name :a/two
+            "(deduce (?g :syntax/expansion* `(a/made ?a ?b)) :name :a/two
                (unless (?g :syntax/form `(a/b :never :never)))
                (?c :a/next ?b)
                (?a :a/next ?c)
                (?g :syntax/form `(a/b ?a ?b)))",
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
                (?z :a/next ?y)
                (?f :syntax/form `(a/b ?x ?y))
                (?x :a/next ?z)
@@ -2555,13 +2681,13 @@ mod tests {
         }
         for text in [
             // The chain the other way round.
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
                (?f :syntax/form `(a/b ?x ?y))
                (?y :a/next ?z)
                (?z :a/next ?x)
                (unless (?f :syntax/form `(a/b :never :never))))",
             // Nothing left out.
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
                (?f :syntax/form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y))",

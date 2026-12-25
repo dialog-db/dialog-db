@@ -7,7 +7,7 @@
 //! with other names for its variables and with its premises in another
 //! order is one rule, both where the engine evaluates the rules whole
 //! and where the inversion does; two rules with one entity that take one
-//! form disagree about nothing; and a refusal names each rule by its
+//! form are one rule; and a warning names each rule by its
 //! name and the first characters of its entity, or, for a rule with no
 //! name, by the relation it concludes and those characters.
 
@@ -27,37 +27,37 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// The smallest rule: one pattern and one expansion.
-const SMALLEST: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+const SMALLEST: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// The smallest rule under another name.
-const SMALLEST_OTHER_NAME: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/late
+const SMALLEST_OTHER_NAME: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/late
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// The smallest rule under no name.
-const SMALLEST_NO_NAME: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true))
+const SMALLEST_NO_NAME: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// The smallest rule with other names for its variables.
-const SMALLEST_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/overdue
+const SMALLEST_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true)) :name :app/overdue
   (?form :syntax/form `(app/overdue ?todo)))"#;
 
 /// The smallest rule with no name and other names for its variables.
-const SMALLEST_NO_NAME_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion `(?todo :todo/overdue true))
+const SMALLEST_NO_NAME_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true))
   (?form :syntax/form `(app/overdue ?todo)))"#;
 
 /// Another rule for the same form: it concludes another expansion.
-const ANOTHER: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/late true)) :name :app/overdue
+const ANOTHER: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/late true)) :name :app/overdue
   (?f :syntax/form `(app/overdue ?t)))"#;
 
 /// The smallest rule with two premises: one that leaves a shape out.
-const NARROWED: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+const NARROWED: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
   (?f :syntax/form `(app/overdue ?t))
   (unless (?f :syntax/form `(app/overdue :never))))"#;
 
 /// The same with its premises in the opposite order, other names for
 /// its variables, and another name.
-const NARROWED_RESPELLED: &str = r#"(deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/late
+const NARROWED_RESPELLED: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true)) :name :app/late
   (unless (?form :syntax/form `(app/overdue :never)))
   (?form :syntax/form `(app/overdue ?todo)))"#;
 
@@ -279,7 +279,7 @@ async fn one_rule_written_more_than_once_is_no_conflict() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_with_no_name_is_said_by_its_relation_and_its_entity() -> Result<()> {
     let entity = told(SMALLEST_NO_NAME, Eval::Engine)?;
-    let said = format!("syntax/expansion#{}", segment(&entity)?);
+    let said = format!("syntax/expansion*#{}", segment(&entity)?);
     for eval in WAYS {
         for spelling in [SMALLEST_NO_NAME, SMALLEST_NO_NAME_OTHER_VARIABLES] {
             let expanded = expanded(spelling, "(app/overdue ?x)", eval).await??;
@@ -289,12 +289,13 @@ async fn a_rule_with_no_name_is_said_by_its_relation_and_its_entity() -> Result<
     Ok(())
 }
 
-/// Two rules that disagree are named by their entities: each by its
-/// name and the first characters of its entity, a rule with no name by
-/// the relation it concludes, and a rule written twice once. Both ways
-/// of evaluating refuse the form with the same words.
+/// The warning of two rules that conclude different things of a form
+/// names them by their entities: each by its name and the first
+/// characters of its entity, a rule with no name by the relation it
+/// concludes, and a rule written twice once. Both ways of evaluating warn
+/// with the same words.
 #[dialog_common::test]
-async fn a_conflict_names_each_rule_by_its_entity() -> Result<()> {
+async fn a_warning_names_each_rule_by_its_entity() -> Result<()> {
     let smallest = segment(&told(SMALLEST, Eval::Engine)?)?;
     let another = segment(&told(ANOTHER, Eval::Engine)?)?;
     assert_ne!(smallest, another);
@@ -320,7 +321,7 @@ async fn a_conflict_names_each_rule_by_its_entity() -> Result<()> {
             format!("{SMALLEST_NO_NAME_OTHER_VARIABLES}\n{ANOTHER}\n{SMALLEST_NO_NAME}"),
             vec![
                 format!("`app/overdue#{another}`"),
-                format!("`syntax/expansion#{smallest}`"),
+                format!("`syntax/expansion*#{smallest}`"),
             ],
         ),
     ];
@@ -328,17 +329,22 @@ async fn a_conflict_names_each_rule_by_its_entity() -> Result<()> {
         expected.sort();
         let mut messages = Vec::new();
         for eval in WAYS {
-            let error = match expanded(&rules, "(app/overdue ?x)", eval).await? {
-                Err(error) => error,
-                Ok(expanded) => bail!("{eval:?}: not refused: {:?}", expanded.forms),
+            let expanded = expanded(&rules, "(app/overdue ?x)", eval).await??;
+            let made: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                made,
+                ["(?x :todo/late true)", "(?x :todo/overdue true)"],
+                "{eval:?}"
+            );
+            let [warning] = expanded.warnings.as_slice() else {
+                bail!("{eval:?}: one warning: {:?}", expanded.warnings);
             };
-            let Error::Several(form, named, why) = &error else {
-                bail!("{eval:?}: {error:?}");
-            };
-            assert_eq!(form, "(app/overdue ?x)");
-            assert_eq!(named, &expected, "{eval:?}");
-            assert!(why.contains("different expansions"), "{why}");
-            messages.push(error.to_string());
+            assert!(warning.starts_with("(app/overdue ?x)"), "{warning}");
+            assert!(
+                warning.contains(&format!("the rules {} and {}", expected[0], expected[1])),
+                "{eval:?}: {warning}"
+            );
+            messages.push(warning.clone());
         }
         assert_eq!(messages[0], messages[1], "the same words both ways");
     }
@@ -384,13 +390,13 @@ fn orders(parts: &[&str]) -> Vec<String> {
 fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
     let rule = |name: &str, set: &str| {
         format!(
-            "(deduce (?f :syntax/expansion `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+            "(deduce (?f :syntax/expansion* `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
              :name {name}\n  (?f :syntax/form `(app/part #{{{set}}})))"
         )
     };
     let respelled = |set: &str| {
         format!(
-            "(deduce (?form :syntax/expansion `(app/parted ?first [... ?asserted] [... ?retracted] \
+            "(deduce (?form :syntax/expansion* `(app/parted ?first [... ?asserted] [... ?retracted] \
              #{{... ?others}}))\n  (?form :syntax/form `(app/part #{{{set}}})))"
         )
     };
@@ -438,7 +444,7 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
             "... ?other",
         ]) {
             let rule = format!(
-                "(deduce (?f :syntax/expansion `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+                "(deduce (?f :syntax/expansion* `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
                  :name :app/part\n  (?f :syntax/form `(app/part #{{{set}}})))"
             );
             for form in [
@@ -462,23 +468,23 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
 
 /// A rule the engine alone cannot say yet: a set pattern with a part of
 /// named parts beside a run (`design/macros/engine-gaps.md`).
-const PARTED: &str = "(deduce (?f :syntax/expansion `(app/parted ?t [... ?x])) :name :app/parted
+const PARTED: &str = "(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x])) :name :app/parted
   (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)})))";
 
 /// The same rule with other names for its variables and another name.
 const PARTED_RENAMED: &str =
-    "(deduce (?g :syntax/expansion `(app/parted ?u [... ?y])) :name :app/other
+    "(deduce (?g :syntax/expansion* `(app/parted ?u [... ?y])) :name :app/other
   (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
 
 /// The same with a shape left out: another rule.
 const PARTED_NARROWED: &str =
-    "(deduce (?f :syntax/expansion `(app/parted ?t [... ?x])) :name :app/parted
+    "(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x])) :name :app/parted
   (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)}))
   (unless (?f :syntax/form `(app/part :never))))";
 
 /// That one with its premises in the other order, other names for its
 /// variables and no name.
-const PARTED_NARROWED_RESPELLED: &str = "(deduce (?g :syntax/expansion `(app/parted ?u [... ?y]))
+const PARTED_NARROWED_RESPELLED: &str = "(deduce (?g :syntax/expansion* `(app/parted ?u [... ?y]))
   (unless (?g :syntax/form `(app/part :never)))
   (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
 
