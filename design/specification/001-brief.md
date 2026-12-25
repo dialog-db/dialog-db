@@ -175,7 +175,9 @@ says more, or other, than this page:
 6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
    members of `:when`; the rule has no `:unless` key.
 
-7. **Is `:syntax/expansion` starred?** You said "Starred" on 12-22; the build treats it
+7. **Is `:syntax/expansion` starred?** **Settled 12-25** ("Warning first"): starred, every expansion is kept, and two
+   rules giving one form the same kind is a warning (#1692). Consent for a new rule is #1691.
+   Was: You said "Starred" on 12-22; the build treats it
    as one value and refuses two that differ.
 
 ## 7. Built, and not
