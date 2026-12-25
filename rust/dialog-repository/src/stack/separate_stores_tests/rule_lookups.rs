@@ -355,6 +355,7 @@ async fn lands<S: PeerSpace>(replicas: Vec<Apart<S>>, met: Met, fault: Fault) ->
     // What a person does about it differs, so the reason says which.
     let says = match fault {
         Fault::Fails | Fault::Corrupt => unreachable!("the commit fails"),
+        Fault::Unheld => unreachable!("no fault to a read that may fetch"),
         Fault::Tampered => "did not match the provided hash",
         Fault::Absent => "not found",
         Fault::Away => "the remote did not answer",

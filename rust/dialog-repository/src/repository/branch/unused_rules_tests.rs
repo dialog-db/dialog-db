@@ -12,6 +12,7 @@ use std::future::Future;
 use std::iter::once;
 use std::mem::take;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::{Provider, Subject};
@@ -528,6 +529,12 @@ async fn write<S: PeerSpace>(env: &Replica<S>, branch: &Branch, the: &str) -> Re
 }
 
 async fn install<S: PeerSpace>(env: &Replica<S>, branch: &Branch, from: &str) -> Result<()> {
+    // This crate's tests judge a rule by every rule held as well, which no
+    // commit outside of them does.
+    branch
+        .rule_cache()
+        .uncompared
+        .store(true, Ordering::Relaxed);
     branch
         .transaction()
         .assert(copy(from, "fresh/name")?)
@@ -811,7 +818,7 @@ async fn it_reads_every_layer_at_once() -> Result<()> {
                     .try_vec()
                     .await?;
                 assert_eq!(rows.len(), 40, "fixture: {the} answers a row an entity");
-                rounds.push(env.rounds());
+                rounds.push(env.round_trips());
             }
             assert_eq!(
                 rounds,
@@ -1032,7 +1039,7 @@ async fn cost(origin: &Origin, the: &str, ahead: bool) -> Result<(u64, usize)> {
     let env = env.in_rounds();
     env.reset();
     read(&env, &branch, the).await?;
-    Ok((env.rounds(), env.fetched().len()))
+    Ok((env.round_trips(), env.fetched().len()))
 }
 
 /// A cold read on a branch with no layer asks at once for what it is known
@@ -1098,7 +1105,7 @@ async fn commit_cost(origin: &Origin, first: Option<&str>, the: &str) -> Result<
     }
     env.reset();
     write(&env, &branch, the).await?;
-    Ok((env.rounds(), env.fetched().len()))
+    Ok((env.round_trips(), env.fetched().len()))
 }
 
 /// A commit asks at once for what it is known to need: whether a rule
@@ -1162,7 +1169,7 @@ async fn it_commits_through_every_layer_at_once() -> Result<()> {
                 .publish()
                 .perform(&env)
                 .await?;
-            rounds.push(env.rounds());
+            rounds.push(env.round_trips());
         }
         assert_eq!(
             rounds,
@@ -1319,7 +1326,7 @@ async fn it_waits_no_longer_for_rules_whose_relations_lie_apart() -> Result<()> 
 fn spent<S: PeerSpace>(replica: &Replica<S>) -> (u64, usize, usize) {
     let fetched = replica.fetched();
     let bytes = fetched.iter().map(|block| block.len()).sum();
-    (replica.rounds(), fetched.len(), bytes)
+    (replica.round_trips(), fetched.len(), bytes)
 }
 
 /// How many more blocks an operation may fetch with ten times the rules, and
@@ -1480,7 +1487,7 @@ async fn it_answers_the_same_whatever_a_rule_is_filed_as_reading() -> Result<()>
                 .collect();
             rows.sort_by(|(left, _), (right, _)| left.cmp(right));
             answers.push(rows);
-            spent.push((filed, ahead, env.rounds(), env.fetched().len()));
+            spent.push((filed, ahead, env.round_trips(), env.fetched().len()));
         }
     }
     assert_eq!(answers[0].len(), 40, "fixture: a row an entity");
@@ -1579,7 +1586,7 @@ async fn it_reads_ahead_of_a_commit_what_the_commit_reads() -> Result<()> {
                 .iter()
                 .map(|block| Blake3Hash::hash(block))
                 .collect();
-            costs.push((env.rounds(), blocks));
+            costs.push((env.round_trips(), blocks));
         }
         let [(rounds, needed), (ahead, brought)] = &costs[..] else {
             unreachable!("with and without");

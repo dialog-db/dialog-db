@@ -2419,6 +2419,36 @@ where
         .await
     }
 
+    /// [`compute_within_with`](Self::compute_within_with) for a caller that
+    /// wants only what the target adds to the source: the source is read as
+    /// far as the local archive holds it ([`MissingBlocks::Boundary`]) and
+    /// none of it is fetched.
+    pub(crate) async fn compute_additions<D>(
+        source_tree: &PersistentTree<Key, Value, D>,
+        target_tree: &PersistentTree<Key, Value, D>,
+        source_storage: &'a Env,
+        target_storage: &'a Env,
+        scope: &[core::ops::RangeInclusive<Key>],
+        prefetch: Prefetch,
+    ) -> Result<TreeDifference<'a, Key, Value, Env>, DialogSearchTreeError>
+    where
+        D: Distribution,
+    {
+        Self::compute_scoped(
+            source_tree,
+            target_tree,
+            source_storage,
+            target_storage,
+            Some(Scope::new(scope)),
+            MissingPolicy {
+                source: MissingBlocks::Boundary,
+                target: MissingBlocks::Deny,
+            },
+            prefetch.into(),
+        )
+        .await
+    }
+
     async fn compute_scoped<D>(
         source_tree: &PersistentTree<Key, Value, D>,
         target_tree: &PersistentTree<Key, Value, D>,
@@ -8483,6 +8513,64 @@ mod tests {
                     partial.store(block.clone());
                 }
             }
+            // What the target adds to a source held whole, by half, or not at
+            // all: every entry the source lacks or holds with another value,
+            // and none the target does not hold. A block of the source that is
+            // not held is not asked for elsewhere, which would fail, and no
+            // more of the target is read than for a source that holds nothing.
+            let target_blocks = reachable(target.root(), &storage)?;
+            let empty = TestTree::empty_in(crate::helpers::test_subject());
+            let mut whole = Vec::new();
+            let everything = [[0u8; 4]..=[0xFF; 4]];
+            for (source, held, how) in [
+                (&empty, &storage, "empty"),
+                (&source, &storage, "whole"),
+                (&source, &partial, "by half"),
+                (&source, &CountingBackend::new(), "not at all"),
+            ] {
+                let theirs = CountingBackend::new();
+                for block in &target_blocks {
+                    theirs.store(block.clone());
+                }
+                let additions: Vec<_> = source
+                    .additions_within(&target, &everything, held, &theirs, Prefetch::Eager)
+                    .try_collect()
+                    .await?;
+                let read = theirs.take_journal();
+                if how == "empty" {
+                    whole = read;
+                } else {
+                    assert!(
+                        read.len() <= whole.len() && read.iter().all(|at| whole.contains(at)),
+                        "seed {seed}: a source held {how} reads no more of the target"
+                    );
+                }
+                let mut added = BTreeMap::new();
+                for change in additions {
+                    let Change::Add(entry) = change else {
+                        panic!("seed {seed}: a source held {how} reports additions alone");
+                    };
+                    added.insert(entry.key, entry.value);
+                }
+                for (at, value) in &target_values {
+                    let must = expected
+                        .contains_key(at)
+                        .then_some(value.as_ref())
+                        .flatten();
+                    assert!(
+                        added
+                            .get(at)
+                            .is_none_or(|found| Some(found) == value.as_ref())
+                            && must.is_none_or(|value| added.get(at) == Some(value)),
+                        "seed {seed}: a source held {how} reports what the target adds"
+                    );
+                    assert!(
+                        how != "whole" || must.is_some() || !added.contains_key(at),
+                        "seed {seed}: and nothing else, where the source is held whole"
+                    );
+                }
+            }
+
             let remote = CountingBackend::new();
             for block in &source_blocks {
                 remote.store(block.clone());

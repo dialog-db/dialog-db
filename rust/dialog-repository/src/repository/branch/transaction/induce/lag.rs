@@ -8,15 +8,17 @@
 //! the primary points where it did is not read.
 
 use std::collections::BTreeSet;
+use std::slice::from_ref;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, State,
+    KeyViewConstruct, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_query::selection::Standing;
 use dialog_search_tree::Change as TreeChange;
 use futures_util::future::{try_join, try_join_all};
 use futures_util::{TryStreamExt as _, join};
@@ -25,8 +27,9 @@ use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, induction_i
 use crate::placement::{branch_tree_attr, memory_layer};
 use crate::repository::archive::erased;
 use crate::repository::source::{Source, View};
+use crate::rules::derives_attr;
 use crate::stack::durable::{
-    Local, Pointed, Unread, cell, judge, read_claim, read_failure, tree_named,
+    Local, Pointed, Unread, cell, judge, read_claim, read_failure, standing, tree_named,
 };
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
@@ -40,11 +43,38 @@ pub(in crate::repository::branch::transaction) struct Arrivals {
     /// is read at: two replicas moved it, and no merge has made one tree of
     /// theirs.
     pub(super) beside: Vec<(Entity, Source)>,
+    /// When each rule whose index row left a layer, or was dated anew
+    /// there, was installed before: the layer, the rule, the `on:` entity
+    /// it was indexed at, and the standing.
+    pub(super) dated: Vec<(Entity, Entity, Entity, Standing)>,
 }
 
-/// What entered or left one durable layer, and the lines at the other trees
-/// it is pointed at.
-type Received = (Vec<Instruction>, Vec<Source>);
+impl Arrivals {
+    /// `dated`, the installs that left `layer`.
+    fn date(&mut self, layer: &Entity, dated: Vec<Dated>) {
+        let dated = dated.into_iter();
+        self.dated
+            .extend(dated.map(|(rule, key, at)| (layer.clone(), rule, key, at)));
+    }
+}
+
+/// What entered or left one durable layer, the lines at the other trees it
+/// is pointed at, and the installs that left it.
+type Received = (Vec<Instruction>, Vec<Source>, Vec<Dated>);
+
+/// A rule, the `on:` entity it is indexed at, and when it was installed
+/// there.
+type Dated = (Entity, Entity, Standing);
+
+/// What differs between two trees.
+struct Difference {
+    /// The facts that entered or left.
+    rows: Vec<Instruction>,
+    /// The installs that left.
+    left: Vec<Dated>,
+    /// The index rows that entered, each a rule and where it is indexed.
+    entered: Vec<(Entity, Entity)>,
+}
 
 /// A durable layer the primary points at another tree than it did.
 struct Moved<'d> {
@@ -100,8 +130,9 @@ pub(in crate::repository::branch::transaction) async fn arrivals<Env: RuleEnv>(
     };
     let layers = layers(view, reads, changes, &watermark.tree, &archive, env);
     // Boxed, so a commit nothing arrived before does not carry it.
-    let (rows, mut arrivals) = Box::pin(try_join(primary, layers)).await?;
-    arrivals.rows.insert(0, (memory_layer(), rows));
+    let (primary, mut arrivals) = Box::pin(try_join(primary, layers)).await?;
+    arrivals.date(&memory_layer(), installs(from_ref(&primary)));
+    arrivals.rows.insert(0, (memory_layer(), primary.rows));
     Ok(arrivals)
 }
 
@@ -165,8 +196,9 @@ async fn layers<Env: RuleEnv>(
             }))
         }))
         .await?;
-        for (moved, (rows, beside)) in moved.iter().zip(received) {
+        for (moved, (rows, beside, dated)) in moved.iter().zip(received) {
             let layer = &moved.durable.layer;
+            arrivals.date(layer, dated);
             arrivals.rows.push((layer.clone(), rows));
             let named = beside.into_iter().map(|source| (layer.clone(), source));
             arrivals.beside.extend(named);
@@ -254,6 +286,7 @@ async fn received(
 
     let mut entered = Vec::new();
     let mut left: Option<Vec<Fact>> = None;
+    let mut dated: Vec<Dated> = Vec::new();
     for now in &after {
         // A layer pointed nowhere before held nothing.
         let earlier: Vec<Option<&TreeReference>> = match before.is_empty() {
@@ -265,7 +298,11 @@ async fn received(
             .map(|then| difference(archive, then, now, store));
         let mut every: Option<Vec<Fact>> = None;
         let mut any: Vec<Fact> = Vec::new();
-        for rows in try_join_all(differences).await? {
+        let differences = try_join_all(differences).await?;
+        for install in installs(&differences) {
+            newest(&mut dated, install);
+        }
+        for Difference { rows, .. } in differences {
             let mut added = Vec::new();
             for row in rows {
                 match row {
@@ -300,7 +337,48 @@ async fn received(
                 .map(|fact| Instruction::Assert(fact, Cardinality::Many)),
         )
         .collect();
-    Ok((rows, beside))
+    Ok((rows, beside, dated))
+}
+
+/// The installs that left the trees `differences` compare one tree with, the
+/// newest where several held a rule. A rule one of them holds as that tree
+/// does is left out: it was installed when the tree says.
+fn installs(differences: &[Difference]) -> Vec<Dated> {
+    let mut dated = Vec::new();
+    for install in differences.iter().flat_map(|difference| &difference.left) {
+        let (rule, key, _) = install;
+        let entered = |difference: &Difference| {
+            difference
+                .entered
+                .iter()
+                .any(|(of, at)| of == rule && at == key)
+        };
+        let left = |difference: &Difference| {
+            difference
+                .left
+                .iter()
+                .any(|(of, at, _)| of == rule && at == key)
+        };
+        let stands = differences.iter().any(entered)
+            && differences
+                .iter()
+                .any(|difference| !entered(difference) && !left(difference));
+        if !stands {
+            newest(&mut dated, install.clone());
+        }
+    }
+    dated
+}
+
+/// `install` among `dated`, one an index row: the newest.
+fn newest(dated: &mut Vec<Dated>, install: Dated) {
+    match dated
+        .iter_mut()
+        .find(|(rule, key, _)| (rule, key) == (&install.0, &install.1))
+    {
+        Some(held) => held.2 = held.2.clone().max(install.2),
+        None => dated.push(install),
+    }
 }
 
 /// The facts of `facts` that `others` holds.
@@ -327,7 +405,7 @@ async fn difference(
     then: Option<&TreeReference>,
     now: &TreeReference,
     store: &dyn TreeEnv,
-) -> Result<Vec<Instruction>, CommitError> {
+) -> Result<Difference, CommitError> {
     // Walk the tree diff over the EAV region only: each changed fact
     // surfaces once. Reads load through the env exactly as a select's do:
     // a pulled head's changed paths may reference remote-only blocks.
@@ -345,6 +423,9 @@ async fn difference(
     let mut diff = Box::pin(diff);
 
     let mut rows = Vec::new();
+    let mut left = Vec::new();
+    let mut entered = Vec::new();
+    let derives = derives_attr();
     let mut seen = BTreeSet::new();
     while let Some(change) = diff.try_next().await? {
         let (entry, arriving) = match &change {
@@ -383,11 +464,27 @@ async fn difference(
         if !seen.insert((arriving, identity(&fact))) {
             continue;
         }
+        if fact.the == derives
+            && let Value::Entity(key) = &fact.is
+        {
+            let (rule, key) = (fact.of.clone(), key.clone());
+            match arriving {
+                true => entered.push((rule, key)),
+                false => left.push((rule, key, {
+                    let versions: Vec<_> = datum.versions().copied().collect();
+                    Standing::new(standing(&versions))
+                })),
+            }
+        }
         rows.push(if arriving {
             Instruction::Assert(fact, Cardinality::Many)
         } else {
             Instruction::Retract(fact)
         });
     }
-    Ok(rows)
+    Ok(Difference {
+        rows,
+        left,
+        entered,
+    })
 }

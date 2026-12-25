@@ -6,7 +6,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
 use dialog_corpus::Entity;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Checked, Error, Step, check};
 use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/spellings.rs"]
@@ -23,6 +23,14 @@ const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
     (claim (:out/v* any) :xyz.out/v)
     (claim (:out/w* any) :xyz.out/w)";
 
+/// Check `text` and tell `analyzer` it is on the branch, as a host does once
+/// it is applied: a later document is read beside what it defines.
+fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
+    let checked = check(analyzer, text);
+    analyzer.applied(&checked);
+    checked
+}
+
 /// The rule `this`, whose stored body is `read` back as.
 fn stored(this: Entity, read: Option<Entity>) -> String {
     match read {
@@ -34,10 +42,10 @@ fn stored(this: Entity, read: Option<Entity>) -> String {
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    if let Some(refused) = landed(&mut analyzer, CLAIMS).refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(Err(refused.refusal.clone()));
     }

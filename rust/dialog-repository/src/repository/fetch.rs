@@ -28,15 +28,16 @@
 //!   resumes them. What moves back is the selector and its rank, never
 //!   the walk: the queue still holds only descriptions.
 
+use std::future::poll_fn;
 use std::mem;
 use std::ops::{Bound, RangeInclusive};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use std::task::{Context, Poll};
 
 use dialog_corpus::{Extent, FetchBudget, Likelihood, PreloadQueue, PreloadRequest};
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -53,6 +54,21 @@ use crate::{Index, Routes};
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + 'a>>;
+
+/// What `main` answers, and where it has to wait for a store or a remote,
+/// `ahead` run beside it and finished too: reads something after it makes
+/// anyway, so that both take the round trips of the longer one. Where
+/// `main` waits for nothing, `ahead` is not made.
+pub(crate) async fn alongside<T, Ahead: Future<Output = ()>>(
+    main: impl Future<Output = T>,
+    ahead: impl FnOnce() -> Ahead,
+) -> T {
+    let mut main = pin!(main);
+    match poll_fn(|context| Poll::Ready(main.as_mut().poll(context))).await {
+        Poll::Ready(answer) => answer,
+        Poll::Pending => join(main, ahead()).await.0,
+    }
+}
 
 /// One taken hint: the walk, and the description it was started from,
 /// kept beside it so a driver that ends before the walk does can hand

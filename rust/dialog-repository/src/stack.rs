@@ -850,7 +850,7 @@ impl Stack {
                 .collect(),
             session: None,
             unshared: Vec::new(),
-            without: None,
+            earlier: None,
         }
     }
 
@@ -949,6 +949,12 @@ mod convergence_tests;
 
 #[cfg(test)]
 mod merge_history_tests;
+
+#[cfg(test)]
+mod layer_merge_tests;
+
+#[cfg(test)]
+mod cold_layer_merge_tests;
 
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
@@ -7084,7 +7090,7 @@ mod tests {
         // Every block of the pointed tree is in the second replica's own
         // store: an export that must find each one locally, and fails on
         // the first it lacks, reads the whole tree.
-        let local = crate::Snapshot::new(replica.subject(), pointed).export();
+        let local = crate::Snapshot::new(replica.subject(), pointed)?.export();
         let items = local.perform(&operator);
         futures_util::pin_mut!(items);
         let mut blocks = 0;

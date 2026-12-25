@@ -494,6 +494,7 @@ mod tests {
         Changes, DialogCorpusError, Entity, Fact, Instruction, Update as _, Value,
     };
     use dialog_search_tree::helpers::Blocks;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     fn fact(of: &str, the: &str, is: &str) -> Fact {
         Fact {
@@ -565,6 +566,43 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert!(items.is_empty());
+        Ok(())
+    }
+
+    /// The first rows are asked for together: an input that waits does not
+    /// keep the ones after it from being asked.
+    #[dialog_common::test]
+    async fn it_asks_every_input_for_its_first_row_together() -> anyhow::Result<()> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        // Answers once it was asked `polls` times and all three were asked.
+        let waiting = |polls: usize, row: Result<Fact, DialogCorpusError>| -> FactStream<'static> {
+            let asked = asked.clone();
+            let (mut polled, mut row) = (0, Some(row));
+            Box::pin(stream::poll_fn(move |context| {
+                polled += 1;
+                if polled == 1 {
+                    asked.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                if polled <= polls {
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                assert_eq!(asked.load(AtomicOrdering::Relaxed), 3);
+                Poll::Ready(row.take().map(|row| row.map(FactView::from)))
+            }))
+        };
+        let of = |name: &str| fact(name, "test/name", "Alice");
+        let merge = |streams| {
+            let order = Order::Ascending;
+            merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order)
+        };
+        let rows = collect(merge(vec![
+            waiting(3, Ok(of("id:c"))),
+            waiting(1, Ok(of("id:a"))),
+            waiting(2, Ok(of("id:b"))),
+        ]))
+        .await?;
+        assert_eq!(rows, [of("id:a"), of("id:b"), of("id:c")]);
         Ok(())
     }
 

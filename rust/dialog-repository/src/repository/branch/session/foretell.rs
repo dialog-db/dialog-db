@@ -200,8 +200,13 @@ impl QueryEnv<'_> {
     }
 
     /// Ask for `extent` of `selector` to be fetched, and say whether that
-    /// was taken up: not where nothing is fetched ahead.
+    /// was taken up: not where nothing is fetched ahead, nor by a verdict on
+    /// a commit, which reads what the commit's rules reach and evaluates
+    /// nothing.
     pub(super) async fn foretell(&self, selector: Selector<Constrained>, extent: Extent) -> bool {
+        if self.verdict.is_some() {
+            return false;
+        }
         let hint = PreloadRequest {
             selector,
             extent,

@@ -29,7 +29,7 @@ use std::task::Poll;
 
 use dialog_capability::{Did, Subject};
 use dialog_effects::memory::Version;
-pub use dialog_network::{Loan, Route as HydrationRoute, Routes, Routing};
+pub use dialog_network::{Loan, Route as HydrationRoute, Routes, Routing, Served};
 
 use crate::repository::branch::{Answers, Writer, fallbacks_of};
 use crate::repository::memory::Cell;

@@ -354,6 +354,7 @@ where
         + Provider<BlobRead>
         + Provider<BlobImport>
         + Provider<Fork<RemoteSite, BlobRead>>
+        + Holds
         + ConditionalSync
         + 'static,
 {
@@ -373,7 +374,7 @@ where
         return Ok(Some(Arc::new(bytes)));
     }
 
-    let remote_catalog = subject.reader().archive().catalog("index");
+    let remote_catalog = subject.clone().reader().archive().catalog("index");
     let remote_result = remote_catalog
         .get(digest.clone())
         .fork(&address)
@@ -392,6 +393,7 @@ where
                 bytes = bytes.len(),
                 "hydrated block from remote"
             );
+            Routes::of(env).served(&address, &subject, &digest);
             let cache = catalog.put(Buffer::from(bytes.as_slice()));
             // A failed write-back is not a failed read, but it silently
             // turns every future read of this block into another remote

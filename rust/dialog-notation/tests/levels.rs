@@ -41,8 +41,8 @@ const AUTHORED: &str = r#"
 /// The select at the end of `text`, of a view, as the subscription
 /// [`Live::watch`] keeps.
 fn subscription_of(text: &str) -> Result<Subscription> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     let refused: Vec<String> = checked
         .refusals()
         .map(|diagnostic| diagnostic.message.clone())
@@ -243,8 +243,8 @@ fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
           (?t :todo/title ?title)
           (?l :list/name ?name)
           (?line = [:li {:title ?title} ?name]))"#;
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, CROSSED);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, CROSSED);
     let refused = checked
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -577,8 +577,8 @@ async fn it_shows_both_blocks_two_replicas_put_at_one_position() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_position_read_as_one_block() -> Result<()> {
     let one = ORDER.replace(":notebook/blocks*", ":notebook/blocks");
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &one);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &one);
     let refused = checked
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone());

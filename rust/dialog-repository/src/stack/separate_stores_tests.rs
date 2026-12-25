@@ -62,6 +62,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
+use dialog_network::Route as HydrationRoute;
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -95,6 +96,7 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod first_effect_tests;
 mod rewritten_fact_tests;
 
 /// One replica: a peer with a store of its own, its repository, and the
@@ -5330,6 +5332,83 @@ async fn it_forwards_a_carried_layer_tree_from_the_remote_that_holds_it_on_the_f
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     forwarded_to_a_mirror(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
+}
+
+/// Two remotes, the root of a layer's tree served by one and the push going
+/// to the other. `b` publishes a head to the origin without the tree its
+/// claim names, and a mirror holds that tree whole. `a`, which wrote the
+/// layer too, syncs with the origin and reads `b`'s tree from the mirror,
+/// merges the two and pushes to the origin.
+///
+/// The mirror having served the root says nothing of the origin: the push
+/// uploads the merged tree whole, not as a delta against a tree the origin
+/// does not hold, so every block of it is on the origin.
+async fn served_by_another_remote<S: PeerSpace>(
+    seed: &Seed,
+    peers: Vec<(Peer<S, Session>, Peer<S>)>,
+) -> Result<()> {
+    let (replicas, mirrors) = apart_mirrored(seed, peers, 1).await?;
+    let (a, b) = pair(replicas);
+    a.write("a1").await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    b.commit(many("b").0).await?;
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let mirror = connect("mirror", mirrors[0].clone(), b.origin.did(), &b.operator).await?;
+    let target = mirror.branch("main").open().perform(&b.operator).await?;
+    b.stack
+        .primary()
+        .push()
+        .to(&target)
+        .perform(&b.operator)
+        .await
+        .map_err(|error| anyhow!("b pushes to the mirror: {error}"))?;
+    b.bare_push().await?;
+    assert!(!b.upstream_holds(&root).await?, "the origin lacks b's tree");
+
+    a.write("a2").await?;
+    let mirror = connect("mirror", mirrors[0].clone(), a.origin.did(), &a.operator).await?;
+    let routes = a.stack.primary().routes();
+    let at = mirror.address();
+    let _loan = routes.lend(
+        a.stack.primary().of(),
+        Some(HydrationRoute::Remote {
+            address: at.address,
+            subject: at.subject,
+        }),
+    );
+    let served = routes.note();
+    a.sync(Download::Everything).await?;
+    let from = |remote: &ConnectedReplica| {
+        let at = remote.address();
+        served.by(&at.address, &at.subject, &root)
+    };
+    assert!(from(&mirror), "the mirror served the root of b's tree");
+    assert!(!from(&a.origin), "the origin did not");
+
+    let merged = a.stack.pointed(&notes()).expect("a points the layer");
+    assert_ne!(merged.tree, theirs.tree, "a merged the layer");
+    let merged_root = Blake3Hash::from(*merged.tree.hash());
+    assert!(a.upstream_holds(&merged_root).await?, "a pushed the layer");
+    let holes = layer_holes(&a).await?;
+    assert!(holes.is_empty(), "{} blocks missing", holes.len());
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_asks_a_remote_for_a_tree_another_remote_served() -> Result<()> {
+    let seed = Seed::new(4163);
+    let _entropy = seed.entropy();
+    served_by_another_remote(&seed, volatile_peers(&seed, 2).await).await
+}
+
+#[dialog_common::test]
+async fn it_asks_a_remote_for_a_tree_another_remote_served_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(4164);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    served_by_another_remote(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
 }
 
 mod review_probes;

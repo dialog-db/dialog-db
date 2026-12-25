@@ -28,10 +28,12 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(Err(refused.refusal.clone()));
     }
@@ -353,6 +355,8 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
         "(select (?t :c/any ([:done :todo] :done)))",
         "(select (?t :c/any ?v :in ([:memory :session] ?l)))",
         "(deduce (?t :out/v* ?v) (?t :c/any ?v) ([:done :todo] ?v))",
+        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ([:done :todo] ?v))}})",
+        "(induce {:when #{(?t :c/any ?v)} :retract #{(?t :out/v* ([:done :todo] ?v))}})",
     ] {
         let refused = rules(text)?;
         assert!(
@@ -366,8 +370,9 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
 /// The rule `text` is beside [`CLAIMS`].
 fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    let landed = check(&analyzer, CLAIMS);
+    analyzer.applied(&landed);
+    let checked = check(&analyzer, text);
     checked
         .steps()
         .iter()
@@ -598,9 +603,11 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
 #[dialog_common::test]
 fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
+    analyzer.applied(&claims);
     for form in [
         "(select (?t :c/text* _) (?t :c/any (LISTING ?v)))",
         "(select (?t :c/text* _) (?t :c/any (LISTING _)))",
@@ -610,7 +617,7 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     ] {
         let mut identities = Vec::new();
         for listing in ["[:done]", "[:huge]"] {
-            let checked = check(&mut analyzer, &form.replace("LISTING", listing));
+            let checked = check(&analyzer, &form.replace("LISTING", listing));
             assert!(checked.refusals().next().is_none(), "{form}");
             identities.extend(checked.steps().iter().filter_map(|step| match step {
                 Step::Deduce(rule) => Some(rule.this().to_string()),
@@ -1102,6 +1109,64 @@ fn it_is_one_rule_whichever_side_the_constant_is_on() -> Result<()> {
                 "{read} {tie}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A premise of an `induce` and of a view is typed by a listing as one of a
+/// `deduce` is: each answers for the cases listed, and under `unless` for
+/// the others.
+#[dialog_common::test]
+async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
+    let facts = "(assert (t:1 :c/any :done)) (assert (t:2 :c/any :huge)) (assert (t:3 :c/any 7))
+        (assert (t:1 :c/text* \"a\")) (assert (t:2 :c/text* \"b\")) (assert (t:3 :c/text* \"c\"))";
+    let read = "(?t :c/text* _)";
+    let listed = "(?t :c/any ([:done :todo] _))";
+    let view = "(claim (:v/p {:html any}) :xyz.v/p) (view/html (?t :v/p [:p \"x\"])";
+    let (seen, page) = ("(select (?t :out/v* :seen))", "(select (?t :v/p _))");
+    for (rule, select, answered) in [
+        (
+            format!("(deduce (?t :out/v* :seen) {read} {listed})"),
+            seen,
+            &["t:1"][..],
+        ),
+        (
+            format!("(induce {{:when #{{{read} {listed}}} :assert #{{(?t :out/v* :seen)}}}})"),
+            seen,
+            &["t:1"],
+        ),
+        (
+            format!("(induce when: #{{{read} {listed}}} assert: #{{(?t :out/v* :seen)}})"),
+            seen,
+            &["t:1"],
+        ),
+        (format!("{view} {read} {listed})"), page, &["t:1"]),
+        (
+            format!("(deduce (?t :out/v* :seen) {read} (unless {listed}))"),
+            seen,
+            &["t:2", "t:3"],
+        ),
+        (
+            format!(
+                "(induce {{:when #{{{read} (unless {listed})}} \
+                 :assert #{{(?t :out/v* :seen)}}}})"
+            ),
+            seen,
+            &["t:2", "t:3"],
+        ),
+        (
+            format!("{view} {read} (unless {listed}))"),
+            page,
+            &["t:2", "t:3"],
+        ),
+    ] {
+        let mut notebook = open(&[&rule, facts]).await?;
+        let held = notebook.submit(select).await?.0;
+        let entities: Vec<&str> = held
+            .iter()
+            .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+            .collect();
+        assert_eq!(entities, answered, "{rule}: {held:?}");
     }
     Ok(())
 }

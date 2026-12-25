@@ -153,7 +153,11 @@ impl SyncStack<'_> {
         // integrates onto the tree this replica held there.
         let before = durables.resolve(primary.revision().as_ref(), env).await?;
         let head = primary.revision();
-        if !primary.pulls().is_empty() {
+        // What each remote serves from here to the push: the push does not
+        // ask a remote for a tree whose root it served meanwhile. A sync
+        // that pulls nothing notes nothing, and its push asks.
+        let served = (!primary.pulls().is_empty()).then(|| primary.routes().note());
+        if served.is_some() {
             let pulled = Box::pin(
                 primary
                     .pull(self.download.clone())
@@ -280,7 +284,7 @@ impl SyncStack<'_> {
             Box::pin(landing).await?;
         }
         if !primary.pushes().is_empty() {
-            Box::pin(primary.push().perform(env)).await?;
+            Box::pin(primary.push().having_served(served.as_ref()).perform(env)).await?;
         }
         if stack.unrecorded() {
             Box::pin(stack.invocation().perform(env)).await?;

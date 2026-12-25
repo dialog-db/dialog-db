@@ -61,7 +61,8 @@ fn places_of(documents: &str, select: &str) -> Result<Places, JsValue> {
         .map_err(failed)?
         .with_policies(dialog_html::policies());
     for text in [documents, select] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(format!(
                 "refused: {} {:?}",

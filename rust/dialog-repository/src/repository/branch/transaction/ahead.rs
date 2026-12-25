@@ -23,12 +23,12 @@ use dialog_corpus::history::{History as _, region_entry};
 use dialog_corpus::{Changes, Entity, Instruction, Selector};
 use dialog_query::rule::statement::Reach;
 use futures_util::{StreamExt as _, join, stream};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::batch::{elected_keys, written_keys};
 use super::induce::lag::arrivals;
 use super::induce::{
-    Dispatch, Halted, LOOKUPS, OverlayTriggers, Reads, RuleEnv, committed, derives,
+    Dispatch, Halted, LOOKUPS, Named, OverlayTriggers, Reads, RuleEnv, committed, derives,
 };
 use crate::placement::{branch_revision_attr, is_channel, is_session};
 use crate::repository::archive::erased;
@@ -172,7 +172,8 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
         }
         let looking = async {
             for rule in arrived {
-                if let Ok(Some(body)) = dispatch.deductive(rule, &overlay, env).await {
+                if let Ok(Some(body)) = dispatch.deductive(rule, &Named::new(), &overlay, env).await
+                {
                     let concluded = body.conclusion().with().iter();
                     touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
                 }
@@ -190,7 +191,7 @@ async fn watching<Env: RuleEnv>(
     mut touched: BTreeSet<Reach>,
     overlay: &OverlayTriggers,
     env: &Env,
-) -> Result<Vec<Entity>, Halted> {
+) -> Result<BTreeMap<Entity, Named>, Halted> {
     let mut derived = BTreeSet::new();
     let keys = dispatch
         .expand_through_deduction(&mut touched, &mut derived, overlay, env)
