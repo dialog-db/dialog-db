@@ -21,6 +21,9 @@ use crate::written::Segment;
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
 
+mod names;
+use names::Names;
+
 /// What analysis made of a document.
 ///
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
@@ -103,8 +106,7 @@ impl State {
                 );
                 continue;
             }
-            if let Some((part, what)) = unbuilt(tree) {
-                let error = Error::Unbuilt(part.to_string(), what.into());
+            if let Some((part, error)) = unbuilt(tree) {
                 refused.insert(
                     at,
                     Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
@@ -341,8 +343,9 @@ impl State {
 /// `([:draft :published] ?state)` (A2), wherever it does not type the
 /// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
-/// is not a form.
-fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+/// is not a form. A list of cases in what is written types no read, and is
+/// refused as that ([`Error::TypesNoRead`]).
+fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
     let mut typing = Vec::new();
     read_listings(tree, &mut typing);
     let mut open = vec![tree];
@@ -370,10 +373,27 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         // `(?h = [:h1 ?t])` does: it elects nothing.
         let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
         if matches!(&**operator, Syntax::Tuple(_)) && !equated {
-            return Some((
-                part,
-                "a ranked sentinel, an election by the order of a list of values (A2)",
-            ));
+            if let Some((_, typed)) = crate::phase::listing(part)
+                && written(tree).iter().any(|write| holds(write, part))
+            {
+                // A statement has no premise for the listing to move to, and
+                // a blank names nothing a premise could bind.
+                let instead = match (tree.applies(), typed) {
+                    (Some("assert" | "retract"), _) => {
+                        "write the value here, such as one of the cases".to_string()
+                    }
+                    (_, Syntax::Blank) => format!(
+                        "write a variable here, `?v`, and `{}` in the premise that reads it",
+                        part.to_string().replacen(" _)", " ?v)", 1)
+                    ),
+                    (_, typed) => {
+                        format!("write `{typed}` here, and `{part}` in the premise that reads it")
+                    }
+                };
+                return Some((part, Error::TypesNoRead(part.to_string(), instead)));
+            }
+            let what = "a ranked sentinel, an election by the order of a list of values (A2)";
+            return Some((part, Error::Unbuilt(part.to_string(), what.into())));
         }
         let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
         let after_in = operand
@@ -382,11 +402,9 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
             .find(|pair| pair[0].to_string() == ":in" && elected(&&pair[1]))
             .map(|pair| &pair[1]);
         if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
-            return Some((
-                layer,
-                "a layer elected by a variant of its own; read the layer bare for the value \
-                 elected across layers, or bind it by another premise",
-            ));
+            let what = "a layer elected by a variant of its own; read the layer bare for the value \
+                        elected across layers, or bind it by another premise";
+            return Some((layer, Error::Unbuilt(layer.to_string(), what.into())));
         }
         open.push(operator);
         open.extend(operand.terms.values().rev());
@@ -399,6 +417,77 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
 /// often it is written.
 fn defines(rule: &Syntax) -> bool {
     crate::phase::primitive::Definition::read(rule).is_ok() && !writes(rule)
+}
+
+/// The parts of `tree` that say what is written, where no value is read: the
+/// head of a `deduce` or of a view, its markup with it, and what an effect,
+/// an `induce` or a statement asserts and retracts. The head of a concept is
+/// none of them: a list of values there is the ranked sentinel.
+fn written(tree: &Syntax) -> Vec<&Syntax> {
+    let Syntax::Application(_, operand) = tree else {
+        return Vec::new();
+    };
+    let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
+    match tree.applies() {
+        word if write(word) => operand.items.iter().collect(),
+        Some("effect") => operand
+            .items
+            .iter()
+            .filter(|item| write(item.applies()))
+            .collect(),
+        Some("deduce" | "induce") => {
+            let head = operand.items.first();
+            match head {
+                Some(Syntax::Map(entries)) => entries
+                    .iter()
+                    .filter(|(key, _)| write(key.as_label()))
+                    .map(|(_, clause)| clause)
+                    .collect(),
+                _ => head
+                    .into_iter()
+                    .chain(
+                        operand
+                            .terms
+                            .iter()
+                            .filter(|(key, _)| write(Some(key)))
+                            .map(|(_, clause)| clause),
+                    )
+                    .collect(),
+            }
+        }
+        Some(word) if word.starts_with("view/") => operand.items.first().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `part` is `tree` or stands within it, but for the layer a fact
+/// names: a listing typing one is not built in a premise either.
+fn holds(tree: &Syntax, part: &Syntax) -> bool {
+    std::ptr::eq(tree, part)
+        || match tree {
+            Syntax::Map(entries) => entries
+                .iter()
+                .any(|(key, value)| holds(key, part) || holds(value, part)),
+            Syntax::Tuple(items) => items.iter().any(|item| holds(item, part)),
+            Syntax::Application(operator, operand) => {
+                let layer = |at: usize| {
+                    at.checked_sub(1)
+                        .and_then(|before| operand.items[before].as_label())
+                        .is_some_and(|key| key == "in")
+                };
+                holds(operator, part)
+                    || operand
+                        .items
+                        .iter()
+                        .enumerate()
+                        .any(|(at, item)| !layer(at) && holds(item, part))
+                    || operand
+                        .terms
+                        .iter()
+                        .any(|(key, term)| key != "in" && holds(term, part))
+            }
+            _ => false,
+        }
 }
 
 /// Into `found`, each part of `tree` that types the value of a read by a
@@ -1544,8 +1633,60 @@ impl Analyzer {
             Some(Segment::Item(at)) if diagnostic.severity() == Severity::Error => Some(*at),
             _ => None,
         };
+        let keep = |refused: BTreeSet<usize>,
+                    diagnostics: &[Diagnostic],
+                    skipping: &mut BTreeMap<usize, Error>,
+                    said: &mut BTreeMap<usize, Vec<Diagnostic>>| {
+            for form in refused {
+                let of: Vec<Diagnostic> = diagnostics
+                    .iter()
+                    .filter(|diagnostic| at(diagnostic) == Some(form))
+                    .cloned()
+                    .collect();
+                let error = of
+                    .iter()
+                    .find_map(|diagnostic| diagnostic.refusal.clone())
+                    .unwrap_or_else(|| {
+                        Error::Refused(of.first().map(|d| d.message.clone()).unwrap_or_default())
+                    });
+                skipping.insert(form, error);
+                said.insert(form, of);
+            }
+        };
+        // Read once a form is refused, and the forms to judge in the next
+        // pass, where not all are.
+        let mut names: Option<Names> = None;
+        let mut touched: Option<BTreeSet<usize>> = None;
+        // Whether the names are those the forms expand to now.
+        let mut expanded = false;
         loop {
             crate::pattern::next_pass();
+            // A pass over what a refusal touches alone, beside the forms that
+            // define what those read, which are not judged by it: a chain of
+            // forms each refused for the one before is as many such passes,
+            // each of a few forms (#1141). One that refuses none is followed
+            // by a pass over every form, which judges what is left.
+            if let (Some(judged), Some(names)) = (touched.take(), &names) {
+                let gone = |at| skipping.contains_key(&at) || before.passing.contains(&at);
+                let read = names.beside(&judged, gone);
+                self.state = before.clone();
+                self.state.passing = (0..trees.len()).filter(|at| !read.contains(at)).collect();
+                let (_, diagnostics) = self.state.check(trees.to_vec());
+                let refused: BTreeSet<usize> = diagnostics
+                    .iter()
+                    .filter_map(at)
+                    .filter(|at| judged.contains(at))
+                    .collect();
+                if !refused.is_empty() {
+                    touched = names.touched(&refused);
+                    keep(refused, &diagnostics, &mut skipping, &mut said);
+                    expanded = touched.is_some();
+                    continue;
+                }
+                crate::pattern::next_pass();
+            }
+            self.state = before.clone();
+            self.state.skipping = skipping.clone();
             let (analyzed, diagnostics) = self.state.check(trees.to_vec());
             let refused: BTreeSet<usize> = diagnostics
                 .iter()
@@ -1570,23 +1711,16 @@ impl Analyzer {
                     diagnostics,
                 };
             }
-            for form in refused {
-                let of: Vec<Diagnostic> = diagnostics
-                    .iter()
-                    .filter(|diagnostic| at(diagnostic) == Some(form))
-                    .cloned()
-                    .collect();
-                let error = of
-                    .iter()
-                    .find_map(|diagnostic| diagnostic.refusal.clone())
-                    .unwrap_or_else(|| {
-                        Error::Refused(of.first().map(|d| d.message.clone()).unwrap_or_default())
-                    });
-                skipping.insert(form, error);
-                said.insert(form, of);
-            }
-            self.state = before.clone();
-            self.state.skipping = skipping.clone();
+            // The forms expand to other names once a rule about syntax is
+            // refused, which `touched` says by giving none.
+            let known = names
+                .take()
+                .filter(|_| expanded)
+                .unwrap_or_else(|| Names::of(trees, &self.state.agreed));
+            touched = known.touched(&refused);
+            expanded = touched.is_some();
+            names = Some(known);
+            keep(refused, &diagnostics, &mut skipping, &mut said);
         }
     }
 }

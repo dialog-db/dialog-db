@@ -39,9 +39,7 @@ where
         let Some(when) = self.cache.version() else {
             return Err(RetractError::Unobserved);
         };
-        self.capability.retract(when).perform(env).await?;
-        self.cache.clear();
-        Ok(())
+        self.expecting(when, env).await
     }
 
     /// Perform the retraction against a version the caller already
@@ -53,8 +51,9 @@ where
     where
         Env: Provider<memory::Retract>,
     {
-        self.capability.retract(when).perform(env).await?;
-        self.cache.clear();
+        let request = self.cache.request();
+        self.capability.retract(when.clone()).perform(env).await?;
+        request.landed(Some(when), None);
         Ok(())
     }
 }
