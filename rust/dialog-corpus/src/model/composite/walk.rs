@@ -7,7 +7,6 @@
 //! time in proportion to the composite's bytes.
 
 use std::array;
-use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
 use std::iter;
 use std::ops::Range;
@@ -224,10 +223,15 @@ impl References<'_> {
 }
 
 /// Hashes the content, so two views over different tables hash alike: a long
-/// scalar by a hash of its own, which is taken once.
+/// scalar by its bytes where it is first met, and after that by which one it
+/// was. All of it goes to the hasher given, whose key a peer does not know. A
+/// scalar hashed on its own with a known key would let a peer find two that
+/// collide, and make as many composites of the two with one hash as it likes.
 struct Hashes<'a, H> {
     table: Table<'a>,
+    /// Which of the long scalars met each is, from 1.
     found: Found<u64>,
+    met: u64,
     state: &'a mut H,
 }
 
@@ -238,12 +242,15 @@ impl<H: Hasher> Hashes<'_, H> {
         if length <= SHORT {
             self.state.write(self.table.atom(index)?);
         } else {
-            let hash = self.found.get(&self.table, index, |bytes| {
-                let mut hasher = DefaultHasher::new();
-                hasher.write(bytes);
-                Some(hasher.finish())
-            })?;
-            self.state.write_u64(hash);
+            match self.found.at(index) {
+                Some(met) => self.state.write_u64(met),
+                None => {
+                    self.state.write_u64(0);
+                    self.state.write(self.table.atom(index)?);
+                    self.met += 1;
+                    self.found.keep(&self.table, index, self.met);
+                }
+            }
         }
         Some(())
     }
@@ -361,6 +368,7 @@ impl Composite {
         let mut hashes = Hashes {
             table: Table::of(self),
             found: Found::none(),
+            met: 0,
             state,
         };
         hashes.body(self.body);

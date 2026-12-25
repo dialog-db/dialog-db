@@ -30,9 +30,6 @@ What this changes for you:
   items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
   `key_types()`. None decodes the parts it keeps. Use them where you would
   collect `items()` or `entries()` into another composite.
-- A map pattern that names a key by another number type than the map gives it
-  (`3.0` for `3`) leaves that entry out of the rest. It was bound both by name
-  and in the rest.
 - References, equality and the order of composites are as before. What `Hash`
   writes is not, and nothing stores it.
 

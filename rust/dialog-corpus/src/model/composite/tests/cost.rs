@@ -689,3 +689,18 @@ fn it_walks_past_a_scalar_it_has_seen() {
         assert!(*many < few + numbers, "{many} of {few}");
     }
 }
+
+/// Two long scalars that one hash with a known key takes for the same make no
+/// two composites hash alike: a peer can look for such a pair ahead of time,
+/// and tuples of the two were then as many as it liked under one hash.
+#[dialog_common::test]
+fn it_hashes_apart_composites_of_scalars_that_collide() {
+    let pair = ["57c32f08dfb79863", "d1a1e24e3b767694"]
+        .map(|end| text(&format!("{}{end}", "x".repeat(48))));
+    let mut hashes = BTreeSet::new();
+    for choice in 0..1024usize {
+        let items = (0..10).map(|place| pair[choice >> place & 1].clone());
+        hashes.insert(hash(&Composite::tuple(items).unwrap()));
+    }
+    assert_eq!(hashes.len(), 1024);
+}
