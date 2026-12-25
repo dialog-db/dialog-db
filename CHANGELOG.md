@@ -1074,6 +1074,57 @@ What this changes for you:
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.
 
+### Breaking: a number matches by its exact value, however a read spells or types it
+
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320, #1396, #1463, #1521 and #1533.
+
+A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
+
+There is one definition now, and every read asks it:
+
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
+
+What this changes for you:
+
+- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
+- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before. Where the two values are both stored, and some rule concludes into the field too, those forms still miss the older one ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)).
+- **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
+- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
+- **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is therefore found by no literal under that claim, while a variable reads it as 2^53. A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
+- **A literal not covered, yet.** A concept that ties a literal to a `float` read, `(concept (?p :k/d {:x ?p :v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`, concludes the number as written, and so does a `coalesce` that falls back to one. Neither is the float 2^53, so neither joins a stored one. A `deduce` of the same body concludes the float. This is as before; changing it moves identities (#1281).
+- **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
+- **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
+- **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
+- **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
+- **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
+- **A concept of fields of cardinality many asked for one number** either merges the scans of its fields or looks the other fields up entity by entity. A number's estimate was often far too high, so numbers that few entities hold were merged as well, also where the look-ups were many times the faster. Up to 20 times as many entities may hold the other fields as the number for a merge, as before. From there it looks them up where what it looks up is held locally. Where that would have to be fetched, it merges until about 256 times as many, since a merge then fetches fewer blocks. Of 10,000 entities, on a replica that holds none of the tree and fetches nothing ahead:
+  - A number that 157 of them hold is read in 6 round trips for 9 and 42 blocks for 53.
+  - One that 40 hold is read in 7 for 9 and 46 blocks for 52, and one that a single one holds in 6 for 9 and 7 blocks for 52.
+  - Under cardinality one, the number that 157 hold is read in 13 for 149 (#1396).
+
+  No answer changes.
+- **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
+- **Two claims of one standing** in a cell of cardinality one, or under `last`, are elected between by the values held, whatever the field's type reads them as: a stored `0` and `1.5` under `integer` tie as the `0` and the `1.5`. `min` and `max` rank what the type reads, and tie the same way, as a `1` and a `1.5` do. A scan of stored claims already did this; a field some rule concludes, a concept of several fields and a cycle of rules now do too, so which source holds which number changes no answer.
+- **A stored value beside a concluded one** in a cell of cardinality one, neither newer (a rule concluded it from a fact of the same revision), is elected by the tie order every other tie follows, for a value of any type. The stored one always won where the read knew its layer, as every read in the notation does, so such a cell can now answer the other value: a stored `3` beside a concluded `2` answers the same one of the two as a stored `2` beside a concluded `3`.
+- **A field that picks** (`min`, `max`, `last`) meets a number written for it by the number held, in a concept of several fields too, stored or concluded: an `integer` `min` of a `1.5` is found by `1.5` and not by `1`. It still picks by what its type reads.
+- **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
+- **A sized whole type joined with a `float`, for now, is another.** `(?x :a/w* ?n) (?x :b/f* ?n)` with `:a/w*` an `integer8` answers a stored `1.5` beside a `1` in a select, and a `1` beside a `1.5` in a `deduce`, as before (#1100). Under `integer` both answer the first.
+- **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
+- **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
+- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+
+Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
+
+#### Compatibility and migration
+
+- **A number matched by its exact value (#1120).** Nothing stored is rewritten. No identity moves.
+  - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
+  - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
+  - An older release reads what this one writes.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
@@ -1615,6 +1666,41 @@ What this changes for you:
 
 Why: an answer that depends on which rule was read first is no answer.
 
+### A cold read or commit ends however few requests the transport carries at once
+
+[#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
+
+A block read in progress no longer depends on the reader that asked for it.
+Each peer's scheduler has a task that goes on with the requests whose readers
+are away, so they cannot hold every connection while other readers wait.
+
+What this changes for you:
+
+- A read or a commit over a replica that holds little could wait for ever
+  where the transport carries fewer requests at once than the 64 a peer asks a
+  site for, and moves them only while they are polled. It ends now.
+- `dialog_common::Scheduler` starts that task once two requests are under
+  way, on the tokio runtime of the caller that waits, or on the page's or
+  worker's own executor. It holds no request alive: one that nobody wants any
+  more is cancelled as before. Outside of both there is none, and a read is
+  driven as before. It gives readers a few turns first, so that a page that
+  ends early asks for no more blocks than it did.
+- A scan starts every read it makes ahead the first time it waits. It
+  started two at a time where the requests wake themselves in their first
+  poll.
+- `dialog_common::is_driven_for_another` tells a transport that a poll comes
+  from that task and not from the reader. In a browser the S3 transport asks
+  it, so what it fetches ahead of its readers stays bounded as it was.
+
+Why: a merge reads its inputs together and leaves one that has its row until
+the others have theirs. What that input had asked for ahead kept its
+connections meanwhile, and the others waited for one.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is stored and sent is the same. There is
+  nothing to run, and older releases read and sync as before.
+
 ### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139; taken
@@ -1769,6 +1855,30 @@ What this changes for you:
   read in a layer other than the primary (#1261).
 
 Why: a wrong answer nothing reports.
+
+### Breaking: a rule laid over a read that no commit would take fails the read at once
+
+[#1631](https://github.com/dialog-db/dialog-db/pull/1631), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
+
+A rule laid over a query (`QueryLayer::with`, `TransactionQuery::with_rule`) or
+a subscription (`Subscription::with`) that concludes into a channel, into
+another layer or an attribute Dialog-DB keeps was refused where the read
+reached what the rule concludes. It is now refused at the first select or poll,
+before anything is read, whatever the read reaches.
+
+What this changes for you:
+
+- A read that answered beside such a rule, since it did not reach it, fails
+  with `EvaluationError::RefusedRule`. Take the rule off the read. A read of
+  `dialog.rule/error` with the rule laid fails too: the error it answered is
+  the reason the refusal gives.
+- A rule that a peer synced no longer makes a query or a subscription that
+  answered fail for a rule laid over it.
+- A laid rule refused for the rules beside it, or for a relation it needs, is
+  left out and reported as before.
+
+Why: the rule's own text says whether it can be taken, so the caller learns it
+at once, and nothing a peer writes decides it.
 
 ### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
 
@@ -2555,6 +2665,29 @@ in").
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
+### A push lands after a pull took another replica's merge in place of ours
+
+[#1642](https://github.com/dialog-db/dialog-db/pull/1642), for [#1490](https://github.com/dialog-db/dialog-db/issues/1490).
+
+Two replicas that merge the same writes at the same moment hold the same facts
+in two merges, and a pull keeps the greater. A replica that had pushed its own
+merge, or had taken it from the upstream, was then refused its next push,
+though the upstream held nothing that it lacked.
+
+What this changes for you:
+
+- That push lands. It failed with `PushError::NonFastForward`, "expected
+  upstream tree X, found X", until the replica pulled once more.
+- A push that would drop a fact is refused as before, and no push, pull or
+  commit asks for more than it did.
+
+Why: a push is refused only where the upstream holds something the replica
+lacks.
+
+Compatibility: nothing stored is rewritten, and what replicas exchange is the
+same. A replica that is in this state when it is upgraded pulls once more, as
+it had to.
+
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
@@ -2740,6 +2873,26 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### A form refused late leaves nothing behind for the other forms
+
+[#1648](https://github.com/dialog-db/dialog-db/pull/1648), for [#1569](https://github.com/dialog-db/dialog-db/issues/1569).
+
+`check_forms` refuses some forms only after it has analyzed the whole
+document: when they are compiled, or because two of them clash. The other
+forms are now read again without them, as they already were for a form
+refused for what is said of it.
+
+What this changes for you:
+
+- A write that a claim allows is taken where a refused concept names the same
+  relation. It was refused, `Error::Derived`.
+- A form that reads what only a refused form would have defined is refused,
+  `Error::Undeclared`.
+- `check` is unchanged.
+
+Why: a concept that was refused went on deciding what the rest of the
+document could write.
 
 ### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
 
@@ -3954,6 +4107,35 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### Fields over one relation each read every value a rule derives for it
+
+[#1290](https://github.com/dialog-db/dialog-db/pull/1290), which fixes
+[#1254](https://github.com/dialog-db/dialog-db/issues/1254).
+
+A concept may read one relation in two of its fields, and a rule may
+conclude one relation from two of its fields. Beside a rule deriving the
+relation, such a read now answers what it answers where the same values
+are stored: each field takes a value of its own, so an entity with two
+values has a row for each pair of them.
+
+What this changes for you:
+
+- A read of a concept with two fields over one relation, `{p: x/v, q:
+  x/v}`, answers where one rule alone derives `x/v`. It failed before,
+  "covering rule: … does not bind variable", and with it every read that
+  reached a rule reading such a concept, `dialog.rule/error` and
+  `dialog.rule/quarantined` among them, also where the rules came from a
+  peer.
+- A read of a relation of many values that one rule concludes from two of
+  its fields has the values of both. It had those of one field only, with
+  no error.
+
+Why: while nothing is stored under a relation one rule derives, a read of
+it is answered by that rule's body directly. The body gives each field of
+the rule one value a row, which is the answer only where the fields of the
+two pair up one to one. Where they do not, each field is now read on its
+own, as it is beside a second rule.
 
 ### Breaking: an effect on an entry of a collection is refused as one
 
@@ -11538,6 +11720,42 @@ Why: a window of a sorted list paid for every row of the list to show the
 rows of one window. A window over an `integer:` position with bounds of
 zero or more still does, until a range can span number types.
 
+### A read that fetches nothing ahead still makes the lookups of the rows it holds together
+
+For [#1396](https://github.com/dialog-db/dialog-db/issues/1396).
+
+A premise that looks a field up for each row before it made one lookup after
+another where nothing is fetched on a guess (`FetchBudget::ZERO`), so on a
+replica that holds none of the tree every leaf was a round trip of its own.
+Those lookups are no guess: the rows are in hand, and each is made as its
+reader comes to it. They are now made together.
+
+What this changes for you:
+
+- A query, a rule's read and a subscription's poll wait for fewer round trips
+  on a cold replica. The entities of 10,000 that hold one text, 1,000 of them,
+  with one more field each: 250 round trips before, 11 now.
+- The reads an effect makes as a transaction commits are fetched ahead as a
+  query's are. They were not before, whatever the budget.
+- A read whose blocks are all at hand looks nothing up ahead: it starts to
+  once a remote was asked for a block. A premise holds 16 rows ahead of the
+  first, and 256 from the second on. A reader that stops after a few rows may
+  have fetched some blocks it did not use, and waits for no more round trips.
+- `dialog_corpus::Likelihood` has a new variant, `Needed`. A new command,
+  `Lookahead`, takes how many rows a premise is to hold (`Holding`) and
+  answers what the environment makes of it (`Outlook`). An environment of your
+  own that evaluates queries provides it; answering `Outlook::default()` keeps
+  lookups one by one. One that hydrates blocks itself says so with
+  `PreloadQueue::fetch`.
+- An error a premise finds while it looks ahead comes after the rows before
+  it.
+- The sizes of a concept's fields, by which a plan chooses how to join them,
+  are estimated together and not one after the other, so a cold read of
+  several fields waits for fewer round trips whatever its budget.
+
+Why: a zero budget is there to refuse guesses. It also refused what the read
+was sure to ask for.
+
 ### Two attribute scans with a value range join every entity they share
 
 [#924](https://github.com/dialog-db/dialog-db/pull/924)
@@ -14040,6 +14258,10 @@ and names the rule.
   one wrote. Nothing to run.
 - A document writes no `dialog.rule/source`, and a commit writes no non-bytes value there: what a replica already holds under it, its own or a peer's, is not rewritten and is read as before: bytes that are no rule's body are set aside and reported under `dialog.rule/invalid`, and a value that is not bytes is skipped as no rule, as it was. An older release reads what this one writes. Nothing to run.
 - A stored rule may now hold a write folded by `distinct` (`"fold": {"apply": "distinct"}`), which `Aggregator::Distinct` reads back; before, it was never stored and was not read back. An older replica holds no such rule, and nothing it stored is rewritten. A release before this one cannot decode a rule a document with a premise's `(distinct ?s)` or a `deduce` head's `(distinct ?x)` stores: it sets that rule aside as a body it cannot read, and every other rule answers as before. Nothing to run.
+- Nothing a replica stores or syncs changes for a read of one relation in
+  two fields, and no rule's identity moves. A rule reading a relation so,
+  stored by an older release, answers as it is; an older release that
+  syncs it still fails the reads that reach it.
 - A handler under the key HTML gives its event, only in a view: nothing
   a replica stores or syncs is rewritten, and the wire contract is
   unchanged (a binding still carries the event's kind, `click`). A
@@ -14139,6 +14361,8 @@ and names the rule.
   rule keeps its identity and now derives the rows its formula dropped;
   an older release still drops them, so a mixed fleet differs in what
   such a rule derives until every replica upgrades.
+- A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
+  nothing stored changes, and nothing has to be run.
 
 - A replica may already hold two bodies under a rule's entity. Nothing is rewritten: the rule answers again as soon as this release opens the replica, and the other body is reported. An older release reads what this one writes, and still reads the smallest body there. Nothing to run.
 - From this release on, a later one may store a rule's body in a format this one does not read beside the body in format 6, under the same entity: this release goes on answering from the body it reads, and reports the other as `beside`. A release before this one may read the other body in the rule's place, and then the rule answers nothing there.

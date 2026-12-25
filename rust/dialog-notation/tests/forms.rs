@@ -12,7 +12,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, Step, check, check_forms, parse_document};
+use dialog_notation::{
+    Analyzer, Checked, Error, Segment, Step, check, check_forms, parse_document,
+};
 
 #[path = "support/session.rs"]
 mod session;
@@ -602,5 +604,64 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             format!(r#"({PLUMBER} :todo/title "Call Mario")"#),
         ]
     );
+    Ok(())
+}
+
+/// A concept refused only once it is compiled leaves nothing behind for the
+/// other forms, in whatever order they are written: what the claim of its
+/// name allows is written, in the same document and in a later one, and a
+/// form that reads what only the concept would have defined is refused.
+#[dialog_common::test]
+fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    analyzer.applied(&check(&analyzer, "(claim (:c/i integer) :app.c/i)"));
+    let refused = "(concept (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
+    let write = "(assert (x:1 :k/u 1))";
+    let forms = [
+        "(claim (:k/u any) :app.k/s)",
+        refused,
+        "(concept (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
+        write,
+    ];
+    let said = |checked: &Checked, text: &str| -> Vec<(String, Error)> {
+        let trees = parse_document(text).trees;
+        let refusals = checked.refusals().filter_map(|said| {
+            let Some(Segment::Item(at)) = said.path.first() else {
+                return None;
+            };
+            Some((trees[*at].to_string(), said.refusal.clone()?))
+        });
+        refusals.collect()
+    };
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 3, 1, 0]] {
+        let text = order.map(|at| forms[at]).join("\n");
+        let checked = check_forms(&analyzer, &text);
+        let refusals = said(&checked, &text);
+        assert!(
+            matches!(&refusals[..], [(form, Error::Shape(dialog_notation::view::shape::ShapeError::Undetermined(_)))] if form == refused),
+            "{text}: {refusals:?}"
+        );
+        assert!(
+            checked
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::Assert(_)))
+        );
+        let mut later = analyzer.clone();
+        later.applied(&checked);
+        assert_eq!(check(&later, write).refusals().count(), 0, "{text}");
+    }
+    let reads = "(concept (?x :k/w ?v) (?x :k/u {:l ?v}))";
+    for order in [[1, 2, 4], [4, 2, 1], [2, 4, 1]] {
+        let text = order.map(|at| if at == 4 { reads } else { forms[at] });
+        let text = text.join("\n");
+        let refusals = said(&check_forms(&analyzer, &text), &text);
+        assert_eq!(refusals.len(), 2, "{text}: {refusals:?}");
+        let of = refusals.iter().find(|(form, _)| form == reads);
+        assert!(
+            matches!(of, Some((_, Error::Undeclared(name))) if name == ":k/u"),
+            "{text}: {of:?}"
+        );
+    }
     Ok(())
 }
