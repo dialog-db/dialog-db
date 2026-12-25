@@ -1226,13 +1226,41 @@ impl Claim {
         }
     }
 
-    /// What tells this claim from another of its name.
+    /// This claim in the channel, under `sent`, its name with a `!`: a claim
+    /// of no layer that no concept declared.
+    fn sent_as(&self, sent: &str) -> Option<Claim> {
+        (self.layer.is_none() && !self.concept).then(|| Claim {
+            name: sent.to_string(),
+            layer: Some(crate::primitive::CHANNEL.to_string()),
+            ..self.clone()
+        })
+    }
+
+    /// What tells this claim from another of its name: a concept's its
+    /// attribute, as its shape is that of whichever definitions are held.
     #[cfg(feature = "repository")]
-    fn told_by(&self) -> String {
+    pub(crate) fn told_by(&self) -> String {
         match self.concept {
             true => self.the.clone(),
             false => self.form.to_string(),
         }
+    }
+
+    /// What a rule that reads or writes this claim is indexed under, of a
+    /// form that writes `words`: its attribute, or, of a collection, either
+    /// half of its domain and each entry the form may name.
+    #[cfg(feature = "repository")]
+    pub(crate) fn indexed(&self, words: &BTreeSet<String>) -> Vec<String> {
+        if !matches!(self.value, Type::Keyed { .. }) {
+            return vec![self.the.clone()];
+        }
+        let keys = words.iter().map(String::as_str);
+        let keys = keys.filter(|word| !word.contains('/') && !word.starts_with(['?', '_']));
+        ["_position", "_symbol"]
+            .into_iter()
+            .chain(keys)
+            .map(|key| format!("{}/{key}", self.the))
+            .collect()
     }
 
     /// This claim, a concept's, with `value` as its value: of the same
@@ -1686,24 +1714,24 @@ impl Relations {
         self.own = Uncompared(Some(Own::default()));
     }
 
-    /// The claims in force of each name, each by what tells it from another
-    /// of the name ([`hide`](Self::hide)): a concept's by its attribute, as
-    /// its shape is that of whichever definitions are held.
+    /// The claims in force of each name.
     #[cfg(feature = "repository")]
-    pub(crate) fn told_apart(&self) -> impl Iterator<Item = (&String, Vec<String>)> {
-        self.claims.iter().map(|(name, claims)| {
-            let claims = claims.iter().map(Claim::told_by);
-            (name, claims.collect())
-        })
+    pub(crate) fn in_force(&self) -> impl Iterator<Item = (&String, &[Claim])> {
+        let claims = self.claims.iter();
+        claims.map(|(name, claims)| (name, claims.as_slice()))
     }
 
-    /// Declare none of `hidden`, claims by their name and what tells each
-    /// apart.
+    /// Declare none of `hidden`, claims by their name and [what tells each
+    /// apart](Claim::told_by).
     #[cfg(feature = "repository")]
     pub(crate) fn hide(&mut self, hidden: &BTreeSet<(String, String)>) {
+        let mut of: BTreeMap<&String, BTreeSet<&String>> = BTreeMap::new();
         for (name, told) in hidden {
+            of.entry(name).or_default().insert(told);
+        }
+        for (name, hidden) in of {
             if let Some(claims) = self.claims.get_mut(name) {
-                claims.retain(|claim| claim.told_by() != *told);
+                claims.retain(|claim| !hidden.contains(&claim.told_by()));
                 if claims.is_empty() {
                     self.claims.remove(name);
                 }
@@ -1745,15 +1773,25 @@ impl Relations {
             .get(bare)
             .into_iter()
             .flatten()
-            .filter(|claim| claim.layer.is_none() && !claim.concept)
-            .map(|claim| Claim {
-                name: sent.clone(),
-                layer: Some(crate::primitive::CHANNEL.to_string()),
-                ..claim.clone()
-            })
+            .filter_map(|claim| claim.sent_as(&sent))
             .collect();
         if !derived.is_empty() {
             self.channels.insert(sent, derived);
+        }
+    }
+
+    /// Derive what [`rechannel_name`](Self::rechannel_name) does of `name`,
+    /// whose claims are those it was derived from and then `added`.
+    fn channel_more(&mut self, name: &str, added: &[Claim]) {
+        let sent = format!("{name}!");
+        if name.ends_with('!') || self.claims.contains_key(&sent) {
+            return self.rechannel_name(name);
+        }
+        let mut derived = added.iter().filter_map(|claim| claim.sent_as(&sent));
+        if let Some(first) = derived.next() {
+            let channel = self.channels.entry(sent.clone()).or_default();
+            channel.push(first);
+            channel.extend(derived);
         }
     }
 
@@ -1915,7 +1953,9 @@ impl Relations {
         self.forget_transient();
         for (name, (dropped, given)) in &declared.claims {
             let claims = self.claims.entry(name.clone()).or_default();
+            let before = claims.len();
             claims.retain(|known| !dropped.iter().any(|claim| claim.alike(known)));
+            let mut kept = claims.len() == before;
             for claim in given {
                 if claims.iter().any(|known| known.alike(claim)) {
                     continue;
@@ -1925,14 +1965,23 @@ impl Relations {
                 let concept =
                     |known: &&mut Claim| known.concept && claim.concept && known.the == claim.the;
                 match claims.iter_mut().find(concept) {
-                    Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
+                    Some(known) => {
+                        *known = known.shaped(shape(&known.value, &claim.value));
+                        kept = false;
+                    }
                     None => claims.push(claim.clone()),
                 }
             }
+            // Many documents may claim one name, so its channel is derived
+            // anew only where a claim of it went or changed.
+            let added = kept.then(|| claims[before..].to_vec());
             if claims.is_empty() {
                 self.claims.remove(name);
             }
-            self.rechannel_name(name);
+            match added {
+                Some(added) => self.channel_more(name, &added),
+                None => self.rechannel_name(name),
+            }
         }
         for (attribute, (name, reads)) in &declared.derived {
             self.derive(&Derivation {

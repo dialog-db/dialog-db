@@ -803,8 +803,8 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
 
 /// Each link of a chain reads a name its author claimed again later, so
 /// each is read by both claims. All are in force, and a replica with nothing
-/// cached is asked for the rules of every reading of every link at once: a
-/// link does not wait for the one it reads.
+/// cached is asked at once which rules stand on each claim, and then for the
+/// rules of every link: a link does not wait for the one it reads.
 #[dialog_common::test]
 async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     const LENGTH: usize = 20;
@@ -836,7 +836,7 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     assert!(together >= rules, "{together} at once, of {rules} rules");
     let reads = counting.block_reads();
     assert!(
-        reads <= 2 * rules as u64,
+        reads <= 3 * rules as u64,
         "{reads} blocks for {rules} rules"
     );
     Ok(())
@@ -1010,6 +1010,164 @@ async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
                 let said = refusals(document);
                 if !said.is_empty() || author.map(|(_, of)| of) != Some(&rules(document)) {
                     wrong.push(format!("{text}: {said:?}: {order:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// A peer claims the names a concept of mine is written with, however many
+/// times, of whatever types and beside whatever rules of its own: a host that
+/// opens the branch again reads mine as the rule it is stored as, told in
+/// either order, and it answers as before.
+#[dialog_common::test]
+async fn it_keeps_a_form_however_often_a_peer_claims_its_names() -> Result<()> {
+    const TYPES: [&str; 3] = ["text", "integer", "boolean"];
+    // What I write, what of it is asked, and what a peer does at each step.
+    type Peer = fn(&str) -> String;
+    let cases: [(&str, &[&str], Peer); 9] = [
+        (
+            "one name",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (assert (t:1 :k/n "a"))"#,
+                "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            ],
+            |_| String::new(),
+        ),
+        (
+            "two names",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (claim (:k/m text) :app.k/m)
+(assert (t:1 :k/n "a")) (assert (t:1 :k/m "a"))"#,
+                "(concept (?t :k/u ?n) (?t :k/n ?n) (?t :k/m ?n))",
+            ],
+            |by| format!("(claim (:k/m TYPE) :{by}/m)"),
+        ),
+        (
+            "the name it concludes",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (assert (t:1 :k/n "a"))"#,
+                "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            ],
+            |by| format!("(claim (:k/u TYPE) :{by}/u)"),
+        ),
+        (
+            "rules that read each",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (assert (t:1 :k/n "a"))"#,
+                "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            ],
+            |by| format!("(concept (?t :{by}/c ?n) (?t :k/n ?n))"),
+        ),
+        (
+            "concepts of the name it concludes",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (assert (t:1 :k/n "a"))"#,
+                "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            ],
+            |by| {
+                let own = by.replace('.', "/");
+                format!("(claim (:{own} TYPE) :{by}/own) (concept (?t :k/u ?n) (?t :{own} ?n))")
+            },
+        ),
+        (
+            "an entry of a collection",
+            &[
+                r#"(claim (:k/n {text text}) :app.k.n) (assert (t:1 :k/n {"a" "a"}))"#,
+                r#"(concept (?t :k/u ?n) (?t :k/n {"a" ?n}))"#,
+            ],
+            |_| String::new(),
+        ),
+        (
+            "a chain",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (assert (t:1 :k/n "a"))"#,
+                "(concept (?t :k/v ?n) (?t :k/n ?n))",
+                "(concept (?t :k/u ?n) (?t :k/v ?n))",
+            ],
+            |by| format!("(claim (:k/v TYPE) :{by}/v)"),
+        ),
+        (
+            "two forms of one document, each by a claim of its own",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (claim (:k/m text) :app.k/m)
+(assert (t:1 :k/n "a")) (assert (t:1 :k/m "a"))"#,
+                "(concept (?t :k/v ?n) (?t :k/n ?n)) (concept (?t :k/u ?n) (?t :k/m ?n))",
+            ],
+            |by| format!("(claim (:k/m TYPE) :{by}/m)"),
+        ),
+        (
+            "an effect",
+            &[
+                r#"(claim (:k/n text) :app.k/n) (claim (:k/u text) :app.k/u)
+(assert (t:1 :k/u "a"))"#,
+                r#"(effect (?t :k/n _) @name :app.e/n (assert (?t :k/u "b")))"#,
+            ],
+            |by| format!("(claim (:k/u TYPE) :{by}/u)"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, mine, more) in cases {
+        for many in [3, 70] {
+            let (env, peer) = test_session_with_peer().await;
+            let repo = test_repo(&env, &peer).await;
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut author = Analyzer::new()?;
+            let mut stored = Vec::new();
+            for text in mine {
+                let checked = taken(check(&author, text))?;
+                stored.push(rules(&checked));
+                apply(&mut author, &branch, &checked, &env).await?;
+            }
+            let theirs: Vec<String> = (0..many)
+                .map(|at| {
+                    let by = format!("app.{}{at}", ["a", "x"][at % 2]);
+                    let kind = TYPES[at % 3];
+                    format!(
+                        "(claim (:k/n {kind}) :{by}/n) {}",
+                        more(&by).replace("TYPE", kind)
+                    )
+                })
+                .collect();
+            // Each is of a replica that knows no other.
+            for text in &theirs {
+                land(&branch, &[&[text]], &env).await?;
+            }
+            for first in [true, false] {
+                let theirs = theirs.iter().map(String::as_str);
+                let (order, at): (Vec<&str>, usize) = match first {
+                    true => (mine.iter().copied().chain(theirs).collect(), 0),
+                    false => (theirs.chain(mine.iter().copied()).collect(), many),
+                };
+                let mut analyzer = Analyzer::new()?;
+                let documents = landed(&mut analyzer, &branch, &order, &env).await?;
+                for (at, document) in documents.iter().enumerate() {
+                    if let Some(refused) = document.refusals().next() {
+                        let said: String = refused.message.chars().take(200).collect();
+                        wrong.push(format!(
+                            "{case}, {many}, first {first}: {}: {said}",
+                            order[at]
+                        ));
+                    }
+                }
+                let read: Vec<_> = documents[at..at + mine.len()].iter().map(rules).collect();
+                if read != stored {
+                    wrong.push(format!("{case}, {many}, first {first}: other rules"));
+                    continue;
+                }
+                let found = rows(&analyzer, &branch, "(select (?t :k/u ?n))", &env).await;
+                // An effect wrote nothing yet, and a new document that reads a
+                // name two documents define is told so.
+                let asked = ![
+                    "an effect",
+                    "the name it concludes",
+                    "concepts of the name it concludes",
+                ]
+                .contains(&case);
+                if asked && found.as_ref().ok() != Some(&vec![r#"(t:1 :k/u "a")"#.to_string()]) {
+                    wrong.push(format!("{case}, {many}, first {first}: {found:?}"));
                 }
             }
         }

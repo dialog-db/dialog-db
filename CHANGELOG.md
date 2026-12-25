@@ -307,11 +307,15 @@ What this changes for you:
   so. A form whose rules the branch does not hold defines nothing,
   `Error::Unheld`, which is new. Rules an earlier release stored are held
   under other identities: run `Branch::upgrade_rules` first.
-- `landed` asks the branch only whether it holds the rules the documents
-  come to, all at once, and what the effects among them are called, so that a
-  revoke by a name finds them. Where a form fits several claims it asks once
-  more, for the rules of the other readings. On a replica that fetches on
-  demand this fetches what those rules lie in, and nothing where no form does.
+- `landed` asks the branch whether it holds the rules the documents come to,
+  and what the effects among them are called, so that a revoke by a name finds
+  them. Where a form writes a name with several claims, it asks in the same
+  round which rules stand on each of those claims, and then whether the branch
+  holds the rules the form comes to by them. A round is one trip for each level
+  of the tree, and one where the branch's stack is open.
+- What a peer claims takes no form of yours out of force, however many claims
+  of one name it writes: a form is read by the claims that rules on the branch
+  stand on, and a claim no rule stands on is not tried.
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that
