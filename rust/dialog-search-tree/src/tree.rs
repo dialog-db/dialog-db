@@ -17,9 +17,9 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult,
+    TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -725,40 +725,28 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
-        async_stream::try_stream! {
-            let difference = TreeDifference::compute_within_with(
-                self,
-                other,
-                self_storage,
-                other_storage,
-                scope,
-                prefetch,
-            )
-            .await?;
-            for await change in difference.changes_within(scope) {
-                yield change?;
-            }
-        }
+        self.compare_within(
+            other,
+            scope,
+            self_storage,
+            other_storage,
+            prefetch,
+            Wanted::Difference,
+        )
     }
 
-    /// The entries within `scope` that `other` holds and this tree does not,
-    /// or holds with another value, as [`Change::Add`]s.
-    ///
-    /// No block of this tree is fetched for it: where one is not in the
-    /// local archive, the entries of `other` it could have been compared
-    /// with are all reported, those both trees hold among them. So this
-    /// costs no block more than reading `other` whole, and what a caller
-    /// gets is a superset of what differs, which suits one that applies the
-    /// entries to this tree or screens them against it.
-    ///
-    /// What this tree alone holds is not reported.
-    pub fn additions_within<'a, Env>(
+    /// The changes [`differentiate_within_with`](Self::differentiate_within_with)
+    /// streams, or, of `wanted` [`Additions`](Wanted::Additions), those that
+    /// add what `other` holds to this tree. One function, so a caller that
+    /// is asked for either has one stream of them.
+    pub fn compare_within<'a, Env>(
         &'a self,
         other: &'a Self,
         scope: &'a [core::ops::RangeInclusive<Key>],
         self_storage: &'a Env,
         other_storage: &'a Env,
         prefetch: Prefetch,
+        wanted: Wanted,
     ) -> impl Differential<Key, Value> + ConditionalSend + 'a
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
@@ -769,18 +757,20 @@ where
         D: ConditionalSync,
     {
         async_stream::try_stream! {
-            let difference = TreeDifference::compute_additions(
+            let difference = TreeDifference::compute_wanted(
                 self,
                 other,
-                self_storage,
-                other_storage,
+                (self_storage, other_storage),
                 scope,
                 prefetch,
+                wanted,
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                if let change @ crate::Change::Add(_) = change? {
-                    yield change;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
                 }
             }
         }

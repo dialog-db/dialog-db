@@ -19,7 +19,7 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use dialog_search_tree::Differential;
+use dialog_search_tree::{Differential, Prefetch, Wanted};
 use futures_util::future::{Either, join_all};
 use futures_util::{TryStreamExt as _, stream};
 
@@ -1631,21 +1631,19 @@ where
     // fetches each frontier level in one network round trip instead
     // of one per block (the serial chain a fresh clone otherwise
     // degenerates into).
-    let changes = |scope| match base_tree {
-        Some(base_tree) => Either::Left(base_tree.differentiate_within_with(
+    let (base_tree, wanted) = match base_tree {
+        Some(base_tree) => (base_tree, Wanted::Difference),
+        None => (&local_index, Wanted::Additions),
+    };
+    let changes = |scope| {
+        base_tree.compare_within(
             upstream_tree,
             scope,
             &tree_store,
             &tree_store,
-            dialog_search_tree::Prefetch::Eager,
-        )),
-        None => Either::Right(local_index.additions_within(
-            upstream_tree,
-            scope,
-            &tree_store,
-            &tree_store,
-            dialog_search_tree::Prefetch::Eager,
-        )),
+            Prefetch::Eager,
+            wanted,
+        )
     };
     let history_changes = changes(&history_scope);
     let data_changes = changes(&data_scope);
