@@ -431,3 +431,45 @@ native, in memory.
 
 Not run: a pull that brings rules in, wasm, the filesystem store, the branch's own
 suites, the cost.
+
+## The fix of S3 and S2, at `097e85191`
+
+S3 and S2 are fixed. Looking at how the refused rule is chosen turned up a
+fault, S5, that the fix did not bring (the choice is the same in `f17b707b3`,
+from reading).
+
+- **S5, must fix** (ran, `probes/clash-takes-newer-rules.rs`): two stored rules
+  that clash also set aside every rule of the form stored after them. `W` passes
+  a part, `T` compares it (`(?x = 1)`), so the driver refuses them together. Then
+  come five rules that each only warn and one that expands, none of which reads
+  what `W` and `T` do. A check of `(app/ask 5)` sets aside 7 rules: the 6 and
+  `T`. The form comes to nothing. With the same 6 stored before `W` and `T`,
+  only `T` goes and the form expands.
+  - A new rule is hit too: with `W` and `T` stored, a text that writes the
+    expanding rule and uses the form has its own good rule refused, `beside
+    deduce:1:HFbe…`. So does one that writes a rule of another operator whose
+    expansion leads to the form. The author can do nothing in that text to get
+    past it.
+  - Written without a use, the same rule is accepted, and it is then set aside
+    when used.
+  - `W` and `T` need no bad author: each is accepted alone, so two replicas
+    that sync are enough.
+  - Cause: `together` in `stored.rs`. Where the refusal is not
+    `Error::Together` nothing names the rules, "the newest of all goes", and the
+    loop drops from the newest down until the clash itself is cut, taking none
+    of them back. Decision 12 says the newest *of the rules that are bad
+    together* goes, so this is a fault against the design and no new question.
+  - One way out: the rules are kept oldest first, so the one to set aside is the
+    last of the shortest run from the oldest that the driver refuses. That is
+    found by halving, and the rules after it are kept.
+- **S3, fixed** (ran, `probes/premise-pairs.rs`): 55 premises, bare and under
+  `unless`, alone, in pairs, and two in one `unless`: 7,590 rules, each defined
+  and then used in two texts. 1,048 are accepted. None gives an `Err`, and none
+  is accepted by the check and refused by the rules. The two evaluators warn of
+  the same of six forms wherever the engine has no known gap (286 rules).
+  Stored by a peer with a `_` in place of either side or both, for six tests:
+  no `Err`, and each that cannot be answered is set aside and said.
+- **S2, fixed** (ran): the refusal names and quotes the stored rule that has the
+  test, whichever of the two was stored first.
+
+Not run: wasm, the filesystem store, the branch's own suites, the cost.
