@@ -259,7 +259,7 @@ tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
-            |  [ constant … ]              ; one of these, [:done :todo]
+            |  [ keyword … ]               ; one of these, [:done :todo]
 
 formula    ::= (input name output)         ; (?done boolean/not ?flipped)
             |  ({:of ?a :with ?b} math/sum ?c)
