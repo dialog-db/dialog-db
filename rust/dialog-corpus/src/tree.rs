@@ -1701,7 +1701,7 @@ pub fn selector_range(
 /// where the name of an effect was kept while it was part of the rule: no
 /// rule is stored with one now ([`META_NAME`]), and it is among these so
 /// that one stored so is withdrawn whole.
-pub const RULE_STORAGE: [&str; 8] = [
+pub const RULE_STORAGE: [&str; 9] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
     "dialog.rule/derives",
@@ -1710,6 +1710,7 @@ pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/on",
     "dialog.rule/name",
     "dialog.rule/trigger",
+    "dialog.rule/operator",
 ];
 
 /// Whether `the` is one of the attributes a rule is stored as

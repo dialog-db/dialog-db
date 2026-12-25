@@ -6,7 +6,7 @@ use std::mem::take;
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
-fn value(text: &str) -> Value {
+pub(super) fn value(text: &str) -> Value {
     let mut rest = text;
     let value = parse(&mut rest);
     assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");

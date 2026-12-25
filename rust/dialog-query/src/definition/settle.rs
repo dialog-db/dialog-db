@@ -119,7 +119,8 @@ fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
 fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
     let rest = match shape {
         Shape::Term(term) => return each(term),
-        Shape::Optional(held) => return terms_of(held, each),
+        Shape::Optional(held) | Shape::Spread(held) => return terms_of(held, each),
+        Shape::Set(members) => return members.iter_mut().for_each(|held| terms_of(held, each)),
         Shape::Record { entries, rest } => {
             for (_, held) in entries {
                 terms_of(held, each);
@@ -238,7 +239,8 @@ fn settled_parts(shape: &mut Shape) -> Option<Draft> {
     let (parts, open): (Vec<&mut Shape>, bool) = match shape {
         Shape::Term(Term::Constant(value)) => return Some(Draft::Value(value.clone())),
         Shape::Term(_) => return None,
-        Shape::Optional(held) => (vec![held.as_mut()], true),
+        Shape::Optional(held) | Shape::Spread(held) => (vec![held.as_mut()], true),
+        Shape::Set(members) => (members.iter_mut().collect(), false),
         Shape::Record { entries, rest } => (
             entries.iter_mut().map(|(_, held)| held).collect(),
             rest.is_some(),
@@ -269,6 +271,7 @@ fn settled_parts(shape: &mut Shape) -> Option<Draft> {
             Some(Draft::Map(keys.zip(drafts).collect()))
         }
         Shape::List(_) => Some(Draft::List(drafts.collect())),
+        Shape::Set(_) => Some(Draft::Set(drafts.collect())),
         _ => Some(Draft::Tuple(drafts.collect())),
     }
 }

@@ -25,13 +25,15 @@
 //!    `S = R((key member))`, where `key` is the text of the key it is under
 //!    and each variable in it is `?`.
 //! 2. A variable stands in a premise at a path, the tuple of the steps to it:
-//!    the index of an item, or the key of an entry. Its place is
-//!    `P = h(S, R(path))`.
+//!    the index of an item, the key of an entry, or, for a member of a set,
+//!    the bytes of the member's reference with each variable in it `?`. Its
+//!    place is `P = h(S, R(path))`. Members that differ in their variables
+//!    alone have one step, so places can be the same.
 //! 3. Its first colour is `h(P…)` over its places, sorted.
 //! 4. In a round each place gives `h(P, c(y)…)`, over the variables `y` of
-//!    that premise in the order of `R(path)`, and the next colour is
-//!    `h(c, …)` over these, sorted. Rounds go on while each leaves more
-//!    colours than there were.
+//!    that premise in the order of `R(path)`, those of one path in the order
+//!    of their colours, and the next colour is `h(c, …)` over these, sorted.
+//!    Rounds go on while each leaves more colours than there were.
 //!    An `=` whose sides are the same but for their variables has no first
 //!    side: a path into either begins with the index 0, and a place in one has
 //!    the variables of its own side before those of the other.
@@ -46,16 +48,24 @@
 //!    other ends in the same wholes.
 //!
 //! Colours and references are ordered as bytes. A rule that would end in more
-//! than [`WHOLES`] is refused.
+//! than [`WHOLES`] is refused, and so is one that would take more than [`WORK`]
+//! to tell its variables apart. What is counted rests on no name, so a rule is
+//! refused under every naming of its variables or under none.
 
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
-use crate::corpus::{Composite, Draft, Value};
+use crate::corpus::{Composite, CompositeKind, Draft, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most wholes that are compared for one rule.
 const WHOLES: usize = 1024;
+
+/// The most work it takes to number one rule. A reader numbers what a peer
+/// wrote, so this is counted and not timed. A round of step 4 is 8 for each
+/// place and each variable beside it, and comparing `n` variables of one colour
+/// for mirrors is `n * n` for each place.
+const WORK: usize = 1 << 24;
 
 type Colour = [u8; 32];
 
@@ -81,9 +91,11 @@ impl Definition {
             rule: &rule,
             value: &value,
             tried: 0,
+            work: 0,
             least: None,
         };
-        search.number(rule.refined(rule.first()))?;
+        let first = search.refined(rule.first())?;
+        search.number(first)?;
         Ok(search.least.map_or(value, |(_, least)| least))
     }
 }
@@ -133,13 +145,18 @@ fn renamed(
     };
     let mut replaced = Vec::with_capacity(items.len());
     for (at, item) in items.iter().enumerate() {
-        path.push(Value::UnsignedInt(at as u128));
+        // The place of a member among the others rests on the names in it.
+        path.push(match composite.is_set() {
+            true => Value::Bytes(blanked_in(item, inside)?.to_vec()),
+            false => Value::UnsignedInt(at as u128),
+        });
         replaced.push(renamed(item, inside, path, name)?);
         path.pop();
     }
-    Ok(match composite.is_list() {
-        true => Draft::List(replaced),
-        false => Draft::Tuple(replaced),
+    Ok(match composite.kind() {
+        CompositeKind::List => Draft::List(replaced),
+        CompositeKind::Set => Draft::Set(replaced),
+        _ => Draft::Tuple(replaced),
     })
 }
 
@@ -177,7 +194,11 @@ fn changed(
 
 /// The reference of `value` with each variable in it as `?`.
 pub(super) fn blanked(value: &Value) -> Result<Colour, WriteError> {
-    let blank = renamed(value, Mode::Plain, &mut Vec::new(), &mut |_, _| blank())?;
+    blanked_in(value, Mode::Plain)
+}
+
+fn blanked_in(value: &Value, mode: Mode) -> Result<Colour, WriteError> {
+    let blank = renamed(value, mode, &mut Vec::new(), &mut |_, _| blank())?;
     Ok(reference(&blank.value()?))
 }
 
@@ -227,6 +248,9 @@ fn ordered(member: Draft) -> Result<Draft, WriteError> {
 struct Atom {
     shape: Colour,
     sides: Vec<Vec<(usize, Colour)>>,
+    /// The key and the member itself, where two of its variables have one
+    /// place: its slots do not say which of them stand together.
+    alike: Option<(Value, Value)>,
 }
 
 impl Atom {
@@ -246,6 +270,50 @@ impl Atom {
         let from = |side| self.from(side).map(|(at, _)| to(*at)).collect::<Vec<_>>();
         (0..self.sides.len()).map(from).min().unwrap_or_default()
     }
+
+    /// The colours of its variables as they are met from `side`, those of one
+    /// place in their own order.
+    fn beside(&self, side: usize, colours: &[Colour]) -> Vec<Colour> {
+        let (before, after) = self.sides.split_at(side);
+        let mut met = Vec::new();
+        for slots in after.iter().chain(before) {
+            for alike in slots.chunk_by(|(_, one), (_, other)| one == other) {
+                let from = met.len();
+                met.extend(alike.iter().map(|(variable, _)| colours[*variable]));
+                met[from..].sort_unstable();
+            }
+        }
+        met
+    }
+}
+
+/// The reference of `member` under `key` with each variable, an index of
+/// `variables`, named by the index `to` gives it.
+fn moved(
+    key: &Value,
+    member: &Value,
+    variables: &[String],
+    to: impl Fn(usize) -> usize,
+) -> Result<Colour, WriteError> {
+    let named = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
+        let at = variables.binary_search_by(|held| held.as_str().cmp(name));
+        let at = at.map_err(|_| WriteError::Name(name.to_string()))?;
+        numbered(to(at))
+    })?;
+    let named = match twins(member)? {
+        Some(_) => ordered(named)?,
+        None => named,
+    };
+    let whole = Draft::List(vec![Draft::Value(key.clone()), named]).value()?;
+    Ok(reference(&whole))
+}
+
+fn numbered(number: usize) -> Result<Draft, WriteError> {
+    let name = format!("?{number}");
+    match symbol(&name) {
+        Some(name) => Ok(Draft::Value(name)),
+        None => Err(WriteError::Name(name)),
+    }
 }
 
 /// What a rule's variables are told apart by.
@@ -259,12 +327,15 @@ struct Rule {
     twins: Vec<bool>,
     /// The atoms by their shapes and variables alone.
     held: BTreeSet<(Colour, Vec<usize>)>,
+    /// The members of the atoms whose slots do not tell them ([`Atom::alike`]),
+    /// each by [`moved`] to itself.
+    whole: BTreeSet<Colour>,
 }
 
 impl Rule {
     fn new(value: &Value) -> Result<Self, WriteError> {
         type Slot = (usize, Colour, String);
-        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+        let mut found: Vec<(Colour, Vec<Slot>, Option<(Value, Value)>)> = Vec::new();
         let mut twinned = Vec::new();
         changed(value, |key, member| {
             let twins = twins(member)?;
@@ -286,18 +357,26 @@ impl Rule {
             if !slots.is_empty() {
                 let shape = Draft::List(vec![Draft::Value(key.clone()), blanked]).value()?;
                 slots.sort();
-                found.push((reference(&shape), slots));
+                let alike = slots
+                    .windows(2)
+                    .any(|pair| (pair[0].0, pair[0].1) == (pair[1].0, pair[1].1))
+                    .then(|| (key.clone(), member.clone()));
+                found.push((reference(&shape), slots, alike));
             }
             Ok(Draft::Value(member.clone()))
         })?;
         let names: BTreeSet<&String> = found
             .iter()
-            .flat_map(|(_, slots)| slots.iter().map(|(_, _, name)| name))
+            .flat_map(|(_, slots, _)| slots.iter().map(|(_, _, name)| name))
             .collect();
         let variables: Vec<String> = names.into_iter().cloned().collect();
         let mut atoms = Vec::new();
         let mut places = vec![Vec::new(); variables.len()];
-        for (shape, slots) in &found {
+        let mut whole = BTreeSet::new();
+        for (shape, slots, alike) in &found {
+            if let Some((key, member)) = alike {
+                whole.insert(moved(key, member, &variables, |at| at)?);
+            }
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
             for (side, path, name) in slots {
                 let Ok(variable) = variables.binary_search(name) else {
@@ -310,6 +389,7 @@ impl Rule {
             atoms.push(Atom {
                 shape: *shape,
                 sides,
+                alike: alike.clone(),
             });
         }
         let held = atoms
@@ -322,6 +402,7 @@ impl Rule {
             places,
             twins: twinned,
             held,
+            whole,
         })
     }
 
@@ -341,11 +422,28 @@ impl Rule {
             .collect()
     }
 
-    /// Step 4.
-    fn refined(&self, mut colours: Vec<Colour>) -> Vec<Colour> {
+    /// How many places its variables stand in.
+    fn placed(&self) -> usize {
+        self.places.iter().map(Vec::len).sum()
+    }
+
+    /// What a round of step 4 is of [`WORK`].
+    fn round(&self) -> usize {
+        let beside = |atom: &Atom| atom.sides.iter().map(Vec::len).sum::<usize>();
+        let atoms = self.atoms.iter().map(beside);
+        atoms.map(|slots| 8 * slots * slots).sum()
+    }
+
+    /// Step 4, each round counted by `counted`.
+    fn refined(
+        &self,
+        mut colours: Vec<Colour>,
+        mut counted: impl FnMut() -> Result<(), CanonicalError>,
+    ) -> Result<Vec<Colour>, CanonicalError> {
         let count = |colours: &[Colour]| colours.iter().collect::<BTreeSet<_>>().len();
         let mut distinct = count(&colours);
         while distinct < colours.len() {
+            counted()?;
             let next: Vec<Colour> = self
                 .places
                 .iter()
@@ -354,9 +452,8 @@ impl Rule {
                     let mut seen: Vec<Colour> = places
                         .iter()
                         .map(|at| {
-                            let beside = self.atoms[at.0].from(at.1);
-                            let beside = beside.map(|(variable, _)| &colours[*variable]);
-                            joined([self.place(*at)].into_iter().chain(beside))
+                            let beside = self.atoms[at.0].beside(at.1, &colours);
+                            joined([self.place(*at)].into_iter().chain(&beside))
                         })
                         .collect();
                     seen.sort_unstable();
@@ -370,7 +467,7 @@ impl Rule {
             }
             distinct = refined;
         }
-        colours
+        Ok(colours)
     }
 
     /// Step 7. Whether two variables of one colour are mirrors, given the
@@ -422,9 +519,13 @@ impl Rule {
                 .atoms
                 .iter()
                 .filter(|atom| atom.slots().any(|(at, _)| to[*at] != *at))
-                .all(|atom| {
-                    let moved = atom.variables(|at| to[at]);
-                    self.held.contains(&(atom.shape, moved))
+                .all(|atom| match &atom.alike {
+                    Some((key, member)) => moved(key, member, &self.variables, |at| to[at])
+                        .is_ok_and(|moved| self.whole.contains(&moved)),
+                    None => {
+                        let moved = atom.variables(|at| to[at]);
+                        self.held.contains(&(atom.shape, moved))
+                    }
                 })
     }
 }
@@ -433,11 +534,29 @@ struct Search<'a> {
     rule: &'a Rule,
     value: &'a Value,
     tried: usize,
+    /// How much of [`WORK`] is done.
+    work: usize,
     /// The least whole met, and its reference.
     least: Option<(Colour, Value)>,
 }
 
 impl Search<'_> {
+    /// Adds `work` to what is done.
+    fn worked(&mut self, work: usize) -> Result<(), CanonicalError> {
+        self.work = self.work.saturating_add(work);
+        match self.work > WORK {
+            true => Err(CanonicalError::Alike),
+            false => Ok(()),
+        }
+    }
+
+    /// Step 4.
+    fn refined(&mut self, colours: Vec<Colour>) -> Result<Vec<Colour>, CanonicalError> {
+        let rule = self.rule;
+        let round = rule.round();
+        rule.refined(colours, || self.worked(round))
+    }
+
     /// Steps 5 and 6.
     fn number(&mut self, colours: Vec<Colour>) -> Result<(), CanonicalError> {
         // A stack of its own: a rule can have as many levels of these as it
@@ -458,9 +577,11 @@ impl Search<'_> {
                 .map(|&at| {
                     let mut split = colours.clone();
                     split[at] = joined([&mark, &split[at]]);
-                    self.rule.refined(split)
+                    self.refined(split)
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
+            let pairs = splits.len().saturating_mul(splits.len());
+            self.worked(pairs.saturating_mul(self.rule.placed()))?;
             // Those joined by mirrors, directly or through others, are of one
             // kind.
             let mut kind: Vec<usize> = (0..splits.len()).collect();
@@ -502,9 +623,7 @@ impl Search<'_> {
         let value = changed(self.value, |_, member| {
             let numbered = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
                 let number = numbers.get(name).copied().unwrap_or_default();
-                symbol(&format!("?{number}"))
-                    .map(Draft::Value)
-                    .ok_or_else(|| WriteError::Name(name.to_string()))
+                self::numbered(number)
             })?;
             match twins.next() {
                 Some(true) => ordered(numbered),

@@ -238,6 +238,18 @@ pub enum CanonicalError {
          say again what others say"
     )]
     Alike,
+    /// It is larger than a definition is stored.
+    #[error(
+        "it is {size} bytes, and a definition is at most {}",
+        super::named::SIZE
+    )]
+    Large {
+        /// How large it is.
+        size: usize,
+    },
+    /// Its value is not one that reads back.
+    #[error("its value does not read back: {0}")]
+    Unread(Box<ReadError>),
 }
 
 impl From<CompositeError> for CanonicalError {

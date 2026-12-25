@@ -400,6 +400,7 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
             Some(word::QUASIQUOTE) => {
                 return match quoted(held)? {
                     held @ Shape::List(_) => Ok(held),
+                    Shape::Set(_) => Err(ReadError::expected(Part::Shape, held)),
                     _ => Err(ReadError::spelling(
                         value,
                         "with no quasiquote, which only a list stands under",
@@ -447,7 +448,12 @@ fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
     if composite.is_map() {
         return record(value, composite.entries(), mode);
     }
-    // A set takes no pattern: under a quote it is a constant.
+    if let (true, Mode::Quoted) = (composite.is_set(), mode) {
+        let members = composite.items().map(|item| set_member(&item));
+        return Ok(Shape::Set(members.collect::<Result<_, _>>()?));
+    }
+    // A set takes no pattern but under a quasiquote: under a quote it is a
+    // constant.
     match term(value) {
         Ok(term) => Ok(Shape::Term(term)),
         Err(ReadError::Expected {
@@ -465,6 +471,16 @@ fn part(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
     }
 }
 
+/// A member of a set under a quasiquote: `(... SHAPE)` is a [`Shape::Spread`].
+fn set_member(value: &Value) -> Result<Shape, ReadError> {
+    match list(value).as_deref() {
+        Some([opens, held]) if word(opens) == Some(word::REST) => {
+            quoted(held).map(|held| Shape::Spread(Box::new(held)))
+        }
+        _ => quoted(value),
+    }
+}
+
 /// What takes the rest: a variable or a blank.
 fn rest(value: &Value, mode: Mode) -> Result<Term, ReadError> {
     match part(value, mode)? {
@@ -473,7 +489,38 @@ fn rest(value: &Value, mode: Mode) -> Result<Term, ReadError> {
     }
 }
 
+/// The parts of a list or a tuple under a quasiquote, where `...` may stand
+/// anywhere but last.
+fn quoted_sequence(value: &Value, items: Vec<Value>) -> Result<Items, ReadError> {
+    let mut first = Vec::with_capacity(items.len());
+    let mut items = items.iter().peekable();
+    while let Some(item) = items.next() {
+        if word(item) != Some(word::REST) {
+            first.push(quoted(item)?);
+            continue;
+        }
+        let Some(held) = items.next().filter(|held| word(held) != Some(word::REST)) else {
+            return expected(Part::Rest, value);
+        };
+        match quoted(held)? {
+            Shape::Term(term @ (Term::Variable { .. } | Term::Blank { .. }))
+                if items.peek().is_none() =>
+            {
+                return Ok(Items {
+                    first,
+                    rest: Some(term),
+                });
+            }
+            held => first.push(Shape::Spread(Box::new(held))),
+        }
+    }
+    Ok(Items { first, rest: None })
+}
+
 fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
+    if let Mode::Quoted = mode {
+        return quoted_sequence(value, items);
+    }
     let at = items.iter().position(|item| word(item) == Some(word::REST));
     let rest = match at {
         None => None,

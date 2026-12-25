@@ -24,7 +24,9 @@
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
-//! list       ::= (quasiquote (item ...))
+//! list       ::= (quasiquote (part ...))
+//! part       ::= shape | `...` shape                  under a quasiquote alone
+//! set        ::= #{part ...}, where `... shape` is (`...` shape)
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
 //! constant   ::= scalar | (quote value)
@@ -44,6 +46,12 @@
 //! and `(unquote term)` is a term as it is written outside, for a typed
 //! variable and for a constant that needs a quote. There is one level: a
 //! `quote` or a `quasiquote` inside is a symbol like any other.
+//!
+//! What stands under a quasiquote may say `...` anywhere among the parts of a
+//! list or a tuple, and before any shape: `(app/do ... (assert ?0) ?1)`. A set
+//! stands there too. It has no order, so in one `...` and the shape after it
+//! are one member, the list `(... ?0)`. A member that would be such a list
+//! itself has no value, and is refused.
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
@@ -73,14 +81,19 @@ use std::collections::BTreeSet;
 
 mod canonical;
 mod error;
+mod named;
 mod read;
 mod settle;
+pub mod syntax;
+#[cfg(test)]
+mod syntax_tests;
 #[cfg(test)]
 mod tests;
 mod word;
 mod write;
 
 pub use error::{CanonicalError, Part, ReadError, WriteError};
+pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use word::TypeWord;
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
@@ -318,6 +331,14 @@ pub enum Shape {
     /// `(option ?0)`: the value where there is one, and absence where there is
     /// none.
     Optional(Box<Shape>),
+    /// `#{(assert ?0) (... ?1)}` under a quasiquote: a set. Its members have no
+    /// order.
+    Set(Vec<Shape>),
+    /// `... SHAPE` under a quasiquote, among the parts of a list, a tuple or a
+    /// set: as many parts as there are, each of the shape. In a list or a
+    /// tuple one that is last and before a variable or a blank is
+    /// [`Items::rest`], and is not written so.
+    Spread(Box<Shape>),
 }
 
 /// The items of a tuple or a list.
