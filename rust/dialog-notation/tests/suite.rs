@@ -252,6 +252,8 @@ mod query_word;
 mod quotient;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
+#[path = "recursive_retraction.rs"]
+mod recursive_retraction;
 #[path = "refreshed.rs"]
 mod refreshed;
 #[path = "refusal_codes.rs"]
