@@ -223,6 +223,14 @@ pub async fn check_on<E: Reader>(
         }
     }
     let (by, rows) = evaluated.by;
+    // Where no rule takes part the text is what `check` says it is.
+    if by.lowered().is_empty() {
+        let mut checked = crate::check(analyzer, text);
+        said.append(&mut checked.diagnostics);
+        checked.diagnostics = said;
+        placed(&mut checked, written);
+        return Ok(checked);
+    }
     let mut checked = compiled(analyzer, &trees, &others, evaluated.forms, said, &written);
     checked.origin = Origins::of(by, rows);
     if checked.refusals().next().is_none() {
