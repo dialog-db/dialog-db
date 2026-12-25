@@ -1568,6 +1568,29 @@ Why: the test needs a GET that has read and not answered, and it used to
 win that moment only by chance (#1103, #1146). Keeping the hold behind a
 feature keeps it out of the read path of every build that ships.
 
+### A listing in what is written is refused with a reason of its own
+
+[#1634](https://github.com/dialog-db/dialog-db/pull/1634), for [#1522](https://github.com/dialog-db/dialog-db/issues/1522).
+
+`([:done :todo] ?v)` says which cases `?v` is read as, so it stands in a
+premise. In what a form writes, the `:assert` or `:retract` of an `induce`, the
+head of a `deduce`, an `effect`'s writes or the markup of a view, nothing is
+read, and it was refused as a sentinel that is not built.
+
+What this changes for you:
+
+- It is refused still, `Error::TypesNoRead` in place of `Error::Unbuilt`, by the
+  code `types-no-read`. The message names the listing and says what to write
+  instead: its variable there and the listing in the premise that reads it, or
+  the value, in an `assert` or a `retract` that is a statement of its own.
+- A listing in the head of a concept, or typing a layer, keeps
+  `Error::Unbuilt`.
+
+Why: a refusal says what its author can do about it.
+
+Compatibility: nothing stored or synced changes, and the same documents are
+taken.
+
 ### Breaking: a read naming no layer reads where it is evaluated, and a claim says no layer
 
 Milestone 1.2, C1 part 4 (decision A'). This decision was taken by
