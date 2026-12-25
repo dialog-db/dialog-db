@@ -104,7 +104,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
 };
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -222,6 +222,20 @@ impl Pass {
             }
         }
         runs
+    }
+
+    /// The rules of `filed` that were held before the round, by a layer
+    /// whose rules this pass runs, or by a session layer.
+    fn held(&self, filed: &BTreeMap<Entity, Named>, dispatch: &Dispatch<'_>) -> BTreeSet<Entity> {
+        let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
+        let mut held: BTreeSet<Entity> = dispatch.held.sources.keys().cloned().collect();
+        for (rule, named) in filed {
+            let mut holders = named.iter().filter_map(|at| holders.get(*at));
+            if holders.any(|holder| holder.is_none_or(|layer| !self.skips(layer, rule))) {
+                held.insert(rule.clone());
+            }
+        }
+        held
     }
 
     fn skips(&self, layer: &Entity, rule: &Entity) -> bool {
@@ -619,10 +633,17 @@ where
             // what it stood over in a cell of one value, comes to hold without
             // it. One this commit retracts itself wakes nothing: it answers
             // until the commit has landed, so what it concludes would fire.
+            //
+            // A rule that was held already and is saved again is not
+            // installed: it has met what holds. One that arrives so brings no
+            // `dialog.rule/on` row (see [`arrivals`]); one a commit saves is
+            // looked up below.
             let on = on_attr();
             let reads = reads_attr();
             let derives = derives_attr();
             let mut installed: BTreeSet<Entity> = BTreeSet::new();
+            // The rules saved under each key of the index.
+            let mut saved: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
@@ -634,7 +655,11 @@ where
                         if round == 1 && !pass.installs(at, layer, &a.of) {
                             continue;
                         }
-                        installed.insert(a.of.clone());
+                        if arriving(&at) {
+                            installed.insert(a.of.clone());
+                        } else if let Value::Entity(key) = &a.is {
+                            saved.entry(key.clone()).or_default().insert(a.of.clone());
+                        }
                     }
                     Instruction::Assert(a, _) if a.the == reads => {
                         installed_deductive.insert(a.of.clone());
@@ -690,14 +715,22 @@ where
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
             // Nothing ever enumerates all rules.
-            let filed = dispatch
-                .rules(
-                    Watch::On,
-                    touched.iter().flat_map(Reach::probes),
-                    &overlay,
-                    env,
-                )
-                .await?;
+            let filed = dispatch.rules(
+                Watch::On,
+                touched.iter().flat_map(Reach::probes),
+                &overlay,
+                env,
+            );
+            // Beside it, what is filed where the round saves a rule: one that
+            // was not filed there yet is installed.
+            let saves = saved.into_iter().map(async |(key, mut rules)| {
+                let under = dispatch.rules(Watch::On, once(key), &overlay, env);
+                let held = pass.held(&under.await?, &dispatch);
+                rules.retain(|rule| !held.contains(rule));
+                Ok::<_, CommitError>(rules)
+            });
+            let (filed, saves) = try_join(filed, try_join_all(saves)).await?;
+            installed.extend(saves.into_iter().flatten());
             let mut candidates = pass.runs(filed, &dispatch, &overlay);
             for entity in &installed {
                 candidates.entry(entity.clone()).or_default();
@@ -1112,7 +1145,8 @@ struct OverlayTriggers {
     /// Rule entities whose own `dialog.rule/source` is retracted, each
     /// from its holder: excluded from dispatch there, even if the
     /// committed slice still lists them. Withdrawing another body from
-    /// beside a rule's own leaves the rule.
+    /// beside a rule's own leaves the rule, and so does saving it again
+    /// after it is withdrawn.
     removed: BTreeSet<(Holder, Entity)>,
 }
 
@@ -1201,6 +1235,10 @@ impl OverlayTriggers {
                     let bodies = self.sources.entry(entity.clone()).or_default();
                     if !bodies.contains(bytes) {
                         bodies.push(bytes.clone());
+                    }
+                    // Taken back and then saved in one batch, it stands.
+                    if !self.removed.is_empty() && judge_body(entity, bytes).is_ok() {
+                        self.removed.remove(&(holder.clone(), entity.clone()));
                     }
                 }
                 Change::Retract(Value::Bytes(bytes)) if judge_body(entity, bytes).is_ok() => {

@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey, Fact,
@@ -1201,7 +1201,11 @@ async fn difference(
     let mut rows = Vec::new();
     let mut left = Vec::new();
     let mut entered = Vec::new();
-    let derives = derives_attr();
+    let (derives, on) = (derives_attr(), on_attr());
+    // The versions of the row that starts a rule in the one tree, until the
+    // other's is met.
+    let mut starts: BTreeMap<_, Vec<Version>> = BTreeMap::new();
+    let mut stands = BTreeSet::new();
     let mut repointed = BTreeSet::new();
     let mut seen = BTreeSet::new();
     while let Some(change) = diff.try_next().await? {
@@ -1256,10 +1260,26 @@ async fn difference(
                 }
             }
         }
+        if fact.the == on {
+            let versions: Vec<_> = datum.versions().copied().collect();
+            let other = starts.insert(identity(&fact), versions.clone());
+            if other.is_some_and(|other| versions.iter().any(|at| other.contains(at))) {
+                stands.insert(identity(&fact));
+            }
+        }
         rows.push(if arriving {
             Instruction::Assert(fact, Cardinality::Many)
         } else {
             Instruction::Retract(fact)
+        });
+    }
+    // A rule written again while it was held neither entered nor left. One
+    // taken back and written anew shares no write with what it was.
+    if !stands.is_empty() {
+        rows.retain(|row| match row {
+            Instruction::Assert(fact, _) | Instruction::Retract(fact) => {
+                fact.the != on || !stands.contains(&identity(fact))
+            }
         });
     }
     Ok(Difference {
