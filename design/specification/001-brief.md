@@ -164,8 +164,8 @@ says more, or other, than this page:
    definition uses, so adding a construct moves no existing definition.
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
    defined, as a write of it would be.
-6. **`:unless`.** The chapter has it as a key of the rule; the code reads
-   `(unless premise)` inside `:when`. Which stands?
+6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
+   members of `:when`; the rule has no `:unless` key.
 7. **Is `:syntax/expansion` starred?** You said "Starred" on 12-22; the build treats it
    as one value and refuses two that differ.
 
