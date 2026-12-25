@@ -62,7 +62,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "effect",
             format!(
-                r#"(effect (?x :m/go "k") :name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
+                r#"(effect (?x :m/go "k") @name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
             ),
             asked("effect"),
         ),
@@ -249,7 +249,7 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
                 at % 3 + 3
             );
             for (relation, value) in [
-                ("a", ["5", "3", r#""5""#, "", "5.5"][at % 5]),
+                ("a", ["5", "3", r#""5""#, "", "6.5"][at % 5]),
                 ("c", ["3", "5", "4", r#""3""#, "", "3"][at % 6]),
             ] {
                 if !value.is_empty() {
