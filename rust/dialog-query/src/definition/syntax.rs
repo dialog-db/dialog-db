@@ -32,7 +32,7 @@ use super::{
 use crate::corpus::{Entity, Value};
 use crate::rule::statement::{derives_attr, on_entity, operator_attr, reads_attr, source_attr};
 use crate::{Statement, Update};
-use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::{is_reserved, is_withheld_from_rules};
 use dialog_corpus::{Cardinality, Relation};
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -265,7 +265,7 @@ impl SyntaxRule {
             };
             if CONCLUDED.contains(&the.as_str()) {
                 about = true;
-            } else if is_reserved(the.as_str()) {
+            } else if is_withheld_from_rules(the.as_str()) {
                 return Err(SyntaxRuleError::Reserved {
                     relation: the.to_string(),
                 });

@@ -473,7 +473,9 @@ async fn it_sets_aside_a_rule_for_a_view() -> Result<()> {
     );
     assert!(stored(&branch, &session, &entity).await?.is_empty());
     arrive(&branch, &session, facts).await?;
-    let (used, aside) = taken(&branch, &session, &["view/html"]).await?;
+    let mut rules = branch.syntax_rules();
+    assert!(!rules.take(["view/html", "concept"], &session).await?);
+    let (used, aside) = taken(&branch, &session, &["view/html", "app/say"]).await?;
     assert_eq!((used, aside), (BTreeSet::new(), vec![]));
     let reported = reported(&branch, &session).await?;
     assert!(reported.iter().any(|(rule, _)| *rule == entity));

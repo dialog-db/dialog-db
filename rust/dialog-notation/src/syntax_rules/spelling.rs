@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_query::rule::canonical::{Atom, labelling};
 
+use dialog_corpus::tree::APPROVED_WITH;
+
 use super::lower::{Conclusion, READ, READ_ATTRIBUTE};
+use crate::phase::claim::APPROVED;
 use crate::phase::{self, Claim};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::{Error, Syntax};
@@ -62,8 +65,17 @@ impl Kept {
         }
         match self.claimed.get(relation) {
             Some(under) => under.iter().map(|under| under.the.as_str()).collect(),
+            None if relation == APPROVED => vec![APPROVED_WITH],
             None => vec![relation],
         }
+    }
+
+    /// The names the claims keep under the attribute `the`.
+    pub(super) fn named(&self, the: &str) -> impl Iterator<Item = &str> {
+        self.claimed
+            .iter()
+            .filter(move |(_, under)| under.iter().any(|under| under.the == the))
+            .map(|(name, _)| name.as_str())
     }
 
     /// Whether `relation` is one a rule reads which rule concluded by.

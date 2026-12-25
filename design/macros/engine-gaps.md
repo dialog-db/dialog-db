@@ -1546,9 +1546,37 @@ are compiled once a process, the first time that happens. The driver words
 the warning, since a rule's name and the first characters of its entity are
 its own to say. The warning has no row of origin.
 
-Approval of a pair (#1691) is one more premise of that last rule. A pair can
-come both ways round, so the premise has to read the approval in either
-direction, through a rule that concludes it both ways.
+### Two rules approved together (#1691)
+
+    (assert (rule:A :syntax/approved-with* rule:B))
+
+silences the warning for the two rules, at every form and whichever of them
+it names first (the maintainer, 2026-12-25: "Approve by pair"; "declaring two
+rules compatible seems enough for now"). It changes nothing a form comes to.
+
+- It is a fact of the space, under `dialog.syntax/approved-with`. Every
+  document knows the relation without a claim, and the warning says the form
+  to write, with both entities. That attribute is one more under `dialog.`
+  that an application may write (`dialog_corpus::tree::APPROVED_WITH`).
+- It is read as it is stored in the branch (`Approvals`), by the rules that
+  disagree, once each, and only when two do. So a compile with no such form
+  reads nothing. An approval kept in a session layer is no member's word to
+  the others, and does not count.
+- It is one more premise of the last of the five rules, `(unless (?one
+  :syntax/approved-with* ?other))`. The driver gives it each approval both
+  ways round.
+- No rule says it. A deduction or an effect that would is refused where it is
+  written (`Error::Approves`), at the commit, and set aside where a peer's
+  arrives (`is_withheld_from_rules`). A rule about syntax may not name it, and
+  one whose expansion makes it under another name is refused at the form.
+- An edited rule is another entity and its pairs warn again. A renamed rule
+  is the same rule and they do not.
+- A text that defines and uses the rules may approve them too, since it is
+  applied whole.
+
+An approval names the rules as the space stores them. A host that expands by
+stored rules has to tell the driver those entities, and give it the branch
+(`Rules::expand_approved`, `Approvals::of`).
 
 ### Rules that cannot be evaluated together
 
@@ -1606,9 +1634,15 @@ wrote sets one aside instead, which is the business of the store of rules.
 - Several expansions of a form inside another (above).
 - A rule that takes apart, denies or gathers a relation which a gathering
   rule concludes is refused with its whole set, by the lowering.
-- A rule whose only premise is a fold over a relation another rule concludes
-  is accepted and never answers. The cause was not looked for. It breaks "what
-  is accepted runs" and wants an issue.
+- On this base, a relation a fold concludes, joined with a pattern of the
+  form, gives nothing. The rule that folds is not at fault: the engine joins
+  such a conclusion with no fact of a session layer, on plain data too. On
+  the newer 0.6 base (`407c6929`) the same join answers where the premise
+  names its layer, as the lowered one does. It is recorded on #1261.
+- The forms are kept in the session's layer, and most premises of a lowered
+  rule name no layer. A premise that names none is to read `:memory` inside a
+  definition too (#1261, decided 2026-12-25; #1591). Every premise the
+  lowering and `apart.rs` write has to name its layer before that lands.
 - A compile tells rules apart only where an answer needs it. Rules with no
   `:name` always need it, since what a form came through is said by entity: 60
   such rules take about 580 ms to compile in the test build, against 135 ms
@@ -1641,8 +1675,13 @@ over the baseline. That excess is the sort of set members in `pattern.rs`
 - Clippy with warnings as errors over all targets and features of
   `dialog-notation`, and `cargo fmt`.
 
-Not run: anything on wasm, the `dialog-repository` suite, the perf and
-replication gates, and a comparison by the clock.
+- For the approval of two rules, added last: `tests/syntax_approval.rs`, 11
+  tests, both ways of evaluating; the library tests of `dialog-corpus` (364,
+  1 ignored) and `dialog-repository` (1,864); and of `dialog-notation`, its
+  library, `notation`, `reserved_names` and the files about syntax rules.
+
+Not run: anything on wasm, the perf and replication gates, the counts again
+after the approval, and a comparison by the clock.
 
 ## What was run, and what was not
 

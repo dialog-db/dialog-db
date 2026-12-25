@@ -30,17 +30,19 @@ What this changes for you:
   checks a document that is to be applied to a branch. The rules about syntax
   it defines are steps of what it compiles to (`Step::Syntax`), so `apply` stores
   them, and its forms are expanded by the rules the branch stores as well as its
-  own. `check` is unchanged and knows of no stored rule.
+  own. A document with no operator but Dialog's own looks nothing up. `check` is
+  unchanged and knows of no stored rule.
 - `Step` and `apply::Installation` have a new variant, `Syntax`, so a match on
   either that names each needs it.
 - A stored rule that cannot be used takes no part, and each form that leads to it
-  is warned of it. One is withdrawn as any rule is, `(retract deduce:1:…)`.
+  is warned of it. Two that give a form different expansions are warned of until
+  the branch or the text approves them together. A rule is withdrawn as any rule is, `(retract deduce:1:…)`.
 - A document may be checked and applied again. A rule the branch holds is not
   written again, so it stays as old as it was, and a newer rule that is bad
   beside it is the one set aside.
 - Underneath, `stored` makes the stored rule of a written one, a `SyntaxRule`,
   which is asserted in a transaction as any statement is, and `expand_stored`
-  expands forms by the rules a branch stores.
+  expands forms by the rules a branch stores, with the `Approvals` it is given.
 - `Branch::syntax_rules` reads the rules of the operators it is given, and
   says which it set aside and why.
 - A commit refuses a rule that no replica could use, with
@@ -65,6 +67,37 @@ one a peer writes must not stop them.
 - Nothing is rewritten: no rule about syntax was stored before. A release
   before this one keeps and syncs the facts of a stored one and expands nothing
   by it.
+
+### Two rules about syntax are approved together by a fact
+
+[#1691](https://github.com/dialog-db/dialog-db/issues/1691) (the maintainer,
+2026-12-25: "Approve by pair").
+
+A member who means two rules to expand one form says so once,
+`(assert (rule:A :syntax/approved-with* rule:B))`, and no form warns of the
+two again, whichever of them the fact names first. Both rules take part
+approved or not. The warning gives the form to write.
+
+What this changes for you:
+
+- `:syntax/approved-with*` is known to every document without a claim, kept
+  under `dialog.syntax/approved-with`, which an application may write: a
+  commit of that attribute was refused as reserved.
+- No rule may conclude or write it. `check` refuses one
+  (`Error::Approves`), the commit does (`RuleError::Reserved`,
+  `DialogCorpusError::ReservedRelation`), and what a peer's rule would write
+  is set aside. A rule about syntax may not name it, and a form it makes that
+  approves two rules is refused unless the author wrote the approval.
+- New: `syntax_rules::Approvals` and `Rules::expand_approved`, which take the
+  branch the approvals are read from. They are read only once two rules
+  disagree about a form. `syntax_rules::check` counts the approvals of its
+  own text.
+- An edited rule is another rule, so its pairs warn again; a renamed one is
+  not.
+
+Why: a warning that cannot be answered is soon ignored. The answer is a fact
+that syncs, so two replicas that each added a rule are told of the pair
+nobody approved.
 
 ### Every expansion of a form is kept, and two rules that differ are a warning
 

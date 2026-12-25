@@ -39,6 +39,8 @@ use dialog_query::definition::{Definition, Member, Pick, Premise, The};
 
 use dialog_repository::SyntaxRules;
 
+use super::approval::Approvals;
+
 use super::engine::{Expanded, Gathered, Rules};
 use super::lower;
 use crate::form::{Form, Part};
@@ -128,12 +130,16 @@ pub struct Compiled {
 /// A rule the driver refuses takes no part, as one that cannot be read does
 /// not, and the others do. Of rules it refuses only beside each other the
 /// newer takes none. An error is a read that failed.
+///
+/// Two rules that conclude different forms of one form are warned of unless
+/// `approvals` has them, by the entities they are stored under.
 pub async fn expand_stored<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
+    approvals: &Approvals<'_>,
     env: &E,
 ) -> Result<Compiled, Error> {
-    let evaluated = evaluate(forms, rules, env).await?;
+    let evaluated = evaluate(forms, rules, approvals, env).await?;
     let mut words = BTreeSet::new();
     forms.iter().for_each(|form| applied(form, &mut words));
     let made = evaluated.forms.iter().flatten();
@@ -168,6 +174,7 @@ pub(super) struct Evaluated {
 pub(super) async fn evaluate<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
+    approvals: &Approvals<'_>,
     env: &E,
 ) -> Result<Evaluated, Error> {
     let mut words = BTreeSet::new();
@@ -179,7 +186,7 @@ pub(super) async fn evaluate<E: Reader>(
             .await
             .map_err(|error| Error::Read(error.to_string()))?;
         let (together, mut refused) = together(rules.rules().collect(), &mut alone)?;
-        let (given, gathered) = together.expand_gathered(forms, env).await?;
+        let (given, gathered) = together.expand_gathered(forms, approvals, env).await?;
         let known = words.len();
         given
             .iter()

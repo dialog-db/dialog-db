@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base58::ToBase58 as _;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
@@ -15,6 +16,7 @@ use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
 use super::apart::{ONE, OTHER, apart};
+use super::approval::Approvals;
 use super::lower::whole::{
     AFTER_ATTRIBUTE, FORM_CLAIMS, KEY_ATTRIBUTE, KEYED_ATTRIBUTE, OPERATOR_ATTRIBUTE,
     VALUE_ATTRIBUTE, keyed,
@@ -30,6 +32,7 @@ use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
 use crate::phase;
+use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
@@ -578,6 +581,12 @@ pub(super) fn origin(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
     .with_layer(Term::var("layer"));
     PremiseQuery::new(vec![read.into()], [FORM, CONCLUDED])
         .map_err(|error| refused("the query of what the rules conclude", error))
+}
+
+/// The attribute an approval of two rules is given under.
+fn approved() -> Result<AttributeDescriptor, Error> {
+    serde_json::from_value(json!({ "the": APPROVED_WITH, "cardinality": "many" }))
+        .map_err(|error| refused("the attribute of an approval", error))
 }
 
 /// The attribute what is concluded by each relation is given under to a
@@ -1702,12 +1711,36 @@ impl Rules {
         &self,
         forms: &[&Syntax],
         candidates: Vec<(usize, Candidate)>,
+        approvals: &Approvals<'_>,
         env: &E,
     ) -> Result<Vec<(usize, Vec<String>)>, Error> {
         let told = self.told();
         let apart = apart()?;
         let memory = Ephemeral::new();
         let mut places: HashMap<Entity, usize> = HashMap::new();
+        let disagree: BTreeSet<&Entity> = candidates
+            .iter()
+            .flat_map(|(_, concluded)| concluded.iter().map(|(_, _, rule)| &told[*rule]))
+            .collect();
+        for one in &disagree {
+            for other in approvals.with(one, env).await? {
+                if !disagree.contains(&other) {
+                    continue;
+                }
+                for (one, other) in [(*one, &other), (&other, *one)] {
+                    let with = Value::Entity(other.clone());
+                    let with = approved()?
+                        .resolve(with)
+                        .map_err(|error| refused("the approval of two rules", error))?;
+                    memory
+                        .assert(ConceptStatement {
+                            this: one.clone(),
+                            with: vec![with],
+                        })
+                        .map_err(|error| refused("holding an approval in memory", error))?;
+                }
+            }
+        }
         for (at, concluded) in candidates {
             let this: Entity = format!("form:{at}")
                 .parse()
@@ -1738,7 +1771,7 @@ impl Rules {
             )));
         }
         // Each pair once, by the names the driver says its rules by.
-        let mut pairs: BTreeMap<usize, BTreeSet<[String; 2]>> = BTreeMap::new();
+        let mut pairs: BTreeMap<usize, BTreeSet<[(String, Entity); 2]>> = BTreeMap::new();
         for row in answered {
             let unread = || Error::Read("a pair of rules that differ is not two rules".into());
             let (Some(Value::Entity(form)), Some(pair)) = (row.get(FORM), row.get(CONCLUDED))
@@ -1746,13 +1779,13 @@ impl Rules {
                 return Err(unread());
             };
             let pair = data::entries(pair)?.ok_or_else(unread)?;
-            let named = |field: &str| -> Result<String, Error> {
+            let named = |field: &str| -> Result<(String, Entity), Error> {
                 let Some(Value::Entity(entity)) = pair.get(field) else {
                     return Err(unread());
                 };
                 told.iter()
                     .position(|told| told == entity)
-                    .map(|rule| self.said(rule, true))
+                    .map(|rule| (self.said(rule, true), entity.clone()))
                     .ok_or_else(unread)
             };
             let mut names = [named(ONE)?, named(OTHER)?];
@@ -1765,10 +1798,12 @@ impl Rules {
             .map(|(at, pairs)| {
                 let warnings = pairs
                     .into_iter()
-                    .map(|[one, other]| {
+                    .map(|[(one, first), (other, second)]| {
                         format!(
                             "{}: the rules `{one}` and `{other}` conclude different forms of it, \
-                             and every one of them is compiled. Where that is not meant, {ADVICE}",
+                             and every one of them is compiled. Where that is meant, approve the \
+                             two together, once for every form: `(assert ({first} :{APPROVED} \
+                             {second}))`. Where it is not, {ADVICE}",
                             forms[at]
                         )
                     })
@@ -2015,7 +2050,8 @@ impl Rules {
         forms: &[&Syntax],
         env: &E,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
-        self.round_into(forms, env, None).await
+        self.round_into(forms, &Approvals::default(), env, None)
+            .await
     }
 
     /// [`round`](Self::round), the rows of each form's origin gathered
@@ -2023,6 +2059,7 @@ impl Rules {
     async fn round_into<E: Reader>(
         &self,
         forms: &[&Syntax],
+        approvals: &Approvals<'_>,
         env: &E,
         gathered: Option<&mut Gathered>,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
@@ -2035,7 +2072,7 @@ impl Rules {
         let mut apart = Vec::new();
         let mut outcomes = self.concluded_into(forms, &held, answers, gathered, &mut apart);
         if !apart.is_empty() {
-            for (at, warnings) in self.told_apart(forms, apart, env).await? {
+            for (at, warnings) in self.told_apart(forms, apart, approvals, env).await? {
                 outcomes[at].1.extend(warnings);
             }
         }
@@ -2051,7 +2088,8 @@ impl Rules {
         env: &E,
     ) -> Result<Vec<Origin>, Error> {
         let mut gathered = Vec::new();
-        self.round_into(forms, env, Some(&mut gathered)).await?;
+        self.round_into(forms, &Approvals::default(), env, Some(&mut gathered))
+            .await?;
         Ok(self.origins(&gathered))
     }
 
@@ -2063,7 +2101,9 @@ impl Rules {
         forms: &[Syntax],
         env: &E,
     ) -> Result<(Vec<Result<Expanded, Error>>, Vec<Origin>), Error> {
-        let (expanded, gathered) = self.expand_gathered(forms, env).await?;
+        let (expanded, gathered) = self
+            .expand_gathered(forms, &Approvals::default(), env)
+            .await?;
         Ok((expanded, self.origins(&gathered)))
     }
 
@@ -2074,10 +2114,13 @@ impl Rules {
     pub(super) async fn expand_gathered<E: Reader>(
         &self,
         forms: &[Syntax],
+        approvals: &Approvals<'_>,
         env: &E,
     ) -> Result<(Vec<Result<Expanded, Error>>, Gathered), Error> {
         let mut gathered = Vec::new();
-        let expanded = self.expand_into(forms, env, Some(&mut gathered)).await?;
+        let expanded = self
+            .expand_into(forms, approvals, env, Some(&mut gathered))
+            .await?;
         Ok((expanded, gathered))
     }
 
@@ -2105,7 +2148,19 @@ impl Rules {
         forms: &[Syntax],
         env: &E,
     ) -> Result<Vec<Result<Expanded, Error>>, Error> {
-        self.expand_into(forms, env, None).await
+        self.expand_approved(forms, &Approvals::default(), env)
+            .await
+    }
+
+    /// [`expand`](Self::expand), with no warning of two rules a member
+    /// approved together by `approvals`.
+    pub async fn expand_approved<E: Reader>(
+        &self,
+        forms: &[Syntax],
+        approvals: &Approvals<'_>,
+        env: &E,
+    ) -> Result<Vec<Result<Expanded, Error>>, Error> {
+        self.expand_into(forms, approvals, env, None).await
     }
 
     /// [`expand`](Self::expand), the rows of the origin of every form
@@ -2113,6 +2168,7 @@ impl Rules {
     async fn expand_into<E: Reader>(
         &self,
         forms: &[Syntax],
+        approvals: &Approvals<'_>,
         env: &E,
         mut gathered: Option<&mut Gathered>,
     ) -> Result<Vec<Result<Expanded, Error>>, Error> {
@@ -2188,7 +2244,7 @@ impl Rules {
             }
             let references: Vec<&Syntax> = asked.iter().collect();
             let mut outcomes = self
-                .round_into(&references, env, gathered.as_deref_mut())
+                .round_into(&references, approvals, env, gathered.as_deref_mut())
                 .await?
                 .into_iter();
             open = Vec::new();
@@ -3416,7 +3472,9 @@ mod tests {
             let (operator, _profile) = dialog_peer::helpers::test_session_with_peer().await;
             let rules = Rules::read_by(text, eval)?;
             let forms = crate::parse("(app/one todo:1)")?;
-            let (expanded, gathered) = rules.expand_gathered(&forms, &operator).await?;
+            let (expanded, gathered) = rules
+                .expand_gathered(&forms, &Approvals::default(), &operator)
+                .await?;
             assert!(matches!(expanded.as_slice(), [Ok(_)]), "{expanded:?}");
             assert!(rules.told.get().is_none(), "{eval:?}: told by the compile");
             let origins = super::super::Origins::of(rules, gathered);

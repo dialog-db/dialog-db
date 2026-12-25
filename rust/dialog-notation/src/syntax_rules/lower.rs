@@ -68,9 +68,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 
 use super::spelling::{self, Kept};
 use crate::pattern::{REST, rest, rest_of};
+use crate::phase::claim::APPROVED;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -873,7 +875,7 @@ impl Survey {
 
 /// The first fact of `form`, a `deduce`, that names `relation`, outside
 /// a backtick and a quote.
-fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
+pub(super) fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
     if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
         return None;
     }
@@ -891,6 +893,28 @@ fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
         Syntax::Map(entries) => entries.iter().find_map(|(_, value)| names(value, relation)),
         _ => None,
     }
+}
+
+/// Whether `form` holds the relation `relation` anywhere, inside a
+/// backtick or a quote too.
+pub(super) fn mentions(form: &Syntax, relation: &str) -> bool {
+    let holds = |part: &Syntax| mentions(part, relation);
+    form.as_label() == Some(relation)
+        || match form {
+            Syntax::Application(operator, operand) => {
+                holds(operator)
+                    || operand
+                        .items
+                        .iter()
+                        .chain(operand.terms.values())
+                        .any(holds)
+            }
+            Syntax::Map(entries) => entries
+                .iter()
+                .any(|(key, value)| holds(key) || holds(value)),
+            Syntax::Tuple(items) => items.iter().any(holds),
+            _ => false,
+        }
 }
 
 /// The word a rule is written by beside `deduce`: the prelude brings a
@@ -915,6 +939,12 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     let form = &renamed(form, expansion, STARLESS);
     if let Some(fact) = names(written, STARLESS) {
         return Err(starless(fact));
+    }
+    // That two rules are approved together is a member's to say and none
+    // of what a rule about syntax is given to read, in a template of one
+    // no more than in its own facts.
+    if mentions(written, APPROVED) || mentions(written, APPROVED_WITH) {
+        return Err(Error::Approves);
     }
     if written.applies() == Some(CONCEPT)
         && let Some(operand) = written.operand()
@@ -1063,7 +1093,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
         .concludes
         .iter()
         .chain(&said.reads)
-        .any(|relation| relation.starts_with("syntax/"));
+        .any(|relation| relation.starts_with("syntax/") && relation != APPROVED);
     said
 }
 

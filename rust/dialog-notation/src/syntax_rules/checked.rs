@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_repository::Branch;
 
+use super::approval::Approvals;
 use super::engine::{Expanded, Rules};
 use super::lower;
 use super::origin::Origins;
@@ -16,6 +18,7 @@ use super::stored::{applied, evaluate, stored};
 use crate::check::check_made;
 use crate::live::Reader;
 use crate::phase;
+use crate::phase::claim::APPROVED;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Severity, Step, Syntax, Written,
     check_trees, parse_document,
@@ -64,6 +67,12 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// ([`lower::OWNED`]) is refused where it is written, a rule or any
 /// other form, with [`Error::Reserved`].
 ///
+/// Two rules that conclude different forms of one form are not warned of
+/// where the text approves them together, `(assert (rule:A
+/// :syntax/approved-with* rule:B))`. A form a rule makes that approves two
+/// is refused, [`Error::Approves`], unless the author wrote the approval in
+/// the form the rule takes.
+///
 /// The error is of the rules themselves, one of them refused, or of the
 /// engine, a query that failed. A text that does not parse, and one
 /// that defines no rule about syntax, is given to [`crate::check`] as
@@ -100,7 +109,8 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
 
     let rules = rules_of(&theirs, &from)?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let (expanded, rows) = rules.expand_gathered(&forms, env).await?;
+    let approvals = Approvals::default().beside(&trees, &Kept::of(&trees));
+    let (expanded, rows) = rules.expand_gathered(&forms, &approvals, env).await?;
     let mut checked = compiled(analyzer, &trees, &others, expanded, Vec::new(), &written);
     // Which rule concluded what of each form, a form the rules refused
     // among them: the rows of this compile, handed on with what it made.
@@ -122,11 +132,16 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
 ///   may be checked and applied again.
 /// - A form is expanded by the rules of its operator on the branch, found by
 ///   the operator and fetched where this replica does not hold them, and by
-///   those of the text. A form of the text's own rules is no different: the
+///   those of the text. The operators of the text are looked up together, and
+///   a text with none but Dialog's own looks up nothing. A form of the text's own rules is no different: the
 ///   branch does not hold them yet, or holds them already.
 /// - A rule of the branch that cannot be used takes no part. Each form whose
 ///   operator leads to it is warned of it, since what the form comes to may
 ///   lack what the rule says.
+///
+/// Two rules that conclude different forms of one form are warned of unless
+/// the branch or the text approves them together ([`Approvals`]), which is
+/// read once two do.
 ///
 /// The rules are read at the revision `branch` is at when it is called. The
 /// error is a read that failed or the engine's.
@@ -195,7 +210,8 @@ pub async fn check_on<E: Reader>(
         .await
         .map_err(failed)?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let evaluated = evaluate(&forms, &mut rules, env).await?;
+    let approvals = Approvals::of(branch).beside(&trees, &Kept::of(&trees));
+    let evaluated = evaluate(&forms, &mut rules, &approvals, env).await?;
     // Why a rule that was found takes no part.
     let aside = |rule: &Entity| {
         let of_branch = rules.set_aside().get(rule).map(ToString::to_string);
@@ -429,6 +445,18 @@ fn compiled(
     mut said: Vec<Diagnostic>,
     written: &Written,
 ) -> Checked {
+    // Every name an approval of two rules can be written by.
+    let kept = Kept::of(trees);
+    let approve: BTreeSet<&str> = analyzer
+        .relations()
+        .kept_under(APPROVED_WITH)
+        .into_iter()
+        .map(|claim| claim.name.as_str())
+        .chain(kept.named(APPROVED_WITH))
+        .chain([APPROVED, APPROVED_WITH])
+        .collect();
+    let approves = |form: &Syntax| approve.iter().any(|name| lower::mentions(form, name));
+
     // What each form came to, with the form it came of and whether it
     // stands as written.
     let mut made = Vec::new();
@@ -436,6 +464,15 @@ fn compiled(
     for (at, expanded) in others.iter().zip(expanded) {
         let place = || vec![Segment::Item(*at)];
         match expanded {
+            // A member approves two rules in their own words: a rule that
+            // wrote it for them would approve what they have not seen.
+            Ok(expanded) if !approves(&trees[*at]) && expanded.forms.iter().any(&approves) => {
+                said.push(Diagnostic::refused(
+                    Some(trees[*at].clone()),
+                    place(),
+                    Error::Approves,
+                ));
+            }
             Ok(expanded) => {
                 for warning in expanded.warnings {
                     said.push(Diagnostic::warned(

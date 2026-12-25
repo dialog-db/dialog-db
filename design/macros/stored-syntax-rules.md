@@ -151,9 +151,9 @@ names is known when the rule is stored, and it stands in the value.
     the grammar.
 16. **A document is checked on a branch by a call of its own, `check_on`.
     [mine]** It stores the rules the document defines and reads the stored ones
-    its forms lead to, at the cost of at most three round trips on a cold
-    replica and two for each further step, also for a document that uses no such
-    form, since what a word stands for is known only by asking. A rule of the
+    its forms lead to, at the cost told below. A form of an operator with a
+    namespace of an author's is asked about even where no rule takes it, since
+    what a word stands for is known only by asking. A rule of the
     document is looked up with the first of these, for its age. So it is not put
     into `check`, which reads nothing. A document's own rule that cannot be stored
     or used beside the stored ones, or that the driver does not read, is refused
@@ -188,6 +188,15 @@ Asked by the review thread. The tests are in
   of that operator cost three as well. Each further step through a relation of
   an author's costs two at most: a lookup, then the rules found. Held by
   `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
+- **Round trips of checking a document.** Measured with 300 other rules stored.
+  A document whose operators are all Dialog's own: none, held or cold
+  (`table.clj` with its views). A form of one operator, held: none. The same on
+  a cold replica: three, a block each, which are the levels of the tree. Three
+  operators at once on a cold replica: three as well, since those of one step
+  are looked up together. What a form expands to can name an operator not asked
+  about yet, which is a further step. Two rules that disagree about a form cost
+  a lookup of their approvals. Held by
+  `it_looks_up_the_forms_of_a_document_together`.
 - **A rule withdrawn here and asserted again there.** Its facts are the same
   facts each time, since the entity is made from the value. They are written
   and withdrawn together, in one commit, so they settle as any fact does. A
@@ -214,5 +223,4 @@ Asked by the review thread. The tests are in
   the old expander.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
-- **Approvals of two rules that expand one form (#1691)** are not looked up here.
 - **What a newer version does** (call 11) is the maintainer's to decide.

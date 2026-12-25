@@ -17,7 +17,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
-use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::{is_reserved, is_withheld_from_rules};
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
     Value,
@@ -757,8 +757,8 @@ fn said_layer(layer: &Term<Entity>) -> String {
 /// The namespace the notation derives its own relations under.
 const NOTATION: &str = "dialog.n.";
 
-/// The first attribute `rule` concludes that an application may not write
-/// ([`is_reserved`]); a keyed collection's entries are judged by their
+/// The first attribute `rule` concludes that no rule may
+/// ([`is_withheld_from_rules`]); a keyed collection's entries are judged by their
 /// domain, under a name no carve-out holds. The notation's own
 /// relations, under `dialog.n.`, are concluded by the rules it builds,
 /// laid or stored, and are not asked here: one only a laid rule may
@@ -774,7 +774,7 @@ fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
         };
         let refused = match attribute.starts_with(NOTATION) {
             true => fold::is_fold(&attribute) && !fold::names(rule),
-            false => is_reserved(&attribute),
+            false => is_withheld_from_rules(&attribute),
         };
         refused.then_some(attribute)
     })
@@ -1044,7 +1044,8 @@ fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Com
 /// Refuse a rule written by this commit whose head writes, asserting or
 /// retracting, an attribute of the reserved `dialog.` namespace
 /// ([`dialog_corpus::tree::is_reserved`], the very test a commit refuses a
-/// write of one by, [`DialogCorpusError::ReservedRelation`]) into a
+/// write of one by, [`DialogCorpusError::ReservedRelation`]) or the one a
+/// member alone writes ([`is_withheld_from_rules`]) into a
 /// store: the primary, a durable layer and a session layer each refuses
 /// it (R39), so every firing would be refused, and the rule is, where its
 /// author can act. Only what the rule alone shows is refused: an
@@ -1074,7 +1075,7 @@ fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Resul
                 format!("{attribute}, written by the head of rule {rule}"),
             )));
         }
-        if !is_reserved(attribute.as_str()) {
+        if !is_withheld_from_rules(attribute.as_str()) {
             continue;
         }
         // Every store refuses it, a session layer as the primary and a
@@ -1299,7 +1300,7 @@ pub(crate) fn set_aside_cell(
                 .err()
             }
         }
-    } else if is_laid_only(the.as_str()) || is_reserved(the.as_str()) {
+    } else if is_laid_only(the.as_str()) || is_withheld_from_rules(the.as_str()) {
         Some(CommitError::Fact(DialogCorpusError::ReservedRelation(
             the.to_string(),
         )))

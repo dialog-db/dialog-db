@@ -116,13 +116,8 @@ fn always() -> impl Iterator<Item = Place> {
         .map(|on| (reads_attr(), on))
 }
 
-/// The place the rules of `operator` are listed at, where it can have any:
-/// what a peer lists under an operator that is Dialog's own is no rule, so no
-/// form of one is asked about.
+/// The place the rules of `operator` are listed at.
 fn listed(operator: &str) -> Option<Place> {
-    if is_dialog_operator(operator) {
-        return None;
-    }
     Some((operator_attr(), operator_entity(operator)?))
 }
 
@@ -225,7 +220,9 @@ impl SyntaxRules {
     }
 
     /// Reads the rules that take part in expanding a form of one of
-    /// `operators`, those not read before. Whether any operator was new.
+    /// `operators`, those not read before, looked up together. Whether any
+    /// operator was new. One that is Dialog's own has no rule and is not
+    /// looked up, so a compile of no other operator reads nothing.
     ///
     /// An error is a read that failed. What was read stays, and the set does
     /// not hold every rule of `operators`: nothing is to be compiled by it
@@ -246,7 +243,7 @@ impl SyntaxRules {
             + ConditionalSync,
     {
         let new: BTreeSet<String> = (operators.into_iter())
-            .filter(|operator| !self.whole.contains(*operator))
+            .filter(|operator| !is_dialog_operator(operator) && !self.whole.contains(*operator))
             .map(str::to_string)
             .collect();
         if new.is_empty() {

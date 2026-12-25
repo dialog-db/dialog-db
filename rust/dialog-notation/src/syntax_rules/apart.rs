@@ -36,10 +36,9 @@ pub(super) const OTHER: &str = "other";
 /// What an error or a warning says is not compiled, so it is not among
 /// what is compared.
 ///
-/// A pair may come both ways round, and the driver tells it once. So the
-/// approval of a pair (#1691) is one more premise of the last rule,
-/// `(unless (?one :syntax/approved-with* ?other))`, over a relation that
-/// is read in either direction.
+/// Nor are two a member approved together ([`Approvals`](super::Approvals)).
+/// A pair may come both ways round, and the driver tells it once; so it
+/// gives each approval both ways round.
 const RULES: &str = r#"
 (claim (:syntax-rule/compiled* any) :syntax.rule/compiled)
 (claim (:syntax-rule/apart* any) :syntax.rule/apart)
@@ -59,7 +58,8 @@ const RULES: &str = r#"
   (?form :syntax-rule/compiled* {:concluded ?made :rule ?one})
   (?form :syntax-rule/compiled* {:concluded ?its :rule ?other})
   (?same = {:concluded ?made :rule ?other})
-  (unless (?form :syntax-rule/compiled* ?same)))
+  (unless (?form :syntax-rule/compiled* ?same))
+  (unless (?one :syntax/approved-with* ?other)))
 (select (?form :syntax-rule/apart* ?pair :in ?layer))
 "#;
 

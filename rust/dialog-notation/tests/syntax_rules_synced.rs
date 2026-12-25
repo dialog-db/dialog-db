@@ -4,13 +4,13 @@
 
 use anyhow::{Context as _, Result};
 use dialog_corpus::{
-    Cardinality, Changes, Composite, Entity, Relation, Selector, Update as _, Value,
+    Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
-use dialog_notation::syntax_rules::{Rules, check_on, expand_stored, stored, told};
+use dialog_notation::syntax_rules::{Approvals, Rules, check_on, expand_stored, stored, told};
 use dialog_notation::{
     Analyzer, Applied, ApplyError, Checked, Did, Error, Segment, Step, Syntax, apply, check, read,
 };
@@ -19,6 +19,7 @@ use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
 use dialog_remote_fs::FsAddress;
+use dialog_repository::helpers::{Counting, Order};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
     helpers,
@@ -401,6 +402,100 @@ async fn it_warns_of_a_stored_rule_that_takes_no_part() -> Result<()> {
     Ok(())
 }
 
+/// Two stored rules that give a form different expansions are warned of until a
+/// document writes the approval the warning says, by the entities they are
+/// stored under. It syncs as they do, and one in the text itself counts.
+#[dialog_common::test]
+async fn it_warns_of_two_stored_rules_until_they_are_approved() -> Result<()> {
+    let wave = GREET.replace(":app/greeting ?what", ":app/name ?what");
+    let origin = Origin::new().await?;
+    let text = format!("{NAMES}\n{GREET}\n{wave}");
+    let mut author = Analyzer::new()?;
+    run(&mut author, &origin.branch, &text, &origin.writer).await?;
+
+    let (reader, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let uses = format!("{NAMES}\n{}", FORMS[0]);
+    let (checked, _) = run(&mut user, &branch, &uses, &reader).await?;
+    let [said] = checked.diagnostics() else {
+        anyhow::bail!("one warning: {:?}", checked.diagnostics());
+    };
+    let start = said.message.find("(assert (deduce:").context("a form")?;
+    let rest = &said.message[start..];
+    let approval = &rest[..rest.find("))").context("a whole form")? + 2];
+    for of in ["demo.app/greeting", "demo.app/name"] {
+        assert_eq!(
+            held(&branch, of, &reader).await?,
+            ["person:1 String(\"hello\")"]
+        );
+    }
+
+    let beside = format!("{uses}\n{approval}");
+    let checked = check_on(&user, &branch, &beside, &reader).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    run(&mut author, &origin.branch, approval, &origin.writer).await?;
+    let (reader, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let (checked, _) = run(&mut user, &branch, &uses, &reader).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert_eq!(held(&branch, "demo.app/name", &reader).await?.len(), 1);
+    Ok(())
+}
+
+/// What checking a document on a branch asks a remote for: nothing where it
+/// has no form of an author's, or where the replica holds what it needs, and
+/// the operators of one step together where it does not.
+#[dialog_common::test]
+async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut every = rules()?;
+    for at in 0..300 {
+        every.push(stored(
+            &tree(&GREET.replace("greet ", &format!("w{at} ")))?,
+            &[],
+        )?);
+    }
+    let mut facts = Changes::new();
+    for rule in &every {
+        rule.clone().assert(&mut facts);
+    }
+    helpers::arrive(&origin.branch, &origin.writer, facts).await?;
+    // Claims, facts, queries and views: every operator is Dialog's own.
+    let none = [
+        include_str!("fixtures/table.clj"),
+        include_str!("fixtures/table-views.clj"),
+    ]
+    .join("\n");
+    let one = format!("{NAMES}\n{}", FORMS[0]);
+    let several = format!("{one}\n{}\n(app/w7 person:3 \"seven\")", FORMS[1]);
+    for order in Order::ALL {
+        for (text, most) in [(&none, 0), (&one, 3), (&several, 3)] {
+            let (reader, branch) = origin.replica().await?;
+            let env = Counting::new(reader);
+            let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            let (checked, rounds) = env
+                .rounds(order, check_on(&analyzer, &branch, text, &env))
+                .await;
+            assert!(checked?.refusals().next().is_none());
+            assert!(rounds.len() <= most, "{order:?} {text}: {rounds:?}");
+            let (checked, rounds) = env
+                .rounds(order, check_on(&analyzer, &branch, text, &env))
+                .await;
+            assert!(checked?.refusals().next().is_none());
+            assert!(rounds.is_empty(), "{order:?} {text}: {rounds:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A document that defines a rule is checked and applied again after a newer
 /// rule that is bad beside it arrives, which is what takes no part.
 #[dialog_common::test]
@@ -508,7 +603,13 @@ async fn it_lets_no_rule_take_a_view() -> Result<()> {
 async fn it_expands_a_form_by_the_rules_another_replica_stored() -> Result<()> {
     let forms = trees(&FORMS)?;
     let (reader, branch) = replica(rules()?).await?;
-    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let compiled = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::of(&branch),
+        &reader,
+    )
+    .await?;
     assert!(compiled.unread.is_empty(), "{:?}", compiled.unread);
 
     let written: Vec<&str> = [CLAIM, GREET, HAIL]
@@ -558,7 +659,13 @@ async fn it_expands_beside_a_rule_the_driver_refuses() -> Result<()> {
     every.push(odd);
     let (reader, branch) = replica(every).await?;
     let forms = trees(&FORMS[..1])?;
-    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let compiled = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::of(&branch),
+        &reader,
+    )
+    .await?;
     let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
     assert_eq!(
         made.forms,
@@ -589,7 +696,13 @@ async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<
     every.extend([older, newer]);
     let (reader, branch) = replica(every).await?;
     let forms = trees(&FORMS[..1])?;
-    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let compiled = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::of(&branch),
+        &reader,
+    )
+    .await?;
     let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
     assert_eq!(
         made.forms,
@@ -620,7 +733,13 @@ async fn it_uses_rules_that_conclude_values_of_two_types() -> Result<()> {
     }
     let (reader, branch) = replica(every).await?;
     let forms = trees(&["(app/two person:1)"])?;
-    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let compiled = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::of(&branch),
+        &reader,
+    )
+    .await?;
     assert!(compiled.unread.is_empty(), "{:?}", compiled.unread);
     let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
     let mut said: Vec<String> = made.forms.iter().map(ToString::to_string).collect();

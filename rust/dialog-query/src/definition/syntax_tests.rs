@@ -375,6 +375,7 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
     for the in [
         ":dialog.syntax/form",
         ":dialog.syntax/origin",
+        ":dialog.syntax/approved-with",
         ":dialog.rule/invalid",
     ] {
         assert!(
