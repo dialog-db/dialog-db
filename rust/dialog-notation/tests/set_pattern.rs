@@ -300,7 +300,7 @@ async fn a_rule_concludes_the_set_of_what_its_members_are() -> Result<()> {
 /// refused where the rule is checked, with the engine's own reason, and
 /// nothing of the rule is kept: a part without `...` that holds a
 /// variable or a blank, two runs that take any member, and two open
-/// records one member can fit, written alike or not, in either order.
+/// records written alike, in either order.
 #[dialog_common::test]
 fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> {
     type Told = fn(&SetPatternError) -> bool;
@@ -315,12 +315,6 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         ("#{... ?rest ?first}", variable),
         (r#"#{["assert" ?a] ... ["retract" ?r]}"#, variable),
         ("#{... ?a ... ?b}", equal),
-        ("#{... {:a ?a ...} ... {:b ?b ...}}", equal),
-        // A record a rule over data reads takes the entries it does not
-        // name, so these two are the two above: one member can hold
-        // both keys. In a rule about syntax a record is closed, and the
-        // two are apart (`tests/syntax_set_meaning.rs`).
-        ("#{... {:a ?a} ... {:b ?b}}", equal),
         ("#{... {:a ?a ...} ... {:a ?b ...}}", equal),
         ("#{... {:a ?b ...} ... {:a ?a ...}}", equal),
     ] {
@@ -357,6 +351,123 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         ))?;
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{pattern}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// What `rule` derives of `:t/out` from the contacts of three people:
+/// one member each with an email, a phone, and both, and one member with
+/// neither.
+async fn contacts(rule: &str) -> Result<Vec<String>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let mut rows = Vec::new();
+    let given = r#"
+(claim (:person/contacts any) :app.person/contacts)
+(claim (:t/out* any) :app.t/out)
+(assert (person:1 :person/contacts
+  #{{:email "e1"} {:phone "p1"} {:email "e2" :phone "p2" :kind "work"}}))
+(assert (person:2 :person/contacts #{{:email "e3"} {:fax "f"}}))
+(assert (person:3 :person/contacts #{}))"#;
+    for text in [given, rule, "(select (?p :t/out* ?out))"] {
+        let checked = check(&analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+        rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// Two records that each name a key the other does not both take a
+/// member with the two keys, in either order of the parts. A record in a
+/// rule over data takes the entries it does not name; in a rule about
+/// syntax it is closed, and the two are apart
+/// (`tests/syntax_set_meaning.rs`).
+#[dialog_common::test]
+async fn a_member_with_the_keys_of_two_records_is_in_both() -> Result<()> {
+    for pattern in [
+        "#{... {:email ?e} ... {:phone ?n}}",
+        "#{... {:phone ?n} ... {:email ?e}}",
+        "#{... {:email ?e ...} ... {:phone ?n ...}}",
+    ] {
+        let taken = contacts(&format!(
+            "(deduce (?p :t/out* [#{{... ?e}} #{{... ?n}}]) (?p :person/contacts {pattern}))"
+        ))
+        .await?;
+        assert_eq!(
+            taken,
+            [
+                r#"(person:1 :t/out* [#{"e1" "e2"} #{"p1" "p2"}])"#,
+                "(person:3 :t/out* [#{} #{}])",
+            ],
+            "{pattern}: the member with neither key fits no part, so person:2 has no row"
+        );
+    }
+    Ok(())
+}
+
+/// The rest holds what neither record took; a record of both keys, the
+/// more specific, takes its member from both; and the same pattern is
+/// read in an equality and in the core form of a rule.
+#[dialog_common::test]
+async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
+    assert_eq!(
+        contacts(
+            "(deduce (?p :t/out* [#{... ?e} #{... ?n} ?rest])
+               (?p :person/contacts #{... {:email ?e} ... {:phone ?n} ... ?rest}))"
+        )
+        .await?,
+        [
+            r#"(person:1 :t/out* [#{"e1" "e2"} #{"p1" "p2"} #{}])"#,
+            r#"(person:2 :t/out* [#{"e3"} #{} #{{:fax "f"}}])"#,
+            "(person:3 :t/out* [#{} #{} #{}])",
+        ]
+    );
+    assert_eq!(
+        contacts(
+            "(deduce (?p :t/out* [#{... ?e} #{... ?n} #{... [?x ?y]}])
+               (?p :person/contacts #{... {:email ?e} ... {:phone ?n}
+                                      ... {:email ?x :phone ?y}}))"
+        )
+        .await?,
+        [
+            r#"(person:1 :t/out* [#{"e1"} #{"p1"} #{["e2" "p2"]}])"#,
+            "(person:3 :t/out* [#{} #{} #{}])",
+        ]
+    );
+    // The more specific of two records takes the member, as before.
+    assert_eq!(
+        contacts(
+            "(deduce (?p :t/out* [#{... ?e} #{... ?x}])
+               (?p :person/contacts #{... {:email ?e} ... {:email ?x :phone ?y} ...}))"
+        )
+        .await?,
+        [
+            r#"(person:1 :t/out* [#{"e1"} #{"e2"}])"#,
+            r#"(person:2 :t/out* [#{"e3"} #{}])"#,
+            "(person:3 :t/out* [#{} #{}])",
+        ]
+    );
+    let both = [
+        r#"(person:1 :t/out* [#{"e1" "e2"} #{"p1" "p2"}])"#,
+        "(person:3 :t/out* [#{} #{}])",
+    ];
+    for rule in [
+        "(deduce (?p :t/out* [#{... ?e} #{... ?n}])
+           (?p :person/contacts ?all)
+           (?all = #{... {:email ?e ...} ... {:phone ?n ...}}))",
+        "(deduce {:when #{(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})}
+                  :assert #{(?p :t/out* [#{... ?e} #{... ?n}])}})",
+    ] {
+        assert_eq!(contacts(rule).await?, both, "{rule}");
     }
     Ok(())
 }

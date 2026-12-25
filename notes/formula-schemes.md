@@ -175,6 +175,18 @@ have a common type by construction, while the second (data-dependent
 output types) still stands. The scheme model is kept, with these
 amendments:
 
+- **Reads type the operands, wherever they are written** (#1718).
+  `TypeEnv::infer` no longer allocates a scheme variable that the cells
+  share as each formula is met. It takes what every premise says first,
+  and settles the schemes after: an operand a premise reads in one number
+  type keeps it, one still open takes the type of the others, and a result
+  is of the widest type among them. So a natural and an integer are
+  each computed as they are read, in every order of the premises, where
+  they were refused in some orders and answered in others. A whole number
+  and a float are refused in every order, as they were in 0.5.0, and "No
+  implicit numeric promotion" stands for them. A number written
+  in that the operand's type does not hold, `-1` beside a natural, is
+  refused, in every order.
 - **A difference is signed.** `math/difference`'s `is` is the scheme's
   *signed image* (`Number::Signed`, `Cell::signed_of`): `SignedInt` when
   the operands are integers, naturals included, `Float` when they are

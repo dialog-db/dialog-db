@@ -119,7 +119,7 @@ fn item(value: &Value, at: usize) -> Value {
 /// left, and said the other way round of the other.
 #[dialog_common::test]
 fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
-    use Specificity::{Apart, Less, Level, More, Unknown};
+    use Specificity::{Apart, Crossed, Less, Level, More, Unknown};
     let x = || constant(text("x"));
     let y = || constant(text("y"));
     let cases: Vec<(Pattern, Pattern, Specificity)> = vec![
@@ -221,11 +221,40 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
         (
             open_map(&[("a", var("a"))]),
             open_map(&[("b", var("b"))]),
-            Level,
+            Crossed,
         ),
         (
             open_map(&[("a", x()), ("b", var("b"))]),
             open_map(&[("a", var("a")), ("b", y())]),
+            Crossed,
+        ),
+        // Two that share an entry are crossed by the others.
+        (
+            open_map(&[("k", x()), ("a", var("a"))]),
+            open_map(&[("k", x()), ("b", var("b"))]),
+            Crossed,
+        ),
+        // Inside a map and inside a list, where a later item may still
+        // decide.
+        (
+            open_map(&[("in", open_map(&[("a", var("a"))]))]),
+            open_map(&[("in", open_map(&[("b", var("b"))]))]),
+            Crossed,
+        ),
+        (
+            tagged("m", &[open_map(&[("a", var("a"))]), var("c")]),
+            tagged("m", &[open_map(&[("b", var("b"))]), var("d")]),
+            Crossed,
+        ),
+        (
+            tagged("m", &[open_map(&[("a", var("a"))]), x()]),
+            tagged("m", &[open_map(&[("b", var("b"))]), var("d")]),
+            More,
+        ),
+        // The key one may lack is no more than the other says.
+        (
+            open_map(&[("a", var("a"))]),
+            open_map(&[("a", var("a")), ("b", optional("b"))]),
             Level,
         ),
         (
@@ -251,7 +280,7 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
         (
             closed_map(&[("a", optional("a"))]),
             closed_map(&[("b", optional("b"))]),
-            Level,
+            Crossed,
         ),
         (closed_map(&[("a", optional("a"))]), closed_map(&[]), Less),
         (
@@ -283,10 +312,10 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
     }
 }
 
-/// Two parts that can hold one member, with neither the more specific,
-/// are refused where the pattern is made, each for what it is, and in
-/// whichever order the two are given. Parts no member fits both of are
-/// accepted.
+/// Two parts that hold the same members, and two that how they are
+/// written does not tell apart, are refused where the pattern is made,
+/// each for what it is, and in whichever order the two are given. Parts
+/// no member fits both of are accepted.
 #[dialog_common::test]
 fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     let made = |parts: &[SetPart]| -> Vec<Result<SetPattern, SetPatternError>> {
@@ -343,10 +372,11 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
             Err(SetPatternError::EqualSpecificity { .. })
         ));
     }
-    // Two maps that overlap, of which neither holds the other.
+    // Two maps that hold the same members: a key that may be absent
+    // says nothing where the other takes any other key.
     for refused in made(&[
         SetPart::run(open_map(&[("a", var("a"))])),
-        SetPart::run(open_map(&[("b", var("b"))])),
+        SetPart::run(open_map(&[("a", var("x")), ("b", optional("b"))])),
     ]) {
         assert!(matches!(
             refused,
@@ -402,17 +432,6 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
         assert_eq!(row.value_of("x"), Some(&list(&[text("3")])));
         assert_eq!(row.value_of("y"), Some(&list(&[text("4")])));
     }
-    // A part for some of the members that fit both does not.
-    for refused in made(&[
-        SetPart::run(open_map(&[("a", var("a"))])),
-        SetPart::run(open_map(&[("b", var("b"))])),
-        SetPart::run(open_map(&[("a", var("x")), ("b", var("x"))])),
-    ]) {
-        assert!(matches!(
-            refused,
-            Err(SetPatternError::EqualSpecificity { .. })
-        ));
-    }
     // One more specific than the other: accepted.
     for accepted in made(&[
         SetPart::run(tagged("item", &[var("a")])),
@@ -462,18 +481,156 @@ fn it_refuses_two_open_maps_written_alike() {
             Err(SetPatternError::EqualSpecificity { .. })
         ));
     }
-    // Two that each say a key the other does not are told what to
-    // write, and what they are told is accepted.
-    let error = SetPattern::new([
+}
+
+/// The set of the maps `members`, each by its entries.
+fn maps_of(members: &[&[(&str, u64)]]) -> Value {
+    let members: Vec<Value> = members
+        .iter()
+        .map(|entries| {
+            Composite::map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (text(key), Value::from(*value))),
+            )
+            .expect("a map")
+            .into()
+        })
+        .collect();
+    set(&members)
+}
+
+/// What the variable `name` took of each member, sorted.
+fn took(row: &Match, name: &str) -> Vec<u64> {
+    let Some(Value::Composite(took)) = row.value_of(name) else {
+        panic!("?{name} took {:?}", row.value_of(name));
+    };
+    let mut took: Vec<u64> = took
+        .items()
+        .map(|value| match value {
+            Value::UnsignedInt(value) => u64::try_from(value).expect("small"),
+            other => panic!("{other:?} is no number"),
+        })
+        .collect();
+    took.sort_unstable();
+    took
+}
+
+/// Of two maps that each say a key the other does not, a member with
+/// both keys is in both, and is held twice, in whatever order the parts
+/// are given. A member with neither fits none, and the set does not
+/// match, unless a run of anything takes it, which never holds a member
+/// another part does.
+#[dialog_common::test]
+fn it_puts_a_member_in_both_of_two_maps_that_each_say_a_key() {
+    let two = [
+        SetPart::run(open_map(&[("a", var("a"))])),
+        SetPart::run(open_map(&[("b", var("b"))])),
+    ];
+    let members = maps_of(&[&[("a", 1)], &[("b", 2)], &[("a", 3), ("b", 4)]]);
+    let stray = maps_of(&[&[("a", 1)], &[("c", 5)]]);
+    let kept = SetPattern::new(two.clone()).expect("accepted");
+    for parts in orders(&two) {
+        let pattern = SetPattern::new(parts).expect("accepted");
+        assert_eq!(pattern, kept);
+        let pattern = Pattern::Set(pattern);
+        let row = unify(&pattern, &members).expect("matches");
+        assert_eq!(took(&row, "a"), [1, 3]);
+        assert_eq!(took(&row, "b"), [2, 4]);
+        assert!(unify(&pattern, &stray).is_none());
+    }
+    let with_rest = [two[0].clone(), two[1].clone(), SetPart::run(var("rest"))];
+    for parts in orders(&with_rest) {
+        let pattern = Pattern::Set(SetPattern::new(parts).expect("accepted"));
+        let row = unify(&pattern, &stray).expect("matches");
+        assert_eq!(took(&row, "a"), [1]);
+        assert_eq!(took(&row, "b"), [0; 0]);
+        assert_eq!(row.value_of("rest"), Some(&maps_of(&[&[("c", 5)]])));
+        let row = unify(&pattern, &members).expect("matches");
+        assert_eq!(took(&row, "b"), [2, 4]);
+        assert_eq!(row.value_of("rest"), Some(&set(&[])));
+    }
+}
+
+/// A more specific part takes a member from every part it is above and
+/// from no other: of `a`, `b`, `c` and the map of `a` and `b`, a member
+/// with the three keys is in the map of both and in `c`. A map of both
+/// whose two values are one takes only the members that fit it, and one
+/// that does not is still in each of the two.
+#[dialog_common::test]
+fn it_takes_a_member_from_the_parts_a_more_specific_one_is_above() {
+    let parts = [
+        SetPart::run(open_map(&[("a", var("a"))])),
+        SetPart::run(open_map(&[("b", var("b"))])),
+        SetPart::run(open_map(&[("c", var("c"))])),
+        SetPart::run(open_map(&[("a", var("x")), ("b", var("y"))])),
+    ];
+    let members = maps_of(&[
+        &[("a", 1), ("b", 2), ("c", 3)],
+        &[("a", 4), ("c", 5)],
+        &[("b", 6)],
+    ]);
+    for parts in orders(&parts) {
+        let pattern = Pattern::Set(SetPattern::new(parts).expect("accepted"));
+        let row = unify(&pattern, &members).expect("matches");
+        assert_eq!(took(&row, "a"), [4]);
+        assert_eq!(took(&row, "b"), [6]);
+        assert_eq!(took(&row, "c"), [3, 5]);
+        assert_eq!(took(&row, "x"), [1]);
+        assert_eq!(took(&row, "y"), [2]);
+    }
+    let alike = [
+        parts[0].clone(),
+        parts[1].clone(),
+        SetPart::run(open_map(&[("a", var("x")), ("b", var("x"))])),
+    ];
+    let members = maps_of(&[&[("a", 1), ("b", 1)], &[("a", 2), ("b", 3)]]);
+    for parts in orders(&alike) {
+        let pattern = Pattern::Set(SetPattern::new(parts).expect("accepted"));
+        let row = unify(&pattern, &members).expect("matches");
+        assert_eq!(took(&row, "x"), [1]);
+        assert_eq!(took(&row, "a"), [2]);
+        assert_eq!(took(&row, "b"), [3]);
+    }
+}
+
+/// A set pattern whose every variable has a value builds the set it
+/// takes apart, a member two parts hold written once.
+#[dialog_common::test]
+fn it_builds_a_set_with_a_member_in_two_parts() {
+    let with_rest = |key: &str, taken: &str, rest: &str| {
+        SetPart::run(Pattern::Map(
+            MapPattern::new([(text(key), var(taken))])
+                .expect("a pattern")
+                .with_rest(Term::var(rest)),
+        ))
+    };
+    let pattern = Pattern::set([with_rest("a", "a", "with_a"), with_rest("b", "b", "with_b")])
+        .expect("accepted");
+    let members = maps_of(&[&[("a", 1)], &[("b", 2)], &[("a", 3), ("b", 4)]]);
+    let row = unify(&pattern, &members).expect("matches");
+    assert_eq!(pattern.build(&row), Some(members));
+}
+
+/// [`SetPattern::order`] puts a member in one part, so it refuses two
+/// maps that each say a key the other does not, and says what to write;
+/// a part for only some of the members that fit both tells nothing.
+#[dialog_common::test]
+fn it_has_no_order_for_two_parts_that_share_a_member() {
+    let two = [
         SetPart::run(open_map(&[("a", var("x"))])),
         SetPart::run(open_map(&[("b", var("y"))])),
-    ])
-    .expect_err("refused");
-    assert!(
-        matches!(&error, SetPatternError::EqualSpecificity { maps: true, .. }),
-        "{error:?}"
-    );
-    assert!(error.to_string().contains("entries of both"), "{error}");
+    ];
+    let some = SetPart::run(open_map(&[("a", var("z")), ("b", var("z"))]));
+    for parts in orders(&two)
+        .into_iter()
+        .chain(orders(&[two[0].clone(), two[1].clone(), some]))
+    {
+        let unordered = SetPattern::order(&parts).expect_err("refused");
+        assert_eq!(unordered.why, Why::EqualSpecificity { maps: true });
+        let error = unordered.said_of("one".into(), "other".into());
+        assert!(error.to_string().contains("entries of both"), "{error}");
+    }
 }
 
 /// The way out holds where the two maps stand inside lists otherwise
@@ -488,8 +645,11 @@ fn it_takes_the_map_of_both_inside_lists_written_alike() {
     ];
     for parts in orders(&two) {
         assert!(matches!(
-            SetPattern::new(parts),
-            Err(SetPatternError::EqualSpecificity { maps: true, .. })
+            SetPattern::order(&parts),
+            Err(Unordered {
+                why: Why::EqualSpecificity { maps: true },
+                ..
+            })
         ));
     }
     let three = [
@@ -501,7 +661,7 @@ fn it_takes_the_map_of_both_inside_lists_written_alike() {
         ]))),
     ];
     for parts in orders(&three) {
-        SetPattern::new(parts).expect("accepted");
+        SetPattern::order(&parts).expect("ordered");
     }
 }
 
@@ -533,12 +693,15 @@ fn it_tells_a_tuple_from_a_list() {
         ]
     };
     for parts in orders(&within(Pattern::tuple)) {
-        SetPattern::new(parts).expect("accepted");
+        SetPattern::order(&parts).expect("ordered");
     }
     for parts in orders(&within(Pattern::list)) {
         assert!(matches!(
-            SetPattern::new(parts),
-            Err(SetPatternError::EqualSpecificity { maps: true, .. })
+            SetPattern::order(&parts),
+            Err(Unordered {
+                why: Why::EqualSpecificity { maps: true },
+                ..
+            })
         ));
     }
 }

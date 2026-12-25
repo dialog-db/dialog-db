@@ -108,6 +108,7 @@ pub fn facts(form: &Syntax) -> Syntax {
 /// The one fact of several relations the set `form` was read from
 /// ([`facts`]), its relations in the order of the set: `None` where `form`
 /// is no set of facts of one relation about one subject.
+#[cfg(feature = "repository")]
 pub(crate) fn one_fact(form: &Syntax) -> Option<Syntax> {
     let Syntax::Map(members) = form else {
         return None;

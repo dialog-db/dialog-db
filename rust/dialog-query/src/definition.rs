@@ -96,6 +96,7 @@ use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
 
+mod built;
 mod canonical;
 mod error;
 mod named;
@@ -110,7 +111,7 @@ mod tests;
 mod word;
 mod write;
 
-pub use error::{CanonicalError, Part, ReadError, WriteError};
+pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use word::{NodeWord, TypeWord};
 

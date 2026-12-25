@@ -19,8 +19,8 @@
 #[path = "support/forms.rs"]
 mod forms;
 
+use dialog_common::time::Instant;
 use std::hint::black_box;
-use std::time::Instant;
 
 use dialog_notation::{Syntax, read};
 
