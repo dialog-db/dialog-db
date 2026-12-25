@@ -13,9 +13,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
-    Speculation, Statement, sort_key,
+    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
+    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -29,23 +29,25 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
+use dialog_query::selection::Match;
 use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::{Either, join_all, select, try_join, try_join_all};
-use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
+use futures_util::future::{join, join_all, try_join, try_join_all};
+use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, poll, stream};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
+use std::task::Poll;
 use tokio::sync::OnceCell;
 
 use crate::CommitError;
@@ -730,7 +732,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
                 let queue = Provider::<Speculation>::execute(env, ()).await;
-                let driven = Driven::new(results, sources, env, queue);
+                let driven = Driven::new(results, sources, env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
@@ -846,11 +848,8 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
-    /// Whether any line can fetch what it lacks (see
-    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
-    /// refused when none can. Asked of the env's routes on the first hint,
-    /// and shared by clones.
-    fetches: Arc<OnceLock<bool>>,
+    /// What the query asks for ahead of reading it, shared by clones.
+    ahead: Arc<Ahead>,
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
@@ -859,6 +858,40 @@ pub(crate) struct QueryEnv<'a> {
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
     env: &'a Erased,
+}
+
+/// What a query asks for ahead of reading it.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    /// Whether any line can fetch what it lacks (see
+    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
+    /// refused when none can. Asked of the env's routes on the first hint.
+    fetches: OnceLock<bool>,
+    /// The env's own queue, once the query's rows are driven: nothing is
+    /// taken before, as nobody would fetch it.
+    ambient: OnceLock<Arc<PreloadQueue>>,
+    /// How many blocks the env had fetched when the query began.
+    began: OnceLock<u64>,
+    /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
+    /// are the query's own: no other evaluation drives them, and they end
+    /// with it. Made for the first of them, as most queries hold none.
+    needed: OnceLock<Box<PreloadQueue>>,
+    /// How many rows the query's premises hold ahead between them.
+    held: AtomicUsize,
+}
+
+impl Ahead {
+    /// Say that the query's rows are driven, beside the hints of `ambient`.
+    pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
+        self.began.get_or_init(|| ambient.fetched());
+        let _ = self.ambient.set(ambient);
+    }
+
+    /// The next lookup of a row the query holds.
+    pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
+        let (selector, _) = self.needed.get()?.next(true, false)?;
+        Some(selector)
+    }
 }
 
 /// What evaluation keeps between queries, the outputs of cached formulas
@@ -988,7 +1021,7 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
-            fetches: Arc::default(),
+            ahead: Arc::default(),
             memo: Memo::default(),
             verdict: None,
             env,
@@ -1046,6 +1079,45 @@ impl<'a> QueryEnv<'a> {
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
+    }
+
+    /// Whether any line can fetch what it lacks.
+    fn fetches(&self) -> bool {
+        *self.ahead.fetches.get_or_init(|| {
+            let routes = crate::Routes::of(self.env);
+            self.sources
+                .iter()
+                .any(|source| routes.fetches(source.as_view().subject().did()))
+        })
+    }
+
+    /// Every row of `rows`, an evaluation over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks.
+    pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
+    where
+        S: Selection,
+    {
+        let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
+        let Some(ambient) = ambient.cloned() else {
+            return rows.try_collect().await;
+        };
+        let sources = self.sources.clone();
+        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
+            .try_collect()
+            .await
+    }
+
+    /// This environment, whose rows are driven beside the hints of
+    /// `ambient`, the env's own queue: see [`collect`](Self::collect).
+    pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
+        self.ahead.drive(ambient);
+        self
+    }
+
+    /// What the query asks for ahead of reading it.
+    pub(crate) fn ahead(&self) -> Arc<Ahead> {
+        self.ahead.clone()
     }
 
     /// The memory layers read beside the lines, live, each by its name.
@@ -1246,7 +1318,7 @@ impl<'a> QueryEnv<'a> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
-            fetches: self.fetches.clone(),
+            ahead: self.ahead.clone(),
             memo: Memo::default(),
             verdict: None,
             env: self.env,
@@ -1749,7 +1821,7 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
-            fetches: self.fetches.clone(),
+            ahead: self.ahead.clone(),
             memo: Memo::default(),
             env: self.env,
         }
@@ -1778,6 +1850,22 @@ pub(crate) async fn select_from_source<'a>(
     // other evaluation in the process.
     let reads: &dyn TreeEnv = env;
     Ok(select.execute_boxed(reads).await?)
+}
+
+/// What `read` answers of each of `sources`, handed its place among them, in
+/// their order, read together: a stack of cold lines waits for the slowest
+/// and not for each in turn. A line alone is read in place.
+async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(usize, &'a Source) -> F) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    match sources {
+        [only] => vec![read(0, only).await],
+        lines => {
+            let lines = lines.iter().enumerate();
+            join_all(lines.map(|(line, source)| read(line, source))).await
+        }
+    }
 }
 
 /// The direction a read walks its lines in: forward, as a query reads,
@@ -2498,13 +2586,33 @@ impl Provider<Estimate> for QueryEnv<'_> {
         input: Selector<Constrained>,
     ) -> Result<Option<u64>, DialogCorpusError> {
         let mut total: Option<u64> = None;
-        for source in &self.sources {
-            let select = crate::Select::from_view(source.as_view(), input.clone());
-            if let Some(estimate) = select.estimate(self.env as &dyn TreeEnv).await? {
+        let env: &dyn TreeEnv = self.env;
+        let estimates = of_each(&self.sources, |_, source| {
+            crate::Select::from_view(source.as_view(), input.clone()).estimate(env)
+        });
+        for estimate in estimates.await {
+            if let Some(estimate) = estimate? {
                 total = Some(total.unwrap_or(0).saturating_add(estimate));
             }
         }
         Ok(total)
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<AtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Selector<Constrained>) -> bool {
+        // Where nothing can be fetched, there is nothing to spare.
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let select = crate::Select::from_view(source.as_view(), input.clone());
+            if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -2527,16 +2635,49 @@ impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
-        let fetches = *self.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
-            self.sources
-                .iter()
-                .any(|source| routes.fetches(source.as_view().subject().did()))
-        });
-        if !fetches {
+        if !self.fetches() {
             return false;
         }
+        // A lookup of a row this query holds is this query's own: taken
+        // where its rows are driven, and by nobody else's queue.
+        if input.likelihood == Likelihood::Needed {
+            return self.ahead.ambient.get().is_some()
+                && self
+                    .ahead
+                    .needed
+                    .get_or_init(Box::default)
+                    .preload(PreloadRequest {
+                        likelihood: Likelihood::Likely,
+                        ..input
+                    });
+        }
         Provider::<Preload>::execute(self.env, input).await
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Lookahead> for QueryEnv<'_> {
+    async fn execute(&self, holding: Holding) -> Outlook {
+        let ahead = &self.ahead;
+        let held = &ahead.held;
+        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
+        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let mut outlook = Outlook {
+            held: before - holding.before,
+            ..Outlook::default()
+        };
+        let Some(ambient) = ahead.ambient.get() else {
+            return outlook;
+        };
+        let began = ahead.began.get().copied().unwrap_or_default();
+        // Whether any line can fetch what it lacks is left to the first
+        // hint, which is refused where none can: a read of one row gives no
+        // hint, and asking the routes costs more than the rest of this.
+        outlook.likelihood = match ambient.listening() {
+            true => Some(Likelihood::Likely),
+            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+        };
+        outlook
     }
 }
 
@@ -3483,9 +3624,13 @@ impl QueryEnv<'_> {
     /// Asks [`derives_key`](Self::derives_key) of those keys alone, so
     /// what it fetches does not grow with the rules held. Two keys are
     /// asked at once, so that they share the round trips where they lie in
-    /// two leaves, and the first yes answers: a relation with a rule of its
-    /// own never waits for its collection's key. It records no demand: a
-    /// caller whose answer depends on it records the keys.
+    /// two leaves, and a yes from either answers, whether or not the other
+    /// could be read. A yes known in memory asks nothing of the collection's
+    /// key. Any other waits for the lookup already on its way: whoever is
+    /// told yes reads the rules of both keys next ([`derives_keys`]), and a
+    /// lookup dropped here would drop what it has asked of every line, to be
+    /// asked for again. It records no demand: a caller whose answer depends
+    /// on it records the keys.
     pub(crate) async fn derives(&self, reach: &Reach) -> Result<bool, EvaluationError> {
         let cover = collection_name(reach);
         let Reach::Relation(relation) = reach else {
@@ -3498,13 +3643,13 @@ impl QueryEnv<'_> {
             return self.derives_key(relation.as_str()).await;
         };
         self.approach_derives(relation.as_str(), &cover).await?;
-        // The relation's own key is polled first, so a yes known in memory
-        // asks nothing of the other.
-        let own = pin!(self.derives_key(relation.as_str()));
-        let cover = pin!(self.derives_key(&cover));
-        match select(own, cover).await {
-            Either::Left((first, rest)) => Ok(first? || rest.await?),
-            Either::Right((first, rest)) => Ok(first? || rest.await?),
+        let mut own = pin!(self.derives_key(relation.as_str()));
+        if let Poll::Ready(own) = poll!(own.as_mut()) {
+            return Ok(own? || self.derives_key(&cover).await?);
+        }
+        match join(own, self.derives_key(&cover)).await {
+            (Ok(true), _) | (_, Ok(true)) => Ok(true),
+            (own, cover) => Ok(own? || cover?),
         }
     }
 
@@ -3573,7 +3718,7 @@ impl QueryEnv<'_> {
     /// layers holding the same rule facts ([`RuleKey`]), whether the
     /// answer was yes or no, so asking again touches no storage until a
     /// rule changes on some layer. Otherwise one point read of the value
-    /// index per line, until one names the key.
+    /// index per line, all at once.
     pub(crate) async fn derives_key(&self, name: &str) -> Result<bool, EvaluationError> {
         if let Some(derived) = self.given_derivations() {
             return Ok(derived.contains(name));
@@ -3617,31 +3762,51 @@ impl QueryEnv<'_> {
         if self.held_in_memory(&selector) {
             return Ok(true);
         }
+        let answers = of_each(&self.sources, |line, source| {
+            self.line_derives(line, source, selector.clone())
+        })
+        .await;
+        // In the lines' order: a line that names the key answers for the
+        // ones after it, whether or not those could be read.
+        for answer in answers {
+            if answer? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the committed tree of the line `line` holds a claim
+    /// `selector` matches, of a rule that stands there.
+    async fn line_derives(
+        &self,
+        line: usize,
+        source: &Source,
+        selector: Selector<Constrained>,
+    ) -> Result<bool, EvaluationError> {
         let failed = |error: DialogCorpusError| {
             EvaluationError::Store(format!("derives index lookup: {error:?}"))
         };
-        for (line, source) in self.sources.iter().enumerate() {
-            // A verdict judges a read that fails (`rule_rows`), which takes
-            // the rows whole; any other reader stops at the first rule that stands.
-            let mut rows = match self.verdict {
-                Some(_) => {
-                    let rows = self.rule_rows(source, selector.clone()).await;
-                    stream::iter(rows.map_err(failed)?.into_iter().map(Ok)).left_stream()
+        // A verdict judges a read that fails (`rule_rows`), which takes
+        // the rows whole; any other reader stops at the first rule that stands.
+        let mut rows = match self.verdict {
+            Some(_) => {
+                let rows = self.rule_rows(source, selector).await;
+                stream::iter(rows.map_err(failed)?.into_iter().map(Ok)).left_stream()
+            }
+            None => select_from_source(source, self.env, selector)
+                .await
+                .map_err(failed)?
+                .right_stream(),
+        };
+        while let Some(row) = rows.try_next().await.map_err(failed)? {
+            match row.to_owned() {
+                Ok(claim) if self.stands(line, &claim.of) => return Ok(true),
+                Ok(_) => {}
+                Err(DialogCorpusError::CorruptEntry(reason)) => {
+                    dialog_corpus::pass_over(row.key(), reason);
                 }
-                None => select_from_source(source, self.env, selector.clone())
-                    .await
-                    .map_err(failed)?
-                    .right_stream(),
-            };
-            while let Some(row) = rows.try_next().await.map_err(failed)? {
-                match row.to_owned() {
-                    Ok(claim) if self.stands(line, &claim.of) => return Ok(true),
-                    Ok(_) => {}
-                    Err(DialogCorpusError::CorruptEntry(reason)) => {
-                        dialog_corpus::pass_over(row.key(), reason);
-                    }
-                    Err(error) => return Err(failed(error)),
-                }
+                Err(error) => return Err(failed(error)),
             }
         }
         Ok(false)
@@ -4913,8 +5078,16 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for (line, source) in self.sources.iter().enumerate() {
-            let mut durable = self.durable_rules(line, source, index, key).await?;
+        // The lines are read together, so a stack of cold layers waits for
+        // the slowest of them and not for each in turn. What is gathered,
+        // and which line's error is the answer, follow the lines' order,
+        // whichever answers first.
+        let durables = of_each(&self.sources, |line, source| {
+            self.durable_rules(line, source, index, key)
+        })
+        .await;
+        for (line, durable) in durables.into_iter().enumerate() {
+            let mut durable = durable?;
             let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
             if self.verdict_on().is_some() {
                 durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));

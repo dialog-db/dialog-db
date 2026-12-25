@@ -27,8 +27,10 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::future::poll_fn;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::task::Poll;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
@@ -249,17 +251,7 @@ where
         // (the pre-view code re-encoded each head's value once per
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
-        let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
-        for stream in &mut streams {
-            heads.push(match stream.next().await {
-                None => None,
-                Some(row) => {
-                    let view = row?;
-                    let key = keys.of(&view, &manifest)?;
-                    Some((key, view))
-                }
-            });
-        }
+        let mut heads = first_heads(&mut streams, keys, &manifest).await?;
 
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
@@ -312,6 +304,73 @@ where
                 yield emit(view, idx);
             }
         }
+    }
+}
+
+/// The first row of each of `streams`, with its sort key, `None` for one
+/// that has none. A merge yields nothing before it holds all of them, so
+/// they are asked for together: over layers that are not local, the merge
+/// waits as long as the slowest of them takes, not for one after another.
+///
+/// When some fail, the error is that of the earliest of them in the order
+/// of `streams`, whichever arrives first.
+async fn first_heads(
+    streams: &mut [FactStream<'_>],
+    keys: MergeKeys,
+    manifest: &Manifest,
+) -> Result<Vec<Option<(SortKey, FactView)>>, DialogCorpusError> {
+    let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
+    // The streams that have not answered yet, in order. Empty, and never
+    // allocated, where every one is local.
+    let mut waiting: Vec<usize> = Vec::new();
+    let mut failed: Option<(usize, DialogCorpusError)> = None;
+    let mut asked = false;
+    let count = streams.len();
+    poll_fn(|context| {
+        let mut ask = |index: usize, heads: &mut Vec<Option<(SortKey, FactView)>>| {
+            let Poll::Ready(row) = streams[index].poll_next_unpin(context) else {
+                return false;
+            };
+            let head = row.transpose().and_then(|row| {
+                row.map(|view| Ok((keys.of(&view, manifest)?, view)))
+                    .transpose()
+            });
+            match head {
+                Ok(head) => heads[index] = head,
+                Err(error) if failed.as_ref().is_none_or(|(first, _)| index < *first) => {
+                    failed = Some((index, error));
+                }
+                Err(_) => {}
+            }
+            true
+        };
+        if asked {
+            waiting.retain(|index| !ask(*index, &mut heads));
+        } else {
+            asked = true;
+            for index in 0..count {
+                heads.push(None);
+                if !ask(index, &mut heads) {
+                    waiting.push(index);
+                }
+            }
+        }
+        // An error is the answer once no earlier stream can still fail.
+        let settled = match (&failed, waiting.first()) {
+            (_, None) => true,
+            (Some((first, _)), Some(earliest)) => first < earliest,
+            (None, Some(_)) => false,
+        };
+        if settled {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    match failed {
+        Some((_, error)) => Err(error),
+        None => Ok(heads),
     }
 }
 
@@ -435,6 +494,7 @@ mod tests {
         Changes, DialogCorpusError, Entity, Fact, Instruction, Update as _, Value,
     };
     use dialog_search_tree::helpers::Blocks;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     fn fact(of: &str, the: &str, is: &str) -> Fact {
         Fact {
@@ -460,6 +520,42 @@ mod tests {
             .collect::<Result<_, _>>()?)
     }
 
+    /// A stream that fails with `reason`, once it has been polled `waits`
+    /// times.
+    fn failing(reason: &'static str, waits: usize) -> FactStream<'static> {
+        let mut waits = waits;
+        Box::pin(stream::poll_fn(move |context| {
+            if waits > 0 {
+                waits -= 1;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Some(Err(DialogCorpusError::InvalidValue(reason.into()))))
+        }))
+    }
+
+    /// Where several of the merged streams fail, the merge fails with the
+    /// error of the earliest of them in their order, whichever arrives
+    /// first and whatever a stream before them answers.
+    #[dialog_common::test]
+    async fn it_fails_with_the_earliest_streams_error() -> anyhow::Result<()> {
+        let row = || stream_of(vec![fact("id:a", "test/name", "Alice")]);
+        for (one, two) in [(0, 0), (0, 3), (3, 0), (2, 3), (3, 2)] {
+            let merged = merge_grouped(
+                vec![row(), failing("one", one), failing("two", two)],
+                Manifest::default(),
+                MergeKeys::Stored,
+                Order::Ascending,
+            );
+            let failed = merged.map(|row| row.map(|_| ())).next().await;
+            assert!(
+                matches!(&failed, Some(Err(DialogCorpusError::InvalidValue(reason))) if reason == "one"),
+                "the first failing after {one} polls and the second after {two}: {failed:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_yields_empty_stream_when_no_inputs() -> anyhow::Result<()> {
         let merged = merge_grouped(
@@ -470,6 +566,43 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert!(items.is_empty());
+        Ok(())
+    }
+
+    /// The first rows are asked for together: an input that waits does not
+    /// keep the ones after it from being asked.
+    #[dialog_common::test]
+    async fn it_asks_every_input_for_its_first_row_together() -> anyhow::Result<()> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        // Answers once it was asked `polls` times and all three were asked.
+        let waiting = |polls: usize, row: Result<Fact, DialogCorpusError>| -> FactStream<'static> {
+            let asked = asked.clone();
+            let (mut polled, mut row) = (0, Some(row));
+            Box::pin(stream::poll_fn(move |context| {
+                polled += 1;
+                if polled == 1 {
+                    asked.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                if polled <= polls {
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                assert_eq!(asked.load(AtomicOrdering::Relaxed), 3);
+                Poll::Ready(row.take().map(|row| row.map(FactView::from)))
+            }))
+        };
+        let of = |name: &str| fact(name, "test/name", "Alice");
+        let merge = |streams| {
+            let order = Order::Ascending;
+            merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order)
+        };
+        let rows = collect(merge(vec![
+            waiting(3, Ok(of("id:c"))),
+            waiting(1, Ok(of("id:a"))),
+            waiting(2, Ok(of("id:b"))),
+        ]))
+        .await?;
+        assert_eq!(rows, [of("id:a"), of("id:b"), of("id:c")]);
         Ok(())
     }
 

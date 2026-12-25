@@ -152,3 +152,11 @@ async fn agrees_answers_as_the_bindings_compare() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A row holds a slot per variable it binds, so a slot is no larger than
+/// the binding it holds: a value written out ([`Slot::Written`]), which
+/// only a concept's caller makes, costs no other row anything.
+#[dialog_common::test]
+fn a_slot_is_the_size_of_a_binding() {
+    assert_eq!(size_of::<Slot>(), size_of::<Binding>());
+}
