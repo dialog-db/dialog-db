@@ -116,7 +116,7 @@ Expanding repeats until no form has an expansion left.
 Beside each conclusion the compiler says which rule gave it:
 
 ```clj
-(?form :syntax/origin* {:concluded ?expansion :kind :expansion :rule ?rule})
+(?form :syntax/origin* {:concluded ?expansion :rule ?rule})
 ```
 
 A rule or a query can read this. Nobody writes it.
@@ -136,7 +136,7 @@ A variable the pattern binds is replaced by what it bound. Any other variable in
 
 Every rule for an operator is in force at once, and every expansion is kept: that is what the star in `:syntax/expansion*` says. If a second rule gives `(app/greet person:ada "Hello")` another expansion, the form compiles to both.
 
-That is how one form can stand for several definitions. It is also how a mistake hides, so Dialog warns when two different rules give one form the same kind of thing, and the warning names both rules. An author who meant one of them narrows the other with `unless`, as above.
+That is how one form can stand for several definitions. It is also how a mistake hides, so Dialog warns when two different rules both expand one form and give different results, and the warning names both rules. An author who meant one of them narrows the other with `unless`, as above.
 
 The result never depends on the order rules were written in or arrived in. Two replicas with the same forms and the same rules compile the same records.
 
