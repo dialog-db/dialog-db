@@ -25,7 +25,7 @@ use thiserror::Error;
 use super::error::shown;
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind as Said,
-    Layer, Member, Pick, Premise, Shape, Term, The, Write, Written,
+    Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::constraint::{self, Coalesce, Equality};
@@ -334,7 +334,6 @@ impl Induce {
                 retract,
                 needs,
                 label: Label {
-                    name: None,
                     trigger: self.on.as_ref().map(ToString::to_string),
                 },
             },
@@ -381,10 +380,11 @@ struct Body {
     made: usize,
     /// What stands beside the quotients.
     quotients: Vec<Proposition>,
-    /// The names of the variables a quotient takes, and of those a formula
-    /// gives.
+    /// The names of the variables a quotient takes.
     divided: BTreeSet<String>,
-    given: BTreeSet<String>,
+    /// The names of the variables that are numbers wherever they stand: what a
+    /// formula of numbers gives, and what a fact is read as a number under.
+    numbers: BTreeSet<String>,
     /// Whether what is being lowered must not hold.
     negated: bool,
 }
@@ -416,7 +416,7 @@ impl Body {
             made: 0,
             quotients: Vec::new(),
             divided: BTreeSet::new(),
-            given: BTreeSet::new(),
+            numbers: BTreeSet::new(),
             negated: false,
         };
         for member in members {
@@ -442,9 +442,8 @@ impl Body {
     /// as a value of any type would be narrowed to a float by the quotient, for
     /// the rest of the rule as well, and a whole zero among them would divide.
     /// So it is asked of what the rest of the rule reads it as.
-    /// What a formula gives is a number already.
     fn divides(&self) -> Result<(), LowerError> {
-        if self.divided.is_subset(&self.given) {
+        if self.divided.is_subset(&self.numbers) {
             return Ok(());
         }
         let premises = write::premises(self.when.clone(), self.unless.clone());
@@ -461,7 +460,7 @@ impl Body {
                         && kind.primitive_part().required().as_singleton().is_none()
                 })
         };
-        match self.divided.difference(&self.given).find(open) {
+        match self.divided.difference(&self.numbers).find(open) {
             Some(name) => Err(LowerError::OpenQuotient(name.clone())),
             None => Ok(()),
         }
@@ -522,20 +521,33 @@ impl Body {
             Pick::Max => (Cardinality::One, Some(Selective::Max)),
             Pick::Min => (Cardinality::One, Some(Selective::Min)),
         };
+        if !self.negated {
+            fact.is.terms(&mut |term| {
+                if let Term::Variable {
+                    name,
+                    kind: Some(Said::Type(word)),
+                } = term
+                    && Primitive::NUMBERS.includes(Kind::from(word.value_type()).primitive_part())
+                {
+                    self.numbers.insert(name.clone());
+                }
+            });
+        }
         let layer = match &fact.layer {
             Layer::Named(layer) => layer.clone().into(),
             Layer::Unsaid => EngineTerm::blank(),
             Layer::Variable(name) => EngineTerm::var(named(name)),
         };
         let deduced = match &fact.deduced {
-            None
-            | Some(Term::Blank { kind: None }) => EngineTerm::blank(),
+            None | Some(Term::Blank { kind: None }) => EngineTerm::blank(),
             Some(Term::Blank { kind: Some(kind) }) if is_type(kind, ValueType::Boolean) => {
                 EngineTerm::blank()
             }
             Some(Term::Constant(Value::Boolean(deduced))) => EngineTerm::from(*deduced),
             Some(Term::Variable { name, kind })
-                if kind.as_ref().is_none_or(|kind| is_type(kind, ValueType::Boolean)) =>
+                if kind
+                    .as_ref()
+                    .is_none_or(|kind| is_type(kind, ValueType::Boolean)) =>
             {
                 EngineTerm::var(named(name))
             }
@@ -694,7 +706,7 @@ impl Body {
             let term = self.operand(held, Place::Number)?;
             if let Shape::Term(Term::Variable { name: variable, .. }) = held {
                 if cell == OUTPUT {
-                    self.given.insert(variable.clone());
+                    self.numbers.insert(variable.clone());
                 } else if name == QUOTIENT {
                     self.divided.insert(variable.clone());
                 }
@@ -989,8 +1001,7 @@ impl Body {
         let is = variable(of_each)?;
         let by = by.map(variable).transpose()?;
         let attribute = AttributeDescriptor::over(the, "", cardinality, None);
-        let mut lowered =
-            write::Write::new(attribute, of, is).folded(write::Fold { apply, by });
+        let mut lowered = write::Write::new(attribute, of, is).folded(write::Fold { apply, by });
         lowered.key = key;
         Ok(lowered)
     }
@@ -1245,19 +1256,24 @@ impl Term {
 }
 
 impl Shape {
-    fn name(&self, into: &mut BTreeSet<String>) {
+    /// Each term in it.
+    fn terms(&self, visit: &mut dyn FnMut(&Term)) {
         match self {
-            Shape::Term(term) => term.name(into),
+            Shape::Term(term) => visit(term),
             Shape::Record { entries, rest } => {
-                entries.iter().for_each(|(_, held)| held.name(into));
-                rest.iter().for_each(|rest| rest.name(into));
+                entries.iter().for_each(|(_, held)| held.terms(visit));
+                rest.iter().for_each(visit);
             }
             Shape::Tuple(items) | Shape::List(items) => {
-                items.first.iter().for_each(|held| held.name(into));
-                items.rest.iter().for_each(|rest| rest.name(into));
+                items.first.iter().for_each(|held| held.terms(visit));
+                items.rest.iter().for_each(visit);
             }
-            Shape::Optional(inner) => inner.name(into),
+            Shape::Optional(inner) => inner.terms(visit),
         }
+    }
+
+    fn name(&self, into: &mut BTreeSet<String>) {
+        self.terms(&mut |term| term.name(into));
     }
 }
 

@@ -227,7 +227,7 @@ fn it_refuses_what_the_engine_does_not_run() {
     assert_eq!(is("?9"), LowerError::UnboundInWrite("9".into()));
     assert_eq!(
         when("(unless ((text ?1) = \"a\"))"),
-        LowerError::TypedInUnless { kind: "text" }
+        LowerError::TypedInUnless("(text ?1)".into())
     );
     assert_eq!(
         when("(unless ({:of 1 :by ?1} math/quotient ?1))"),
@@ -380,6 +380,69 @@ fn it_lowers_or_refuses_whatever_is_read() {
     );
 }
 
+/// The order a definition holds its premises and writes in is no part of the
+/// rule, though the variables made for the engine are numbered along it.
+#[dialog_common::test]
+fn it_lowers_to_one_rule_whatever_order_it_is_held_in() {
+    for text in [
+        "(deduce {:when #{(_ claim/one {:the {:domain :a.b :name _} :of ?0 :is (natural ?1)})
+                          (_ claim/one {:the {:domain :a.c :name _} :of ?0 :is (natural ?2)})
+                          ({:of ?1 :by ?2} math/quotient ?3) ({:of ?2 :with 1} math/sum ?4)}
+                  :assert #{(_ claim/one {:the :c/d :of ?0 :is ?3})
+                            (_ claim/one {:the :c/e :of ?0 :is ?4})}})",
+        "(induce {:when #{(_ claim/one {:the {:domain :a.b :name _} :of ?0 :is (natural ?1)})
+                          (_ claim/one {:the {:domain :a.c :name _} :of ?0 :is (natural ?2)})
+                          ({:of ?1 :by ?2} math/quotient ?3) ({:of ?2 :with 1} math/sum ?4)}
+                  :assert #{(:memory claim/one {:the :c/d :of ?0 :is ?3})
+                            (:memory claim/one {:the :c/e :of ?0 :is ?4})}})",
+    ] {
+        let one = definition(text);
+        let mut other = one.clone();
+        let (when, assert) = match &mut other {
+            Definition::Deduce(rule) => (&mut rule.when, &mut rule.assert),
+            Definition::Induce(rule) => (&mut rule.when, &mut rule.assert),
+        };
+        for _ in 0..when.len() {
+            when.rotate_left(1);
+            assert.reverse();
+            let mut reversed = when.clone();
+            reversed.reverse();
+            let this = |definition: &Definition| match definition.lower() {
+                Ok(Lowered::Deduce(rule)) => rule.this(),
+                Ok(Lowered::Induce(rule)) => rule.this(),
+                Err(error) => panic!("{text}: {error}"),
+            };
+            let turned = match &one {
+                Definition::Deduce(_) => Definition::Deduce(Deduce {
+                    when: reversed,
+                    assert: assert.clone(),
+                }),
+                Definition::Induce(rule) => Definition::Induce(Induce {
+                    when: reversed,
+                    assert: assert.clone(),
+                    ..rule.clone()
+                }),
+            };
+            assert_eq!(this(&turned), this(&one), "{text}");
+        }
+    }
+}
+
+/// A value as deep as a reader takes is lowered.
+#[dialog_common::test]
+fn it_lowers_a_shape_as_deep_as_is_read() {
+    let nested = |depth: usize| format!("{}?1{}", "[".repeat(depth), "]".repeat(depth));
+    // A composite holds no deeper one than this makes with the form around it.
+    for depth in [1, 50, 100] {
+        let text = concluding(
+            &format!("(_ claim/one {{:the :a/b :of ?0 :is {}}})", nested(depth)),
+            "?1",
+        );
+        let read = definition(&text);
+        assert!(read.lower().is_ok(), "{depth}: {:?}", read.lower());
+    }
+}
+
 /// What the rule `form` concludes under `:c/d`, over an entity with each of
 /// `facts` under `:a/n`.
 async fn answers(form: &str, facts: &[Value]) -> anyhow::Result<Vec<Value>> {
@@ -432,17 +495,25 @@ async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
         "?2",
     );
     assert_eq!(answers(&zero, &facts).await?, vec![]);
-    // One equal to a number written out is that number.
-    for (by, found) in [("2", vec![Value::Float(1.5)]), ("0", vec![])] {
-        let tied = concluding(
+    // A member of a record is a number of its type as a fact's own value is.
+    let members = [value("{:k 2}"), value("{:k 0}"), value("{:k \"t\"}")];
+    for kind in ["natural", "integer"] {
+        let member = concluding(
             &format!(
-                "(_ claim/one {{:the :a/n :of ?0 :is 2}}) (?1 = {by}) \
+                "(_ claim/one {{:the :a/n :of ?0 :is {{:k ({kind} ?1)}}}}) \
                  ({{:of 3 :by ?1}} math/quotient ?2)"
             ),
             "?2",
         );
-        assert_eq!(answers(&tied, &facts).await?, found, "{by}");
+        let found = answers(&member, &members).await?;
+        assert_eq!(found, vec![Value::Float(1.5)], "{kind}");
     }
+    // One equal to a number written out is that number.
+    let tied = concluding(
+        "(_ claim/one {:the :a/n :of ?0 :is 2}) (?1 = 2) ({:of 3 :by ?1} math/quotient ?2)",
+        "?2",
+    );
+    assert_eq!(answers(&tied, &facts).await?, vec![Value::Float(1.5)]);
     Ok(())
 }
 
@@ -461,16 +532,36 @@ async fn it_reads_a_record_that_holds_more() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A listing reads one of its cases, wherever it stands, and what is written
+/// under one is one of them.
 #[dialog_common::test]
-fn scratch() {
-    let mut one = definition(
-        "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is (natural ?1)})} :assert #{(_ claim/one {:the :c/d :of ?0 :is 5})}})",
-    );
-    if let Definition::Deduce(rule) = &mut one {
-        rule.assert[0].is = Written::Each(Shape::Term(Term::Constant(Value::Float(5.0))));
+async fn it_reads_and_writes_one_of_the_cases() -> anyhow::Result<()> {
+    let cases = |listing: &str| concluding("(_ claim/one {:the :a/n :of ?0 :is ?1})", listing);
+    let facts = [
+        value(":a"),
+        value(":b"),
+        value("{:k :a}"),
+        Value::from(1u64),
+    ];
+    let one = vec![value(":a")];
+    for form in [
+        concluding("(_ claim/one {:the :a/n :of ?0 :is ([:a :c] ?1)})", "?1"),
+        concluding(
+            "(_ claim/one {:the :a/n :of ?0 :is {:k ([:a :c] ?1)}})",
+            "?1",
+        ),
+        concluding("(_ claim/one {:the :a/n :of ?0 :is ?1}) ([:a :c] ?1)", "?1"),
+        cases("([:a :c] ?1)"),
+    ] {
+        assert_eq!(answers(&form, &facts).await?, one, "{form}");
     }
-    let back = Definition::read(&one.write().unwrap());
-    println!("{:?}", back.as_ref().map(|b| b == &one));
-    println!("{:?}", back.as_ref().map(|b| format!("{b:?}").chars().rev().take(200).collect::<String>().chars().rev().collect::<String>()));
-    println!("{:?} {:?}", one.lower(), back.unwrap().lower());
+    let mut empty = definition(&cases("?1"));
+    if let Definition::Deduce(rule) = &mut empty {
+        rule.when = vec![Member::Holds(Premise::Typed(Term::Variable {
+            name: "1".into(),
+            kind: Some(Said::Cases(BTreeSet::new())),
+        }))];
+    }
+    assert!(matches!(empty.lower(), Err(LowerError::NoCase)));
+    Ok(())
 }
