@@ -1958,10 +1958,9 @@ impl ConceptQuery {
                                         };
                                         let layer = placed.as_ref().ok().copied().flatten();
                                         lie_in(&mut standing, layer);
-                                        let source = Source::Shared(shared.clone(), index);
-                                        let candidate = Candidate {
+                                        let mut candidate = Candidate {
                                             entity: encode_value_owned(&this),
-                                            source: electors.ranked(head, key.as_ref(), &value, source),
+                                            source: Source::Shared(shared.clone(), index),
                                             this,
                                             value,
                                             key,
@@ -1971,6 +1970,7 @@ impl ConceptQuery {
                                             met: true,
                                             unbound,
                                         };
+                                        electors.rank(head, &mut candidate);
                                         if placed.is_ok() {
                                             candidates.push(candidate);
                                             continue;
@@ -2041,10 +2041,9 @@ impl ConceptQuery {
         .and_then(DeductiveRule::source_identity);
                                             unplaced(rule, relation_name(), row.layers().as_slice())
                                         });
-                                        let source = Source::Owned(row);
-                                        let candidate = Candidate {
+                                        let mut candidate = Candidate {
                                             entity: encode_value_owned(&this),
-                                            source: electors.ranked(head, key.as_ref(), &value, source),
+                                            source: Source::Owned(row),
                                             this,
                                             value,
                                             key,
@@ -2054,6 +2053,7 @@ impl ConceptQuery {
                                             met: true,
                                             unbound,
                                         };
+                                        electors.rank(head, &mut candidate);
                                         match unplaced {
                                             None => candidates.push(candidate),
                                             Some(unplaced) if unbound => nowhere.push((candidate, unplaced)),
@@ -2084,7 +2084,7 @@ impl ConceptQuery {
                             };
                             let mut standing = folded.answer.standing.clone();
                             lie_in(&mut standing, layer);
-                            candidates.push(Candidate {
+                            let mut candidate = Candidate {
                                 entity: encode_value_owned(this),
                                 this: this.clone(),
                                 value: value.clone(),
@@ -2098,13 +2098,10 @@ impl ConceptQuery {
                                 deduced: true,
                                 met: true,
                                 unbound: false,
-                                source: electors.ranked(
-                                    None,
-                                    row.get(key_operand),
-                                    value,
-                                    Source::Folded(folded.answer.layers.clone()),
-                                ),
-                            });
+                                source: Source::Folded(folded.answer.layers.clone()),
+                            };
+                            electors.rank(None, &mut candidate);
+                            candidates.push(candidate);
                         }
                         // A number written out is met by what is stored or concluded,
                         // before the field's type reads it. A relation of many
@@ -3296,29 +3293,31 @@ impl Electors {
             .map(|(at, _)| at)
     }
 
-    /// `source`, of a candidate holding `value` at `key`, given by the rule
-    /// at `head` of the plan, or stored or folded for `None`, with what an
-    /// elector ranks it by.
-    fn ranked(
-        &self,
-        head: Option<usize>,
-        key: Option<&Value>,
-        value: &Value,
-        source: Source,
-    ) -> Source {
-        if self.named.is_empty() {
-            return source;
+    /// Rank `candidate`, given by the rule at `head` of the plan, or stored
+    /// or folded for `None`, by the elector over its entry, if one is.
+    ///
+    /// In place, and a test alone where no rule names an elector: every row
+    /// of every read of a relation comes through here.
+    #[inline]
+    fn rank(&self, head: Option<usize>, candidate: &mut Candidate) {
+        if !self.named.is_empty() {
+            self.rank_by_elector(head, candidate);
         }
-        let mut over = self.over(key);
+    }
+
+    #[inline(never)]
+    fn rank_by_elector(&self, head: Option<usize>, candidate: &mut Candidate) {
+        let mut over = self.over(candidate.key.as_ref());
         let by = match (over.next(), over.next()) {
             (only, None) => only,
             _ => head.and_then(|at| self.rules.get(at).copied().flatten()),
         };
         let Some(by) = by else {
-            return source;
+            return;
         };
-        let rank = self.named[by].0.rank(value);
-        Source::Ranked(Box::new(Ranked { by, rank, source }))
+        let rank = self.named[by].0.rank(&candidate.value);
+        let source = mem::replace(&mut candidate.source, Source::Folded(Layers::default()));
+        candidate.source = Source::Ranked(Box::new(Ranked { by, rank, source }));
     }
 
     /// Whether what `a` holds is elected by `elect` over what `b` holds,
