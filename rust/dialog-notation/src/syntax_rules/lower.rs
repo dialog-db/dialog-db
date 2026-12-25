@@ -570,16 +570,23 @@ fn refusal(conclusion: &Syntax) -> Error {
 /// The relation a refusal of a part is written by beside the fact it is.
 const REFUSAL: &str = "refusal";
 
+/// The part, the reason and the code of `(refusal ?part "why" :code)`.
+fn refusal_parts(conclusion: &Syntax) -> Option<(&Syntax, &Syntax, Option<&Syntax>)> {
+    let parts = conclusion.operand()?;
+    let (part, why, code) = match parts.items.as_slice() {
+        [part, why] => (part, why, None),
+        [part, why, code] => (part, why, Some(code)),
+        _ => return None,
+    };
+    let says = matches!(why, Syntax::Constant(Value::String(_))) && parts.terms.is_empty();
+    says.then_some((part, why, code))
+}
+
 /// `(refusal ?part "why" :code)` as the fact it is,
 /// `(?f :syntax/error* {:at ?part :reason "why" :code :code})`, of the form
 /// `subject` that the rule reads.
 fn refusal_fact(conclusion: &Syntax, subject: Option<&Syntax>) -> Result<Syntax, Error> {
-    let parts = conclusion.operand().filter(|parts| parts.terms.is_empty());
-    let (part, why, code) = match parts.map(|parts| parts.items.as_slice()) {
-        Some([part, why @ Syntax::Constant(Value::String(_))]) => (part, why, None),
-        Some([part, why @ Syntax::Constant(Value::String(_)), code]) => (part, why, Some(code)),
-        _ => return Err(refusal(conclusion)),
-    };
+    let (part, why, code) = refusal_parts(conclusion).ok_or_else(|| refusal(conclusion))?;
     let Some(subject) = subject else {
         return Err(Error::Refused(format!(
             "{conclusion}: a refusal is of the one form its rule reads, and this rule reads none \
@@ -1074,6 +1081,12 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         // Written with its head first, it is the core form the
         // prelude's rule for `deduce` or `concept` makes of it.
         None if written_as_rule(form) => {
+            if let Some(head) = form.operand().and_then(|operand| operand.items.first())
+                && head.applies() == Some(REFUSAL)
+                && refusal_parts(head).is_none()
+            {
+                return Err(refusal(head));
+            }
             let steps = prelude.steps(form).map_err(|(_, error)| error)?;
             let made = steps.last().map(|step| &step.form).unwrap_or(form);
             Core::read(made)

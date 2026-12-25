@@ -293,17 +293,20 @@ impl Checked {
                 by.insert(*retracts);
             }
         }
-        // Of a form that stands for several rules, all go or none.
+        // Of a form that stands for several rules, all go or none, whether the
+        // compiler made them of it or a rule about syntax did.
         let mut found = Retracted::default();
         for (rule, (by, written)) in &taken {
             let of_one = |at: &usize| {
                 let from = self.repeats.iter().filter(|(form, _)| form == at);
-                let from: BTreeSet<usize> =
-                    from.map(|(_, earlier)| *earlier).chain([*at]).collect();
+                let from = from.map(|(_, earlier)| *earlier).chain([*at]);
+                let from: BTreeSet<usize> = from.map(|at| self.written.form_of(at)).collect();
                 self.steps
                     .iter()
                     .zip(&self.step_forms)
-                    .filter(|(step, form)| from.contains(form) && !folds(step))
+                    .filter(|(step, form)| {
+                        from.contains(&self.written.form_of(**form)) && !folds(step)
+                    })
                     .filter_map(|(step, _)| installs(step))
                     .all(|other| taken.contains_key(&other))
             };

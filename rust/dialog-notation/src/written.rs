@@ -202,9 +202,18 @@ pub struct Written {
     pub commas: BTreeSet<Point>,
     /// Where the form being made a tree was refused, while it is.
     pub(crate) refused: Option<Span>,
+    /// Where the trees are those rules about syntax made of a text's, the
+    /// place in the text of the form each was made of. Empty otherwise.
+    pub(crate) made: Vec<usize>,
 }
 
 impl Written {
+    /// The place in the text of the form that the tree at `at` was made of,
+    /// its own where it is one of the text's.
+    pub(crate) fn form_of(&self, at: usize) -> usize {
+        self.made.get(at).copied().unwrap_or(at)
+    }
+
     /// The note of the node at `path`.
     pub fn note(&self, path: &[Segment]) -> Option<&Note> {
         self.notes.get(path)
@@ -264,6 +273,7 @@ impl Written {
         }
         Written {
             notes,
+            made: made.iter().map(|(from, _)| *from).collect(),
             ..Written::default()
         }
     }

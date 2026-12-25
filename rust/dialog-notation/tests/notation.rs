@@ -4968,9 +4968,8 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             }
         }
     }
-    // A claim beside an `assert` or a `deduce` with no `:name` is
-    // declared by no phase, so a head fold into it is refused as the
-    // select of it is, in either layout.
+    // So does one declared beside a form that defines nothing, in either
+    // layout: what a form stands for is each of its forms.
     for other in [
         "(assert (c:9 :c/k 4))",
         "(deduce (?t :out/m ?x) (?t :c/k ?x))",
@@ -4979,17 +4978,21 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             let mut notebook = Notebook::open().await?;
             let defined = beside("natural", other);
             let select = "(select (?t :k/c (max ?v)) (?t :c/v* ?v))";
-            let refused = match split {
+            let (rows, _) = match split {
                 true => {
                     notebook.submit(&format!("{BASE} {defined}")).await?;
-                    notebook.submit(select).await
+                    notebook.submit(select).await?
                 }
-                false => notebook.submit(&format!("{BASE} {defined} {select}")).await,
-            }
-            .map_err(|error| error.downcast::<Error>());
-            assert!(
-                matches!(&refused, Err(Ok(Error::Undeclared(_)))),
-                "{other}, split {split}: {refused:?}"
+                false => {
+                    notebook
+                        .submit(&format!("{BASE} {defined} {select}"))
+                        .await?
+                }
+            };
+            assert_eq!(
+                rows,
+                ["(c:1 :k/c 1)", "(c:2 :k/c 2)"],
+                "{other}, split {split}"
             );
         }
     }

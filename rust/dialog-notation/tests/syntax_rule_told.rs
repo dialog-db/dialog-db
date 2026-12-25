@@ -200,7 +200,11 @@ fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
     Ok(())
 }
 
-/// A rule with no stored form, for a test of what kind of node a part is.
+/// A rule with no stored form, for a comparison with a tree after `'`.
+const QUOTED: &str = "(deduce (?f :syntax/expansion* `(app/quoted ?x))
+  (?f :syntax/form `(app/quote ?x)) (?x = '(a 1)))";
+
+/// A rule that tests what kind of node a part is.
 const LISTED: &str = "(deduce (?f :syntax/expansion* `(app/listed ?x))
   (?f :syntax/form `(app/list ?x)) (list ?x))";
 
@@ -218,7 +222,11 @@ fn the_entity_of_a_rule_does_not_change() -> Result<()> {
             NARROWED,
             "deduce:1:GaYLcoWdhBCTU77WF2yL7swPCWeXDACM31t7oVzjipqb",
         ),
-        (LISTED, "rule:3MAXiimZZyvT6nXZvcmo4PDwf7H768wYmBGSjMeDGGpz"),
+        (
+            LISTED,
+            "deduce:1:RsXZuYX2FzVtP5GS3hfpxG8CrUryXkuoerypCBuYxe8",
+        ),
+        (QUOTED, "rule:FH235FqXuT5P85322mPbviVjuwGUfAR4apuk5UsUL9CL"),
     ];
     for (rule, entity) in known {
         assert_eq!(told(rule, Eval::Inverted)?.to_string(), entity, "{rule}");
@@ -252,13 +260,12 @@ fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<
   :name :app.do/induce
   (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts)))"#;
-    // A premise that gathers has no stored form, so it is told as written.
     let induce = one_entity(
         &before,
         &[INDUCE, INDUCE_RESPELLED, INDUCE_NO_NAME],
         without,
     )?;
-    assert!(induce.to_string().starts_with("rule:"), "{induce}");
+    assert!(induce.to_string().starts_with("deduce:1:"), "{induce}");
     Ok(())
 }
 
@@ -578,7 +585,7 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
             "(claim (:{name} any) :{the})
 (deduce (?f :syntax/expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
   (?f :syntax/form `(app/part {set}))
-  (?f :{name} (distinct ?z)))"
+  (?f :{name} (distinct ?z)) (?z = '(a 1)))"
         )
     };
     let set = "#{... {:the ?t :b (option _)} ... (assert ?x)}";

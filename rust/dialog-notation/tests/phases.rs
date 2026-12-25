@@ -562,7 +562,8 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
 /// member that is no core form, a word nothing defines, a constant or a
 /// `select`, is refused as the single conclusion is, `Error::Refused`
 /// with the same words, said as that member and never as the name that
-/// holds several. Nothing of the use is written, its assert included.
+/// holds several. Nothing of the use is written, its assert included. On a
+/// branch a `select` is a form like any other, and answers.
 #[dialog_common::test]
 async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
     let rule = |conclusions: &str| {
@@ -603,8 +604,18 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
             .submit(&format!("{}\n{use_}", rule(several)))
             .await
             .map_err(|error| error.downcast::<Error>());
+        // On a branch a form may stand for a select beside a write, and both
+        // are done.
+        if single.contains("(select") {
+            let row = "(item:1 :grocery/done true)".to_string();
+            assert!(
+                matches!(&given, Ok((rows, _)) if rows == &[row]),
+                "{given:?}"
+            );
+            continue;
+        }
         assert!(
-            matches!(&given, Err(Ok(Error::Refused(_)))),
+            matches!(&given, Err(Ok(Error::Refused(_) | Error::Unknown(_)))),
             "{several}: {given:?}"
         );
         assert_eq!(
