@@ -57,6 +57,7 @@ Why: what this replica cannot read should not stop it from writing what it can.
   stored is rewritten, and there is nothing to run.
 - An older release does not read the cell: what waits when a replica goes back
   to one does not fire.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
