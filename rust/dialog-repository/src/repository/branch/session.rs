@@ -62,8 +62,10 @@ use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::need_unread;
-use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
-use crate::rules::graph::{Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph};
+use crate::rules::error::{Hydrated, RuleError, judge, laid, stored_as};
+use crate::rules::graph::{
+    Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
+};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::reads_attr;
@@ -72,8 +74,8 @@ use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
     builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
-    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, quarantined_attr,
-    rule_entities, source_attr, source_bytes, source_selector, transient_attr,
+    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
+    quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, transient_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -81,7 +83,7 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Local, Pinned, judge as judge_read};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, Index as CorpusIndex, Moment, RemoteSite, Row, Snapshot, Staged};
-use dialog_query::notation::{NAMESPACE, is_laid_only};
+use dialog_query::notation::{NAMESPACE, is_own};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
 };
@@ -2100,15 +2102,16 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_dormant(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
-            // A relation only the notation's laid rules conclude answers
-            // what those rules derive and no stored fact, in any layer: a
-            // fact a peer wrote under a select's report changes nothing it
-            // answers. A commit writes none ([`refuse_laid_facts`]).
+            // A relation of the notation's own answers what its rules,
+            // stored or laid, derive and no stored fact, in any layer: a
+            // fact a peer wrote under a select's report or a stored fold's
+            // count changes nothing it answers. A commit writes none
+            // ([`refuse_laid_facts`], and any `dialog.` fact is refused).
             //
             // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
             if input
                 .attribute()
-                .is_some_and(|attribute| is_laid_only(attribute.as_str()))
+                .is_some_and(|attribute| is_own(attribute.as_str()))
             {
                 let rows: FactStream<'a> = Box::pin(stream::empty());
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -2364,7 +2367,7 @@ impl<'a> QueryEnv<'a> {
                 };
             // A read naming no relation (its relation unbound, a prefix
             // of one, a name or a range) answers no stored fact under a
-            // relation only the notation lays, as a read naming one does
+            // relation of the notation's own, as a read naming one does
             // not: each row's relation is compared with the namespace,
             // borrowed from the row, and the rare one under it is told.
             if unnamed_may_reach_laid(&input) {
@@ -2430,14 +2433,13 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
-/// Whether `row` is a stored fact under a relation only the notation lays
-/// ([`is_laid_only`]): its relation's bytes, borrowed from the row, are
+/// Whether `row` is a stored fact under a relation of the notation's own
+/// ([`is_own`]): its relation's bytes, borrowed from the row, are
 /// compared with the namespace first, so a row under any other relation
 /// costs one comparison.
 fn laid_row(row: &FactView) -> bool {
-    row.the_bytes().is_ok_and(|the| {
-        the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_laid_only)
-    })
+    row.the_bytes()
+        .is_ok_and(|the| the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_own))
 }
 
 /// A write `fact` pending at `edition`, read from `layer` when that is
@@ -2831,10 +2833,8 @@ impl<'a> QueryEnv<'a> {
         for rule_entity in entities {
             let sources = source_selector(&rule_entity);
             self.read_rules(&sources, manifest);
-            let Some(bytes) = source_bytes(overlay.scan(&sources)) else {
-                continue;
-            };
-            if let Some(found) = self.pending_body(rule_entity, &bytes) {
+            let bodies = source_bodies(overlay.scan(&sources));
+            if let Some(found) = self.found_rule(rule_entity, bodies, false) {
                 rules.push(found.map(|rule| (rule, Installed::Pending)));
             }
         }
@@ -2866,51 +2866,38 @@ impl<'a> QueryEnv<'a> {
                 .as_ref()
                 .and_then(|earlier| earlier.installed(&holds, &rule_entity, key))
                 .unwrap_or(Installed::Pending);
-            if let Some(bytes) = source_bytes(layer.scan(&sources))
-                && let Some(found) = self.stored_body(rule_entity, &bytes)
-            {
+            let bodies = source_bodies(layer.scan(&sources));
+            if let Some(found) = self.found_rule(rule_entity, bodies, true) {
                 rules.push(found.map(|rule| (rule, installed)));
             }
         }
         rules
     }
 
-    /// The rule stored under `rule_entity` as `bytes`, the bytes this
-    /// read found, from the first line's body cache when the same bytes
-    /// were decoded before. A body under an entity it does not hash to is
+    /// The rule stored under `rule_entity`, of the `bodies` this read
+    /// found there, from the first line's body cache when the same bytes
+    /// were decoded before. The rule is the body that hashes to the entity
+    /// ([`own_body`]), whatever a peer stored beside it. A body under an
+    /// entity it does not hash to is
     /// forged, corrupt, or stored by an earlier release (which
     /// `Branch::upgrade_rules` re-installs), and is inert, as at commit.
     /// So is a body this release does not decode: one spelling the picks
     /// 0.3 and 0.4 wrote, which the upgrade rewrites where it can, or one
     /// in a later format. No read fails over it.
-    /// `None` for a body that is an inductive rule, which a deductive
-    /// index does not name; the error, with the rule's entity, for one
-    /// that is no rule here.
-    fn pending_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
-        match self.judged(&rule_entity, bytes) {
-            Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
-            Ok(Hydrated::Inductive(_)) => None,
-            Err(error) => Some(Err((rule_entity, error))),
-        }
-    }
-
-    /// [`pending_body`](Self::pending_body) of a body stored on a line or
-    /// a staged layer, where a rule concluding a relation only the
-    /// notation lays is no rule ([`stored`]): set aside, and reported.
+    /// `None` for a rule that is inductive, which a deductive index does
+    /// not name; the error, with the rule's entity, where no body there is
+    /// a rule here.
     ///
-    /// Such a rule is left out of every read that reaches it, and each
-    /// says so (`Entry::RuleSkipped`, `RuleError::Reserved`), a read of
-    /// the laid relation itself included: a read leaving out a rule that
-    /// concludes something it asks for says so, whatever else the rule
-    /// concludes.
-    fn stored_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
-        match self.judged(&rule_entity, bytes) {
-            Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
-                Laid::Not => Some(Ok(rule)),
-                Laid::Only(attribute) | Laid::Beside(attribute) => {
-                    Some(Err((rule_entity, RuleError::Reserved { attribute })))
-                }
-            },
+    /// Where `held` says the bodies are stored on a line or a staged
+    /// layer, a rule concluding a relation only the notation lays is no
+    /// rule ([`stored`]): set aside, and reported. Such a rule is left out
+    /// of every read that reaches it, and each says so
+    /// (`Entry::RuleSkipped`, `RuleError::Reserved`), a read of the laid
+    /// relation itself included: a read leaving out a rule that concludes
+    /// something it asks for says so, whatever else the rule concludes.
+    fn found_rule(&self, rule_entity: Entity, bodies: Vec<Vec<u8>>, held: bool) -> Option<Found> {
+        match own_body(bodies, |body| self.stored_judged(&rule_entity, body, held))? {
+            Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
         }
@@ -3057,17 +3044,28 @@ impl<'a> QueryEnv<'a> {
                     .select_tree(source, source_selector(&rule_entity))
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
-                let Some(bytes) = source_bytes(source_claims) else {
-                    return Ok::<_, EvaluationError>(None);
-                };
-                Ok(self
-                    .stored_body(rule_entity, &bytes)
-                    .map(|found| found.map(|body| (body, installed))))
+                Ok::<_, EvaluationError>(
+                    self.found_rule(rule_entity, source_bodies(source_claims), true)
+                        .map(|found| found.map(|body| (body, installed))),
+                )
             },
         ))
         .await?;
         Ok(rules.into_iter().flatten().collect())
     }
+}
+
+/// A rule body, and whether it is stored on a line or a staged layer and
+/// not laid on an overlay.
+type HeldBody = (Vec<u8>, bool);
+
+/// What an entity holding rule bodies is, over every layer.
+struct HeldRule {
+    entity: Entity,
+    /// The rule of the entity, where a body there is one here.
+    rule: Option<Hydrated>,
+    /// Why each other body there is no rule here.
+    refused: Vec<RuleError>,
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -4283,32 +4281,29 @@ impl<'a> QueryEnv<'a> {
             .rule_bodies_held()
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
-        let mut seen: HashSet<Entity> = HashSet::new();
         let mut rows: Vec<Fact> = Vec::new();
-        for (entity, bytes, held) in bodies {
-            if !seen.insert(entity.clone()) {
-                continue;
-            }
-            let Err(error) = self.stored_judged(&entity, &bytes, held) else {
-                continue;
-            };
-            // A variable it names is said as its author wrote it.
-            let error = self
-                .said_boxed(&entity, error)
-                .await
-                .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
-            let Some(reason) = error.invalid_reason() else {
-                continue;
-            };
-            let row = Fact {
-                the: INVALID.clone(),
-                is: Value::String(reason),
-                of: entity,
-            };
-            if input.entity().is_none_or(|of| *of == row.of)
-                && input.value().is_none_or(|is| *is == row.is)
-            {
-                rows.push(row);
+        for HeldRule {
+            entity, refused, ..
+        } in self.held_rules(bodies)
+        {
+            for error in refused {
+                // A variable it names is said as its author wrote it.
+                let error = self.said_boxed(&entity, error).await.map_err(|error| {
+                    DialogCorpusError::Storage(format!("invalid rules: {error}"))
+                })?;
+                let Some(reason) = error.invalid_reason() else {
+                    continue;
+                };
+                let row = Fact {
+                    the: INVALID.clone(),
+                    is: Value::String(reason),
+                    of: entity.clone(),
+                };
+                if input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+                {
+                    rows.push(row);
+                }
             }
         }
         rows.sort_by(|a, b| a.of.cmp(&b.of));
@@ -4439,13 +4434,10 @@ impl<'a> QueryEnv<'a> {
         if sleeping.is_empty() {
             return Ok(Vec::new());
         }
-        let mut seen: HashSet<Entity> = HashSet::new();
         let mut dormant: Vec<(Entity, CorpusRelation)> = Vec::new();
-        for (entity, bytes, held) in self.rule_bodies_held().await? {
-            if !seen.insert(entity.clone()) {
-                continue;
-            }
-            let Ok(Hydrated::Inductive(rule)) = self.stored_judged(&entity, &bytes, held) else {
+        let bodies = self.rule_bodies_held().await?;
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let Some(Hydrated::Inductive(rule)) = rule else {
                 continue;
             };
             // Read as dispatch reads it (`trigger_identifier`), so the
@@ -4487,32 +4479,34 @@ impl<'a> QueryEnv<'a> {
 
     /// Every rule the layers hold that this release does not evaluate,
     /// with why, sorted by rule: each stored body that is no rule here
-    /// (judged once and remembered, see [`judged`](Self::judged)), and
-    /// each rule the program analysis sets aside for closing a cycle.
+    /// (judged once and remembered, see [`judged`](Self::judged)), one
+    /// beside a rule that is evaluated among them ([`RuleError::Beside`]),
+    /// and each rule the program analysis sets aside for closing a cycle.
     pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
         let bodies = self.rule_bodies_held().await?;
-        let mut seen: HashSet<Entity> = HashSet::new();
         let mut errors: Vec<(Entity, RuleError)> = Vec::new();
-        for (entity, bytes, held) in bodies {
-            if !seen.insert(entity.clone()) {
-                continue;
+        for HeldRule {
+            entity,
+            rule,
+            refused,
+        } in self.held_rules(bodies)
+        {
+            for error in refused {
+                let error = self.said_boxed(&entity, error).await?;
+                errors.push((entity.clone(), error));
             }
-            let judged = self.stored_judged(&entity, &bytes, held);
-            match judged {
-                Err(error) => {
-                    let error = self.said_boxed(&entity, error).await?;
-                    errors.push((entity, error))
-                }
-                Ok(Hydrated::Deductive(rule)) => {
+            match rule {
+                Some(Hydrated::Deductive(rule)) => {
                     if let Some(reason) = self.out_of_force(&rule).await? {
                         errors.push((entity, reason));
                     }
                 }
-                Ok(Hydrated::Inductive(rule)) => {
+                Some(Hydrated::Inductive(rule)) => {
                     if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
                         errors.push((entity, RuleError::Needs { relation }));
                     }
                 }
+                None => {}
             }
         }
         for quarantine in self.quarantined().await? {
@@ -4647,20 +4641,65 @@ impl<'a> QueryEnv<'a> {
     /// inert, as at resolution.
     async fn every_rule(&self) -> Result<Vec<DeductiveRule>, EvaluationError> {
         let bodies = self.rule_bodies_held().await?;
-        let mut rules: Vec<DeductiveRule> = Vec::new();
-        let mut seen: HashSet<Entity> = HashSet::new();
+        // Inductive rules share the attribute and are no deductive rule;
+        // a body that is no rule is inert.
+        let rules = self.held_rules(bodies).into_iter();
+        Ok(rules
+            .filter_map(|held| match held.rule {
+                Some(Hydrated::Deductive(rule)) => Some(rule),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// `bodies` ([`rule_bodies_held`](Self::rule_bodies_held)) by the
+    /// entity they stand under, in the order first met: the entity's rule,
+    /// and why each other body there is none, each reason once.
+    fn held_rules(&self, bodies: Vec<(Entity, Vec<u8>, bool)>) -> Vec<HeldRule> {
+        let mut places: HashMap<Entity, usize> = HashMap::new();
+        let mut held_there: Vec<(Entity, Vec<HeldBody>)> = Vec::new();
         for (entity, bytes, held) in bodies {
-            if !seen.insert(entity.clone()) {
-                continue;
-            }
-            // Inductive rules share the attribute and are no deductive
-            // rule; a body that is no rule is inert.
-            let judged = self.stored_judged(&entity, &bytes, held);
-            if let Ok(Hydrated::Deductive(rule)) = judged {
-                rules.push(rule);
-            }
+            let at = *places.entry(entity.clone()).or_insert_with(|| {
+                held_there.push((entity, Vec::new()));
+                held_there.len() - 1
+            });
+            held_there[at].1.push((bytes, held));
         }
-        Ok(rules)
+        held_there
+            .into_iter()
+            .map(|(entity, mut bodies)| {
+                bodies.sort();
+                bodies.dedup();
+                let mut rule = None;
+                let mut refused: Vec<RuleError> = Vec::new();
+                for (bytes, held) in bodies {
+                    match self.stored_judged(&entity, &bytes, held) {
+                        Ok(found) => {
+                            rule.get_or_insert(found);
+                        }
+                        Err(error) => {
+                            if !refused.contains(&error) {
+                                refused.push(error);
+                            }
+                        }
+                    }
+                }
+                if rule.is_some() {
+                    for error in &mut refused {
+                        if !error.of_own_body() {
+                            *error = RuleError::Beside {
+                                reason: Box::new(error.clone()),
+                            };
+                        }
+                    }
+                }
+                HeldRule {
+                    entity,
+                    rule,
+                    refused,
+                }
+            })
+            .collect()
     }
 
     /// Every stored rule body the layers hold, by the entity it is
@@ -5224,9 +5263,6 @@ impl<'a> QueryEnv<'a> {
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut every: Option<Box<ConceptRules>> = None;
             let mut bundle = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
-            for head in builtin_deriving(&concept) {
-                bundle.install(head);
-            }
             // The one source rule every head comes from, if it is one
             // and none of them folds: while nothing is stored under the
             // attribute, that rule re-headed onto the concept is its
@@ -5252,14 +5288,30 @@ impl<'a> QueryEnv<'a> {
             let single = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
                 field.descriptor().clone().plain(),
             ));
-            if let Some(on) = derives_keys(&single).into_iter().next() {
+            let on = derives_keys(&single).into_iter().next();
+            let builtins = on.as_ref().map(builtin_deriving).unwrap_or_default();
+            // A built-in head is found and narrowed by its type as any
+            // other is.
+            let kind = field.content_type();
+            if builtins.iter().any(|head| !head.concludes_for(kind)) {
+                let mut all = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
+                for head in builtins {
+                    all.install(head.clone());
+                }
+                every = Some(Box::new(all));
+            }
+            for head in builtins {
+                if head.concludes_for(kind) {
+                    bundle.install(head.clone());
+                }
+            }
+            if let Some(on) = on {
                 // A rule reading a keyed collection some rule concludes
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 // Only the keys the body's own reads name are asked.
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
                     let heads = match self.head_for(&rule, &on) {
@@ -5308,7 +5360,7 @@ impl<'a> QueryEnv<'a> {
             }
             // A verdict evaluates nothing, so it asks for no covering rule.
             if self.verdict_on().is_none()
-                && builtin_deriving(&concept).is_empty()
+                && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
                 && let Some(covering) = source
@@ -5348,14 +5400,20 @@ impl<'a> QueryEnv<'a> {
             // Keyed by the relation's own attribute concept, read
             // plainly, which is what a legacy rule concluded.
             let entity = relation_concept(field);
-            let builtins = builtin_deriving(&entity);
-            let mut rules = builtins.clone();
+            let keys = derives_keys(&attribute);
+            let kind = field.content_type();
+            let mut rules: Vec<DeductiveRule> = keys
+                .iter()
+                .flat_map(builtin_deriving)
+                .filter(|head| head.concludes_for(kind))
+                .cloned()
+                .collect();
+            let from_builtin = !rules.is_empty();
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
-            for on in derives_keys(&attribute) {
+            for on in keys {
                 let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
@@ -5386,7 +5444,7 @@ impl<'a> QueryEnv<'a> {
             if !rules.is_empty() {
                 let candidate = match (&sole, field.the().attribute()) {
                     (Some(None), _) | (_, None) => None,
-                    _ if !builtins.is_empty() => None,
+                    _ if from_builtin => None,
                     (current, Some(attribute)) => {
                         let mut found: Option<(DeductiveRule, Vec<dialog_corpus::Relation>)> =
                             current.clone().flatten();
@@ -5961,17 +6019,33 @@ impl<'a> QueryEnv<'a> {
         RuleGraph::of(self.judged_bodies(bodies, held))
     }
 
-    /// The bodies `facts` hold, each under its rule's entity and judged as
-    /// [`stored_judged`](Self::stored_judged) does.
+    /// What each entity `facts` hold bodies of is ([`own_body`]), each body
+    /// judged as [`stored_judged`](Self::stored_judged) does.
     fn judged_bodies(&self, facts: impl IntoIterator<Item = Fact>, held: bool) -> Bodies {
-        let bodies = facts.into_iter().filter_map(|fact| {
-            let Value::Bytes(bytes) = &fact.is else {
-                return None;
-            };
-            let judged = self.stored_judged(&fact.of, bytes, held);
-            Some((fact.of, judged))
-        });
-        bodies.collect()
+        let mut bodies: Vec<(Entity, Vec<u8>)> = facts
+            .into_iter()
+            .filter_map(|fact| match fact.is {
+                Value::Bytes(bytes) => Some((fact.of, bytes)),
+                _ => None,
+            })
+            .collect();
+        bodies.sort_unstable();
+        let mut bodies = bodies.into_iter().peekable();
+        let mut found = Vec::new();
+        while let Some((rule, first)) = bodies.next() {
+            let mut there = vec![first];
+            while let Some((_, other)) = bodies.next_if(|(of, _)| *of == rule) {
+                there.push(other);
+            }
+            let several = there.len() > 1;
+            let judged = own_body(there, |body| self.stored_judged(&rule, body, held));
+            found.extend(judged.map(|judged| Body {
+                rule,
+                judged,
+                several,
+            }));
+        }
+        found
     }
 
     /// This environment, noting what it does not hold as
@@ -6029,7 +6103,7 @@ impl<'a> QueryEnv<'a> {
             for staged in self.rule_layers() {
                 bodies.extend(self.judged_bodies(staged.scan(&selector), true));
             }
-            let rule = bodies.into_iter().find_map(|(_, judged)| match judged {
+            let rule = bodies.into_iter().find_map(|body| match body.judged {
                 Ok(Hydrated::Deductive(rule)) => Some(rule),
                 _ => None,
             });

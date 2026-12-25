@@ -174,6 +174,90 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
     Ok(())
 }
 
+/// An effect whose head reads an entry of a collection is refused as one,
+/// whether its key is written or a variable, and not as one whose trigger
+/// no premise reads. What the refusal says to write instead is taken, and
+/// fires on the entries it reads and on no other.
+#[dialog_common::test]
+async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
+    const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)";
+    let mut analyzer = analyzer()?;
+    let claims = check(&analyzer, TAGS);
+    assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
+    for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
+        let head = format!("(?x :todo/tags* {{{key} ?v}})");
+        let effect = format!("(effect {head} :name :app.todo/home (assert (?x :todo/home* ?v)))");
+        let checked = check(&analyzer, &effect);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":todo/tags*"),
+            "{effect}: {refused:?}"
+        );
+
+        // The entry named in full is one the premise reads as well.
+        let full = format!(
+            "(induce {{:when #{{{head}}} :on :app.todo.tags/home :name :app.todo/home :assert \
+             #{{(?x :todo/home* ?v)}}}})"
+        );
+        let checked = check(&analyzer, &full);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":app.todo.tags/home"),
+            "{full}: {refused:?}"
+        );
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(TAGS).await?;
+        notebook
+            .submit(&format!(
+                "(induce {{:when #{{{head}}} :assert #{{(?x :todo/home* ?v)}}}})"
+            ))
+            .await?;
+        for write in [r#"{"home" 1}"#, r#"{"away" 2}"#] {
+            notebook
+                .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
+                .await?;
+        }
+        let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
+        rows.sort();
+        let fired: Vec<String> = fired
+            .iter()
+            .map(|value| format!("(todo:1 :todo/home* {value})"))
+            .collect();
+        assert_eq!(rows, fired, "{key}");
+    }
+    Ok(())
+}
+
+/// An entry its premise does not read, and one of another collection, are
+/// refused as a trigger no premise reads.
+#[dialog_common::test]
+async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    let claims = check(
+        &analyzer,
+        "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)",
+    );
+    assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
+    for on in [":app.todo.tags/away", ":app.todo.notes/home"] {
+        let induce = format!(
+            "(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :on {on} :name \
+             :app.todo/home :assert #{{(?x :todo/home* ?v)}}}})"
+        );
+        let checked = check(&analyzer, &induce);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Untriggered(named)) if named == on),
+            "{induce}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The subjectless head, `(:todo/toggle! {:item ?todo})`, is a trigger as
 /// one with a subject is.
 #[dialog_common::test]
@@ -641,6 +725,64 @@ where
     assert!(desk.stored(&flip, "name").await?.is_empty());
     assert!(desk.stored(&flip, "source").await?.is_empty());
     Ok(())
+}
+
+/// Another effect's body a peer stored beside an effect's own takes no
+/// part in what a revoke takes: each of two effects holds the other's
+/// body too, so for one of them the other's is read first, and each is
+/// revoked by its own trigger and name.
+async fn another_body_hides_no_effect<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let rename = desk.install(RENAME).await?;
+    let mut changes = dialog_corpus::Changes::new();
+    for (of, body) in [
+        (&flip, one_induced(RENAME)?.encode()),
+        (&rename, one_induced(FLIP)?.encode()),
+    ] {
+        changes.record(
+            "dialog.rule/source".parse()?,
+            of.clone(),
+            Value::Bytes(body),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
+    desk.branch.refresh(&desk.operator).await?;
+    for (trigger, rule) in [(":todo/toggle!", flip), (":todo/rename!", rename)] {
+        assert_eq!(desk.stored(&rule, "source").await?.len(), 2);
+        let (did, _) = desk
+            .apply(&format!("(retract (effect {trigger} :name _))"))
+            .await?;
+        assert_eq!(revoked(&did), vec![rule.clone()], "{trigger}");
+        assert!(strayed(&did).is_empty(), "{did:?}");
+        assert!(desk.stored(&rule, "source").await?.is_empty());
+    }
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_revokes_an_effect_beside_another_body_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    another_body_hides_no_effect(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_revokes_an_effect_beside_another_body_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    another_body_hides_no_effect(operator, branch).await
 }
 
 /// A session and the `main` branch of a fresh repository, on the volatile

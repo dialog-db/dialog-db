@@ -1285,7 +1285,7 @@ where
                 })?;
             let mut rows = HashMap::new();
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
-            scope.extend(&plan.binds);
+            scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
             let plan = Planner::with_types(ready, types.clone())
@@ -1294,7 +1294,7 @@ where
                     message: error.to_string(),
                 })?;
             partials = evaluate_stage(&plan, partials, env, descent).await?;
-            scope.extend(&plan.binds);
+            scope.absorb(&plan.binds);
             stages.settled.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
             let connected = siblings.iter().position(|index| {

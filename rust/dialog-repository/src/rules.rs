@@ -178,12 +178,47 @@ pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {
     conclusion_claims.into_iter().map(|a| a.of).collect()
 }
 
-/// Extract the source bytes from a `dialog.rule/source` fact batch.
-pub(crate) fn source_bytes(source_claims: Vec<Fact>) -> Option<Vec<u8>> {
-    source_claims.into_iter().find_map(|a| match a.is {
-        Value::Bytes(bytes) => Some(bytes),
-        _ => None,
-    })
+/// Every body of a `dialog.rule/source` fact batch. An entity may hold
+/// more than one: a peer writes what it likes there, and an earlier
+/// release stored some rules in two formats. Which of them is the
+/// entity's rule is told by [`own_body`], never by which comes first.
+pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
+    source_claims
+        .into_iter()
+        .filter_map(|a| match a.is {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the entity holding `bodies` is, each judged by `judged`: the rule
+/// of the body that hashes to the entity, whatever stands beside it. Of
+/// two bodies of one rule the smallest by its bytes is read, so every
+/// replica reads the same. With no rule among them it is why, said of the
+/// body nearest to being the entity's
+/// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
+/// two as near. `None` where there is no body.
+pub(crate) fn own_body(
+    mut bodies: Vec<Vec<u8>>,
+    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
+) -> Option<Result<error::Hydrated, error::RuleError>> {
+    bodies.sort();
+    let mut refused: Option<error::RuleError> = None;
+    for body in &bodies {
+        match judged(body) {
+            Ok(rule) => return Some(Ok(rule)),
+            Err(error) => {
+                if refused
+                    .as_ref()
+                    .is_none_or(|held| error.nearness() > held.nearness())
+                {
+                    refused = Some(error);
+                }
+            }
+        }
+    }
+    refused.map(Err)
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
@@ -306,9 +341,6 @@ pub(crate) fn builtin_rules() -> &'static [DeductiveRule] {
     })
 }
 
-/// The built-in rules deriving the attribute concept `attribute`, each
-/// re-headed onto it: how a query over one attribute of a built-in
-/// concept sees the built-in derivation.
 /// The names of the `derives` keys a built-in rule is filed under,
 /// whatever the layers hold.
 pub(crate) fn builtin_derived() -> &'static HashSet<String> {
@@ -328,23 +360,28 @@ pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
     on.as_str().strip_prefix("on:")
 }
 
-pub(crate) fn builtin_deriving(attribute: &Entity) -> Vec<DeductiveRule> {
+/// The heads by which the built-in rules derive the relation whose
+/// trigger key is `on`: how a query over one attribute of a built-in
+/// concept sees the built-in derivation. They are every one, whatever
+/// type each concludes: which of them a read under a type takes is
+/// [`DeductiveRule::concludes_for`]'s to say, as it is of the rules a
+/// layer holds.
+pub(crate) fn builtin_deriving(on: &Entity) -> &'static [DeductiveRule] {
     static HEADS: OnceLock<HashMap<Entity, Vec<DeductiveRule>>> = OnceLock::new();
     HEADS
         .get_or_init(|| {
             let mut heads: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
             for rule in builtin_rules() {
                 for head in rule.heads().expect("built-in rules split per attribute") {
-                    heads
-                        .entry(ConceptDescriptor::of_attribute(&head.field).this())
-                        .or_default()
-                        .push(head.rule);
+                    for on in derives_keys(&ConceptDescriptor::of_attribute(&head.field)) {
+                        heads.entry(on).or_default().push(head.rule.clone());
+                    }
                 }
             }
             heads
         })
-        .get(attribute)
-        .cloned()
+        .get(on)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
