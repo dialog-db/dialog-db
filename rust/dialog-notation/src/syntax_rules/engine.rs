@@ -3580,6 +3580,9 @@ fn as_read_back(template: &Syntax) -> Syntax {
 
 #[cfg(test)]
 mod tests {
+    use dialog_peer::helpers::{test_repo, test_session_with_peer};
+    use dialog_query::Output as _;
+
     use super::*;
 
     /// A lowered rule that concludes something about a form and that no
@@ -3643,7 +3646,7 @@ mod tests {
                (?f :syntax/form `(app/one ?t))
                (unless (?f :syntax/expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
-            let (operator, _profile) = dialog_peer::helpers::test_session_with_peer().await;
+            let (operator, _profile) = test_session_with_peer().await;
             let rules = Rules::read_by(text, eval)?;
             let forms = crate::parse("(app/one todo:1)")?;
             let (expanded, gathered) = rules
@@ -3654,6 +3657,108 @@ mod tests {
             let origins = super::super::Origins::of(rules, gathered);
             assert_eq!(origins.rows().len(), 1, "{eval:?}");
         }
+        Ok(())
+    }
+
+    /// A rule about syntax reads the facts of the forms it is asked about,
+    /// which the driver holds in the session. The same facts committed to
+    /// `:memory`, of another form, are not read: by a pattern, one under
+    /// `unless`, or a rule that gathers.
+    #[dialog_common::test]
+    async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
+        let text = "(claim (:app/part* any) :demo.app/part)
+             (deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
+               (?f :syntax/form `(app/one ?t)))
+             (deduce (?f :syntax/expansion* `(assert (?t :app/y 1)))
+               (?f :syntax/form `(app/one ?t))
+               (unless (?f :syntax/form `(app/one 7))))
+             (deduce (?f :app/part* ?t) (?f :syntax/form `(app/one ?t)))
+             (deduce (?f :syntax/expansion* `(assert (?t :app/z ?n)))
+               (?f :syntax/form `(app/one ?t))
+               (?f :app/part* (count ?n)))
+             (deduce (?f :syntax/warning* \"it is expanded\")
+               (?f :syntax/expansion* _))";
+        let none: Vec<Entity> = Vec::new();
+        for eval in [Eval::Inverted, Eval::Engine] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let rules = Rules::read_by(text, eval)?;
+            let committed = crate::parse("(app/one todo:1)")?;
+            let asked = crate::parse("(app/one todo:2)")?;
+            let committed: Vec<&Syntax> = committed.iter().collect();
+            let asked: Vec<&Syntax> = asked.iter().collect();
+
+            let mut transaction = branch.transaction();
+            for fact in rules.held(&committed)?.facts {
+                transaction = transaction.assert(fact);
+            }
+            transaction.commit().publish().perform(&operator).await?;
+
+            let (session, forms) = rules.stored(rules.held(&asked)?)?;
+            let asking = rules.asking(&forms.words);
+            let answers = |select: PremiseQuery, laid: QueryLayer<'static>| {
+                let layers = QueryLayer::from(&branch).join(&session).join(laid);
+                let operator = &operator;
+                async move {
+                    let rows = layers.select(select).perform(operator).try_vec().await?;
+                    let forms = rows.iter().filter_map(|row| match row.get(FORM) {
+                        Some(Value::Entity(form)) => Some(form.clone()),
+                        _ => None,
+                    });
+                    anyhow::Ok(forms.collect::<Vec<_>>())
+                }
+            };
+            let ask = asking.ask.clone().expect("a rule concludes");
+            let first = answers(ask, asking.laid.clone()).await?;
+            assert_eq!(first, vec![forms.entities[0].clone(); 3], "{eval:?}");
+
+            let later = asking
+                .later
+                .clone()
+                .expect("a rule reads what was concluded");
+            assert_eq!(answers(later, asking.laid.clone()).await?, none, "{eval:?}");
+        }
+        Ok(())
+    }
+
+    /// What rules concluded is given to a rule that reads it in the session
+    /// too, under attributes a commit refuses but a peer could have stored.
+    /// Every read of it names the layer, whichever way it is lowered, and so
+    /// does each of the rules that tell two rules apart.
+    #[test]
+    fn a_read_of_what_was_concluded_names_the_layer() -> Result<(), Error> {
+        fn unplaced(form: &Syntax, found: &mut Vec<String>) {
+            let Syntax::Application(_, operand) = form else {
+                return;
+            };
+            let relation = operand.items.first().and_then(Syntax::as_label);
+            if relation.is_some_and(|relation| relation.starts_with("syntax/"))
+                && phase::applied_layer(form).and_then(Syntax::as_label) != Some(lower::LAYER)
+            {
+                found.push(form.to_string());
+            }
+            operand.items.iter().for_each(|part| unplaced(part, found));
+        }
+        let text = "(deduce (?f :syntax/warning* \"it is expanded\")
+               (?f :syntax/expansion* ?made)
+               (?f :syntax/origin* {:concluded ?made :rule ?rule})
+               (unless (?f :syntax/claim* _)))
+             (deduce (?f :syntax/error* \"it is expanded twice\")
+               (?f :syntax/expansion* (count ?n))
+               (?n > 1))";
+        let mut found = Vec::new();
+        for eval in [Eval::Inverted, Eval::Engine] {
+            let rules = Rules::read_by(text, eval)?;
+            let lowered = rules.lowered.iter().flat_map(|rule| &rule.rules);
+            lowered.for_each(|rule| unplaced(rule, &mut found));
+        }
+        for rule in crate::parse(super::super::apart::RULES)? {
+            if rule.applies() == Some("deduce") {
+                unplaced(&rule, &mut found);
+            }
+        }
+        assert_eq!(found, Vec::<String>::new());
         Ok(())
     }
 }

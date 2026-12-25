@@ -897,13 +897,11 @@ impl Survey {
     /// says nothing of it, so a rule that gathers, `folds`, reads it in
     /// every layer. A premise whose author names a layer is as written.
     fn placed(&self, premise: &Syntax, folds: bool) -> Syntax {
-        let relation = phase::fact_parts(premise).map(|(_, relation, _)| relation);
+        let relation = phase::fact_parts(premise).and_then(|(_, relation, _)| relation.as_label());
         let Some(relation) = relation.filter(|_| phase::applied_layer(premise).is_none()) else {
             return premise.clone();
         };
-        let gives = relation.as_label().is_some_and(|relation| {
-            tested::is_test(relation) || self.kept.reads_concluded(relation).is_some()
-        });
+        let gives = tested::is_test(relation) || self.kept.reads_concluded(relation).is_some();
         match (gives, folds) {
             (true, _) => given(premise),
             (false, true) => placed(premise, Syntax::Blank),

@@ -39,7 +39,7 @@ pub(super) const OTHER: &str = "other";
 /// Nor are two a member approved together ([`Approvals`](super::Approvals)).
 /// A pair may come both ways round, and the driver tells it once; so it
 /// gives each approval both ways round.
-const RULES: &str = r#"
+pub(super) const RULES: &str = r#"
 (claim (:syntax-rule/compiled* any) :syntax.rule/compiled)
 (claim (:syntax-rule/apart* any) :syntax.rule/apart)
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
