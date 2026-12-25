@@ -78,7 +78,8 @@ that fits its pattern, and a member is in one part only. `#{... (assert ?a)
 ... (?op ?x)}` over `#{(assert 1) (retract 2) (assert 3)}` binds `?a` to
 `[1 3]`, `?op` to `[retract]` and `?x` to `[2]`: `assert` is taken by the
 part that names it, so the part that takes any operator holds the others.
-No order of the set and no order of writing is part of what it means.
+The order the parts are written in, and the order a set's members are
+written in, are no part of what it means.
 
 What this changes for you:
 
@@ -98,24 +99,47 @@ What this changes for you:
   not empty by a premise over what it takes, `(?rest collection/member _)`,
   and use a list where a first item is meant), and `CannotTell` where the
   check cannot decide. Two parts no member can fit both of are accepted,
-  `#{(assert ?a) (retract ?b)}`.
+  `#{(assert ?a) (retract ?b)}`. Two open maps written alike, `#{...
+  {:a ?x ...} ... {:a ?y ...}}`, are `EqualSpecificity` in either order.
+  The refusal says to write the map of the entries of both as a part of
+  its own only where that tells the two apart (its `maps`), and that part
+  is found inside lists written alike, which is how a rule about syntax
+  writes a part.
+- `SharedVariable` where a part written alone and a run name one variable,
+  `#{["assert" ?a] ... ["retract" ?a]}`: the part binds it to a value and
+  the run to a list, so it matched nothing, or one set by accident. It is
+  refused, and not read as "the same value in each", because a set pattern
+  parts by how its parts are written and joins nothing; say how the two
+  compare by a premise over two names.
 - A run of a variable binds the set of its members. A run of a pattern
   binds each of its variables to a list, of what it took of each member in
-  the set's own order. Whether a member fits a part is asked of the two
+  the order the set keeps its members in, which is by their content and
+  the same however the set was written; the notation's matcher, which
+  listed them as written, now gives that order too, and takes a variable
+  written twice in a run once for each member. Whether a member fits a part is asked of the two
   alone; what is bound already is compared after the set is parted and
   moves no member to another part.
 - The parts are kept in one order whatever order they are written in, and
   whatever their variables are called, so a rule whose set pattern is
   written in another order is the same rule under the same entity.
-  `SetPattern::order` gives that order for parts held elsewhere.
+  `SetPattern::order` gives that order for parts held elsewhere. Parts
+  that have no order between them are ordered by bytes that are part of
+  the format and pinned by a test (a constant by its reference), where
+  they were ordered by how a value prints for debugging.
 - In the notation a set that holds a pattern is a set pattern, in a read, a
   constraint and a rule about syntax; a set of constants is the value it
   was. A set of anything but constants was refused before ("a set has no
   order to match its members in one by one"). A refused set pattern is
   `Error::SetPattern`, with the engine's reason.
-- Where a rule concludes a set with a variable among its members, `(?e
-  :s/w #{?a 5})`, it concludes the set of what they are, as a list or a map
-  written so is built. That was refused before too.
+- Where a rule concludes or writes a set with a variable among its
+  members, `(?e :s/w #{?a 5})`, it concludes the set of what they are
+  (`SetPattern::of`, `Pattern::set_of`, `SetPattern::is_built`), which is
+  no pattern: nothing is parted, so no member is checked against another,
+  `#{?a ?b}` is accepted, and `#{"pinned" ?t}` with `?t` the text `pinned`
+  is `#{"pinned"}`, where the row was dropped without a word. A run in it
+  holds the members of a set or the items of a list. Matched against a
+  value it is the value it builds and binds nothing
+  (`Pattern::builds_only`), so an equality waits for its variables.
 - A rule about syntax read a set pattern as every way of choosing members
   for its parts, so `#{(assert ?fact) ... ?others}` matched once for each
   `assert`. It now means exactly one `assert` and the others. Every member
@@ -188,8 +212,7 @@ What this changes for you:
   takes of one item is matched untyped.
 - The notation writes it `[... PATTERN]`, in a read, a constraint and a
   head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... {:sku
-  ?skus}]))`, and `[?head ... [?id ?quantity]]`. `[... (each PATTERN)]`,
-  which it was first written as and no release had, is refused saying so.
+  ?skus}]))`, and `[?head ... [?id ?quantity]]`.
 - A rule that holds one stores it under `each` in place of `...` in the
   pattern's wire form, and the rule's identity covers it.
 
@@ -239,7 +262,8 @@ read it short of a formula for each length.
   of a run, is new on the wire: a release before this one does not decode
   its pattern, and sets the rule aside as it does any rule it cannot read.
 - A set pattern is stored under `set` (the parts written alone) and `runs`
-  in a pattern's wire form, and `collection/partition` is a premise no
+  in a pattern's wire form, the set a rule concludes under `members` in
+  place of `set`, and `collection/partition` is a premise no
   release before this one knows. Such a release does not decode a rule that
   holds either, and sets it aside and reports it as it does any rule it
   cannot read, while everything else answers as before (not run against an

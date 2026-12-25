@@ -897,14 +897,23 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
     ),
 ];
 
-/// Each of them lowers to one rule now and gives what it should: the
-/// pattern is the notation's matcher's to read and the template the
-/// notation's to fill.
+/// Each of them lowers to one rule now and gives what it should where
+/// the inversion evaluates the rules: the pattern is the notation's
+/// matcher's to read and the template the notation's to fill.
+///
+/// The inversion is asked by name, whatever way the environment
+/// chooses (`SYNTAX_EVAL`): this is a claim about it. Which of these
+/// the engine alone does not say yet is listed, case by case, in the
+/// table of `tests/syntax_differential.rs`, which fails where one it
+/// lists is said and where one it does not list is not.
 #[dialog_common::test]
 async fn what_the_engine_could_not_say_is_said() -> Result<()> {
+    use dialog_notation::syntax_rules::Eval;
+    let (operator, _profile) = test_session_with_peer().await;
     for (what, rule, form, expected) in ONCE_REFUSED {
         let lowered = lower(&tree(rule)?).map_err(|error| anyhow::anyhow!("{what}: {error}"))?;
-        let gave: Vec<String> = match expanded(rule, &[form]).await?.remove(0) {
+        let rules = Rules::read_by(rule, Eval::Inverted)?;
+        let gave: Vec<String> = match rules.expand(&[tree(form)?], &operator).await?.remove(0) {
             Ok(expanded) => expanded.forms.iter().map(ToString::to_string).collect(),
             Err(Error::Unknown(_)) => Vec::new(),
             Err(error) => bail!("{what}: {form} is refused: {error}"),

@@ -805,7 +805,7 @@ rule that does not: it derives nothing and is listed in
 `dialog.rule/invalid` with the reason, and the branch opens, derives
 through its other rules and takes commits as before
 (`dialog-repository`, `pattern_rule_tests`,
-`it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_…`, on the
+`it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_…`, on the
 volatile and the filesystem providers).
 
 Where: `rust/dialog-query/src/pattern/set.rs` (`SetPattern`, `SetPart`,
@@ -868,8 +868,9 @@ the rule the lowering writes does not depend on how the set was written.
 ### The spelling `... PATTERN`
 
 A pattern each part matches is written `... PATTERN`, in a list and in a
-set; `(each PATTERN)` is refused with a message that says so. The stored
-key is still `each`.
+set. `(each PATTERN)`, which no release had, has no case of its own any
+more: it is read as any call written there is. The stored key is still
+`each`.
 
 In a tuple `...` before a map already meant the view's spread of rows.
 `... {?key ROW}` and `... #{ROW}` stay the view's; `...` before a record,
@@ -894,6 +895,94 @@ The port of those rules to the driver (`CORE_RULES` in
 since each concludes a relation of its own. Each is now a run of its kind
 and `...`, with a premise that reads each member of the run, where it
 named one member and left the others.
+
+### What the review found, and what was done
+
+Branch `fix/set-pattern-review`, from `30bc2079`, against
+`design/macros/reviews/set-pattern-review.md` (branch
+`review/set-pattern`). Its findings by number.
+
+- **F1, two open maps written alike.** `SetPattern::order` let two maps
+  that are `Level` through where a part was the map of the entries of
+  both, and for `{:a ?x ...}` and `{:a ?y ...}` that map is each of the
+  two. The part that tells them apart is now another part than the two
+  and more specific than each. Refused as `EqualSpecificity` in either
+  order, in an ordinary rule and in a rule about syntax both ways.
+- **F2, the order of what a run took.** The notation's matcher listed the
+  members a run holds in the order the set was written, under
+  `Order::Written`, which the inversion and today's expander match by. It
+  now lists them by the bytes each member is kept as, whatever `order`
+  is, which is the order the engine reads a stored set in. A run still
+  binds a list (the review's question C2 is the maintainer's). What a
+  template makes of the members no part names, `#{... ?rest}` into a set,
+  is now in that order too under today's expander; no test's expectation
+  moved for it.
+- **F4, the order of parts by how a value prints.** Parts that have no
+  order between them were ordered by `Display` of the part, which writes a
+  constant by `Debug`. They are ordered by `set::key`: bytes this module
+  writes, a constant as its reference. The table is in the function's
+  documentation and `it_orders_its_parts_by_bytes_that_are_pinned` pins
+  the bytes of each kind of part and one order of five parts.
+- **F5, a set in a conclusion** (the interim call, the review's C7). What
+  a rule concludes or writes is `SetPattern::of`, the set of what its
+  parts are: built, never parted, no part checked against another. It is
+  stored under `members` in place of `set` and named apart in a rule's
+  reference. Matched against a value it is the value it builds and binds
+  nothing, so `Equality::estimate` waits for its variables
+  (`Pattern::builds_only`). The notation writes it where a head's record,
+  a write's value and a select's answer are built (`compile.rs`,
+  `concluded`); a set in a premise, an equality among them, is a pattern
+  as before.
+- **F6, a variable twice in a run.** `gather` took a variable's name once
+  for each place it stands. Names are taken once.
+- **F7, the way out that was refused.** `overlap` read two bare maps, and
+  a rule about syntax writes each part inside two lists. It now reads the
+  maps at one place inside lists of exactly their items written alike. In
+  a rule about syntax a key whose part is a variable may be left out (the
+  review's C4, as built), so `{:a ?x ... _}`, `{:b ?y ... _}` and the map
+  of both all fit every map and the way out tells nothing apart there:
+  the refusal says to write the map of both only where it is more
+  specific than each (`EqualSpecificity { maps }`). With something said
+  under the keys, `{:a (x ?x) ... _}`, the way out is accepted by the
+  inversion. The engine-alone lowering does not say a part that holds a
+  map yet (below), so that case is in the table of differences.
+- **F8, a variable shared by a part and a run.** Refused where the
+  pattern is made, `SetPatternError::SharedVariable`. Not read as "the
+  same value in each": a set pattern parts by how its parts are written
+  and joins nothing, and the part's value against the run's list held
+  only by accident. A rule about syntax was refused for it already, in
+  other words each way (listed as wording). Two runs that share a
+  variable are left as they were.
+- **F9, rules one way accepts and the other refuses.** Not mended. The
+  four cases are now cases of `tests/syntax_differential.rs` (`accepted/…`
+  and `parted/map-of-both`), listed in its table under reasons 14 and 15,
+  so a change to any of them fails the test. Three need the engine-alone
+  lowering to say what it does not (a call of named parts beside a run of
+  its word lowers to `... {}` where a value stands; a run's variable
+  where one form stands; a set of one run under a key a form may leave
+  out, which also waits on the review's C5), and one needs the matcher to
+  take `...` inside a pattern written after `...`. Refusing in one way
+  what only the other cannot say would take the port's own rules away.
+- **F10.** `a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts`
+  expands two forms whose members are in neither the set's order nor
+  each other's. `what_the_engine_could_not_say_is_said` asks the
+  inversion by name, which is what it claims, where it followed
+  `SYNTAX_EVAL` and failed under `engine`. The record of
+  `syntax_identity` was written again: every form that moved is one of
+  thirteen `view/html` forms that hold `...`, whose node changed by
+  decision, or a form of the two core-form fixtures the port rewrote. The
+  peer test is named for what it stores, two parts alike.
+- **F11** is left: the mend is six lines beside the `by` of
+  `shaped_reference`, which the work on the origin relation rewrites.
+- **F12.** The case for `(each PATTERN)` is removed. The tests still
+  write rules about syntax in the short form with `:name`: the forms
+  that replace it are not read on this base.
+- **F13.** `SetPattern::map_terms` is left: no caller replaces a variable
+  by a constant, and where one did the parts would keep their order,
+  which is still one order. The other two are not of this piece.
+- **The fixture of the differential test** is made by a test that can be
+  run again, `the_fixture_is_made_of_what_the_driver_wrote_down`, which
+  gives the committed fixture byte for byte.
 
 ### What was left out, or found
 
@@ -986,7 +1075,7 @@ code:
 
 | command | result |
 |---|---|
-| `cargo test -p dialog-repository --lib` | 1866 passed, the two `it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_…` among them |
+| `cargo test -p dialog-repository --lib` | 1866 passed, the two `it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_…` among them |
 | `cargo clippy -p dialog-repository --all-targets --all-features --no-deps -- -D warnings -A clippy::try_from_instead_of_from_str` | clean |
 | `cargo check -p dialog-repository --target wasm32-unknown-unknown --tests` | compiles |
 

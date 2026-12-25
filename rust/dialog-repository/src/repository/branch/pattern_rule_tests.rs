@@ -1248,7 +1248,7 @@ async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 
 /// On the volatile provider.
 #[dialog_common::test]
-async fn it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_volatile_branch()
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     unparted_scenario(&session, &peer).await
@@ -1258,11 +1258,11 @@ async fn it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_volatil
 ///
 /// Native only: the filesystem provider is the native one. In the browser
 /// a branch is kept in IndexedDB and OPFS, and the web run of
-/// `it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_volatile_branch`
+/// `it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_filesystem_branch()
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_filesystem_branch()
 -> Result<()> {
     let root = tempfile::tempdir()?;
     use crate::helpers::filesystem_session_with_peer;
