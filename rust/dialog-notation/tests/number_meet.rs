@@ -581,41 +581,44 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
 }
 
 /// A value read as `float` and as `integer` holds the whole numbers both
-/// hold, so concluding it into a `float` claim is refused as
-/// `Unsupported`, naming both reads, until widening (R78), in a `rule`
-/// and a `deduce`, joined or tied by `=`: it is read from a float claim,
-/// so the refusal does not tell the author to bind it from one. The same
-/// value concluded into an `integer` claim is accepted and concludes the
-/// numbers both reads hold.
+/// hold, and is concluded into a claim of either type, joined or tied by
+/// `=`: into a `float` claim as the float it is.
 #[dialog_common::test]
-async fn it_refuses_a_met_number_concluded_into_one_of_its_types_until_widening() -> Result<()> {
+async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
-    let (_, said) = notebook
-        .submit(
-            "(claim (:h/f float) :xyz.h/f) (claim (:h/i integer) :xyz.h/i) \
-             (claim (:h/f64 float64) :xyz.h/f64)",
-        )
-        .await?;
-    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let mut wrong = Vec::new();
-    for document in [
-        "(deduce (?p :h/f ?x) (?p :a/i ?x) (?p :a/f ?x))",
-        "(deduce (?p :h/f ?x) (?p :a/f ?x) (?p :a/i ?x))",
-        "(deduce (?p :h/f ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))",
-        "(deduce (?p :h/f ?y) (?p :a/n ?x) (?p :a/f ?y) (?y = ?x))",
-        "(deduce (?p :h/f64 ?x) (?p :a/i ?x) (?p :a/f ?x))",
-    ] {
-        let refused = notebook.submit(document).await;
-        let fits = matches!(
-            refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
-            Err(Some(dialog_notation::Error::Unsupported(why)))
-                if why.contains("holds the numbers both hold") && !why.contains("bind ?")
+    notebook.submit("(claim (:h/i integer) :xyz.h/i)").await?;
+    for (at, (claim, body, subjects)) in [
+        (
+            "float",
+            "(?p :a/i ?x) (?p :a/f ?x)",
+            &["x:1", "x:2", "x:3"][..],
+        ),
+        ("float", "(?p :a/f ?x) (?p :a/i ?x)", &["x:1", "x:2", "x:3"]),
+        (
+            "float",
+            "(?p :a/i ?y) (?p :a/f ?x) (?x = ?y)",
+            &["x:1", "x:2", "x:3"],
+        ),
+        (
+            "float",
+            "(?p :a/n ?y) (?p :a/f ?x) (?y = ?x)",
+            &["x:1", "x:2"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        notebook
+            .submit(&format!(
+                "(claim (:w{at}/v* {claim}) :xyz.w{at}/v) (deduce (?p :w{at}/v* ?x) {body})"
+            ))
+            .await?;
+        assert_eq!(
+            answered(&mut notebook, &format!("(select (?p :w{at}/v* ?v))")).await?,
+            set(subjects),
+            "{body}"
         );
-        if !fits {
-            wrong.push(format!("{document}: {:?}", refused.map(|(rows, _)| rows)));
-        }
     }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     notebook
         .submit("(deduce (?p :h/i ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))")
         .await?;

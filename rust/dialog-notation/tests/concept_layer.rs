@@ -784,7 +784,7 @@ fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
     use dialog_notation::{Analyzer, Declaration, check};
     let layer = |said: &str| -> Result<Option<String>> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{DECLARED} (concept (?t :todo/said* {{:title ?x}}) (?t :todo/title ?x{said}))"
             ),

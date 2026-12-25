@@ -464,7 +464,7 @@ async fn it_persists_what_it_mints() -> Result<()> {
         .perform(&operator)
         .await?;
 
-    let cold = repo.snapshot(minted);
+    let cold = repo.snapshot(minted)?;
     assert_eq!(
         names(&cold, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]
@@ -925,7 +925,7 @@ async fn it_derives_ancestry_through_the_base() -> Result<()> {
 #[dialog_common::test]
 async fn it_commits_through_a_cold_handle() -> Result<()> {
     let (operator, _, repo, _, snapshot) = staged().await?;
-    let cold = repo.snapshot(snapshot.revision());
+    let cold = repo.snapshot(snapshot.revision())?;
     let minted = cold
         .transaction()
         .integrate(
@@ -945,7 +945,7 @@ async fn it_commits_through_a_cold_handle() -> Result<()> {
         names(&cold, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]
     );
-    let again = repo.snapshot(minted);
+    let again = repo.snapshot(minted)?;
     assert_eq!(
         names(&again, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]

@@ -17,6 +17,11 @@ use tokio::sync::oneshot;
 const LOOK: Duration = Duration::from_millis(2);
 const STILL: usize = 3;
 
+/// The same while an effect still runs. One the program began and does not
+/// poll, since it waits for a read held here, never ends by itself: a remote
+/// would answer that read, so the program is taken to wait for it.
+const STILL_RUNNING: usize = 100;
+
 /// Holds each remote block read until the program can go no further, then
 /// answers all it holds: one round trip. See
 /// [`Counting::rounds`](super::Counting::rounds).
@@ -74,13 +79,18 @@ impl Gate {
     /// Poll `work` until it is done, or waits for nothing but what is held.
     async fn settle<W: Future + Unpin>(&self, work: &mut W) -> Option<W::Output> {
         let mut still = 0;
+        let mut enough = STILL;
         let mut last = self.0.lock().moves;
-        while still < STILL {
+        while still < enough {
             if let Either::Left((done, _)) = select(&mut *work, pin!(sleep(LOOK))).await {
                 return Some(done);
             }
             let state = self.0.lock();
-            match state.moves == last && state.running == 0 {
+            enough = match state.running {
+                0 => STILL,
+                _ => STILL_RUNNING,
+            };
+            match state.moves == last && (state.running == 0 || !state.held.is_empty()) {
                 true => still += 1,
                 false => still = 0,
             }
