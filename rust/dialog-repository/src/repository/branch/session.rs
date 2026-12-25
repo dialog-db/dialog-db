@@ -4351,6 +4351,9 @@ impl<'a> QueryEnv<'a> {
     /// and not where each durable layer was read.
     async fn quarantined(&self) -> Result<Vec<Quarantine>, EvaluationError> {
         let manifest = &self.format().await?.manifest;
+        if let Some(demand) = &self.demand {
+            demand.record_layer(None, manifest);
+        }
         for index in 0..self.sources.len() {
             self.record_line(index, manifest);
         }
@@ -4459,6 +4462,9 @@ impl<'a> QueryEnv<'a> {
         let selector = Selector::new().the(attribute.clone());
         let manifest = &self.format().await?.manifest;
         let mut bodies: Vec<(Entity, Vec<u8>, bool)> = Vec::new();
+        if let Some(demand) = &self.demand {
+            demand.record_layer(None, manifest);
+        }
         let mut take = |facts: Vec<Fact>, held: bool| {
             for fact in facts {
                 if let Value::Bytes(bytes) = fact.is {
