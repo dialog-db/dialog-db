@@ -1,0 +1,190 @@
+//! A live query over a rule that reads a fact in a layer variable, and
+//! another that may be missing in that layer, answers after each write what
+//! the query asked anew answers (#1523).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result, bail};
+use dialog_notation::apply::Writer;
+use dialog_notation::live::{Live, Standing};
+use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::{Peer, Session};
+use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
+use dialog_storage::provider::storage::VolatileSpace;
+
+struct Replica<E = Peer<VolatileSpace, Session>> {
+    operator: E,
+    branch: Branch,
+    stack: Stack,
+    analyzer: Analyzer,
+}
+
+impl Replica {
+    /// A volatile replica holding `text` ([`over`](Replica::over)).
+    async fn open(text: &str) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        Replica::over(operator, branch, text).await
+    }
+}
+
+impl<E: Writer> Replica<E> {
+    /// `branch` with the layer `memory:a`, holding `text`. A `session:` layer
+    /// is there once it is written into.
+    async fn over(operator: E, branch: Branch, text: &str) -> Result<Self> {
+        let declared = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+        branch
+            .transact(|transaction| {
+                let staged = transaction.assert(declared.clone());
+                async move { Ok::<_, CommitError>(staged) }
+            })
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let mut replica = Replica {
+            operator,
+            branch,
+            stack,
+            analyzer: Analyzer::new()?,
+        };
+        replica.write(text).await?;
+        Ok(replica)
+    }
+
+    async fn write(&mut self, text: &str) -> Result<()> {
+        let checked = check(&self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&self.operator)
+            .await?;
+        self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
+        Ok(())
+    }
+
+    /// The rows `select` answers asked anew, sorted.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let checked = check(&self.analyzer, select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let mut rows = Vec::new();
+        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
+            .await
+            .forms
+        {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// `select`, kept current.
+    fn keep(&self, select: &str) -> Result<Standing> {
+        let query = check(&self.analyzer, select)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{select} is kept"))?;
+        Ok(Live::over(self.stack.clone()).standing(query)?)
+    }
+}
+
+const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
+(claim (:h/r* natural) :app.h/r) (claim (:h/o* {:x natural :y (option natural)}) :app.h/o)";
+
+/// The two facts in either order, concluded by a `deduce` and by a concept,
+/// with the value that may be missing left out and kept.
+const RULES: [(&str, &str); 6] = [
+    (
+        "(concept (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(?t :h/r* ?x",
+    ),
+    (
+        "(concept (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(?t :h/r* ?x",
+    ),
+    (
+        "(concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(?t :k/r* ?r",
+    ),
+    (
+        "(concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(?t :k/r* ?r",
+    ),
+    (
+        "(concept (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(?t :h/o* ?r",
+    ),
+    (
+        "(concept (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(?t :h/o* ?r",
+    ),
+];
+
+#[dialog_common::test]
+async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (rule, read) in RULES {
+        for layer in ["", " :in memory:a", " :in session:s"] {
+            let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
+            let selects = ["", " :in _", " :in ?in"].map(|at| format!("(select {read}{at}))"));
+            let mut kept = Vec::new();
+            for select in &selects {
+                kept.push((replica.keep(select)?, Vec::new()));
+            }
+            for write in [
+                format!("(assert (n:3 :n/w* 1{layer}))"),
+                format!("(assert (n:3 :h/one 7{layer}))"),
+                format!("(assert (n:4 :h/one 7{layer}))"),
+                format!("(assert (n:4 :n/w* 2{layer}))"),
+                format!("(retract (n:3 :h/one 7{layer}))"),
+                "(assert (n:3 :h/one 8))".to_string(),
+                format!("(retract (n:3 :n/w* 1{layer}))"),
+                format!("(retract (n:4 :h/one 7{layer})) (assert (n:3 :n/w* 5{layer}))"),
+            ] {
+                replica.write(&write).await?;
+                for (select, (standing, held)) in selects.iter().zip(&mut kept) {
+                    if let Some(rows) = standing.poll(&replica.operator).await? {
+                        *held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held.sort();
+                    }
+                    let anew = replica.rows(select).await?;
+                    if *held != anew {
+                        wrong.push(format!(
+                            "{rule}\n  {select} after {write}: {held:?}, anew {anew:?}"
+                        ));
+                    }
+                }
+            }
+            // The scripts do answer something, or nothing is compared.
+            let anew = replica.rows(&selects[1]).await?;
+            assert!(!anew.is_empty(), "{rule} in{layer}");
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}

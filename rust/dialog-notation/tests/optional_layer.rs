@@ -1,0 +1,237 @@
+//! An optional read in a layer another premise binds, `(?d :doc/note
+//! (option ?n) :in ?l)` beside `(?d :doc/shared* ?l)`: an entity with no
+//! value in that layer keeps its row, whatever else the body reads, in any
+//! order of the premises (#1331). Run on the volatile and the filesystem
+//! providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::apply::Writer;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// `doc:1` is shared with a layer that holds its note, `doc:2` with one
+/// that holds none of its, `doc:3` with an entity no layer has the name of,
+/// `doc:4` with a layer its note is not in, and `doc:5` with one of the two
+/// that hold a note of it. `:doc/lent*` and `:doc/memo` hold the same,
+/// derived.
+const DOCUMENTS: &str = r#"
+(claim (:doc/title text) :app.doc/title)
+(claim (:doc/shared* entity) :app.doc/shared)
+(claim (:doc/pick entity) :app.doc/pick)
+(claim (:doc/lent* entity) :app.doc/lent)
+(claim (:doc/note text) :app.doc/note)
+(claim (:doc/memo text) :app.doc/memo)
+(concept (?d :doc/lent* ?l) (?d :doc/shared* ?l))
+(concept (?d :doc/memo ?n) (?d :doc/note ?n))
+(assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/shared* :session))
+(assert (doc:1 :doc/pick :session)) (assert (doc:1 :doc/note "hello" :in :session))
+(assert (doc:2 :doc/title "two")) (assert (doc:2 :doc/shared* :session))
+(assert (doc:2 :doc/pick :session))
+(assert (doc:3 :doc/title "three")) (assert (doc:3 :doc/shared* memory:none))
+(assert (doc:3 :doc/pick memory:none))
+(assert (doc:4 :doc/title "four")) (assert (doc:4 :doc/shared* :memory))
+(assert (doc:4 :doc/pick :memory)) (assert (doc:4 :doc/note "elsewhere" :in :session))
+(assert (doc:5 :doc/title "five")) (assert (doc:5 :doc/shared* :memory))
+(assert (doc:5 :doc/pick :memory)) (assert (doc:5 :doc/note "there" :in :memory))
+(assert (doc:5 :doc/note "here" :in :session))
+"#;
+
+/// The six orders of three premises.
+fn orders(premises: [&str; 3]) -> Vec<String> {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+    .iter()
+    .map(|order| order.map(|at| premises[at]).join(" "))
+    .collect()
+}
+
+/// Every read of the layer beside every read of the note, in every order:
+/// a concept of the premises and a rule of them both keep each document,
+/// `doc:1` and `doc:5` alone with the note of their layer.
+async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
+    notebook.submit(DOCUMENTS).await?;
+    let mut wrong = Vec::new();
+    let mut at = 0;
+    for layer in [
+        "(?d :doc/shared* ?l)",
+        "(?d :doc/pick ?l)",
+        "(?d :doc/lent* ?l)",
+    ] {
+        for note in ["note", "memo"] {
+            let note = format!("(?d :doc/{note} (option ?n) :in ?l)");
+            for body in orders(["(?d :doc/title ?t)", layer, &note]) {
+                at += 1;
+                let rows = match notebook
+                    .submit(&format!(
+                        "(concept (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
+                         (select (?d :row/r{at}* ?r))"
+                    ))
+                    .await
+                {
+                    Ok((rows, _)) => rows,
+                    Err(error) => vec![format!("{error:#}")],
+                };
+                let expected: Vec<String> = [
+                    ("doc:1", ":session", " :n \"hello\"", "one"),
+                    ("doc:2", ":session", "", "two"),
+                    ("doc:3", "memory:none", "", "three"),
+                    ("doc:4", ":memory", "", "four"),
+                    ("doc:5", ":memory", " :n \"there\"", "five"),
+                ]
+                .map(|(doc, layer, note, title)| {
+                    format!("({doc} :row/r{at}* {{:l {layer}{note} :t \"{title}\"}})")
+                })
+                .into();
+                if rows != expected {
+                    wrong.push(format!("concept {body}: {rows:?}"));
+                }
+                let rows = match notebook
+                    .submit(&format!(
+                        "(claim (:seen/s{at}* text) :app.seen/s{at})
+                         (concept (?d :seen/s{at}* ?t) {body})
+                         (select (?d :seen/s{at}* ?t))"
+                    ))
+                    .await
+                {
+                    Ok((rows, _)) => rows,
+                    Err(error) => vec![format!("{error:#}")],
+                };
+                if rows.len() != 5 {
+                    wrong.push(format!("rule {body}: {rows:?}"));
+                }
+            }
+        }
+    }
+    // A name no layer has, bound by an equality or written in place.
+    for note in ["note", "memo"] {
+        let bound = format!("(?d :doc/{note} (option ?n) :in ?l)");
+        let mut bodies = orders(["(?d :doc/title ?t)", "(?l = memory:none)", &bound]);
+        bodies.push(format!(
+            "(?d :doc/title ?t) (?d :doc/{note} (option ?n) :in memory:none)"
+        ));
+        for body in bodies {
+            at += 1;
+            let rows = match notebook
+                .submit(&format!(
+                    "(concept (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
+                     (select (?d :row/r{at}* ?r))"
+                ))
+                .await
+            {
+                Ok((rows, _)) => rows,
+                Err(error) => vec![format!("{error:#}")],
+            };
+            if rows.len() != 5
+                || rows
+                    .iter()
+                    .any(|row| row.contains(" :n ") || row.contains("{:n "))
+            {
+                wrong.push(format!("concept {body}: {rows:?}"));
+            }
+        }
+    }
+    // Two reads of one optional value: what the second holds in another layer
+    // does not say the value is there. One document or all of them, so the
+    // engine probes the reads as well as merging them.
+    notebook
+        .submit(
+            r#"(claim (:doc/aside text) :app.doc/aside)
+               (assert (doc:4 :doc/aside "elsewhere" :in :session))"#,
+        )
+        .await?;
+    let read = "(?d :doc/note (option ?n) :in ?l) (?d :doc/aside (option ?n) :in ?l)";
+    for (title, kept) in [("?t", 3), ("\"four\"", 1)] {
+        at += 1;
+        let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
+        let rows = match notebook
+            .submit(&format!(
+                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
+                 (select (?d :row/r{at}* ?r))"
+            ))
+            .await
+        {
+            Ok((rows, _)) => rows,
+            Err(error) => vec![format!("{error:#}")],
+        };
+        if rows.len() != kept || !rows.iter().any(|row| row.starts_with("(doc:4 ")) {
+            wrong.push(format!("concept {body}: {rows:?}"));
+        }
+    }
+    // Two reads of different optional values in one layer, in every order:
+    // each document is kept, with what its own layer holds of either.
+    notebook
+        .submit(r#"(assert (doc:2 :doc/aside "margin" :in :session))"#)
+        .await?;
+    for body in orders([
+        "(?d :doc/shared* ?l)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/aside (option ?a) :in ?l)",
+    ]) {
+        at += 1;
+        notebook
+            .submit(&format!(
+                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
+            ))
+            .await?;
+        let expected: Vec<String> = [
+            ("doc:1", "{:l :session :n \"hello\"}"),
+            ("doc:2", "{:a \"margin\" :l :session}"),
+            ("doc:3", "{:l memory:none}"),
+            ("doc:4", "{:l :memory}"),
+            ("doc:5", "{:l :memory :n \"there\"}"),
+        ]
+        .map(|(doc, row)| format!("({doc} :row/r{at}* {row})"))
+        .into();
+        // Of every document, and of each alone.
+        let mut asked = vec![("?d".to_string(), expected.clone())];
+        for (doc, row) in (1..).zip(expected) {
+            asked.push((format!("doc:{doc}"), vec![row]));
+        }
+        for (subject, expected) in asked {
+            let rows = match notebook
+                .submit(&format!("(select ({subject} :row/r{at}* ?r))"))
+                .await
+            {
+                Ok((rows, _)) => rows,
+                Err(error) => vec![format!("{error:#}")],
+            };
+            if rows != expected {
+                wrong.push(format!("concept {body} of {subject}: {rows:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_document_with_no_note_in_its_layer_on_a_volatile_branch() -> Result<()> {
+    keeps_every_document(Notebook::open().await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_keeps_a_document_with_no_note_in_its_layer_on_a_volatile_branch`
+/// covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_document_with_no_note_in_its_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    keeps_every_document(Notebook::on(session, branch)?).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+}

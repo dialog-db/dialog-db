@@ -27,7 +27,7 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
 
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let claims = check(&analyzer, CLAIMS);
     if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
@@ -346,21 +346,87 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
         "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
         "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(concept (?t :out/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(effect (?t :c/any ?v) @name :app/e (assert (?t :out/v* ([:done :todo] ?v))))",
-        "(effect (?t :c/any ?v) @name :app/e (retract (?t :out/v* ([:done :todo] ?v))))",
-        "(assert (t:1 :c/any ([:done :todo] ?v)))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
         "(select (?t :c/any ?v :in ([:memory :session] ?l)))",
         "(concept (?t :out/v* ?v) (?t :c/any ?v) ([:done :todo] ?v))",
-        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ([:done :todo] ?v))}})",
-        "(induce {:when #{(?t :c/any ?v)} :retract #{(?t :out/v* ([:done :todo] ?v))}})",
     ] {
         let refused = rules(text)?;
         assert!(
             matches!(refused, Err(Some(Error::Unbuilt(..)))),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// In what is written nothing is read, so a listing there is refused with a
+/// reason of its own, which says where it goes. Moved there, it is taken.
+/// In a concept's head it is the ranked sentinel that is not built
+/// ([`it_refuses_a_listing_that_types_no_read`]).
+#[dialog_common::test]
+fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
+    let listed = "([:done :todo] ?v)";
+    let advised = "write `?v` here, and `([:done :todo] ?v)` in the premise that reads it";
+    for text in [
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/r* {:s WRITTEN})}})",
+        "(effect (?t :c/any READ) @name :app/e (assert (?t :out/v* WRITTEN)))",
+        "(effect (?t :c/any READ) @name :app/e (retract (?t :out/v* WRITTEN)))",
+        "(induce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(induce {:when #{(?t :c/any READ)} :retract #{(?t :out/v* WRITTEN)}})",
+        "(view/html (?t :v/p [:p WRITTEN]) (?t :c/any READ))",
+        "(view/html (?t :v/p [:p {:class WRITTEN} \"a\"]) (?t :c/any READ))",
+    ] {
+        let write = |written: &str, read: &str| {
+            let rule = text.replace("WRITTEN", written).replace("READ", read);
+            format!(
+                "(claim (:out/r* {{:s [:done :todo]}}) :xyz.out/r) \
+                 (claim (:v/p {{:html any}}) :xyz.v/p) {rule}"
+            )
+        };
+        for read in ["?v", listed] {
+            let refused = rules(&write(listed, read))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == listed && instead == advised),
+                "{text}: {refused:?}"
+            );
+        }
+        // A blank names nothing to bind: the advice names a variable.
+        let refused = rules(&write("([:done :todo] _)", "?v"))?;
+        assert!(
+            matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                if form == "([:done :todo] _)"
+                    && instead == &advised.replace("write `?v` here", "write a variable here, `?v`")),
+            "{text}: {refused:?}"
+        );
+        let moved = rules(&write("?v", listed))?;
+        assert!(moved.is_ok(), "{text}: {moved:?}");
+    }
+    // A statement has no premise the listing could move to.
+    for write in ["assert", "retract"] {
+        for typed in [listed, "([:done :todo] _)"] {
+            let refused = rules(&format!("({write} (t:1 :c/any {typed}))"))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == typed && instead.contains("write the value here")),
+                "{refused:?}"
+            );
+        }
+        let moved = rules(&format!("({write} (t:1 :c/any :done))"))?;
+        assert!(moved.is_ok(), "{moved:?}");
+    }
+    // A layer typed by a listing is not built, in a write as in a premise.
+    for text in [
+        "(assert (t:1 :out/v* 1 :in ([:memory :session] ?l)))",
+        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ?v :in ([:memory :session] ?l))}})",
+        "(induce {:when #{(?t :c/any ?v :in ([:memory :session] ?l))} :assert #{(?t :out/v* ?v)}})",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(&refused, Err(Some(Error::Unbuilt(..)))),
             "{text}: {refused:?}"
         );
     }
