@@ -884,7 +884,7 @@ value out.
   is a second rule beside it: both answer, and of an effect both fire, so
   values the claim does not hold are still stored. `Branch::upgrade_rules`
   does not join them, as nothing says that one is the other. Retract the
-  stored one first, an effect by its name, `(retract (effect :do/copy! :name
+  stored one first, an effect by its name, `(retract (effect :do/copy! @name
   :app.do/run))`, a deduction by its entity, `(retract rule:…)`.
 - Nothing stored is rewritten: a value such a rule stored under a claim that
   does not hold it stays.
