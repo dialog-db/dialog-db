@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window over a keyed list reads the entries of the window, however it is written
+
+[#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
+
+`(?c :l/log {?k ?m})` read the whole list where a bound of `?k` was written
+out, `(?k >= "n05000")`: only a bound that a variable holds reached the scan.
+Where a bound was computed from a fact by a chain of formulas, or another
+premise named the list, what was read followed the order the premises were
+written in. A window of 50 over a list of 600, its bounds written out, read
+650 rows, and 5,400 where nothing said which of three lists.
+
+What this changes for you:
+
+- A bound written out narrows the read as one that a variable holds does, from
+  either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
+  reads 100 rows, and 450.
+- The order of the premises decides less of what such a rule reads. It still
+  does where two ways to go on cost the same by the planner's count. The
+  premises that lead to a bound of the key are read before the list, unless they
+  read the entries' own members. So are those that name the list, where the
+  bound is written out or is of the same thing: the page a window is of names
+  its list and holds its bounds. Where the two have nothing to do with each
+  other, the window of every list is read, as before, and not once for each pair.
+- On a replica that holds none of the database, no window measured waits more
+  round trips than before, of one layer or three. The first page of two lists of
+  6,000 took up to 79 round trips and 146 requests, and takes 6 and 7.
+- The answers are the same. A bound that can be no key gives no range on its
+  side, and the comparison still filters each row.
+
+Why: the spelling of a query must not decide what it costs, and a written bound
+is how the first page of every list is asked for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
