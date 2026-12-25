@@ -16,7 +16,7 @@
 //! Each runs over [`TREES`] trees, held on their own as in the layers
 //! scenario: `many-16#t` is the round trips over tree `t`.
 //!
-//! A first page of the rows is not among them: with #1120 what one fetches
+//! A first page of the rows is not among them: since #1120 what one fetches
 //! differs by a round trip between runs of one seed.
 // Measures the one-shot `.commit().publish().perform(..)` as the other
 // scenarios do.
