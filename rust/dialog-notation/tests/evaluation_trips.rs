@@ -34,6 +34,9 @@ const HELD: usize = 400;
 /// storing them leaves the tree as deep as it was.
 const FACTS: usize = 20;
 
+/// A concept no claim is written for.
+const CONCEPT: &str = "(concept (?t :k7/card* {:v ?x}) (?t :k7/v ?x))\n";
+
 /// Where a document's names come from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Names {
@@ -96,6 +99,14 @@ fn documents() -> Vec<(&'static str, String)> {
             names().map(|at| claim(at) + &uses(at)).collect(),
         ),
         ("one name", uses(7)),
+        (
+            "a concept by its name",
+            "(select (id:7-3 :k7/card* ?r))".to_string(),
+        ),
+        (
+            "a concept and a write",
+            uses(9) + "(select (id:7-3 :k7/card* {:v ?x}))",
+        ),
         ("16 names", names().map(uses).collect()),
         (
             "rule and effect",
@@ -150,7 +161,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let claims: String = (0..HELD).map(claim).collect();
+    let claims: String = (0..HELD).map(claim).collect::<String>() + CONCEPT;
     let mut held = claims.clone();
     held.push_str("(assert (id:0 :k0/v \"first\"))");
     let mut author = Analyzer::new()?;

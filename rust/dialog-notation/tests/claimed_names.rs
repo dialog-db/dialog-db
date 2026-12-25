@@ -604,6 +604,60 @@ async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
+/// What a peer files under a concept's relation that is no rule deriving
+/// into it defines nothing, and the documents that use other names go on.
+async fn no_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let fact = |the: &str, of: &Entity, is: Value| -> Result<Meta> {
+        Ok(Meta {
+            the: the.parse()?,
+            of: of.clone(),
+            is,
+        })
+    };
+    desk.submit(&format!("{CLAIMS} {CARD} {MILK}")).await?;
+    let card = made(&desk, &format!("{CLAIMS} {CARD}")).await?;
+    let source = {
+        let checked = desk.check(&format!("{CLAIMS} {CARD}")).await?;
+        checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.encode()),
+            _ => None,
+        })
+    };
+    let source = Value::Bytes(source.ok_or_else(|| anyhow!("the rule has a body"))?);
+    let on = Value::Entity("on:concept.todo/other".parse()?);
+    let (absent, junk, forged): (Entity, Entity, Entity) = (
+        "rule:absent".parse()?,
+        "rule:junk".parse()?,
+        "rule:forged".parse()?,
+    );
+    let written = [
+        fact("dialog.rule/derives", &absent, on.clone())?,
+        fact("dialog.rule/derives", &junk, on.clone())?,
+        fact("dialog.rule/source", &junk, Value::Bytes(vec![255, 0, 1]))?,
+        fact("dialog.rule/derives", &forged, on.clone())?,
+        fact("dialog.rule/source", &forged, source)?,
+        // A rule that is one, filed under a relation it does not derive.
+        fact("dialog.rule/derives", &card[0], on)?,
+    ];
+    desk.arrive(|changes| written.into_iter().for_each(|fact| fact.assert(changes)))
+        .await?;
+    assert!(matches!(
+        desk.refused("(select (?t :todo/other* ?r))").await?,
+        Error::Undeclared(_)
+    ));
+    assert_eq!(desk.submit(CARDS).await?.len(), 1);
+    desk.submit("(assert (todo:2 :todo/title \"eggs\"))")
+        .await?;
+    assert_eq!(desk.submit(CARDS).await?.len(), 2);
+    Ok(())
+}
+
+on_both!(
+    no_concept,
+    it_finds_no_concept_in_what_a_peer_misfiled_on_a_volatile_branch,
+    it_finds_no_concept_in_what_a_peer_misfiled_on_a_filesystem_branch
+);
+
 on_both!(
     a_concept_by_its_name,
     it_reads_a_concept_by_its_name_on_a_volatile_branch,
