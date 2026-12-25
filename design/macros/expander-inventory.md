@@ -1,18 +1,17 @@
 # What uses the old expander, and how each is written as a rule about syntax
 
 Preparation for #1461 (the driver takes the expander's place) and #1462
-(at about its cost). Read on `feat/notation-integration` at `c4792f82`,
-2026-12-25. The new spellings were run on the driver of
-`feat/set-pattern-joined` at `49581136`, and again on its merge with
-integration, `claude/project-thread-b95erw`, at `3f45bc79` and at
-`00dfd40e`. What is said of the driver below is the last run, both ways of
-evaluating.
+(at about its cost). The old expander was read and measured on
+`feat/notation-integration` at `c4792f82`, 2026-12-25. What is said of the
+driver is of the joined branch, `claude/project-thread-b95erw`, at
+`eb37248b0`, both ways of evaluating.
 
 - **The corpus** is `rust/dialog-notation/examples/expander_corpus/`:
   each macro in both spellings (`corpus.rs`), and what the old expander
-  gives (`expected.txt`). `cargo test -p dialog-notation --example
-  expander_corpus` checks it against the old expander. `driver.rs` there
-  runs it on the driver, and says how.
+  gave (`expected.txt`). `cargo test -p dialog-notation --example
+  expander_corpus` holds the driver to it. The joined branch's old expander
+  no longer reads `(expand …)`; what wrote and measured its results is at
+  commit `2666f9e2f`.
 - **The decisions** are `design-clauses.md` and specification 001 on
   `claude/project-thread-b95erw`.
 
@@ -27,13 +26,10 @@ them as 27 entries with 71 forms.
 
 | | |
 |---|---|
-| Written, and the driver gives the old result, or what a decision says instead | `view`, `memo-kind`, `memo-claim`, `frob`, `declare-pair`, `pair`, `mc`, `both`, `toggle`, `title`, `title-each`, `mark`, `display-both`, `page`, `pages`, `go-page`, `panel`, `twice`, `endless`, `concept`, `concept-bound` |
-| Written, and waits | `greet` for `{:at :reason}`; `core-form` and `core-form-keys` for `(option …)`; `effect` for a part tested against a pattern |
+| Written, and the driver gives the old result, or what a decision says instead | all 25 entries that are written: `view`, `memo-kind`, `memo-claim`, `frob`, `declare-pair`, `pair`, `mc`, `both`, `toggle`, `title`, `title-each`, `mark`, `display-both`, `page`, `pages`, `go-page`, `panel`, `twice`, `endless`, `greet`, `core-form`, `core-form-keys`, `effect`, `concept`, `concept-bound` |
+| Of those, refused by the engine alone (`SYNTAX_EVAL=engine`) | `effect`: a gathered set spread among the members of a set |
 | To drop | the rule `bound`, `deduce` of a head, `deduce*`, most of `match_bound.rs` |
 | Cannot be written yet | `max-field`, `min-field`; `view/html` |
-
-With `(option …)` taken out of the text, which is a probe and no port, every
-form of `core-form` and `core-form-keys` comes to the old result.
 
 ## The prelude
 
@@ -42,7 +38,7 @@ text search that takes in comments and refused examples.
 
 | Rule | Uses | As a rule about syntax |
 |---|---|---|
-| `effect` (3) | 199 in 48 files | Written, `corpus.rs` `EFFECT`: one relation a kind of part, each gathered with `distinct`. **Waits** for a part of a call tested against a pattern. No formula `syntax/effect` is needed after that. |
+| `effect` (3) | 199 in 48 files | Written, `corpus.rs` `EFFECT`: one relation a kind of part, each gathered with `distinct`. Passes; not on the engine alone (below). No formula `syntax/effect` is needed after that. |
 | `deduce` of a head | 1048 in 108 files | **Drop** (#1625): `concept`, or the map form. |
 | `deduce*` (2) | 19 in 8 files | **Drop** (#1625): the map form concludes several facts. |
 | `bound` | a part of `concept` | **Drop.** `(?h = [:h1 ?t])` is an equality, and the compiler closes it. `syntax/bound` goes with it. A field bound twice, and a premise that cannot hold the list, are then for the compiler to refuse. |
@@ -135,42 +131,40 @@ corpus.
 
 ## What the driver has to learn
 
-Found by running the corpus and probes beside it on `00dfd40e`. Settled since
-`3f45bc79`: type tests hold, a rule may give several forms, two rules' forms
-both stand with a warning, `@key value` no longer stops an expansion, and a
-rule may be written with `concept`.
+Found by running the corpus and probes beside it on `eb37248b0`. Settled
+since `00dfd40e`: `(option …)`, an error with `{:at ?part :reason "…"}`, a
+part tested against a pattern, in and out of `unless`, and a deep form,
+which is refused alone and leaves the forms beside it standing.
 
-1. **A deep form fails every form asked about with it.** The reader takes a
-   form nested up to 63 deep, and the old expander expands one. Given to
-   `(app/g ?w)`, 63 lists or 42 calls inside one another make the whole call
-   of `Rules::expand` an error, so the other forms of the text are lost with
-   it. At 61 and 62 lists, and at 41 calls, that form alone is refused:
-   "composites nest at most 128 deep" the inverted way, which names neither
-   the form nor the rules, and "nothing says what … is" on the engine, which
-   is untrue, since a rule takes it. The value a form is kept as nests two
-   or three levels for each of the form's.
-2. **An error with `{:at ?part :reason "…"}`** is accepted, and the refusal
-   then prints the record as Rust holds it, `Composite({String("is"): …`. The
-   form is refused, as it should be. The reason is not readable and the part
-   is not named.
-3. **`(option …)` around a pattern** (#1685) is accepted and fits nothing.
-   Not joined yet.
-4. **A part of a call tested against a pattern**,
-   ``(?part = `(assert ?fact))``. A set pattern parts a set by shape. A
-   call's parts are in order, and `effect` needs them parted too, in and
-   out of `unless`.
-5. **A concept's claim.** The guide's rule for `concept` gives a `deduce`
+A fault in the driver:
+
+1. **An error at the form itself names it by the driver's own entity.** A
+   rule that concludes `{:at ?f :reason "has no head: …"}`, `?f` the form,
+   is refused with `(effect): form:0: has no head: …`. `form:0` is what the
+   driver calls the form in that round.
+
+Not built:
+
+2. **On the engine alone, a gathered set beside other members of a set**,
+   ``#{(?subject ?on ?value) ... ?premise}`` where `?premise` is gathered
+   by `distinct`. `effect` needs it. The other way of evaluating reads it.
+3. **A deep form.** The old expander takes a form nested up to 63 deep, the
+   driver lists up to 60 deep and calls up to 40.
+4. **A concept's claim.** The guide's rule for `concept` gives a `deduce`
    and no claim, since the claim follows from what the premises read. A
-   macro that expands to that `deduce` is refused, `Undeclared`, with a
-   short name and with a full one. Either the compiler infers the claim from
-   the `deduce`, or the rule gives a claim beside it. Kept by the lead for
-   Irakli's list.
-6. **A warning to look at.** An `app/do` that writes and derives is an
+   macro that expands to that `deduce` is refused, `Undeclared`. Either the
+   compiler infers the claim from the `deduce`, or the rule gives a claim
+   beside it. On the lead's list for Irakli.
+
+To decide, and no fault:
+
+5. **A warning to look at.** An `app/do` that writes and derives is an
    `:syntax/induction*` by one rule and a `:syntax/deduction*` by another,
    and is warned of as two rules that differ. They are the two halves of one
-   definition. By the letter of the guide the warning is right, and an
-   approval ends it (#1691), but a library that splits its kinds over rules
-   has to approve its own pairs.
+   definition. An approval ends it (#1691), but a library that splits its
+   kinds over rules has to approve its own pairs. On the same list.
+
+Old macros that are dropped or cannot be written are in the summary.
 
 ## What it costs
 
@@ -193,6 +187,56 @@ In time on this machine: 8 to 16 microseconds to define a rule, about 0.25
 to 0.8 ms for the first form, 60 to 100 microseconds for a later one, 115
 to 175 for one of the fixture.
 
+### The driver beside it
+
+The same rules and forms on the driver (`driver_cost.rs`), 400 rules, one
+word each, one form a call, in instructions. *Before* is the joined branch
+at `eb37248b0`, *after* is with the two commits below.
+
+| Step | Old expander | Before | After |
+|---|---|---|---|
+| read a rule | 78,000 | 8.7 M | 8.7 M |
+| the first form of all | 0.73 M | 9,826 M | 44 M |
+| the first form of a word | 0.73 M | 18.7 M | 5.8 M |
+| a later form of a word | 0.73 M | 15.0 M | **1.83 M** |
+| `app/greet`, one step, with its first use | not measured | 4.20 M | 0.43 M |
+| 40 forms of 40 words in one call, each | 0.73 M | 5.3 M | 3.9 M |
+
+A later form is **2.5 times** the old expander, from 20 times. It does not
+grow with the number of rules (1.80 M at 2,000). The first form of all did:
+1,464 M at 50 rules, 9,826 M at 400. It is 44 M at both now.
+
+In time, on this machine and unloaded, a later form went from 3.6 to 0.6
+ms, where the old expander takes 0.06 to 0.1, so time is further off than
+instructions are. `app/greet` went from 1.1 to 0.08 ms.
+
+The time went into compiling rules that were compiled already:
+
+- **A read with no branch under it judged every rule laid over it, each
+  time**, 70 to 90 parts in 100 of a use. #1631 refuses a laid rule no
+  commit would take, and remembers what it found in the branch's cache; the
+  driver reads memory alone and has none. It now remembers in what
+  `QueryLayer::keeping` names. The same body laid for another word is not
+  judged again (`KeptRules::beside`).
+- **To name one rule with no name, every rule was compiled again** for the
+  engine alone, to give the characters after `#`. That was the first form's
+  1.4 seconds at 400 rules. The rule asked about is now compiled alone, and
+  only when a name is read: `Expanded::through` holds places, and
+  `Rules::names` what they are called. A refusal and a warning name their
+  rules as before.
+
+What is left of a later form is the query: two rounds, each a store of its
+own, a plan run and its rows read back, with no part above a tenth but the
+evaluation itself. Looked at and left:
+
+- Rule sets are kept for 64 sets of words. A text that goes round 400 words
+  a form at a time builds each again. Keeping 1,024 halves its time (1.9 to
+  0.9 ms) and takes 180 MB more, about 0.6 MB a set.
+- A compiled rule is stored and then judged from its stored form, about a
+  sixth of the first form of a word. Handing the cache the rule compiled
+  would save it, and would trust a body nobody read back.
+- Reading a rule is 110 times the old `define`, and untouched here.
+
 What follows for #1462:
 
 - **The target for reading a rule was set about ten times too high.** The
@@ -204,9 +248,8 @@ What follows for #1462:
   in 78,000. "Within twice" is a different criterion against each of them,
   so the spelling has to be named with the number.
 - **There is no separate cost of a first form** in the old expander beyond
-  cold caches: 733,000 instructions, as any later one. The driver's first
-  form was 8 to 11 ms beside a later one of 1.3 to 1.8, on the same day and
-  machine. That difference is all the driver's.
+  cold caches: 733,000 instructions, as any later one. The driver's, 44 M
+  beside 1.8, is all its own.
 - **Expansion does not grow with the number of rules, and definition does**,
   a little: about 50 instructions for each rule already kept. Each `define`
   walks every word to find the prelude's, and with 2,000 rules that walk
@@ -259,9 +302,10 @@ Take the guide's
   (?form :syntax/form `(app/greet ?who ?text)))
 ```
 
-With 400 rules like it, a use of one costs the old expander about 0.2 ms
-and the driver 1.3 to 1.5 ms. "Within twice" lets the expander go at 0.4,
-"no slower" at 0.2. Recommended: within twice for removing the
-expander, and no slower as the goal after it, since a rule that is stored
-and synced does more than the one it replaces. Nothing waits on the answer
-until the driver is near either.
+A form of a word used before now costs the driver 2.5 times what it costs
+the old expander in instructions (1.83 M beside 0.73 M), with two expansions
+on the way to the core form; it was 20 times. The first form of each word
+costs 8 times. "Within twice" lets the expander go near here, "no slower"
+does not. Recommended: within twice for removing the expander, and no
+slower as the goal after it, since a rule that is stored and synced does
+more than the one it replaces.

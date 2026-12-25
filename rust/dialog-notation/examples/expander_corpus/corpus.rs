@@ -1,9 +1,8 @@
 //! What the corpus holds: the macros the repository defines for the old
 //! expander, each written both ways, and forms that use them.
 //!
-//! This file is data. It names no expander, so the runner of the old one
-//! (`main.rs`) and the runner of the driver (`driver.rs`) read the same
-//! corpus. `design/macros/expander-inventory.md` lists every place these
+//! This file is data. It names no expander, so what ran the old one
+//! and what runs the driver (`driver.rs`) read the same corpus. `design/macros/expander-inventory.md` lists every place these
 //! macros were taken from.
 
 /// One macro, or a few that are used together.
@@ -17,8 +16,9 @@ pub struct Macro {
     pub old: &'static str,
     /// The same macro as rules about syntax, as decided.
     pub new: &'static str,
-    /// What the driver has to learn before it reads [`new`](Self::new),
-    /// or `None` where it reads it today.
+    /// What the engine alone has to learn before it reads
+    /// [`new`](Self::new), or why there is nothing there to read; `None`
+    /// where both ways of evaluating read it.
     pub waits: Option<&'static str>,
     /// The forms that use it.
     pub cases: &'static [Case],
@@ -496,7 +496,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`effect`, three rules)",
         old: "",
         new: EFFECT,
-        waits: Some("on the engine alone, a gathered set spread among the members of a set"),
+        waits: Some("a gathered set spread among the members of a set"),
         cases: &[
             same(
                 "asserts",

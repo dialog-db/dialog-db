@@ -1,66 +1,43 @@
-//! The macros this repository defines for the old expander
-//! (`dialog_notation::phase::Rules`), what the old expander makes of the
-//! forms that use them, and what that costs.
+//! The macros this repository defined for the old expander
+//! (`dialog_notation::phase::Rules`), what it made of the forms that use
+//! them, and the same macros on the driver that replaces it (#1461), with
+//! what that costs (#1462).
 //!
-//! The rules about syntax that replace the expander (#1461) are to give
-//! the same, or what a decision says instead, at about the same cost
-//! (#1462). `corpus.rs` holds the macros in both spellings, and
-//! `expected.txt` the old expander's results. `driver.rs` runs the new
-//! spelling on the driver; it is not built here, where there is no
-//! driver, and says how to run it.
+//! `corpus.rs` holds the macros in both spellings, and `expected.txt` the
+//! old expander's results. This branch's old expander no longer reads
+//! `(expand …)`, so what wrote and measured those is not here: it is
+//! `old.rs` and `measure.rs` beside this file at commit `2666f9e2f`.
 //!
 //! ```sh
-//! # check the results kept against the old expander
+//! # the driver against the results kept
 //! cargo test -p dialog-notation --example expander_corpus
-//! # write them again
-//! cargo run -p dialog-notation --example expander_corpus -- write
-//! # what it costs: see `measure.rs`
-//! cargo run -p dialog-notation --example expander_corpus -- measure 400
+//! # what it costs: see `driver_cost.rs`
+//! cargo run -p dialog-notation --example expander_corpus -- cost 400
 //! ```
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", not(feature = "repository")))]
 fn main() {}
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "repository"))]
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => old::check(),
-        ["write"] => {
-            let path = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/expander_corpus/expected.txt"
-            );
-            Ok(std::fs::write(path, old::written()?)?)
+        ["cost", rules] => driver_cost::run(rules.parse()?, None, 100),
+        ["cost", rules, step] => driver_cost::run(rules.parse()?, Some(step), 100),
+        ["cost", rules, step, forms] => {
+            driver_cost::run(rules.parse()?, Some(step), forms.parse()?)
         }
-        ["measure", rules] => measure::run(rules.parse()?, None),
-        ["measure", rules, step] => measure::run(rules.parse()?, Some(step)),
-        _ => anyhow::bail!("expander_corpus [write | measure RULES [STEP | none]]"),
+        _ => anyhow::bail!("expander_corpus cost RULES [STEP [FORMS]]"),
     }
 }
 
-#[cfg(any(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "repository"))]
 mod compare;
-#[cfg(any(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "repository"))]
 #[allow(dead_code)]
 mod corpus;
-#[cfg(not(target_arch = "wasm32"))]
-mod measure;
-#[cfg(any(test, not(target_arch = "wasm32")))]
-mod old;
-
-#[cfg(test)]
-mod tests {
-    use anyhow::Result;
-
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-    /// The old expander gives every form of the corpus the result
-    /// `expected.txt` keeps.
-    #[dialog_common::test]
-    fn the_old_expander_gives_what_is_kept() -> Result<()> {
-        super::old::check()
-    }
-}
+#[cfg(all(test, feature = "repository"))]
+mod driver;
+#[cfg(all(not(target_arch = "wasm32"), feature = "repository"))]
+mod driver_cost;

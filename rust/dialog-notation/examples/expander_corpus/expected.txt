@@ -1,5 +1,5 @@
-; What the old expander makes of each form of `corpus.rs`, written by
-; `cargo run -p dialog-notation --example expander_corpus -- write`.
+; What the old expander made of each form of `corpus.rs`, on
+; `feat/notation-integration` at c4792f82 (see `main.rs`).
 ; A variable an expansion made its own is `?name_own` (`compare.rs`).
 
 # view / a short name

@@ -1,37 +1,24 @@
 //! The corpus on the driver (`dialog_notation::syntax_rules`), beside
 //! what the old expander gave.
 //!
-//! This file is not built where it stands: the driver is not on this
-//! branch. On a branch that has it, add to `main.rs`
-//!
-//! ```rust,no_run
-//! # #[cfg(any())]
-//! #[cfg(test)]
-//! mod driver;
-//! ```
-//!
-//! and run
-//!
 //! ```sh
-//! cargo test -p dialog-notation --features repository \
-//!   --example expander_corpus -- driver --nocapture
+//! cargo test -p dialog-notation --example expander_corpus -- --nocapture
 //! ```
 //!
-//! The test in `main.rs` fails there: the old expander of that branch reads
-//! the backtick spelling and refuses `(expand …)`. Its results are the ones
-//! kept in `expected.txt`.
-//!
-//! A macro with nothing in `waits` has to pass. One that waits is run
-//! too, and what the driver says of it is printed: when it passes, the
-//! wait is over and `corpus.rs` says so too late.
+//! prints what it says of each form, both ways of evaluating. A macro has
+//! to pass, but one the engine alone does not read yet, which has to fail
+//! there: when it passes, the wait is over and `corpus.rs` is to say so.
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase;
-use dialog_notation::syntax_rules::Rules;
+use dialog_notation::syntax_rules::{Eval, Rules};
 use dialog_peer::helpers::test_session_with_peer;
 
 use crate::compare::{Outcome, alike, expected, form, forms};
 use crate::corpus::{CORPUS, Case};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What a form is to come to: what a decision says, or else what the old
 /// expander gave.
@@ -78,31 +65,41 @@ fn same(wanted: &Outcome, given: &Outcome) -> Result<bool> {
     })
 }
 
-/// The driver gives every form of the corpus what is wanted of it, for
-/// each macro that waits for nothing.
+/// The driver gives every form of the corpus what is wanted of it.
 #[dialog_common::test]
 async fn the_driver_gives_what_is_wanted() -> Result<()> {
+    given_by(Eval::Inverted).await
+}
+
+/// So does the engine alone, but for the macros it does not read yet.
+#[dialog_common::test]
+async fn the_engine_alone_gives_what_is_wanted() -> Result<()> {
+    given_by(Eval::Engine).await
+}
+
+async fn given_by(eval: Eval) -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let kept = expected(include_str!("expected.txt"))?;
     let mut differ = Vec::new();
     for entry in CORPUS {
         let mut told = |what: &str, passed: bool, said: String| {
-            let state = match (passed, entry.waits) {
-                (true, None) => "same",
-                (true, Some(_)) => "same, and is said to wait",
-                (false, Some(_)) => "waits",
-                (false, None) => "DIFFERS",
+            let waits = eval == Eval::Engine && entry.waits.is_some();
+            let state = match (passed, waits) {
+                (true, false) => "same",
+                (true, true) => "SAME, and is said to wait",
+                (false, true) => "waits",
+                (false, false) => "DIFFERS",
             };
             println!("CORPUS {} / {what}: {state}{said}", entry.name);
-            if !passed && entry.waits.is_none() {
-                differ.push(format!("{} / {what}{said}", entry.name));
+            if passed == waits {
+                differ.push(format!("{} / {what}: {state}{said}", entry.name));
             }
         };
         if entry.new.is_empty() {
             println!("CORPUS {}: not written", entry.name);
             continue;
         }
-        let rules = match Rules::read(entry.new) {
+        let rules = match Rules::read_by(entry.new, eval) {
             Ok(rules) => rules,
             Err(error) => {
                 told("its rules", false, format!(": {error}"));

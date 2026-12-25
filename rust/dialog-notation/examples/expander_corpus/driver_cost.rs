@@ -1,15 +1,10 @@
 //! What the driver costs on the rules and forms `measure.rs` measures the
 //! old expander by.
 //!
-//! Like `driver.rs` this is not built where it stands. On a branch that
-//! has the driver, make it an example of its own beside this directory,
-//!
 //! ```sh
-//! cp rust/dialog-notation/examples/expander_corpus/driver_cost.rs \
-//!   rust/dialog-notation/examples/
-//! cargo build -p dialog-notation --features repository --example driver_cost
+//! cargo build -p dialog-notation --example expander_corpus
 //! valgrind --tool=callgrind --collect-atstart=no --toggle-collect='*step_later*' \
-//!   target/debug/examples/driver_cost 400 later
+//!   target/debug/examples/expander_corpus cost 400 later
 //! ```
 //!
 //! The steps are `read`, `first`, `later`, `again`, `greet` and `together`.
@@ -109,11 +104,8 @@ macro_rules! expand {
     };
 }
 
-fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let count: usize = args.first().context("how many rules")?.parse()?;
-    let only = args.get(1).map(String::as_str);
-    let later: usize = args.get(2).map_or(Ok(100), |given| given.parse())?;
+/// Each step, or `only` that one, with `count` rules and `later` forms.
+pub fn run(count: usize, only: Option<&str>, later: usize) -> Result<()> {
     let runtime = Builder::new_current_thread().enable_all().build()?;
     let (operator, _profile) = runtime.block_on(test_session_with_peer());
 
