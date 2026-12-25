@@ -106,7 +106,7 @@ impl SyntaxRead for Broken {
 /// An expander whose row breaks its declaration as it is told to.
 impl SyntaxExpand for Broken {
     fn expand(&self, _: &Value) -> Result<Output, EvaluationError> {
-        let empty = || Value::Composite(Composite::list([]).expect("a list"));
+        let empty = || Value::Composite(Composite::tuple([]).expect("a list"));
         Ok(match self {
             Broken::Mistyped => vec![("expanded", text("x")), ("said", empty())],
             Broken::Undeclared => vec![
@@ -207,7 +207,7 @@ fn expand_premise() -> Result<Premise, TypeError> {
 /// A document of `forms`, each a word, as the list `syntax/analyze`
 /// takes.
 fn document(forms: &[&str]) -> Value {
-    Value::Composite(Composite::list(forms.iter().map(|form| text(form))).expect("a list"))
+    Value::Composite(Composite::tuple(forms.iter().map(|form| text(form))).expect("a list"))
 }
 
 /// `syntax/analyze` of the document of the one form `hi`, its
