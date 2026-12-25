@@ -8,8 +8,10 @@
 //! no use for what it left. So the comparison fetches beside the cover:
 //!
 //! - everywhere the window was, until it has gone on to a few new places in
-//!   a row, and again once it comes back to one that was not fetched;
-//! - else where it was last, which one that swings comes back to.
+//!   a row;
+//! - then where it was last, which one that swings comes back to;
+//! - and once it comes back to a place that was not fetched, everywhere it
+//!   is from there on.
 //!
 //! These are fetched and no more: a change there is none of the read's.
 
@@ -29,7 +31,8 @@ const ONWARD: usize = 4;
 pub(super) struct Passed {
     /// Everywhere it read.
     seen: Arc<Ranges>,
-    /// The part of that to fetch beside the cover.
+    /// The part of that to fetch beside the cover: each poll since it was
+    /// read has fetched what changed there.
     watched: Arc<Ranges>,
     /// Whether it goes on, and has no use for more than the last place.
     goes_on: bool,
@@ -63,7 +66,8 @@ impl Passed {
         if read.contains_all(left) {
             return;
         }
-        if self.seen.len() > REMEMBERED {
+        let forgotten = self.seen.len() > REMEMBERED;
+        if forgotten {
             self.seen = Arc::default();
         }
         Arc::make_mut(&mut self.seen).merge(left);
@@ -72,7 +76,8 @@ impl Passed {
             // It came back to where nothing was fetched. Each such time
             // doubles how far it has to go on, so that one that comes back
             // every so often misses a few times and not each time.
-            if !left.contains_all(read) && !self.watched.contains_all(read) {
+            let fetched = left.contains_all(read) || self.watched.contains_all(read);
+            if self.goes_on && !fetched {
                 self.goes_on = false;
                 self.patience = self.patience.saturating_mul(2);
             }
@@ -80,10 +85,13 @@ impl Passed {
             self.onward += 1;
             self.goes_on |= self.onward >= self.patience;
         }
-        self.watched = match self.goes_on {
-            true => left.clone(),
-            false => self.seen.clone(),
-        };
+        // What the last comparison fetched and no more: elsewhere neither
+        // tree is held, and to compare them there is to fetch both.
+        if self.goes_on || forgotten {
+            self.watched = left.clone();
+        } else {
+            Arc::make_mut(&mut self.watched).merge(left);
+        }
     }
 }
 
@@ -139,16 +147,29 @@ mod tests {
         assert_eq!(follow(0..100), (0, 1));
     }
 
-    /// One that comes back after a long way misses once for that way, and
-    /// one that does it time and again a few times in all.
+    /// One that comes back after a long way misses each place of it once, and
+    /// one that does it time and again no more than in its first rounds.
     #[dialog_common::test]
-    fn it_misses_a_few_times_however_long_the_round() {
-        assert_eq!(follow((0..200).map(|at| at % 10)).0, 1);
-        let there_and_back = (0..240u8).map(|at| {
-            let at = at % 40;
-            if at < 20 { at } else { 40 - at }
-        });
-        assert!(follow(there_and_back).0 <= 2);
+    fn it_misses_a_few_times_however_often_it_goes_round() {
+        let round = |rounds: u8| follow((0..rounds * 10).map(|at| at % 10)).0;
+        assert_eq!((round(2), round(20)), (8, 8));
+        let there_and_back = |rounds: u8| {
+            follow((0..rounds * 40).map(|at| {
+                let at = at % 40;
+                if at < 20 { at } else { 40 - at }
+            }))
+            .0
+        };
+        assert_eq!(there_and_back(3), there_and_back(6));
+    }
+
+    /// Where it comes back after it went on, it watches what is fetched from
+    /// there on, and not all of the way at once: neither tree is held there.
+    #[dialog_common::test]
+    fn it_watches_no_place_it_stopped_fetching() {
+        assert_eq!(follow(0..50), (0, 1));
+        assert_eq!(follow((0..50).chain([10])), (1, 2));
+        assert_eq!(follow((0..50).chain([10, 11])), (2, 3));
     }
 
     /// Only so many ranges are remembered.

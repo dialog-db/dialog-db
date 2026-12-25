@@ -8,7 +8,6 @@ use dialog_query::attribute::statement::AttributeStatement;
 use dialog_query::rule::{DeductiveRule, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, ConceptQuery, Parameters, Term};
 use serde_json::json;
-use std::time::Duration;
 
 /// How many messages a window shows.
 const WIDTH: u64 = 50;
@@ -257,9 +256,6 @@ async fn moves_on_a_cold_replica(s3: &S3Address, layered: bool) -> Result<()> {
         assert_eq!(delta.asserted.len(), WIDTH as usize, "rows at {lower}");
         let fetched = |env: &Counting<_>| (env.count("Hydrate"), env.longest_serial_fetch_run());
         let (moved, fresh) = (fetched(&kept_env), fetched(&asked_env));
-        println!(
-            "WINDOW at {lower}, layered {layered}: kept {moved:?}, asked {fresh:?} (fetches, serial run)"
-        );
         assert!(fresh.0 > 0, "the replica is cold at {lower}");
         assert!(
             moved.0 <= fresh.0 && moved.1 <= fresh.1,
@@ -269,61 +265,85 @@ async fn moves_on_a_cold_replica(s3: &S3Address, layered: bool) -> Result<()> {
     Ok(())
 }
 
-/// The round trips of the polls of a replica that pulls each time a peer
-/// edited every message and moved the window to the next of `moves`.
-async fn follow(s3: &S3Address, moves: &[u64], pull: Download) -> Result<usize> {
-    let messages = 800;
-    let (repo, branch, author) = publish(s3, messages, None, true).await?;
-    let follower = window_follower(s3, repo.did(), "window-b", None, pull.clone()).await?;
-    let env = &follower.env.clone().delayed(Duration::from_millis(12));
-    let mut kept = follower.stack.subscription(shown()?.1);
-    kept.poll(env).await?.context("the first window")?;
-    let mut trips = 0;
-    for (round, lower) in moves.iter().enumerate() {
-        let mut changes = bounds(*lower, None)?;
-        for at in 0..messages {
-            let pin = one(
-                "message/pin",
-                &format!("message:{at}"),
-                Value::String(format!("{round}")),
-            )?;
-            write(&mut changes, pin, None);
-        }
-        branch
-            .transaction()
-            .assert(changes)
-            .commit()
-            .publish()
-            .perform(&author)
-            .await?;
-        branch.push().perform(&author).await?.context("pushed")?;
-        env.reset();
-        follower
-            .branch
-            .pull(pull.clone())
-            .perform(env)
-            .await?
-            .context("the edits")?;
-        env.reset();
-        kept.poll(env).await?.context("the window moved")?;
-        trips += env.round_trips();
-        assert_eq!(kept.results().len(), WIDTH as usize, "round {round}");
+/// A peer edits the whole list each time a window swings between two places
+/// of it. The live query fetches what changed in both at once, so that it
+/// waits for fewer round trips than one that was only where the window was
+/// last. Both read the same tree, whose shape differs from run to run.
+#[dialog_common::test]
+async fn it_waits_less_for_a_window_that_comes_back_to_what_a_peer_edited(
+    s3: S3Address,
+) -> Result<()> {
+    let (repo, branch, author) = publish(&s3, 3_000, None, false).await?;
+    let pull = Download::MinimalRanges;
+    let mut followers = Vec::new();
+    for name in ["window-b", "window-c"] {
+        let mut follower = window_follower(&s3, repo.did(), name, None, pull.clone()).await?;
+        // What is read is fetched, and nothing on a hint.
+        follower.env = follower.env.in_rounds().on_demand();
+        let kept = follower.stack.subscription(shown()?.1);
+        followers.push((follower, kept, 0));
     }
-    Ok(trips)
+    for round in 0..24u64 {
+        let mut changes = Changes::new();
+        for at in 0..3_000 {
+            let body = Value::String(format!("{round} {at}"));
+            let edit = one("message/body", &format!("message:{at}"), body)?;
+            write(&mut changes, edit, None);
+        }
+        // The peer moves the window too, so that both come in one pull. It is
+        // small, since the bodies of many messages are all over the tree.
+        let lower = [2_000, 100][round as usize % 2];
+        for (the, at) in [("window/lower", lower), ("window/upper", lower + 5)] {
+            write(
+                &mut changes,
+                one(the, WINDOW, Value::String(key(at)))?,
+                None,
+            );
+        }
+        author_writes(&branch, changes, &author).await?;
+        for (at, (follower, kept, trips)) in followers.iter_mut().enumerate() {
+            let env = &follower.env;
+            follower.branch.pull(pull.clone()).perform(env).await?;
+            follower.branch.refresh(env).await?;
+            let before = env.round_trips();
+            kept.poll(env).await?;
+            // Both have been in both places by then.
+            if round >= 4 {
+                *trips += env.round_trips() - before;
+            }
+            assert_eq!(kept.results().len(), 5, "round {round}");
+            if at == 1 {
+                // One that was nowhere else.
+                *kept = follower.stack.subscription(shown()?.1);
+                kept.poll(env).await?;
+            }
+        }
+        println!(
+            "WINDOW {round}: {} {}; blocks {} {}",
+            followers[0].2,
+            followers[1].2,
+            followers[0].0.env.fetched_blocks().0,
+            followers[1].0.env.fetched_blocks().0
+        );
+    }
+    let (kept, anew) = (followers[0].2, followers[1].2);
+    assert!(kept < anew, "{kept} round trips, and {anew} anew");
+    Ok(())
 }
 
-/// A window that swings between two places of a list, each of whose
-/// messages a peer edits in the meantime, finds the place it comes back to
-/// fetched with the changes. Joining each move with the query took 80 to
-/// 85 round trips here, and evaluating the query with nothing fetched
-/// ahead 99 to 104.
-#[dialog_common::test]
-async fn it_swings_a_window_over_edits_in_the_round_trips_of_a_join(s3: S3Address) -> Result<()> {
-    let moves: Vec<u64> = (0..20).map(|round| 300 + (round % 2) * 100).collect();
-    for (pull, most) in [(Download::MinimalRanges, 92), (Download::QueriedRanges, 2)] {
-        let trips = follow(&s3, &moves, pull.clone()).await?;
-        println!("WINDOW swings, {pull:?}: {trips} round trips");
-        assert!(trips <= most, "{pull:?}: {trips} round trips");
-    }
+/// Commit `changes` as the author of the list, and push them.
+async fn author_writes(
+    branch: &Branch,
+    changes: Changes,
+    author: &Peer<VolatileSpace, dialog_peer::Session>,
+) -> Result<()> {
+    branch
+        .transaction()
+        .assert(changes)
+        .commit()
+        .publish()
+        .perform(author)
+        .await?;
+    branch.push().perform(author).await?.context("pushed")?;
     Ok(())
 }
