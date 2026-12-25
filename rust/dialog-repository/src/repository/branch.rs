@@ -132,6 +132,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cause_match_tests;
+#[cfg(test)]
 mod cold_join_tests;
 #[cfg(test)]
 mod cold_listing_tests;
@@ -206,6 +208,8 @@ mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
+mod optional_layer_tests;
+#[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
@@ -254,6 +258,8 @@ mod rule_field_identity_tests;
 mod rule_fold_tests;
 #[cfg(test)]
 mod rule_layer_tests;
+#[cfg(test)]
+mod rule_report_tests;
 #[cfg(test)]
 mod rule_type_name_tests;
 #[cfg(test)]
