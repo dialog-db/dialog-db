@@ -184,3 +184,21 @@ is, the old test by mention would let V1 stand for stored rules, and a merge
 that compiles would not show it.
 
 Not run: a replica that holds part of the space, the filesystem store, wasm.
+
+## Tests of a part, at `7d47a533d`
+
+No rule answers differently for being stored. `tested` in
+`probes/stored-approvals.rs` reads each rule from a text and from a branch and
+runs both over 22 forms: six patterns by 35 tests, each in `when` and most
+under `unless`. Of 402 rules, 95 are kept by both and answer the same, 207 are
+refused by both, and 100 are refused only where they are stored. None is stored
+and refused by the reader of a text.
+
+`compiled` has `unwritten`, so a rule cannot approve two others through a
+whole document (read, and the earlier `joined` cases still pass).
+
+Small: `` (?x = `name) `` can be written and not stored, and the refusal says to
+write it "with no quasiquote". `(?x = name)` is then refused by both. The
+advice should say that a comparison with a name is not stored yet.
+
+Not run: the branch's own suites, wasm, and the filesystem store.

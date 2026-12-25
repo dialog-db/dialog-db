@@ -80,3 +80,16 @@ through a commit.
 
 Not run: the filesystem store, wasm, decimals (the notation has none), a number
 withdrawn when its effect no longer applies, and the branch's own tests.
+
+## The fixes, at `c3ef7e714`
+
+W1 is fixed. `retracted_beside_writes` in `probes/written-through.rs` runs
+eleven combinations of writes over a held 4.3, with and without its retraction,
+in the primary and in the session. The integer 4 is left where the 4.3 goes, a
+write of the 4.3 itself keeps it, and a rule that copies the score in the same
+commit reads the 4. One rule and two effects agree with a text.
+
+W2 is fixed, from reading: a write stays where the later type cannot see the
+earlier number, and the branch's test now runs over cells of two claims. That
+test was not run here, nor were wasm, the filesystem store, or round trips on
+a cold replica.

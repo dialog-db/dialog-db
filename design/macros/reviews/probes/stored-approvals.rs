@@ -47,3 +47,38 @@ async fn joined() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule tests a part the same read from a text and from the branch.
+#[tokio::test]
+async fn tested() -> Result<()> {
+    let (op, profile) = test_session_with_peer().await;
+    let args = ["1", "2", "1.0", ":k", "\"s\"", "true", "(foo 1)", "[1]", "[]", "[1 2]", "#{1}", "[{:k 1}]", "[{:k 1 :j 2}]", "0 {:k 1}", "[(foo 1 :k 2)]", "name", "'(foo 1)", "[[1 2]]", "[:k]", "[(foo 1 @name :add)]", "[-1]", "t:1"];
+    let mut counts = [0usize; 4];
+    for form in ["(app/a ?x)", "(app/a [?x])", "(app/a [... ?x])", "(app/a #{... ?x})", "(app/a 0 {?x ?y})", "(app/a ... ?x)"] {
+        for p in ["(?x = 1)", "(?x = \"s\")", "(?x = :k)", "(?x = true)", "(?x = name)", "(?x = `name)", "(?x = '(foo 1))", "(?x = `(foo 1))", "(?x = `(foo 1 :k 2))", "(?x = [1])", "(?x = `[1])", "(?x = [])", "(?x = #{1})", "(?x = {:k 1})", "(?x = `{:k 1})", "(?x = {:j 2 :k 1})", "(?x > 1)", "(1 < ?x)", "(?x >= 1)", "(?x = -1)", "(?x = t:1)", "(?x collection/member 1)", "(?x collection/member :k)", "(?x collection/member ?m) (keyword ?m)", "(?x collection/member ?m) (?m = 1)", "(integer ?x)", "(keyword ?x)", "(text ?x)", "(map ?x)", "(list ?x)", "(set ?x)", "(entity ?x)", "(boolean ?x)", "(symbol ?x)", "(?z = ?x) (?z = 1)"] {
+            for deny in [false, true] {
+                if deny && p.contains(") (") { continue }
+                let (when, unless) = if deny { (String::new(), format!("(unless {p})")) } else { (p.to_string(), String::new()) };
+                let rule = format!("(deduce {{:when #{{(?f :syntax/form `{form}) {when} {unless}}} :assert #{{(?f :syntax/expansion* `(app/yes))}}}})");
+                let repo = test_repo(&op, &profile).await;
+                let branch = repo.branch("main").open().perform(&op).await?;
+                let text = dialog_notation::syntax_rules::Rules::read(&rule);
+                let kept = stored(&tree(&rule)?, &[]);
+                let (text, kept) = match (text, kept) { (Ok(t), Ok(k)) => (t, k), (Err(_), Err(_)) => { counts[1] += 1; continue }, (t, k) => { counts[2] += 1; println!("%% ONE REFUSES {form} {p} deny {deny}: text {:?} stored {:?}", t.err().map(|e| e.to_string().chars().rev().take(170).collect::<String>().chars().rev().collect::<String>()), k.err().map(|e| e.to_string().chars().take(230).collect::<String>())); continue } };
+                branch.transaction().assert(kept).commit().publish().perform(&op).await?;
+                let mut wrong = vec![];
+                for a in args {
+                    let f = tree(&format!("(app/a {a})"))?;
+                    let yes = |m: &Vec<Syntax>| m.iter().any(|f| f.to_string().contains("yes"));
+                    let by_text = text.expand(&[f.clone()], &op).await?.remove(0).map(|m| yes(&m.forms)).unwrap_or(false);
+                    let made = expand_stored(&[f], &mut branch.syntax_rules(), &Approvals::of(&branch), &op).await?;
+                    let by_branch = made.forms[0].as_ref().map(|m| yes(&m.forms)).unwrap_or(false);
+                    if by_text != by_branch { wrong.push(format!("{a}: text {by_text} branch {by_branch} unread {}", made.unread.len())); }
+                }
+                if wrong.is_empty() { counts[0] += 1 } else { counts[3] += 1; println!("%% DIFFER {form} {p} deny {deny}: {wrong:?}"); }
+            }
+        }
+    }
+    println!("%% same {}, refused by both {}, by one {}, differ {}", counts[0], counts[1], counts[2], counts[3]);
+    Ok(())
+}

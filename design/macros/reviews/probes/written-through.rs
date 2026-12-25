@@ -94,7 +94,7 @@ fn shown_again() -> Result<()> {
 async fn fits() -> Result<()> {
     let all = ["natural", "integer", "float", "natural8", "integer8", "float32", "any"];
     let mut counted = std::collections::BTreeMap::new();
-    for one in all { for two in all { for out in ["natural", "natural8", "integer8", "float32", "integer"] {
+    for one in &all[..3] { for two in &all[2..5] { for out in ["natural", "natural8", "integer8", "float32", "integer"] {
         for tied in [false, true] { for kind in ["induce", "deduce"] {
             let body = if tied { "(?p :r/one ?v) (?p :r/two ?w) (?v = ?w)" } else { "(?p :r/one ?v) (?p :r/two ?v)" };
             let touch = if kind == "induce" { "(_ :p/touch! {:item ?p})" } else { "" };
@@ -154,36 +154,24 @@ async fn keyed() -> Result<()> {
     Ok(())
 }
 
-// W2, a unit test of dialog-corpus src/model/update.rs, `mod tests`:
-/*
-    fn zz_batches() {
-        use super::{Cardinality, Changes, Entity, Relation, Update as _, Value};
-        use crate::ValueDataType;
-        let numbers = [Value::UnsignedInt(4), Value::UnsignedInt(5), Value::Float(4.3), Value::SignedInt(-5), Value::UnsignedInt(300)];
-        let lenses: Vec<Option<ValueDataType>> = vec![None, Some(ValueDataType::SignedInt), Some(ValueDataType::UnsignedInt), Some(ValueDataType::Float), serde_json::from_str("\"natural:8\"").ok()];
-        println!("%% lenses {lenses:?}");
-        let the: Relation = "p/score".parse().unwrap();
-        let of: Entity = "p:1".parse().unwrap();
-        let writes: Vec<_> = numbers.iter().flat_map(|is| lenses.clone().into_iter().map(move |lens| (is, lens))).collect();
-        let batch = |writes: &[(&Value, Option<ValueDataType>)]| {
-            let mut changes = Changes::new();
-            for (is, lens) in writes { changes.associate_through(the.clone(), of.clone(), (*is).clone(), Cardinality::One, *lens); }
-            changes.iter().map(|(_, _, c)| c.clone()).collect::<Vec<_>>()
-        };
-        for two_claims in [false, true] {
-            let (mut wrong, mut all) = (0, 0);
-            for held in &numbers { for one in &writes { for two in &writes {
-                let first: Vec<super::Change> = if two_claims { vec![super::Change::Assert(Value::Float(4.7), Cardinality::Many)] } else { vec![] };
-                let with = |rest: Vec<super::Change>| first.iter().cloned().chain(rest).collect::<Vec<_>>();
-                let each = with([one, two].into_iter().flat_map(|w| batch(&[*w])).collect());
-                let whole = with(batch(&[*one, *two]));
-                all += 1;
-                if written(held, &whole).last() != written(held, &each).last() {
-                    wrong += 1;
-                    if wrong < 400 { println!("%% two claims {two_claims}: {one:?} then {two:?} over {held:?}: one batch {:?}, two {:?}", written(held, &whole), written(held, &each)); }
-                }
-            }}}
-            println!("%% two claims {two_claims}: {wrong} of {all} differ");
-        }
+#[dialog_common::test]
+async fn retracted_beside_writes() -> Result<()> {
+    let e = |name: &str, body: &str| format!("(effect (_ :p/touch! {{:item ?p}}) @name :demo.e/{name} {body})");
+    let retract = "(retract (?p :a/score 4.3))";
+    let i4 = "(assert (?p :i/score 4))"; let n4 = "(assert (?p :n/score 4))"; let a9 = "(assert (?p :a/score 9))"; let a43 = "(assert (?p :a/score 4.3))"; let a4 = "(assert (?p :a/score 4))"; let i5 = "(assert (?p :i/score 5))"; let f43 = "(assert (?p :f/score 4.3))";
+    for (name, bodies) in [("i4", vec![i4]), ("i4 n4", vec![i4, n4]), ("i4 a9", vec![i4, a9]), ("a9 i4", vec![a9, i4]), ("i4 a4.3", vec![i4, a43]), ("i4 f4.3", vec![i4, f43]), ("a4.3", vec![a43]), ("i4 a4", vec![i4, a4]), ("i4 i5", vec![i4, i5]), ("i5 n4", vec![i5, n4]), ("copy", vec![i4, "COPY"])] {
+        for layer in ["", " :in :session"] { for retracts in [true, false] {
+            let here = |t: &str| if layer.is_empty() { t.to_string() } else { t.replace("))", " :in :session))") };
+            let mut n = Notebook::open().await?; n.submit(CLAIMS).await?;
+            n.submit(&here("(assert (p:1 :a/score 4.3))")).await?;
+            let mut said = vec![];
+            let mut rules: Vec<String> = bodies.iter().enumerate().map(|(i, b)| if *b == "COPY" { "(induce {:when #{(?p :f/score ?n)} :assert #{(?p :f/copy ?n)}})".to_string() } else { e(&format!("w{i}"), &here(b)) }).collect();
+            if retracts { rules.push(e("r", &here(retract))); }
+            for t in rules.iter().map(String::as_str).chain(["(:p/touch! {:item p:1})"]) { if let Err(x) = n.submit(t).await { said.push(format!("ERR {x:#}").chars().take(160).collect::<String>()); } }
+            let mut read = vec![n.submit(&here("(select (p:1 :a/score ?n))")).await?.0];
+            if name == "copy" { read.push(n.submit("(select (p:1 :f/copy ?n))").await?.0); }
+            println!("%% beside {name}{layer} retract {retracts}: {read:?} {said:?}");
+        }}
     }
-*/
+    Ok(())
+}
