@@ -3,7 +3,6 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
-use crate::rule::deductive::within::LAYER;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
@@ -128,15 +127,6 @@ impl OptionalAttributeQuery {
         let mut schema = self.query.schema();
 
         if let Some(field) = schema.get_mut("of") {
-            field.requirement = Requirement::required();
-        }
-        // Read within a layer ([`LAYER`]), the layer is one a positive
-        // member of the rule binds: run before it, the read would bind
-        // the layer it found the entity's value in, or none, rather than
-        // read the layer the rule is evaluated in.
-        if matches!(self.query.layer(), Term::Variable { name: Some(name), .. } if **name == *LAYER)
-            && let Some(field) = schema.get_mut("in")
-        {
             field.requirement = Requirement::required();
         }
         if let Some(field) = schema.get_mut("is") {

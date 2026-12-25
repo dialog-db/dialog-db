@@ -605,10 +605,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(
-                refused,
-                Err(Ok(Error::Shape(ShapeError::InNoLayer { .. })))
-            ),
+            matches!(refused, Err(Ok(Error::Shape(ShapeError::InNoLayer { .. })))),
             "{read}: {refused:?}"
         );
         let held = notebook

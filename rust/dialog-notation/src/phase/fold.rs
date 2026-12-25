@@ -1196,14 +1196,8 @@ pub(crate) fn lift(
                     kept.push(member.clone());
                     continue;
                 }
-                let folding = folding(
-                    member,
-                    &others,
-                    relations,
-                    &mut lifted,
-                    &mut binding,
-                )
-                .map_err(refuse)?;
+                let folding = folding(member, &others, relations, &mut lifted, &mut binding)
+                    .map_err(refuse)?;
                 if !folding.grouped {
                     kept.push(folding.read(&folding.out).map_err(refuse)?);
                     continue;
@@ -1231,14 +1225,8 @@ pub(crate) fn lift(
             premises.push(premise.clone());
             continue;
         }
-        let folding = folding(
-            premise,
-            &others,
-            relations,
-            &mut lifted,
-            &mut binding,
-        )
-        .map_err(refuse)?;
+        let folding =
+            folding(premise, &others, relations, &mut lifted, &mut binding).map_err(refuse)?;
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.

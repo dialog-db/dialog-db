@@ -27,7 +27,7 @@
 
 use serde::{Deserialize, Serialize, de};
 
-use crate::attribute::{Relation, layer};
+use crate::attribute::Relation;
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
@@ -73,8 +73,7 @@ struct Terms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "layer::unsaid",
-        with = "layer"
+        skip_serializing_if = "Term::is_blank"
     )]
     layer: Term<Entity>,
     #[serde(

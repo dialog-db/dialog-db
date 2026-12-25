@@ -204,8 +204,7 @@ impl Fact {
         if !matches!(
             &**layer,
             Syntax::Constant(Value::Entity(_)) | Syntax::Blank | Syntax::Variable(_)
-        )
-        {
+        ) {
             return Err(Error::Refused(format!(
                 "{written} is in the layer {layer}: a layer is an entity, `:memory`, `_` for \
                  every one, or a variable"

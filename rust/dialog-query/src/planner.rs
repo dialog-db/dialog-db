@@ -334,14 +334,15 @@ impl Planner {
             }
         }
 
-        let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
+        let repeats =
+            steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
         Ok(Conjunction {
             steps,
             cost,
             binds,
             env,
             checks: fit.finish(concludes),
-            placed,
+            repeats,
         })
     }
 

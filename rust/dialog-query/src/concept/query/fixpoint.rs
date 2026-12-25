@@ -54,7 +54,7 @@ use super::ConceptQuery;
 use super::affected::{MovedRead, moved_reads};
 use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
-use crate::attribute::{Relation, The};
+use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
@@ -67,7 +67,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
-use crate::selection::{Binding, Layers, Match, Standing};
+use crate::selection::{Binding, Match, Standing};
 use crate::session::ProgramAnalysis;
 use crate::source::SelectRules;
 use crate::term::Term;
@@ -80,7 +80,7 @@ use dialog_capability::Provider;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// One derived conclusion: operand name to value. Operands resolved
@@ -102,9 +102,11 @@ pub struct Answer {
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
-    /// The layers but the primary the row was read from, by the
-    /// derivations that lie where it does ([`InMemoryAnswerTable`]).
-    pub layers: Layers,
+    /// The one read of its concept's stored facts that finds the row, where
+    /// the cycle reads them in several ways: a fact is in a layer, and one
+    /// read finds it where another does not. `None` for a row every read of
+    /// the concept finds, as one a rule concludes, which is in no layer.
+    pub read: Option<LayersRead>,
     /// The other values of the row's own cell its derivations read, by
     /// identity key: what the row displaces as a candidate for the
     /// cell. The exit ranks a cell's candidates by these successions
@@ -126,42 +128,25 @@ impl Answer {
         Answer {
             row,
             standing,
-            layers: Layers::default(),
+            read: None,
             displaced: BTreeSet::new(),
             held: None,
             repeats: false,
         }
     }
 
-    /// Whether this derivation of a row is the one it stands by over
-    /// `held`: the newer, then by the layers they were read from
-    /// ([`Layers::preference`]).
-    fn supersedes(&self, held: &Answer) -> bool {
-        self.standing
-            .cmp(&held.standing)
-            .then_with(|| self.layers.preference(&held.layers))
-            .is_gt()
+    /// Whether a read of its concept in `layers` finds this row.
+    fn is_found(&self, layers: &LayersRead) -> bool {
+        match &self.read {
+            Some(read) => read == layers,
+            None => layers.find_deduced(),
+        }
     }
 
-    /// Whether `other` lies where this does: in the same one layer, in the
-    /// primary alone, or, each read from several, in no one layer.
-    fn lies_with(&self, other: &Answer) -> bool {
-        self.layers.lie_with(&other.layers)
-    }
-
-    /// Whether a row derived from this one could differ for `derived`,
-    /// another derivation of it that [`lies_with`](Self::lies_with) this:
-    /// one newer, or read from a layer this was not.
-    fn gains(&self, derived: &Answer) -> bool {
-        derived.standing > self.standing || !self.layers.cover(&derived.layers)
-    }
-
-    /// Add `derived`, another derivation of this row that
-    /// [`lies_with`](Self::lies_with) this one: the row stands as the newer,
-    /// and was read from the layers of, and displaces what is displaced by,
-    /// either.
+    /// Add `derived`, another derivation of this row found by the reads that
+    /// find this one: the row stands as the newer, and displaces what is
+    /// displaced by either.
     fn take(&mut self, derived: Answer) {
-        self.layers.adopt(&derived.layers);
         if derived.standing > self.standing {
             self.standing = derived.standing;
         }
@@ -176,8 +161,9 @@ impl Answer {
 pub trait AnswerTable {
     /// Stage a freshly derived row. Returns `true` when the row is new,
     /// or known but now stands newer than any earlier derivation of it
-    /// lying where this one does, or lies where none did (which must
-    /// reach the rows derived from it, so the row re-enters the delta);
+    /// found by the reads that find this one, or is found by one that found
+    /// none (which must reach the rows derived from it, so the row re-enters
+    /// the delta);
     /// `false` otherwise. What a known row
     /// displaces grows by what this derivation displaced either way:
     /// nothing derived from the row reads it, so it need not re-enter
@@ -202,30 +188,15 @@ pub trait AnswerTable {
 /// so rows are deduplicated by their [`row_key`] and stored in sorted
 /// maps for deterministic iteration.
 ///
-/// A row is held once for each place a derivation of it lies: the primary
-/// alone, one layer, or no one layer, for all read from several. Each is
-/// joined with, so what a row derived from it could be is never lost to
-/// the derivation the row itself stands by, and what a table holds does
-/// not depend on the order its rows were derived in: one maintained from
-/// changes holds the rows of the one built from the facts as they are. The
-/// places are at most the layers read and two, however many derivations
-/// there are.
+/// A row is held once for the reads of its concept that find all of them
+/// ([`Answer::read`]), and once for each read of the stored facts alone that
+/// finds it, where the cycle reads them in several ways: nearly always one.
 ///
-/// Keeping the newest derivation of each place loses nothing. A derived row
-/// stands as the newest of the facts bound to its value, or of all it cites
+/// Keeping the newest derivation of each loses nothing. A derived row stands
+/// as the newest of the facts bound to its value, or of all it cites
 /// ([`standing_of`]), a maximum either way, so a newer premise never gives
-/// an older row; and its place follows from its premises' places alone,
-/// save that two unlike layers give no one layer, which stays so whatever
-/// joins it. This needs a variable several premises bind to stand as the
+/// an older row. This needs a variable several premises bind to stand as the
 /// newest of them whichever is joined last (`Match::cite_variable_standing`).
-///
-/// A kept table can hold a place that one built anew does not, in one case
-/// no change names: a fact asserted again in a second layer is read as its
-/// newest copy only, and the place of the older copy stays. It gives no row
-/// another standing, since a row stands as the newest over its places and
-/// the copy read is the newest, so an election of the rows is not moved by
-/// it. A read of the recursion answers rows and not where they lie, and a
-/// definition that reads the recursion builds its own table.
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
     total: Rows,
@@ -233,21 +204,21 @@ pub struct InMemoryAnswerTable {
     staged: Rows,
 }
 
-/// The rows of each concept, by [`row_key`], each once for each place it
-/// lies. A component is a few concepts, so finding one by order costs a
+/// The rows of each concept, by [`row_key`]. A component is a few concepts, so finding one by order costs a
 /// comparison or two where a hash reads its whole name.
-type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Places>>;
+type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Held>>;
 
-/// A row, once for each place it lies: nearly always one, held in place.
+/// A row, once for each read that finds it apart from the others
+/// ([`Answer::read`]): nearly always one, held in place.
 #[derive(Debug, Clone)]
-struct Places {
+struct Held {
     first: Answer,
     others: Vec<Answer>,
 }
 
-impl Places {
+impl Held {
     fn of(first: Answer) -> Self {
-        Places {
+        Held {
             first,
             others: Vec::new(),
         }
@@ -257,33 +228,34 @@ impl Places {
         iter::once(&self.first).chain(&self.others)
     }
 
-    /// The derivation held that lies where `answer` does.
+    /// The derivation held that is found by the reads that find `answer`.
     fn beside(&mut self, answer: &Answer) -> Option<&mut Answer> {
         iter::once(&mut self.first)
             .chain(&mut self.others)
-            .find(|held| held.lies_with(answer))
+            .find(|held| held.read == answer.read)
     }
 }
 
-/// Every answer `rows` hold, once for each place.
-fn answers(rows: Option<&BTreeMap<Vec<u8>, Places>>) -> Vec<&Answer> {
+/// Every answer `rows` hold.
+fn answers(rows: Option<&BTreeMap<Vec<u8>, Held>>) -> Vec<&Answer> {
     let mut answers = Vec::with_capacity(rows.map_or(0, BTreeMap::len));
-    for places in rows.into_iter().flat_map(BTreeMap::values) {
-        answers.push(&places.first);
-        answers.extend(&places.others);
+    for held in rows.into_iter().flat_map(BTreeMap::values) {
+        answers.push(&held.first);
+        answers.extend(&held.others);
     }
     answers
 }
 
-/// The derivation a row held in `places` stands by
-/// ([`Answer::supersedes`]), displacing what any of them does.
-fn stands_by(places: &Places) -> Answer {
-    let mut chosen = &places.first;
+/// The derivation a row stands by among `held`, the newest, displacing what
+/// any of them does; `None` where there is none.
+fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
+    let mut held = held.into_iter();
+    let mut chosen = held.next()?;
     let mut displaced = Vec::new();
-    for place in &places.others {
-        let other = match place.supersedes(chosen) {
-            true => mem::replace(&mut chosen, place),
-            false => place,
+    for answer in held {
+        let other = match answer.standing > chosen.standing {
+            true => mem::replace(&mut chosen, answer),
+            false => answer,
         };
         displaced.push(&other.displaced);
     }
@@ -291,7 +263,7 @@ fn stands_by(places: &Places) -> Answer {
     for others in displaced {
         answer.displaced.extend(others.iter().cloned());
     }
-    answer
+    Some(answer)
 }
 
 /// The identity of a row: each operand's name and value's
@@ -317,8 +289,8 @@ pub(crate) fn row_key(row: &Row) -> Vec<u8> {
 }
 
 impl InMemoryAnswerTable {
-    /// Every row derived for the concept so far, once for each place it
-    /// lies: what a rule reading the concept joins with.
+    /// Every row derived for the concept so far, as each of its reads finds
+    /// it.
     fn total_rows(&self, concept: &Entity) -> Vec<&Answer> {
         answers(self.total.get(concept))
     }
@@ -328,6 +300,28 @@ impl InMemoryAnswerTable {
         answers(self.delta.get(concept))
     }
 
+    /// The rows of [`total_rows`](Self::total_rows) a premise reading the
+    /// concept in `layers` joins with.
+    fn total_found(&self, concept: &Entity, layers: &LayersRead) -> Vec<&Answer> {
+        found(self.total_rows(concept), layers)
+    }
+
+    /// The rows of [`delta_rows`](Self::delta_rows) a premise reading the
+    /// concept in `layers` joins with.
+    fn delta_found(&self, concept: &Entity, layers: &LayersRead) -> Vec<&Answer> {
+        found(self.delta_rows(concept), layers)
+    }
+
+    /// The rows a read of `concept` leaving the component finds.
+    fn found(&self, concept: &ConceptDescriptor) -> Vec<Answer> {
+        let layers = LayersRead::of(concept, None);
+        let rows = self.total.get(&ProgramAnalysis::node(concept));
+        rows.into_iter()
+            .flat_map(BTreeMap::values)
+            .filter_map(|held| stands_by(held.iter().filter(|answer| answer.is_found(&layers))))
+            .collect()
+    }
+
     /// Whether the total holds the row of `key` ([`row_key`]).
     fn holds(&self, concept: &Entity, key: &[u8]) -> bool {
         self.total
@@ -335,14 +329,20 @@ impl InMemoryAnswerTable {
             .is_some_and(|rows| rows.contains_key(key))
     }
 
-    /// Remove a row from the total (DRed's over-delete step), wherever it
-    /// lies. Between evaluations the delta and staging areas are drained,
+    /// Remove a row from the total (DRed's over-delete step), whichever
+    /// read finds it. Between evaluations the delta and staging areas are drained,
     /// so the total is the only place a retained row lives.
     fn remove(&mut self, concept: &Entity, row: &Row) {
         if let Some(rows) = self.total.get_mut(concept) {
             rows.remove(&row_key(row));
         }
     }
+}
+
+/// The answers among `rows` that a read in `layers` finds.
+fn found<'t>(mut rows: Vec<&'t Answer>, layers: &LayersRead) -> Vec<&'t Answer> {
+    rows.retain(|answer| answer.is_found(layers));
+    rows
 }
 
 impl AnswerTable for InMemoryAnswerTable {
@@ -352,9 +352,9 @@ impl AnswerTable for InMemoryAnswerTable {
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key))
-            .and_then(|places| places.beside(&answer));
+            .and_then(|held| held.beside(&answer));
         if let Some(known) = known {
-            if !known.gains(&answer) {
+            if answer.standing <= known.standing {
                 known.displaced.extend(answer.displaced);
                 return false;
             }
@@ -364,7 +364,7 @@ impl AnswerTable for InMemoryAnswerTable {
         }
         match self.staged.entry(concept.clone()).or_default().entry(key) {
             Entry::Vacant(row) => {
-                row.insert(Places::of(answer));
+                row.insert(Held::of(answer));
             }
             Entry::Occupied(mut row) => match row.get_mut().beside(&answer) {
                 Some(staged) => {
@@ -403,14 +403,22 @@ impl AnswerTable for InMemoryAnswerTable {
     fn total(&self, concept: &Entity) -> Vec<Answer> {
         self.total
             .get(concept)
-            .map(|rows| rows.values().map(stands_by).collect())
+            .map(|rows| {
+                rows.values()
+                    .filter_map(|held| stands_by(held.iter()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     fn delta(&self, concept: &Entity) -> Vec<Answer> {
         self.delta
             .get(concept)
-            .map(|rows| rows.values().map(stands_by).collect())
+            .map(|rows| {
+                rows.values()
+                    .filter_map(|held| stands_by(held.iter()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -813,12 +821,11 @@ pub(crate) fn meeting(
         (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
     let mut merged = Vec::new();
     for answer in folded {
-        if let Some(mut row) = meet(answer, input, terms, &written)?
+        if let Some(row) = meet(answer, input, terms, &written)?
             && answered
                 .as_mut()
                 .is_none_or(|answered| answered.insert(row_key(&answer.row)))
         {
-            row.read_from_each(&answer.layers);
             merged.push(row);
         }
     }
@@ -852,6 +859,9 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
 struct SplitRule {
     rule: DeductiveRule,
     occurrences: Vec<ConceptQuery>,
+    /// For each occurrence, the layers it reads its concept in: which rows
+    /// of the table it finds.
+    layers: Vec<LayersRead>,
     /// For each occurrence, whether it reads the relation the rule
     /// derives: a cell it binds is one the conclusion may displace
     /// ([`displaced_by`]).
@@ -863,9 +873,66 @@ struct SplitRule {
     /// Whether it is the concept's own rule, which copies its stored facts:
     /// its rows hold each number as it is stored.
     stored: bool,
+    /// The one read of the concept that finds what this rule concludes
+    /// ([`Answer::read`]): for the concept's own rule, where the cycle reads
+    /// the concept's stored facts in several ways.
+    read: Option<LayersRead>,
 }
 
 impl SplitRule {
+    /// Split `rule`, one of the concept `descriptor`'s in the component of
+    /// `root`; `stored` where it is the concept's own.
+    fn of(
+        rule: &DeductiveRule,
+        stored: bool,
+        descriptor: &ConceptDescriptor,
+        analysis: &ProgramAnalysis,
+        root: &Entity,
+    ) -> Result<Self, EvaluationError> {
+        let entity = ProgramAnalysis::node(descriptor);
+        let mut occurrences = Vec::new();
+        let mut layers = Vec::new();
+        let mut own = Vec::new();
+        let mut base = Vec::new();
+        for premise in rule.analysis().premises() {
+            match in_component(premise, analysis, root)? {
+                Some(query) => {
+                    // An occurrence names the concept under the
+                    // premise's spelling; the table holds the
+                    // concept's rows under its canonical one.
+                    let query = match stored {
+                        true => reading_held(query.canonical()),
+                        false => reading_declared(query.canonical()),
+                    };
+                    let target = ProgramAnalysis::node(&query.predicate);
+                    own.push(
+                        target == entity
+                            && query.predicate.attribute_field().is_some()
+                            && descriptor.attribute_field().is_some(),
+                    );
+                    layers.push(LayersRead::of(&query.predicate, None));
+                    occurrences.push(query);
+                }
+                None if stored => base.push(holding_stored(premise)),
+                None => base.push(premise.clone()),
+            }
+        }
+        let typed = rule.analysis().types.typed_slots();
+        Ok(SplitRule {
+            unsure: occurrences
+                .iter()
+                .map(|occurrence| fit::unsure(typed, occurrence))
+                .collect(),
+            rule: rule.clone(),
+            occurrences,
+            layers,
+            own,
+            base,
+            stored,
+            read: None,
+        })
+    }
+
     /// Bind the occurrence at `index` from a table row, as
     /// [`bind_occurrence`] does. `false` too where the row holds a value
     /// that a premise of the body reads by and cannot take.
@@ -887,6 +954,8 @@ impl SplitRule {
 struct Member {
     descriptor: ConceptDescriptor,
     rules: Vec<SplitRule>,
+    /// The layers the component reads the concept in, once for each way.
+    reads: Vec<LayersRead>,
     key_operand: String,
 }
 
@@ -899,8 +968,10 @@ struct Member {
 /// An attribute premise reads its relation as the relation's attribute
 /// concept does ([`AttributeQuery::relation_read`]), and is an
 /// occurrence of that concept when the concept is in the cycle. One that
-/// asks for a fact's layer, cause, pick or whether it was deduced has no
-/// row of the table to read them from, and is refused.
+/// asks for a fact's cause, pick or whether it was deduced has no row of the
+/// table to read them from, and is refused. One that names another layer
+/// than the primary, or binds it, reads stored facts alone and is no
+/// occurrence.
 ///
 /// [`AttributeQuery::relation_read`]: crate::AttributeQuery::relation_read
 fn in_component(
@@ -960,7 +1031,7 @@ fn in_component(
     if !plain {
         return Err(EvaluationError::Store(format!(
             "an attribute read of `{target}` inside its own cycle of rules asks for a fact's \
-             layer, cause, pick or whether it was deduced, which the cycle's rows do not keep"
+             cause, pick or whether it was deduced, which the cycle's rows do not keep"
         )));
     }
     Ok(Some(query))
@@ -985,10 +1056,8 @@ fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answ
 }
 
 /// Cite the standing of `answer` for every variable of `terms` that its
-/// row binds, keeping a newer standing the variable already cites. The
-/// layers the answer was read from were read either way.
+/// row binds, keeping a newer standing the variable already cites.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
-    matched.read_from_each(&answer.layers);
     let Some(standing) = &answer.standing else {
         return;
     };
@@ -1108,65 +1177,57 @@ where
     let mut queue = vec![root.clone()];
     while let Some(descriptor) = queue.pop() {
         let entity = ProgramAnalysis::node(&descriptor);
-        if members.contains_key(&entity) || !analysis.in_same_cycle(&root_entity, &entity) {
+        if !analysis.in_same_cycle(&root_entity, &entity) {
+            continue;
+        }
+        let layers = LayersRead::of(&descriptor, None);
+        let known = members.get(&entity);
+        if known.is_some_and(|member| member.reads.contains(&layers)) {
             continue;
         }
         let bundle = Provider::<SelectRules>::execute(env, descriptor.clone()).await?;
+        // A concept read in other layers than before is another copy of its
+        // stored facts, and the same rules.
+        let taken = match known {
+            Some(_) => 1,
+            None => usize::MAX,
+        };
         let mut rules = Vec::new();
-        for (at, rule) in bundle.rules().enumerate() {
+        for (at, rule) in bundle.rules().take(taken).enumerate() {
             // The concept's own rule comes first.
             let stored = at == 0;
-            let mut occurrences = Vec::new();
-            let mut own = Vec::new();
-            let mut base = Vec::new();
-            for premise in rule.analysis().premises() {
-                match in_component(premise, analysis, &root_entity)? {
-                    Some(query) => {
-                        // An occurrence names the concept under the
-                        // premise's spelling; the table holds the
-                        // concept's rows under its canonical one.
-                        let query = match stored {
-                            true => reading_held(query.canonical()),
-                            false => reading_declared(query.canonical()),
-                        };
-                        let target = ProgramAnalysis::node(&query.predicate);
-                        own.push(
-                            target == entity
-                                && query.predicate.attribute_field().is_some()
-                                && descriptor.attribute_field().is_some(),
-                        );
-                        queue.push(query.predicate.clone());
-                        occurrences.push(query);
-                    }
-                    None if stored => base.push(holding_stored(premise)),
-                    None => base.push(premise.clone()),
-                }
-            }
-            let typed = rule.analysis().types.typed_slots();
-            rules.push(SplitRule {
-                unsure: occurrences
-                    .iter()
-                    .map(|occurrence| fit::unsure(typed, occurrence))
-                    .collect(),
-                rule: rule.clone(),
-                occurrences,
-                own,
-                base,
-                stored,
-            });
+            let mut split = SplitRule::of(rule, stored, &descriptor, analysis, &root_entity)?;
+            split.read = stored.then(|| layers.clone());
+            queue.extend(split.occurrences.iter().map(|read| read.predicate.clone()));
+            rules.push(split);
         }
-        let key_operand = descriptor
-            .attribute_field()
-            .map(|(name, _)| The::key_operand(name))
-            .unwrap_or_default();
-        members.insert(
-            entity,
-            Member {
-                descriptor,
-                rules,
-                key_operand,
-            },
-        );
+        match members.entry(entity) {
+            hash_map::Entry::Occupied(mut member) => {
+                member.get_mut().rules.extend(rules);
+                member.get_mut().reads.push(layers);
+            }
+            hash_map::Entry::Vacant(member) => {
+                let key_operand = descriptor
+                    .attribute_field()
+                    .map(|(name, _)| The::key_operand(name))
+                    .unwrap_or_default();
+                member.insert(Member {
+                    descriptor,
+                    rules,
+                    reads: vec![layers],
+                    key_operand,
+                });
+            }
+        }
+    }
+    // A concept the cycle reads in one way has no fact that one read of it
+    // finds and another does not.
+    for member in members.values_mut() {
+        if matches!(member.reads.as_slice(), [read] if read.find_deduced()) {
+            for split in &mut member.rules {
+                split.read = None;
+            }
+        }
     }
     Ok(members)
 }
@@ -1376,7 +1437,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
     project_complete(&member.descriptor, matched).map(|row| Answer {
         row,
         standing: standing_of(&member.descriptor, matched),
-        layers: matched.layers(),
+        read: split.read.clone(),
         displaced: displaced_by(member, split, matched),
         held: None,
         repeats: false,
@@ -1516,14 +1577,15 @@ where
                     _ => split
                         .occurrences
                         .iter()
-                        .map(|occurrence| {
-                            table.total_rows(&ProgramAnalysis::node(&occurrence.predicate))
+                        .zip(&split.layers)
+                        .map(|(occurrence, layers)| {
+                            table.total_found(&ProgramAnalysis::node(&occurrence.predicate), layers)
                         })
                         .collect(),
                 };
                 for delta_index in 0..split.occurrences.len() {
                     let read = ProgramAnalysis::node(&split.occurrences[delta_index].predicate);
-                    let delta = table.delta_rows(&read);
+                    let delta = table.delta_found(&read, &split.layers[delta_index]);
                     if delta.is_empty() {
                         continue;
                     }
@@ -1679,14 +1741,14 @@ where
                     continue;
                 };
                 let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
-                answer.layers = matched.layers();
+                answer.read = split.read.clone();
                 table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
             }
         }
     }
 
     delta_rounds(&root_entity, &members, table, env, descent).await?;
-    Ok(table.total(&root_entity))
+    Ok(table.found(root))
 }
 
 /// Compute the full fixpoint of the queried concept's strongly
@@ -2078,9 +2140,14 @@ where
                     let choices: Vec<Vec<Answer>> = split
                         .occurrences
                         .iter()
-                        .map(|occurrence| {
+                        .zip(&split.layers)
+                        .map(|(occurrence, layers)| {
                             let node = ProgramAnalysis::node(&occurrence.predicate);
-                            table.total_rows(&node).into_iter().cloned().collect()
+                            table
+                                .total_found(&node, layers)
+                                .into_iter()
+                                .cloned()
+                                .collect()
                         })
                         .collect();
                     for combination in Combinations::new(choices.iter().map(Vec::len).collect()) {
@@ -2124,7 +2191,7 @@ where
     }
 
     delta_rounds(&root_entity, members, table, env, descent).await?;
-    Ok(Some(table.total(&root_entity)))
+    Ok(Some(table.found(root)))
 }
 
 /// Retract deleted base facts from a retained fixpoint: DRed.
@@ -2432,7 +2499,10 @@ where
         let totals: Vec<Vec<&Answer>> = split
             .occurrences
             .iter()
-            .map(|occurrence| table.total_rows(&ProgramAnalysis::node(&occurrence.predicate)))
+            .zip(&split.layers)
+            .map(|(occurrence, layers)| {
+                table.total_found(&ProgramAnalysis::node(&occurrence.predicate), layers)
+            })
             .collect();
         let complete = join_rest(
             member,
@@ -2569,7 +2639,7 @@ impl Continuation {
             return Ok(None);
         }
         if added.is_empty() && !moves.gain() {
-            return Ok(Some(table.total(&ProgramAnalysis::node(root))));
+            return Ok(Some(table.found(root)));
         }
         extend_within(root, &members, &moves, env, table, added, descent).await
     }

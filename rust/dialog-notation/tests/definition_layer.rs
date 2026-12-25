@@ -123,7 +123,10 @@ async fn it_reads_the_primary_where_a_premise_names_no_layer() -> Result<()> {
     for (read, expected) in [
         ("plain", vec![r#"(t:1 :c/plain* {:v "memory"})"#]),
         ("sent", vec![]),
-        ("tags", vec!["(t:1 :c/tags* {:v 1})", "(t:2 :c/tags* {:v 0})"]),
+        (
+            "tags",
+            vec!["(t:1 :c/tags* {:v 1})", "(t:2 :c/tags* {:v 0})"],
+        ),
         ("unnamed", vec![r#"(t:2 :c/unnamed* {:v "two"})"#]),
     ] {
         let select = format!("(select (?t :c/{read}* {{:v ?v}}))");
@@ -174,7 +177,9 @@ async fn it_finds_stored_facts_alone_in_a_layer() -> Result<()> {
         assert_eq!(answers(&mut notebook, &select).await?, expected, "{select}");
     }
     assert_eq!(
-        answers(&mut notebook, "(select (?t :n/name* ?v :in ?l))").await?.len(),
+        answers(&mut notebook, "(select (?t :n/name* ?v :in ?l))")
+            .await?
+            .len(),
         2,
         "each stored fact in its layer, and nothing concluded"
     );

@@ -23,7 +23,7 @@ use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
 use crate::recall::BodyMemo;
-use crate::source::{AsideEpoch, DerivesRelation, LeaveOut, SelectRules, SetAside};
+use crate::source::{AsideEpoch, DerivesRelation, SelectRules, SetAside};
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
@@ -37,7 +37,6 @@ pub trait Scope<'a>:
     + Provider<DerivesRelation>
     + Provider<SetAside>
     + Provider<AsideEpoch>
-    + Provider<LeaveOut>
     + Provider<archive::Load>
     + Provider<nodes::Read<CorpusNode>>
     + Provider<nodes::Preload<CorpusNode>>
@@ -60,7 +59,6 @@ impl<'a, T> Scope<'a> for T where
         + Provider<DerivesRelation>
         + Provider<SetAside>
         + Provider<AsideEpoch>
-        + Provider<LeaveOut>
         + Provider<archive::Load>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>

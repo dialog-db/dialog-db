@@ -397,9 +397,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if matches!(role, Role::Write | Role::Retract)
-                    && fact.layer == Syntax::Blank
-                {
+                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
@@ -2570,9 +2568,8 @@ fn within(
                         // written: one written with no subject,
                         // `(:relation {…})`, was given one, so its parts
                         // are not where the fact has them.
-                        let (fact, mut used) =
-                            fact(&handler, relations, Role::Write)
-                                .map_err(|(_, error)| (member.written(&path), error))?;
+                        let (fact, mut used) = fact(&handler, relations, Role::Write)
+                            .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
                         sent.push(used);
                         return Ok((key.clone(), fact.form()));
@@ -4779,10 +4776,7 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
 
 /// Resolve the facts of a body that is asked, a `select`'s: each
 /// relation of a fact read.
-pub(crate) fn body(
-    member: &Member,
-    relations: &Relations,
-) -> Result<Fact, Refusal> {
+pub(crate) fn body(member: &Member, relations: &Relations) -> Result<Fact, Refusal> {
     let (fact, _) = fact(member, relations, Role::Read)?;
     placed(&fact, member)?;
     Ok(fact)

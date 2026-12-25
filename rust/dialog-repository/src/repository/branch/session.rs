@@ -31,9 +31,7 @@ use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
 use dialog_query::selection::Match;
 use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
-use dialog_query::source::{
-    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
-};
+use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
@@ -1546,18 +1544,6 @@ impl<'a> QueryEnv<'a> {
         if self.reporting {
             self.shared.record(entry);
         }
-    }
-
-    /// The deductions the reads of this environment left out so far for
-    /// lying in no one layer.
-    pub(crate) fn unplaced(&self) -> impl Iterator<Item = Unplaced> {
-        self.shared
-            .entries()
-            .into_iter()
-            .filter_map(|entry| match entry {
-                Entry::Unplaced(unplaced) => Some(unplaced),
-                _ => None,
-            })
     }
 
     /// Report `skipped`, the rules a concept's rule set left out. A rule
@@ -3423,19 +3409,6 @@ impl Provider<AsideEpoch> for QueryEnv<'_> {
     }
 }
 
-impl Provider<LeaveOut> for QueryEnv<'_> {
-    /// Reports what a read left out for lying in no one layer
-    /// ([`Entry::Unplaced`]). Kept whether or not this environment's query
-    /// reports: a commit reads it back once its rules fired, and says it
-    /// as it says what else it set aside.
-    fn execute(&self, left_out: BTreeSet<Unplaced>) -> Resume<'_, ()> {
-        for unplaced in left_out {
-            self.shared.record(Entry::Unplaced(unplaced));
-        }
-        Resume::now(())
-    }
-}
-
 #[dialog_capability::provider]
 impl Provider<SetAside> for QueryEnv<'_> {
     /// Set aside a rule of the cycle `met` names, which a read went
@@ -4009,7 +3982,7 @@ impl QueryEnv<'_> {
                 }));
             }
         }
-        let bundle = bundle.without(&learned).with_program(analysis.clone());
+        let bundle = bundle.without(&learned);
         let bundle = if analysis.is_recursive(&node) {
             bundle.with_recursion(analysis)
         } else {

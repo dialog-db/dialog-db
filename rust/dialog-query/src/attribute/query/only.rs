@@ -19,7 +19,6 @@ use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
-use futures_util::StreamExt as _;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -460,84 +459,6 @@ fn elected_meeting(
     admitted_whole(electing, placement, base, winner, standing, layer.as_ref())
 }
 
-/// `base` extended by the winner of each cell of `input`, elected across
-/// every layer, once for each layer that holds a claim of the winner's
-/// value: the read by place
-/// ([`each_place`](crate::attribute::layer::each_place)). `resolved` is the
-/// scan with what `base` binds, and holds the value it asks for, if any.
-///
-/// The cell is held until a row of another closes it, for a layer holding
-/// the winner's value can come before the row that wins with it. A stream
-/// of its own, boxed by the caller, as [`elect_layered`] is.
-fn elect_placed<'a, 'b, Env>(
-    env: &'a Env,
-    selector: &'b AttributeQueryAll,
-    resolved: &'b AttributeQueryAll,
-    base: &'b Match,
-    input: Selector<Constrained>,
-    ranking: Option<&'b Ranking>,
-) -> impl Selection + 'b
-where
-    Env: crate::Scope<'a>,
-    'a: 'b,
-{
-    let electing = selector.reading(resolved, base);
-    try_stream! {
-        let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
-        let mut rows = rows;
-        let mut cell: Vec<(LayerIndex, FactView)> = Vec::new();
-        let mut placement: Option<Placement> = None;
-        loop {
-            let next = rows.next().await.transpose()?;
-            let closes = match (cell.first(), &next) {
-                (Some((_, held)), Some((row, _))) => !shares_cell(held, row)?,
-                (_, next) => next.is_none(),
-            };
-            if closes {
-                for (at, winner) in winners(take(&mut cell), ranking, selector.is())? {
-                    let layer = Some(&layers[usize::from(at)]);
-                    if let Some(extension) = elected(selector, resolved, electing, &mut placement, base, winner, layer)? {
-                        yield extension;
-                    }
-                }
-            }
-            let Some((row, at)) = next else {
-                break;
-            };
-            cell.push((at, row));
-        }
-    }
-}
-
-/// The rows of `cell` that hold the value it elects, each with its layer.
-fn winners(
-    cell: Vec<(LayerIndex, FactView)>,
-    ranking: Option<&Ranking>,
-    is: &Term<Any>,
-) -> Result<Vec<(LayerIndex, FactView)>, DialogCorpusError> {
-    if cell.len() < 2 {
-        return Ok(cell);
-    }
-    let mut winner: Option<FactView> = None;
-    for (_, row) in &cell {
-        winner = Some(match winner {
-            None => row.clone(),
-            Some(winner) => contend(winner, row.clone(), ranking, is)?,
-        });
-    }
-    let Some(winner) = winner else {
-        return Ok(Vec::new());
-    };
-    let value = winner.value()?;
-    let mut held = Vec::new();
-    for (at, row) in cell {
-        if !unread(&row) && row.value()? == value {
-            held.push((at, row));
-        }
-    }
-    Ok(held)
-}
-
 /// Winner verification.
 ///
 /// When the entity is unknown, results from the base scan (VAE or AEV) are
@@ -932,12 +853,10 @@ impl AttributeQueryOnly {
                 let attribute_known = resolved.the().is_constant();
                 let value_known = resolved.is().is_constant();
                 // A read binding each row's layer elects within the layer, in a
-                // stream of its own, and reads no range. Nor does one
-                // answering a cell's winner in each layer that holds it.
+                // stream of its own, and reads no range.
                 let ranged = resolved.is_ranged()
                     && !value_known
-                    && !resolved.binds_layer()
-                    && !resolved.by_place();
+                    && !resolved.binds_layer();
 
                 if entity_known || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
@@ -969,18 +888,6 @@ impl AttributeQueryOnly {
                             ranking.as_ref(),
                         ));
                         for await extension in layered {
-                            yield extension?;
-                        }
-                    } else if scan.by_place() {
-                        let placed = Box::pin(elect_placed(
-                            env,
-                            &selector,
-                            &resolved,
-                            &base,
-                            input,
-                            ranking.as_ref(),
-                        ));
-                        for await extension in placed {
                             yield extension?;
                         }
                     } else {
@@ -1016,8 +923,6 @@ impl AttributeQueryOnly {
                     // found by the range of them, each read and met as this
                     // scan binds it, and the cell's winner is checked the same.
                     let ranged = ranged || selector.reads_range(&resolved, &base);
-                    let placed: Option<Box<AttributeQueryAll>> =
-                        (ranged && resolved.by_place()).then(|| Box::new(resolved.clone()));
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = seek(env, &selector, resolved, &base);
                     // Pipeline the challenges as the probes are: each
@@ -1040,35 +945,6 @@ impl AttributeQueryOnly {
                         let candidate = candidate?;
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
-                            // A cell is answered in each layer that holds its
-                            // winner's value as stored, which the number a
-                            // candidate reads as does not say: the cell is
-                            // elected as one read with its entity bound is.
-                            if let Some(resolved) = &placed {
-                                let cell = (claim.the().clone(), claim.of().clone(), None);
-                                if !answered.insert(cell) {
-                                    continue;
-                                }
-                                let scan = AttributeQueryAll::lookup(
-                                    Term::from(claim.the().clone()),
-                                    Term::from(claim.of().clone()),
-                                    Term::blank(),
-                                    resolved.cause().clone(),
-                                )
-                                .with_layer(resolved.layer().clone());
-                                let places = Box::pin(elect_placed(
-                                    env,
-                                    &selector,
-                                    resolved,
-                                    &base,
-                                    (&scan).try_into()?,
-                                    ranking.as_ref(),
-                                ));
-                                for await extension in places {
-                                    yield extension?;
-                                }
-                                continue;
-                            }
                             // A read binding each row's layer has a cell in each.
                             let layer = selector
                                 .bound_layer()

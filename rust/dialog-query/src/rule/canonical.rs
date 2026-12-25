@@ -51,7 +51,6 @@ use std::mem;
 
 use crate::Entity;
 use crate::attribute::The;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
@@ -64,7 +63,6 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
-use crate::rule::RuleKind;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -500,17 +498,16 @@ pub(crate) fn canonicalize(
 /// given, since an evaluation reads the head by those names, and renames
 /// the body's other locals.
 pub(crate) fn canonicalize_writes(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
-    respell(kind, writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
+    respell(writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
 }
 
 /// The canonical spelling of a deductive rule making `writes` from
 /// `premises`, encoded with each premise as it answers ([`Keyed::Exactly`]).
 pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<u8>, TypeError> {
-    respell(RuleKind::Deductive, writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
+    respell(writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
 }
 
 /// What a premise is told apart by as a set of writes is labelled and
@@ -529,7 +526,6 @@ enum Keyed {
 /// [`canonicalize_writes`], with each premise told apart as `keyed` says,
 /// beside the encoding the labelling chose the spelling by.
 fn respell(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
     keyed: Keyed,
@@ -569,14 +565,8 @@ fn respell(
             break named;
         }
         // An optional field a blank now stands for is dropped, as
-        // `canonicalize` drops it. No read is evaluated within a layer of
-        // an inductive rule, so a read of its across every layer is one
-        // that says none.
+        // `canonicalize` drops it.
         let blanked = blank_premises(current, &once)?;
-        let blanked = match kind {
-            RuleKind::Inductive => unlayered(blanked),
-            RuleKind::Deductive => blanked,
-        };
         let next = distinct(narrowed(blanked))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
@@ -2362,33 +2352,27 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads a relation holding one value a
-/// subject in the layer `name`: such a read binds each layer's value, one
-/// row a layer, where a blank in its place elects one value across every
-/// layer (R45, `:in ?layer` against `:in _`), so the variable is not
-/// spelled as a blank though used once.
+/// Whether a premise of `premises` reads its relation in the layer `name`:
+/// such a read finds the facts stored in each layer, one row a layer, where
+/// a blank in its place finds what rules deduce beside them and elects one
+/// value across every layer (R45, `:in ?layer` against `:in _`), so the
+/// variable is not spelled as a blank though used once.
 ///
-/// Only a premise that must hold binds: under `unless` a variable used
-/// once binds nothing whatever it stands in, and is spelled as a blank.
 /// A concept premise needs no arm here: a layered field it leaves unbound
-/// is given a variable of its own (see [`unjoined`]), which reads
-/// one value a layer already.
+/// is given a variable of its own (see [`unjoined`]).
 fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| match premise {
-        Premise::Assert(Proposition::Attribute(query)) => {
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::OptionalAttribute(query)) => {
-            let query = query.query();
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::Shaped(shaped)) => match &**shaped {
-            Shaped::Read(read) => {
-                read.cardinality == crate::Cardinality::One && read.layer.name() == Some(name)
-            }
-            _ => false,
-        },
-        _ => false,
+    premises.iter().any(|premise| {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        let layer = match proposition {
+            Proposition::Attribute(query) => query.layer(),
+            Proposition::OptionalAttribute(query) => query.query().layer(),
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => &read.layer,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        layer.name() == Some(name)
     })
 }
 
