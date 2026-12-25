@@ -22,6 +22,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{LayerDeclaration, LayerType, Stack};
+use std::slice::from_ref;
 
 const LAYERS: [&str; 4] = ["memory:", "memory:notes", "session:", "session:state"];
 
@@ -387,7 +388,7 @@ async fn it_compares_each_of_two_numbers_one_commit_writes() -> Result<()> {
             stack.settle(env).await?;
             let found = held(&stack, env, layer).await?;
             assert!(
-                alike(&found, std::slice::from_ref(&after)),
+                alike(&found, from_ref(&after)),
                 "{writes:?} in {layer}: {found:?}, not {after:?}"
             );
         }

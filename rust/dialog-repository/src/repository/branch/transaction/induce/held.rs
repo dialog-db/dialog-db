@@ -142,6 +142,7 @@ mod tests {
     use super::HeldClaims;
     use anyhow::Result;
     use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Update as _, Value};
+    use std::slice::from_ref;
 
     /// A retraction wins over a write its claim held for another number,
     /// which then lands, and gives way to an assertion of the claim itself.
@@ -184,7 +185,7 @@ mod tests {
             };
             assert_eq!(
                 round(true, &succeeded),
-                [retracted.clone()],
+                from_ref(&retracted),
                 "another write takes its place"
             );
         }
