@@ -805,3 +805,62 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     );
     Ok(())
 }
+
+/// A document that claims a name reads it as its own claim says, in the same
+/// text and whatever type another replica claims the name with.
+#[dialog_common::test]
+async fn it_reads_a_name_by_the_claim_beside_it() -> Result<()> {
+    let own = "(claim (:k/n text) :app.k/n)
+(concept (?t :k/u ?n) (?t :k/n ?n))";
+    let other = "(claim (:k/n integer) :app.other/n)";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let write = r#"(assert (t:1 :k/n "a"))"#;
+    land(&branch, &[&[own, write], &[other]], &env).await?;
+    for order in orders(&[own, other, write]) {
+        let mut analyzer = Analyzer::new()?;
+        for document in landed(&mut analyzer, &branch, &order, &env).await? {
+            assert_eq!(refusals(&document), [], "{order:?}");
+        }
+        assert_eq!(
+            rows(&analyzer, &branch, "(select (?t :k/u ?n))", &env).await?,
+            [r#"(t:1 :k/u "a")"#],
+            "{order:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A concept written in several documents, whose name one claims for an
+/// attribute after them, stays in force as each wrote it.
+#[dialog_common::test]
+async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Result<()> {
+    let claim = "(claim (:k/n text) :app.k/n)";
+    let concept = "(concept (?t :k/u {:left ?n}) (?t :k/n ?n))";
+    let again = "(concept (?t :k/u {:left ?m}) (?t :k/n ?m))";
+    let since = "(claim (:k/u text) :app.k/u)";
+    for written in [
+        vec![concept],
+        vec![concept, concept],
+        vec![concept, again, concept],
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut texts = vec![claim];
+        texts.extend(&written);
+        texts.push(since);
+        land(&branch, &[&texts], &env).await?;
+        for order in orders(&texts) {
+            let mut analyzer = Analyzer::new()?;
+            for (text, document) in order
+                .iter()
+                .zip(landed(&mut analyzer, &branch, &order, &env).await?)
+            {
+                assert_eq!(refusals(&document), [], "{text}: {order:?}");
+            }
+        }
+    }
+    Ok(())
+}

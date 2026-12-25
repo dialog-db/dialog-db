@@ -884,10 +884,13 @@ impl<'a> Readings<'a> {
     ) -> Vec<(Hidden, Checked)> {
         let trees = trees(self.texts[at]);
         // The names their heads write, which one of them may have been the
-        // first to define.
-        let headed: BTreeSet<String> = amiss
-            .iter()
-            .filter_map(|form| trees.get(*form)?.operand()?.items.first())
+        // first to define, and those the document claims itself: its author
+        // may have known no other claim of either.
+        let headed = amiss.iter().filter_map(|form| trees.get(*form));
+        let claimed = trees.iter().filter(|tree| tree.applies() == Some("claim"));
+        let headed: BTreeSet<String> = headed
+            .chain(claimed)
+            .filter_map(|form| form.operand()?.items.first())
             .flat_map(|head| written(&head.to_string()))
             .collect();
         let named: BTreeSet<String> = amiss
@@ -994,9 +997,17 @@ impl<'a> Readings<'a> {
                 .filter(|(_, rule)| held.get(rule) == Some(&true))
                 .map(|(form, rule)| (form, rule.clone()))
                 .collect();
-            if !rules.contains(&kept) {
-                best.push((hidden, taken));
-                rules.push(kept);
+            match rules.iter().position(|rules| *rules == kept) {
+                // Of two that come to the same, the one that rests on fewer
+                // claims of others. Two documents that write one concept
+                // would else each be read by what the other's gives, and
+                // neither come into force first.
+                Some(same) if best[same].0.is_subset(&hidden) => best[same] = (hidden, taken),
+                Some(_) => {}
+                None => {
+                    best.push((hidden, taken));
+                    rules.push(kept);
+                }
             }
         }
         best
