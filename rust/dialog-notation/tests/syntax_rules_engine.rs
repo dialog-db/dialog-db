@@ -3604,6 +3604,12 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
         ),
         ("", "(app/a ?x ?y)", "(?x > ?y)", "?x holds a part"),
         ("", "(app/a ?x)", "(?x = [?y])", "after a backtick"),
+        (
+            "",
+            "(app/a ?x)",
+            "({:of 1 :with 1} math/sum ?z) (unless (?x = ?z))",
+            "what a formula gives",
+        ),
         ("", "(app/a ?x)", "(?x collection/member 1)", "one part"),
         ("", "(app/a [... ?x])", "(?x = 1)", "takes several parts"),
         (

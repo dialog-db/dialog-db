@@ -890,6 +890,25 @@ impl Survey {
             .any(|the| self.gathered.contains(the))
     }
 
+    /// `premise` as a rule reads it where the driver holds what it reads:
+    /// a fact given of a form is in the layer of the forms ([`given`]). What
+    /// a rule concludes is in no layer, so a read of it names none; but
+    /// beside such a read the engine gives a fold its value over nothing and
+    /// says nothing of it, so a rule that gathers, `folds`, reads it in
+    /// every layer. A premise whose author names a layer is as written.
+    fn placed(&self, premise: &Syntax, folds: bool) -> Syntax {
+        let relation = phase::fact_parts(premise).and_then(|(_, relation, _)| relation.as_label());
+        let Some(relation) = relation.filter(|_| phase::applied_layer(premise).is_none()) else {
+            return premise.clone();
+        };
+        let gives = tested::is_test(relation) || self.kept.reads_concluded(relation).is_some();
+        match (gives, folds) {
+            (true, _) => given(premise),
+            (false, true) => placed(premise, Syntax::Blank),
+            (false, false) => premise.clone(),
+        }
+    }
+
     /// What each relation is kept under.
     pub(super) fn kept(&self) -> &Kept {
         &self.kept
@@ -1737,13 +1756,6 @@ impl Lowering {
     fn rule(&mut self, rule: &Core, survey: &Survey) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
         let mut premises = Vec::new();
         let mut needed: Vec<String> = Vec::new();
-        // Beside a read that names no layer, or that takes a value
-        // apart and names its layer by a variable, the engine gives a
-        // fold its value over nothing and says nothing of it. So every
-        // read of a rule that gathers names the layer the forms are
-        // held in, where everything a rule that does not gather
-        // concludes about them is, and so does the fold.
-        let session = phase::keyword(LAYER);
         let folds = rule
             .when
             .iter()
@@ -1933,12 +1945,7 @@ impl Lowering {
                 };
                 reads.push(fact(&holder, &said.part(at), part));
             }
-            for read in reads {
-                premises.push(match folds {
-                    true => placed(&read, session.clone()),
-                    false => read,
-                });
-            }
+            premises.extend(reads.iter().map(given));
             for name in carried {
                 self.carried.insert(name, said.id.clone());
             }
@@ -1969,11 +1976,7 @@ impl Lowering {
             // A member of a run kept member by member is a fact of the
             // form.
             if let Some((holder, relation, member)) = self.member_kept(&member.form) {
-                let read = fact(&holder, &relation, member);
-                premises.push(match folds {
-                    true => placed(&read, session.clone()),
-                    false => read,
-                });
+                premises.push(given(&fact(&holder, &relation, member)));
                 continue;
             }
             // The relation a premise reads, where it is a fact, and
@@ -2001,10 +2004,7 @@ impl Lowering {
                             member.form
                         )));
                     }
-                    premises.push(match unplaced {
-                        true => placed(&member.form, session.clone()),
-                        false => member.form.clone(),
-                    });
+                    premises.push(survey.placed(&member.form, folds));
                 }
                 // What a rule that gathers concludes is read in
                 // whichever layer holds it, the value whole.
@@ -2022,9 +2022,7 @@ impl Lowering {
                     let layer = self.fresh("layer");
                     premises.push(placed(&member.form, layer));
                 }
-                (None, Some(_)) if folds && unplaced => {
-                    premises.push(placed(&member.form, session.clone()));
-                }
+                (None, Some(_)) => premises.push(survey.placed(&member.form, folds)),
                 _ => premises.push(self.over_items(&member.form)),
             }
         }
@@ -2053,10 +2051,7 @@ impl Lowering {
                     let mut shape = Lowering::of(&helper);
                     fitting.extend(shape.rule(&helper, survey)?);
                     self.patterns.append(&mut shape.patterns);
-                    match folds {
-                        true => placed(&fits, session.clone()),
-                        false => fits,
-                    }
+                    survey.placed(&fits, folds)
                 }
                 None => self.negated(&member.form, survey, folds)?,
             };
@@ -2135,12 +2130,10 @@ impl Lowering {
                 "{premise}: `unless` of a relation that a rule which gathers concludes"
             )));
         }
-        Ok(
-            match folds && reads.is_some() && phase::applied_layer(premise).is_none() {
-                true => placed(premise, phase::keyword(LAYER)),
-                false => self.over_items(premise),
-            },
-        )
+        Ok(match reads {
+            Some(_) => survey.placed(premise, folds),
+            None => self.over_items(premise),
+        })
     }
 
     /// `premise`, a formula over the rest of a call in it asked of the
@@ -2856,6 +2849,12 @@ fn unread(pattern: &Syntax, drop: &dyn Fn(&str) -> bool) -> Syntax {
         }
         other => other.clone(),
     }
+}
+
+/// The fact `premise` read where the driver holds what it gives of a form,
+/// in [`LAYER`]. A premise that names no layer reads what is committed.
+fn given(premise: &Syntax) -> Syntax {
+    placed(premise, phase::keyword(LAYER))
 }
 
 /// The fact `premise` read in `layer`.

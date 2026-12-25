@@ -88,6 +88,7 @@ pub fn tuple(items: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
 
 /// The set of `members`, each once, in the order a stored set keeps
 /// them. Refused only for what a composite cannot hold.
+#[cfg(feature = "repository")]
 pub fn set(members: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
     Composite::set(members)
         .map(Value::from)
