@@ -1,9 +1,9 @@
 import re,os,sys,subprocess,collections
 S=__import__('os').environ['S']
 def run(seed,drop,w='base'):
-    e=dict(os.environ,Q=S+'/keep-1650/qr',SHOW='9999'); e.pop('DROP',None)
+    e=dict(os.environ,Q=S+'/keep-1650/qr',SHOW='999999'); e.pop('DROP',None)
     if drop is not None: e['DROP']=drop
-    t=subprocess.run([f'{S}/zy-{w}',str(seed),'1','11'],capture_output=True,text=True,env=e,timeout=200).stdout
+    t=subprocess.run([f'{S}/zy-{w}',str(seed),'1','11'],capture_output=True,text=True,env=e,timeout=900).stdout
     R={};cur=None;q=None;H=t.split('\n')[0]
     for l in t.split('\n'):
         if re.match(r'^q\d+ ',l): q=int(l.split()[0][1:])
