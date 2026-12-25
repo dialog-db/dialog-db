@@ -134,8 +134,8 @@ pub struct EntrySummary {
     pub origin: Vec<u8>,
     /// Edition half of the claim's version (0 when unversioned).
     pub edition: u64,
-    /// Bytes the entry's reserved slot holds (see [`Datum`]; formerly the
-    /// per-fact cause): 32 when a release filled it, 0 otherwise.
+    /// Bytes the entry's reserved slot holds (see [`Datum`]): 32 in a record
+    /// that says which claims it takes out, 0 otherwise.
     pub reserved: u64,
     /// Extra claim versions collapsed into this entry (identical-value
     /// claims from other writers standing at the same key).

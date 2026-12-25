@@ -13,11 +13,15 @@ use dialog_search_tree::helpers::{Blocks, test_subject};
 use dialog_search_tree::{Change, Entry, Manifest, Prefetch};
 use futures_util::{StreamExt as _, stream};
 
-use super::{data_scope, history_scope, screen_data, screen_history};
+use super::{covered_keys, data_scope, history_scope, screen_data, screen_history};
 use crate::history::named::{ClaimName, Named};
 use crate::history::{Cause, Claim, Context, Edition, Origin, Record, Version};
+use crate::key::varkey::{build_key, parse_key};
 use crate::tree::{Corpus, CorpusExt as _};
-use crate::{ArchiveDelta, Cardinality, Datum, EntityKey, Fact, Instruction, Key, State, Value};
+use crate::{
+    ArchiveDelta, Cardinality, Datum, EntityKey, Fact, Instruction, Key, State, Value,
+    ValueDataType,
+};
 
 const VALUES: [&str; 3] = ["red", "blue", "green"];
 
@@ -192,6 +196,56 @@ async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
         }
     }
     assert_eq!(tried, 4 * (90 * 4 + 729));
+    Ok(())
+}
+
+/// A write that replaces a value and, with it, a claim this release cannot
+/// read takes out two. Its record has room to name one, so the commit retracts
+/// each, and a merge takes out both and leaves the third value the same
+/// commit wrote.
+#[dialog_common::test]
+async fn a_replacement_that_evicts_an_unread_claim_takes_out_the_two() -> anyhow::Result<()> {
+    let store = Blocks::new();
+    let (first, second, ours) = (commit(1, 1), commit(2, 2), commit(3, 3));
+    let empty = Corpus::empty_in(test_subject());
+    let base = with(&empty, first, &[Add(0), Add(1)], &store).await?;
+    // Bytes that are no text, spilled out of their key, and the key said to
+    // be one of a text.
+    let mut tree = base.clone();
+    let mut delta = ArchiveDelta::zero();
+    let bytes = Fact {
+        is: Value::Bytes(vec![0xff; 4096]),
+        ..tag(0)?
+    };
+    let stored = EntityKey::from_fact(&bytes, &Manifest::default()).into_key();
+    let write = Instruction::Assert(bytes, Cardinality::Many);
+    tree.apply_versioned(&store, &mut delta, Some(first), stream::iter([write]))
+        .await?;
+    delta.flush_into(&store);
+    let mut parts = parse_key(stored.as_ref()).ok_or_else(|| anyhow::anyhow!("the key parses"))?;
+    parts.value_type = ValueDataType::String;
+    let unread = Key::from(build_key(&parts));
+    let mut datum = Datum::default();
+    datum.version = Some(first);
+    let keys = covered_keys(&unread).ok_or_else(|| anyhow::anyhow!("the key parses"))?;
+    let entries: Vec<_> = keys
+        .into_iter()
+        .map(|key| (key, State::Added(datum.clone())))
+        .collect();
+    let mut delta = ArchiveDelta::zero();
+    tree.record(&store, &mut delta, entries.into()).await?;
+    delta.flush_into(&store);
+    // `blue` stands at a later write too, so it is the one replaced.
+    let base = with(&tree, second, &[Add(1)], &store).await?;
+
+    let replaced = with(&base, ours, &[Replace(2)], &store).await?;
+    assert_eq!(replaced.get(&unread, &store).await?, None);
+    let left = held(&replaced, &store).await?;
+    assert_eq!(left, Held::from([(0, first), (2, ours)]));
+    let merged = merged(&base, &base, &[first, second], &replaced, &store).await?;
+    assert_eq!(held(&merged, &store).await?, left);
+    assert_eq!(merged.get(&unread, &store).await?, None);
+    assert_eq!(merged.root(), replaced.root());
     Ok(())
 }
 
