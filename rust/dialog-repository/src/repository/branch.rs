@@ -244,6 +244,8 @@ mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
