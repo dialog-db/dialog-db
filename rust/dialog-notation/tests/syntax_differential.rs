@@ -887,7 +887,8 @@ async fn given(case: &Case, eval: Eval) -> Result<Given> {
                     Ok(expanded) => {
                         let rest = format!(
                             "through {:?} warnings {:?}",
-                            expanded.through, expanded.warnings
+                            read.names(&expanded.through),
+                            expanded.warnings
                         );
                         (
                             format!(
