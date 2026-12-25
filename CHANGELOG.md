@@ -2891,9 +2891,10 @@ What this changes for you:
   branch is `:session` to the branch, and to a stack over it, whose session layer
   is its own, a part of `:memory`, as it is for every fact.
 - A claim is stored under its short name, so one read of the name gives it. An
-  app that writes its claims in the document pays nothing, but for a claim with
-  a description, which can take one round trip more beside a rule or a write the
-  first time. A name that is not
+  app that writes its claims in the document waits no longer than before, and for
+  nothing when it evaluates it again. Only a document of claims with nothing said
+  of them and nothing else waits where it did not: it stores them, as long as it
+  takes to write one fact. A name that is not
   claimed is looked up, and the first time a replica uses it that can take one
   round trip more: for a document that only reads every fact of a relation,
   `(select (?t :todo/title ?x))`, or that makes a rule or an effect of the name.

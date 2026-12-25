@@ -28,6 +28,7 @@
 //! ([`Checked::set_aside`](crate::Checked::set_aside)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::pin;
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
 use dialog_corpus::{Entity, Value};
@@ -36,8 +37,8 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
-use futures_util::future::{join, join_all, join3, try_join_all};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, reads_attr};
+use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::{Checked, check, check_forms};
@@ -384,6 +385,9 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .filter_map(|step| match step {
             Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+            // A rule is looked for where it is stored.
+            Step::Deduce(rule) => Some(rule.this()),
+            Step::Induce(rule) => Some(rule.this()),
             _ => None,
         })
         .collect();
@@ -398,11 +402,55 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             .map(|query| store.begin(query, env)),
     );
     let ahead = join(warm(on, written, store, env), asked);
-    let (claims, said, _) = join3(held, said, ahead).await;
+    // What a commit reads first whatever it writes, asked beside the rest: a
+    // document that says nothing new does not wait for it.
+    let commit = pin!(effects(store, env));
+    let answered = pin!(join3(held, said, ahead));
+    let (claims, said) = match select(answered, commit).await {
+        Either::Left(((claims, said, _), commit)) => {
+            let stands = claims.iter().all(Option::is_some)
+                && said.iter().all(Option::is_some)
+                && !checked.steps().iter().any(writes);
+            if !stands {
+                commit.await;
+            }
+            (claims, said)
+        }
+        Either::Right(((), answered)) => {
+            let (claims, said, _) = answered.await;
+            (claims, said)
+        }
+    };
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
     }
+}
+
+/// Whether `step` writes, whatever is said of a claim aside, which is
+/// written only where it does not stand.
+fn writes(step: &Step) -> bool {
+    !matches!(
+        step,
+        Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
+    )
+}
+
+/// Read which relations the effects of `store` watch and read, as a commit
+/// does before anything else. What it answers is dropped, as is a failure.
+async fn effects<S: Read<E>, E: Reader>(store: &S, env: &E) {
+    let reads = [on_attr(), reads_attr()].map(|index| {
+        AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(index)),
+            Term::var("of"),
+            Term::var("is"),
+            Term::var("cause"),
+        )
+    });
+    join_all(reads.map(|query| async move {
+        let _ = store.read(query, &[], env).await;
+    }))
+    .await;
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

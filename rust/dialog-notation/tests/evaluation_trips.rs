@@ -64,6 +64,10 @@ enum Before {
     Nothing,
     /// The names the document uses, looked up for another document.
     Names,
+    /// Nothing, of a space the document was evaluated in elsewhere.
+    Evaluated,
+    /// The document itself, evaluated here.
+    Again,
 }
 
 /// The round trips the document waited for one after another, and the
@@ -228,6 +232,12 @@ async fn cost_after(
     let mut author = Analyzer::new()?;
     let checked = check(&author, &held);
     apply(&mut author, &upstream, &checked, &operator).await?;
+    if matches!(before, Before::Evaluated | Before::Again) {
+        upstream.refresh(&operator).await?;
+        let checked = check_on(&author, &upstream, text, &operator).await?;
+        apply(&mut author, &upstream, &checked, &operator).await?;
+        upstream.refresh(&operator).await?;
+    }
     let mut facts = dialog_corpus::Changes::new();
     for at in 0..HELD {
         for of in 0..FACTS {
@@ -332,6 +342,21 @@ async fn cost_after(
             }
         };
         assert_eq!(checked.refusals().next(), None);
+    }
+    if before == Before::Again {
+        let mut analyzer = Analyzer::new()?;
+        if layers == 1 {
+            let checked = check_on(&analyzer, &branch, text, &session).await?;
+            apply(&mut analyzer, &branch, &checked, &session).await?;
+        } else {
+            let stack = branch.stack().perform(&session).await?;
+            let checked = check_on(&analyzer, &stack, text, &session).await?;
+            let (transaction, _) =
+                stage(stack.transaction(), &analyzer, &checked, &session).await?;
+            transaction.commit().publish().perform(&session).await?;
+            answer(&stack, &checked, &session).await;
+        }
+        branch.refresh(&session).await?;
     }
     simulation::lockstep(true);
     simulation::reset_tally();
@@ -464,5 +489,130 @@ async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
         }
     }
     assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// What is said of a claim.
+const SAYS: &str = "@description \"What it is.\"";
+
+/// A rule, and the claim of what it derives.
+const RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
+                    (deduce (?t :k400/loud ?x) (?t :k500/v ?x))";
+
+/// The documents that write claims, each with the round trips it waits for,
+/// and those it waited for before claims were stored (commit `6432a28da`,
+/// over the same database): over one layer and over three, each for a replica
+/// that holds nothing, one that holds the names, a new replica of a space the
+/// document was evaluated in, and one that evaluated it itself.
+type Waits = [[u128; 4]; 2];
+fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
+    let new = |said: &str| format!("(claim (:k500/v text) :app.k500/v {said})\n");
+    let was = |said: &str| format!("(claim (:k99/v text) :app.k99/v {said})\n");
+    vec![
+        (
+            "a new claim",
+            new(""),
+            [[4, 3, 2, 0], [8, 3, 6, 0]],
+            [[1, 0, 1, 0], [5, 0, 5, 0]],
+        ),
+        (
+            "a stored claim",
+            was(""),
+            [[2, 1, 2, 0], [6, 1, 6, 0]],
+            [[1, 0, 1, 0], [5, 0, 5, 0]],
+        ),
+        (
+            "a new claim, described",
+            new(SAYS),
+            [[4, 3, 3, 0], [8, 3, 7, 0]],
+            [[5, 3, 5, 1], [9, 3, 9, 1]],
+        ),
+        (
+            "a stored claim, now described",
+            was(SAYS),
+            [[4, 3, 3, 0], [8, 3, 7, 0]],
+            [[5, 3, 5, 1], [9, 3, 9, 1]],
+        ),
+        (
+            "a new claim, named and described",
+            new(&format!("@name :other/v {SAYS}")),
+            [[4, 3, 3, 0], [8, 3, 7, 0]],
+            [[5, 3, 5, 1], [9, 3, 9, 1]],
+        ),
+        (
+            "a described claim, a write",
+            new(SAYS) + "(assert (new:7 :k500/v \"new\"))",
+            [[4, 3, 3, 0], [8, 3, 7, 0]],
+            [[6, 4, 6, 1], [10, 4, 10, 1]],
+        ),
+        (
+            "a described claim, a select",
+            new(SAYS) + &all_of(500),
+            [[4, 3, 3, 0], [8, 3, 7, 0]],
+            [[7, 5, 7, 1], [11, 5, 11, 1]],
+        ),
+        (
+            "described claims, a rule",
+            new(SAYS) + &was(SAYS) + RULE,
+            [[4, 3, 4, 0], [8, 3, 8, 0]],
+            [[5, 4, 5, 0], [9, 4, 9, 0]],
+        ),
+        (
+            "claims, a rule",
+            new("") + &was("") + RULE,
+            [[4, 3, 4, 0], [8, 3, 8, 0]],
+            [[5, 4, 4, 0], [9, 4, 8, 0]],
+        ),
+        (
+            "one fact",
+            "(assert (new:7 :k7/v \"new\"))".to_string(),
+            [[6, 4, 5, 0], [10, 4, 9, 0]],
+            [[6, 4, 5, 0], [10, 4, 9, 0]],
+        ),
+    ]
+}
+
+/// What a claim says is asked for beside what the commit reads whatever it
+/// writes, so a document waits no longer than it did before claims were
+/// stored, but for one of claims with nothing said of them and nothing else,
+/// which wrote nothing then. Storing a claim waits no longer than writing one
+/// fact, and a document evaluated here before waits for nothing.
+#[tokio::test(start_paused = true)]
+async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut wrong = Vec::new();
+    let table = storing();
+    let fact = table.last().context("a fact")?.2;
+    for (name, text, waits, waited) in &table {
+        let claims = matches!(*name, "a new claim" | "a stored claim");
+        for (at, layers) in [1, 3].into_iter().enumerate() {
+            for (of, before) in [
+                Before::Nothing,
+                Before::Names,
+                Before::Evaluated,
+                Before::Again,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The fact is of a name the document does not claim.
+                let names = match *name {
+                    "one fact" => Names::Told,
+                    _ => Names::Stored,
+                };
+                let cost = cost_after(before, text, names, layers, false).await?;
+                // Seen with `--nocapture`.
+                println!("{layers} layers, {before:?}, {name}: {cost:?}");
+                if cost.trips != waits[at][of] {
+                    wrong.push((layers, before, *name, cost.trips, waits[at][of]));
+                }
+                match claims {
+                    true => assert!(waits[at][of] <= fact[at][of], "{name}"),
+                    false => assert!(waits[at][of] <= waited[at][of], "{name}"),
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
     Ok(())
 }
