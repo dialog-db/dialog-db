@@ -474,6 +474,7 @@ struct InFlight {
 struct Rounds {
     /// Whether fetches wait for their round.
     held: bool,
+    names: Vec<String>,
     /// The rounds answered.
     answered: u64,
     /// The fetches of the round not answered yet.
@@ -494,6 +495,8 @@ struct Rounds {
     arrived: HashSet<Blake3Hash>,
 }
 
+/// probe
+pub static TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 impl Rounds {
     /// Whether the block of every fetch of the round is here, and nothing
     /// beside them waits for an answer that may ask for more.
@@ -504,6 +507,7 @@ impl Rounds {
     /// End the round: what was asked for in it has arrived.
     fn answer(&mut self) {
         self.answered += 1;
+        TRACE.lock().unwrap().push(std::mem::take(&mut self.names).join(","));
         self.open.clear();
         self.arrived.extend(self.wanted.drain(..));
     }
@@ -561,12 +565,14 @@ impl Wake for Arrival {
 /// fetch the work beside it issues meanwhile belongs to it. Polls, so
 /// what a slow machine does between two of them does not count.
 #[cfg(not(target_arch = "wasm32"))]
-const SETTLED: usize = 64;
+static SETTLED: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("SETTLED").map_or(64, |looks| looks.parse().expect("a number"))
+});
 /// How often a full round is looked at again before it is answered. Each
 /// look waits for a turn of the browser's event loop, some milliseconds, so
 /// fewer of them give the work beside the round its time.
 #[cfg(target_arch = "wasm32")]
-const SETTLED: usize = 8;
+static SETTLED: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| 8);
 
 /// Let everything else run once before the round is looked at again.
 ///
@@ -596,6 +602,16 @@ impl<'a> InRound<'a> {
             return None;
         }
         state.wanted.push(digest.clone());
+        let label = if std::env::var("BT").is_ok() {
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            if std::env::var("FULLBT").is_ok() {
+                let f: Vec<&str> = bt.lines().filter(|l| l.contains("dialog_") && !l.contains("helpers") && !l.contains(" at ")).map(|l| l.split(": ").nth(1).unwrap_or(l)).collect();
+                eprintln!("BTF round {} {} :: {}", 0, digest, f.iter().take(14).map(|l| l.chars().take(110).collect::<String>()).collect::<Vec<_>>().join(" < "));
+            }
+            let keys = ["compute_scoped", "screen_record", "screen_history", "changes_within", "apply_change", "observe_revisions", "record_merge", "aligned_in", "context_of", "novelty", "rivals", "format_manifest", "persist", "TransientTree", "transient", "resolve", "probe_lines", "elect", "integrate", "merge_two", "merge_claims", "pull", "Preload", "commit"];
+            keys.iter().filter(|k| bt.contains(**k)).cloned().collect::<Vec<_>>().join("+")
+        } else { String::new() };
+        state.names.push(format!("{}{label}", digest.to_string().chars().skip(6).take(5).collect::<String>()));
         Some(Self::join(rounds, state))
     }
 
@@ -639,7 +655,7 @@ impl<'a> InRound<'a> {
                 } else {
                     (settled, joined) = (0, state.open.len());
                 }
-                if settled == SETTLED {
+                if settled >= *SETTLED {
                     state.answer();
                     return;
                 }
@@ -988,6 +1004,20 @@ impl<P> Counting<P> {
         let round = requested
             .downcast_ref::<crate::HydrationRequest>()
             .and_then(|request| InRound::fetching(&self.rounds, &request.digest));
+        let round = match round {
+            None if name.contains("fork::Fork") => {
+                let mut state = self.rounds.lock();
+                match state.held {
+                    true => {
+                        let short = name.rsplit("::").next().unwrap_or(name).trim_end_matches('>').to_string();
+                        state.names.push(format!("F:{short}"));
+                        Some(InRound::join(&self.rounds, state))
+                    }
+                    false => None,
+                }
+            }
+            round => round,
+        };
         // A block is noted as it arrives, not as its reader goes on after
         // the round: the reader may be gone by then, and the block has been
         // fetched and may have been read all the same.
@@ -1670,7 +1700,7 @@ mod tests {
         let (done, waits) = oneshot::channel();
         // Answered from elsewhere, as by the thread that reads a file.
         let elsewhere = async {
-            for _ in 0..SETTLED * 4 {
+            for _ in 0..*SETTLED * 4 {
                 look_away().await;
             }
             let _ = done.send(());
