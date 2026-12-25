@@ -204,6 +204,8 @@ mod paged_query;
 mod pages;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_of_one_value.rs"]
+mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
 #[path = "policy.rs"]
@@ -306,6 +308,8 @@ mod view;
 mod view_shapes;
 #[path = "views.rs"]
 mod views;
+#[path = "whole_record.rs"]
+mod whole_record;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]

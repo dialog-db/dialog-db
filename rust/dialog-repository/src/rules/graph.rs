@@ -55,8 +55,18 @@ use hashbrown::{HashMap, HashSet};
 use super::error::{Hydrated, RuleError, stored};
 use super::{Root, RuleCache, builtin_rules, derives_attr, reads_attr, source_attr};
 
-/// Bodies a rule index lists, each under its rule's entity and judged so.
-pub(crate) type Found = Vec<(Entity, Result<Hydrated, RuleError>)>;
+/// What an entity holding rule bodies is, in one line or layer.
+pub(crate) struct Body {
+    pub(crate) rule: Entity,
+    /// The entity's own rule, whatever stands beside it
+    /// ([`own_body`](super::own_body)), or why there is none.
+    pub(crate) judged: Result<Hydrated, RuleError>,
+    /// Whether the entity holds more than one body.
+    pub(crate) several: bool,
+}
+
+/// What a rule index lists.
+pub(crate) type Found = Vec<Body>;
 
 /// The rule facts a graph is a function of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +224,10 @@ pub(crate) struct RuleGraph {
     /// The bodies held that do not read as a rule here: what they lead
     /// from and to is not known.
     unread: HashSet<Entity>,
+    /// The entities found to hold more than one body. What one is after a
+    /// commit writes or withdraws a body there depends on the others, which
+    /// a graph does not keep.
+    several: HashSet<Entity>,
     /// The names asked about, as of some commit.
     asked: Arc<Asked>,
     /// Those asked about since.
@@ -389,15 +403,13 @@ impl RuleGraph {
         })
     }
 
-    /// The graph of the bodies held, each under its rule's entity and
-    /// judged so.
-    pub(crate) fn of(
-        bodies: impl IntoIterator<Item = (Entity, Result<Hydrated, RuleError>)>,
-    ) -> Self {
+    /// The graph of the bodies held in a layer, which is not carried over a
+    /// commit.
+    pub(crate) fn of(bodies: Found) -> Self {
         let mut shared = Shared::default();
-        Self::default().carried(bodies.into_iter().filter_map(|(rule, judged)| {
-            let edit = RuleEdit::held(judged, &mut shared)?;
-            Some((rule, edit))
+        Self::default().carried(bodies.into_iter().filter_map(|body| {
+            let edit = RuleEdit::held(body.judged, &mut shared)?;
+            Some((body.rule, edit))
         }))
     }
 
@@ -443,8 +455,8 @@ impl RuleGraph {
     /// `name`.
     pub(crate) fn look(&mut self, name: &Arc<str>, found: Found) {
         self.asking.looked.insert(name.clone());
-        for (rule, judged) in found {
-            self.find(rule, judged, |_| true);
+        for body in found {
+            self.find(body, |_| true);
         }
     }
 
@@ -452,18 +464,21 @@ impl RuleGraph {
     /// `name`, that wait for it.
     pub(crate) fn probe(&mut self, name: &Arc<str>, found: Found) {
         self.asking.probed.insert(name.clone());
-        for (rule, judged) in found {
-            self.find(rule, judged, |names| names.needs().any(|need| need == name));
+        for body in found {
+            self.find(body, |names| names.needs().any(|need| need == name));
         }
     }
 
-    /// Hold `rule`, found as `judged`, where `held` says so of its names.
-    fn find(
-        &mut self,
-        rule: Entity,
-        judged: Result<Hydrated, RuleError>,
-        held: impl Fn(&RuleNames) -> bool,
-    ) {
+    /// Hold the rule `body` is, where `held` says so of its names.
+    fn find(&mut self, body: Body, held: impl Fn(&RuleNames) -> bool) {
+        let Body {
+            rule,
+            judged,
+            several,
+        } = body;
+        if several {
+            self.several.insert(rule.clone());
+        }
         if self.names(&rule).is_some() {
             return;
         }
@@ -503,7 +518,8 @@ impl RuleGraph {
     /// of `own`: that graph itself where it is all there is. `None` where it
     /// was not asked about a rule written, as by a commit that is not
     /// judged: what is held under the names it was asked about would not
-    /// lead on to all it does.
+    /// lead on to all it does. `None` too where the commit writes or
+    /// withdraws a body of an entity that holds another.
     pub(crate) fn after(&self, edits: Vec<(Entity, RuleEdit)>, own: &Self) -> Option<Self> {
         // The rules of `own` share most of their names, so those are asked
         // about once each.
@@ -513,16 +529,23 @@ impl RuleGraph {
             RuleEdit::Written(names) => names.every().all(|name| self.looked(name)),
             _ => true,
         };
-        if !edits.iter().all(|(rule, edit)| asked(rule, edit)) {
+        // A batch lists what it does to a rule together.
+        let twice = edits
+            .array_windows()
+            .any(|[(rule, _), (next, _)]| rule == next);
+        let beside = |rule: &Entity, edit: &RuleEdit| {
+            self.several.contains(rule)
+                || self.unread.contains(rule)
+                || matches!(edit, RuleEdit::Written(_)) && self.names(rule).is_some()
+        };
+        let known = |(rule, edit): &(Entity, RuleEdit)| asked(rule, edit) && !beside(rule, edit);
+        if twice || !edits.iter().all(known) {
             return None;
         }
         let none = self.base.rules.is_empty() && self.written.rules.is_empty();
-        if none && self.unread.is_empty() {
-            // A batch lists what it does to a rule together.
-            let mut last = None;
+        if none && self.unread.is_empty() && self.several.is_empty() {
             let written = edits.iter().all(|(rule, edit)| {
-                let again = last.replace(rule) == Some(rule);
-                !again && matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
+                matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
             });
             if written && edits.len() == own.size() {
                 return Some(Self {
