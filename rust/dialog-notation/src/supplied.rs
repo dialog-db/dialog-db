@@ -408,6 +408,7 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::Untriggered(_) => "untriggered",
+        Error::EntryTrigger(_) => "entry-trigger",
         Error::Unread(_) => "unread",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",

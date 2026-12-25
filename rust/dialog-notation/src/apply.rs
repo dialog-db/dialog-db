@@ -599,7 +599,9 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         break 'step transaction;
                     }
                 // A rule the notation derives a fold by is named after
-                // the fold's relation, under its own domain.
+                // the fold's relation, under its own domain. One stored
+                // there that is not that fold answers nothing, and is
+                // anyone's to retract.
                 let folded = format!("on:{}.", crate::phase::fold::FOLDED);
                 if facts.iter().any(|claim| {
                     *claim.the()
@@ -608,6 +610,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         )
                         && matches!(&claim.is, dialog_corpus::Value::Entity(on)
                             if on.to_string().starts_with(&folded))
+                }) && facts.iter().any(|claim| {
+                    matches!(&claim.is, Value::Bytes(body)
+                        if dialog_query::DeductiveRule::decode(body)
+                            .is_ok_and(|rule| dialog_query::notation::fold::names(&rule)))
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }

@@ -45,9 +45,7 @@ const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
-    relation
-        .strip_prefix(FOLDED)
-        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
+    dialog_query::notation::fold::is_fold(relation)
 }
 
 /// Whether `relation` is one a select's head folds, of the family laid over
@@ -144,6 +142,68 @@ pub(crate) fn named(
         *tree = redomained(std::mem::replace(tree, Syntax::Blank), fold, &domain);
     }
     Ok(domain)
+}
+
+/// Name the relation of each fold among `laid`, the resolved rules a
+/// form's folding reads derive by, by the rule itself
+/// ([`dialog_query::notation::fold::name`]), in place: the branch takes a
+/// rule under a fold's name only where the name is made from it. Until a
+/// rule is resolved it is not known, the type its value is read as least
+/// of all, so the document is read by a name of what the fold's read says
+/// as written ([`relation`]). Gives each domain renamed and what it is
+/// renamed to. A rule that does not compile keeps its name: its form is
+/// refused where it is compiled.
+pub(crate) fn renamed_by_rule(laid: &mut [Syntax], relations: &Relations) -> Vec<(String, String)> {
+    let functional = relations.functional();
+    let mut renamed = Vec::new();
+    for tree in laid.iter_mut() {
+        let steps = super::compile::compiled_with(tree, &Default::default(), &functional);
+        let Some(crate::Step::Deduce(rule)) = steps.ok().and_then(|steps| steps.into_iter().next())
+        else {
+            continue;
+        };
+        let concluded = rule
+            .concluded()
+            .first()
+            .map(|field| field.the().to_string())
+            .filter(|the| is_folded(the));
+        let Some((from, to)) = concluded.zip(dialog_query::notation::fold::name(&rule)) else {
+            continue;
+        };
+        let domain = |the: &str| the.split_once('/').map(|(domain, _)| domain.to_string());
+        let Some((from, to)) = domain(&from).zip(domain(&to)) else {
+            continue;
+        };
+        *tree = redomained(std::mem::replace(tree, Syntax::Blank), &from, &to);
+        renamed.push((from, to));
+    }
+    renamed
+}
+
+/// `tree` with each fold in `renamed` read by the name it is stored
+/// under.
+pub(crate) fn redomained_all(tree: Syntax, renamed: &BTreeMap<String, String>) -> Syntax {
+    renamed
+        .iter()
+        .fold(tree, |tree, (from, to)| redomained(tree, from, to))
+}
+
+/// Whether `name` is the short name of a fold's relation ([`short`]),
+/// `fold-<hash>/count`, which the notation makes and no document may
+/// write.
+pub(crate) fn is_short(name: &str) -> bool {
+    name.strip_prefix("fold-")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(hash, word)| {
+            hash.len() == 26
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
+                && matches!(
+                    word.trim_end_matches('*'),
+                    "count" | "distinct" | "max" | "min"
+                )
+        })
 }
 
 /// `tree` with `from` read as `to` in each name it holds: the domain of a
@@ -399,10 +459,11 @@ fn no_number(
         .map(|(at, _, word)| (others[at].to_string(), word))
 }
 
-/// The relation a fold derives, of the read `read` names: a hash of what
-/// it reads as resolved, the attribute its claim keeps it under
-/// (`claim.the`), the star, the key and the layer, and the aggregator's
-/// word. Two replicas claiming one written name for two attributes fold
+/// The relation a fold derives while its document is read, of the read
+/// `read` names; it is stored under the name made from the rule itself
+/// ([`renamed_by_rule`]). A hash of what it reads as resolved, the
+/// attribute its claim keeps it under (`claim.the`), the star, the key and
+/// the layer, and the aggregator's word. Two replicas claiming one written name for two attributes fold
 /// two relations, so a rule a peer stores never changes what a fold of
 /// another attribute answers.
 fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
@@ -427,23 +488,7 @@ fn hashed(framed: &dialog_corpus::Value) -> String {
 /// [`hashed`] under the family `family`: a select's head fold's is
 /// [`HEAD_FOLDED`], laid over its query alone.
 fn hashed_in(family: &str, framed: &dialog_corpus::Value) -> String {
-    let reference = framed.reference();
-    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut domain = format!("{family}.");
-    let mut held: u32 = 0;
-    let mut bits = 0;
-    for byte in reference.as_bytes().iter().take(16) {
-        held = (held << 8) | u32::from(*byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            domain.push(char::from(ALPHABET[((held >> bits) & 31) as usize]));
-        }
-    }
-    if bits > 0 {
-        domain.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
-    }
-    domain
+    dialog_query::notation::fold::domain(family, framed.reference().as_bytes().as_slice())
 }
 
 /// What a fold reads, as its relation is named by.
@@ -1003,6 +1048,7 @@ fn lift_head(
             declared: claim.value.form().to_string(),
             bound: unfit,
             folds: true,
+            given: None,
         }))));
     }
     // Arithmetic making `out` of another kind than the head's claim is
