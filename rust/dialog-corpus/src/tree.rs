@@ -119,7 +119,8 @@ impl TreeValue for State<Datum> {
                 // filled, as every release has, so a tree that holds the
                 // per-fact cause keeps its shape. A record that names what it
                 // takes out does not: no release so far has stored one.
-                let cause = datum.has_reserved() && datum.supersedes.is_empty();
+                let names = !datum.supersedes.is_empty() && datum.named().is_some();
+                let cause = datum.has_reserved() && !names;
                 40 + if cause { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())

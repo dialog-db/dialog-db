@@ -23,7 +23,9 @@ use dialog_search_tree::{Manifest, Value as TreeValue};
 use futures_util::stream;
 
 use super::{Corpus, CorpusExt as _};
+use crate::history::named::Named;
 use crate::history::{Edition, Origin, Version};
+use crate::merge::full_scope;
 use crate::{
     ArchiveDelta, AttributeKey, Cardinality, Datum, EntityKey, Fact, Instruction, Key, State,
     Value, ValueKey,
@@ -268,11 +270,99 @@ async fn a_record_weighs_the_same_whether_it_names_what_it_takes_out() -> anyhow
     plain.version = written;
     assert_eq!(weight(filled([7; 32], written)?), weight(plain) + 40);
 
-    let mut record = filled([7; 32], written)?;
+    let mut record = Datum::default();
+    record.version = written;
     record.supersedes = vec![version(1, 1)];
+    record.set_named(Some(Named::default()));
+    assert!(record.has_reserved());
     let mut unnamed = Datum::default();
     unnamed.version = written;
     unnamed.supersedes = vec![version(1, 1)];
     assert_eq!(weight(record), weight(unnamed));
     Ok(())
+}
+
+/// A replica that carries a 0.5 store on, facts with the per-fact cause and
+/// records that name nothing among them, and one that is handed the same
+/// entries at once, hold one tree after replacements that name what they took
+/// out: over several nodes, so that where they split counts.
+#[dialog_common::test]
+async fn an_upgraded_tree_and_a_fresh_one_of_the_same_entries_are_one() -> anyhow::Result<()> {
+    let store = Blocks::default();
+    let sizes = |is: &'static str, of: std::ops::Range<u16>| {
+        of.map(move |of| {
+            Ok(Fact {
+                the: "item/size".parse()?,
+                of: format!("item:{of:04}").parse()?,
+                is: Value::String(format!("{is} {of:0>60}")),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()
+    };
+    let one = |facts: Vec<Fact>| {
+        let one = |fact| Instruction::Assert(fact, Cardinality::One);
+        stream::iter(facts.into_iter().map(one))
+    };
+    // What 0.5 left: facts that carry a cause, and replacements whose records
+    // say nothing of what they took out.
+    let mut tree = Corpus::empty_in(test_subject());
+    let mut delta = ArchiveDelta::zero();
+    let first = one(sizes("small", 0..400)?);
+    tree.apply_versioned(&store, &mut delta, Some(version(1, 1)), first)
+        .await?;
+    delta.flush_into(&store);
+    let mut delta = ArchiveDelta::zero();
+    let second = one(sizes("large", 0..200)?);
+    tree.apply_versioned(&store, &mut delta, Some(version(1, 2)), second)
+        .await?;
+    delta.flush_into(&store);
+    let mut stored = Vec::new();
+    for (key, state) in entries(&tree, &store).await? {
+        let State::Added(datum) = state else {
+            continue;
+        };
+        let mut old = filled([9; 32], datum.version)?;
+        if !datum.supersedes.is_empty() {
+            old.set_named(None);
+        }
+        old.collapsed = datum.collapsed;
+        old.supersedes = datum.supersedes;
+        old.retraction = datum.retraction;
+        stored.push((key, State::Added(old)));
+    }
+    let mut upgraded = Corpus::empty_in(test_subject());
+    let mut delta = ArchiveDelta::zero();
+    upgraded.record(&store, &mut delta, stored.into()).await?;
+    delta.flush_into(&store);
+
+    let mut delta = ArchiveDelta::zero();
+    let third = one(sizes("medium", 100..300)?);
+    upgraded
+        .apply_versioned(&store, &mut delta, Some(version(1, 3)), third)
+        .await?;
+    delta.flush_into(&store);
+
+    let all = entries(&upgraded, &store).await?;
+    let named = |state: &State<Datum>| matches!(state, State::Added(datum) if !datum.supersedes.is_empty() && datum.named().is_some());
+    let causes = |state: &State<Datum>| matches!(state, State::Added(datum) if datum.supersedes.is_empty() && datum.has_reserved());
+    assert_eq!(all.iter().filter(|(_, state)| named(state)).count(), 400);
+    assert!(all.iter().any(|(_, state)| causes(state)));
+    let mut fresh = Corpus::empty_in(test_subject());
+    let mut delta = ArchiveDelta::zero();
+    fresh.record(&store, &mut delta, all.into()).await?;
+    assert_eq!(upgraded.root(), fresh.root());
+    Ok(())
+}
+
+/// Every entry of `tree`, in order.
+async fn entries(tree: &Corpus, store: &Blocks) -> anyhow::Result<Vec<(Key, State<Datum>)>> {
+    let [all] = full_scope();
+    let stream = tree.stream_range(all, store);
+    futures_util::pin_mut!(stream);
+    let mut entries = Vec::new();
+    while let Some(entry) = futures_util::StreamExt::next(&mut stream).await {
+        let entry = entry?;
+        entries.push((entry.key, entry.value));
+    }
+    Ok(entries)
 }
