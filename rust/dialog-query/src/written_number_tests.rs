@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{AttributeStatement, Relation};
 use crate::corpus::Type;
+use crate::formula::math::Sum;
+use crate::formula::query::FormulaQuery;
 use crate::query::Application as _;
 use crate::query::Output as _;
 use crate::session::RuleRegistry;
@@ -22,7 +24,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{
     AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Entity,
-    Environment, Match, Parameters, Planner, Premise, Proposition, Term, Value,
+    Environment, Match, Parameters, Planner, Premise, Proposition, Query, Term, Value,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::stream;
@@ -305,21 +307,24 @@ async fn a_join_meets_one_number_in_every_order_its_premises_run_in() -> anyhow:
     let mut wrong = Vec::new();
     for one in DECLARED {
         for other in DECLARED {
-            // A read of no type takes the type of the read it is joined with.
-            let (by, beside) = (one.1.or(other.1), other.1.or(one.1));
+            // Each read gives the number through its own type, and one of no
+            // type the number as it is stored (#1081).
+            let read = |value: &Value, by: Option<Type>| match by {
+                Some(by) => value.clone().viewed_as(by),
+                None => Some(value.clone()),
+            };
             let expected: BTreeSet<Entity> = held
                 .iter()
-                .filter(|(_, first, second)| match (by, beside) {
-                    (Some(by), Some(beside)) => {
+                .filter(|(_, first, second)| match one.1.or(other.1) {
+                    Some(_) => {
                         let numbers = [first, second].map(|it| it.data_type().is_number());
-                        let read = first.clone().viewed_as(by);
-                        let met = second.clone().viewed_as(beside);
+                        let met = read(second, other.1);
                         numbers == [true, true]
-                            && read.is_some_and(|read| {
-                                met.is_some_and(|met| read.number() == met.number())
+                            && read(first, one.1).is_some_and(|first| {
+                                met.is_some_and(|met| first.number() == met.number())
                             })
                     }
-                    _ => match first.data_type().is_number() {
+                    None => match first.data_type().is_number() {
                         true => first.number() == second.number(),
                         false => first == second,
                     },
@@ -385,6 +390,196 @@ async fn a_join_meets_one_number_in_every_order_its_premises_run_in() -> anyhow:
     }
     let shown: Vec<_> = wrong.iter().step_by(wrong.len() / 40 + 1).collect();
     assert!(wrong.is_empty(), "{} wrong: {shown:#?}", wrong.len());
+    Ok(())
+}
+
+/// A formula given a number that a read of any type and one of a number type
+/// both bind computes what it does of the typed read alone, whichever of the
+/// three runs first: a natural 2^53 read first would add up to 2^53 + 1, which no `float` is (#1081).
+#[dialog_common::test]
+async fn it_computes_of_two_reads_what_it_does_of_the_typed_one() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    // Of each subject, one number held two ways.
+    for (first, second) in [
+        (Value::UnsignedInt(EXACT), Value::Float(EXACT as f64)),
+        (Value::Float(EXACT as f64), Value::UnsignedInt(EXACT)),
+        (Value::UnsignedInt(1), Value::Float(1.0)),
+        (Value::Float(1.0), Value::SignedInt(1)),
+    ] {
+        let of = Entity::new()?;
+        for (the, is) in [(the!("first/value"), first), (the!("second/value"), second)] {
+            transaction = transaction.assert(AttributeStatement {
+                the,
+                of: of.clone(),
+                is,
+                cardinality: None,
+            });
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let sum = Premise::Assert(Proposition::Formula(FormulaQuery::Sum(Query::<Sum> {
+        of: Term::var("value"),
+        with: Term::Constant(Value::UnsignedInt(1)),
+        is: Term::var("sum"),
+    })));
+    let mut wrong = Vec::new();
+    for declared in DECLARED.into_iter().filter(|(_, by)| by.is_some()) {
+        for scans in [true, false] {
+            let first = premise(
+                "first/value",
+                (None, None),
+                Cardinality::One,
+                "this",
+                "value",
+                scans,
+            )?;
+            let second = premise(
+                "second/value",
+                declared,
+                Cardinality::One,
+                "this",
+                "value",
+                scans,
+            )?;
+            let mut said = Vec::new();
+            for premises in [
+                vec![second.clone(), sum.clone()],
+                vec![first, second, sum.clone()],
+            ] {
+                let head = serde_json::from_value(serde_json::json!({
+                    "with": { "sum": { "the": "head/sum", "cardinality": "many" } }
+                }))?;
+                let rule = DeductiveRule::new(head, premises)?;
+                let analysis = rule.analysis();
+                let orders: &[&[usize]] = match analysis.premises.len() {
+                    2 => &[&[0, 1]],
+                    _ => &[&[0, 1, 2], &[1, 0, 2], &[0, 2, 1], &[1, 2, 0]],
+                };
+                for order in orders {
+                    let mut bound = Environment::new();
+                    let mut rows = vec![Match::new()];
+                    for at in *order {
+                        let step = Planner::with_types(
+                            vec![analysis.premises[*at].clone()],
+                            analysis.types.clone(),
+                        )
+                        .plan(&bound)?;
+                        bound.extend(&step.binds);
+                        rows = step
+                            .evaluate(stream::iter(rows.into_iter().map(Ok)), &source)
+                            .try_vec()
+                            .await?;
+                    }
+                    let mut found = Vec::new();
+                    for row in &rows {
+                        found.push(format!("{:?}", row.lookup(&Term::var("sum"))?.content()?));
+                    }
+                    found.sort();
+                    said.push((order.to_vec(), found));
+                }
+            }
+            assert_eq!(said[0].1.len(), 4, "{declared:?}: {said:?}");
+            for (order, found) in &said[1..] {
+                if *found != said[0].1 {
+                    wrong.push(format!(
+                        "{declared:?}, scans: {scans}, run {order:?}: {found:?}, not {:?}",
+                        said[0].1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// A type asked of a variable that two reads bind answers of the number,
+/// whichever of the three runs first (#1757): the same subjects in each order,
+/// over one relation of numbers held in every type.
+#[dialog_common::test]
+async fn it_asks_a_type_of_two_reads_alike_in_every_order() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    for is in [
+        Value::UnsignedInt(1),
+        Value::UnsignedInt(3),
+        Value::UnsignedInt(300),
+        Value::SignedInt(1),
+        Value::SignedInt(-1),
+        Value::Float(1.0),
+        Value::Float(1.5),
+    ] {
+        transaction = transaction.assert(AttributeStatement {
+            the: the!("first/value"),
+            of: Entity::new()?,
+            is,
+            cardinality: None,
+        });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let read = |by: Option<Type>| {
+        premise(
+            "first/value",
+            (None, by),
+            Cardinality::One,
+            "this",
+            "value",
+            true,
+        )
+    };
+    let mut wrong = Vec::new();
+    for (one, other, asked, rows) in [
+        (Some(Type::SignedInt), None, Type::UnsignedInt, 5),
+        (Some(Type::UnsignedInt), None, Type::SignedInt, 5),
+        (
+            Some(Type::UnsignedInt),
+            Some(Type::Float),
+            Type::UnsignedInt,
+            5,
+        ),
+        (Some(Type::Float), None, Type::UnsignedInt, 5),
+        (Some(Type::U8), None, Type::UnsignedInt, 4),
+        (Some(Type::UnsignedInt), None, Type::U8, 4),
+    ] {
+        let asked = Term::<Any>::var("value").typed_as(Kind::from(asked));
+        let rule = DeductiveRule::new(
+            concept("head/value", None, "many"),
+            vec![read(one)?, read(other)?, asked],
+        )?;
+        let analysis = rule.analysis();
+        for order in [[0, 1, 2], [1, 0, 2], [0, 2, 1], [1, 2, 0]] {
+            let mut bound = Environment::new();
+            let mut found = vec![Match::new()];
+            for at in order {
+                let step = Planner::with_types(
+                    vec![analysis.premises[at].clone()],
+                    analysis.types.clone(),
+                )
+                .plan(&bound)?;
+                bound.extend(&step.binds);
+                found = step
+                    .evaluate(stream::iter(found.into_iter().map(Ok)), &source)
+                    .try_vec()
+                    .await?;
+            }
+            if found.len() != rows {
+                wrong.push(format!(
+                    "{one:?} and {other:?}, run {order:?}: {} rows, not {rows}",
+                    found.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
     Ok(())
 }
 
