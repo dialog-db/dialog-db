@@ -335,6 +335,12 @@ impl ConceptRules {
         self
     }
 
+    /// The concept's own rule, which reads its fields from stored facts and
+    /// from what rules derive for them.
+    pub(crate) fn implicit(&self) -> &DeductiveRule {
+        &self.implicit
+    }
+
     /// Whether a [plan](Self::plan) holds the implicit rule's conjunction,
     /// first: it does unless the implicit rule folds.
     pub(crate) fn plans_implicit(&self) -> bool {
