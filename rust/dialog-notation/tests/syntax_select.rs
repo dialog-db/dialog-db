@@ -275,8 +275,18 @@ async fn a_select_that_no_rule_answers_takes_one_expansion() -> Result<()> {
         matches!(&error, Error::Unsupported(why) if why.contains("syntax/read")),
         "{error:?}"
     );
-    let (_, warned) = asked(&format!("{ask} (app/titled ?t))")).await?;
-    assert_eq!(warned, 0);
+    // With one expansion it compiles to its one query.
+    let (operator, _) = test_session_with_peer().await;
+    let text = format!("{CLAIMS}{RULES}{ask} (app/titled ?t))");
+    let checked = syntax_rules::check(&Analyzer::new()?, &text, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let queries = checked.steps().iter();
+    let queries = queries.filter(|step| matches!(step, Step::Query(_)));
+    assert_eq!(queries.count(), 1);
     Ok(())
 }
 
