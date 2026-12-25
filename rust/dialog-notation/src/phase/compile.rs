@@ -563,15 +563,6 @@ fn control(fact: &Fact) -> bool {
 /// (`design/relations/haiku/guide.md`, "assert"): an optional write,
 /// made only where the body binds its value, beside the rule's others.
 fn head(fact: &Fact) -> Result<primitive::Read, Error> {
-    // Which rule a fact came through is asked of a fact read: what a
-    // rule writes comes through that rule, and a write has no say in it.
-    if let Some(by) = &fact.by {
-        return Err(Error::Refused(format!(
-            "{} is written and says `:by {by}`: a read asks which rule a fact came through, \
-             and a write says nothing of it",
-            fact.form()
-        )));
-    }
     primitive::read(&engine_read(fact)?)
 }
 
@@ -732,13 +723,6 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
                 fact.form()
             )));
         }
-        if let Some(by) = &fact.by {
-            return Err(Error::Unsupported(format!(
-                "{} gathers every claim and asks `:by {by}`: a gathered value is every claim \
-                 the read finds, and asks nothing of each",
-                fact.form()
-            )));
-        }
         return Ok(Syntax::Application(
             Box::new(Syntax::Reference(operator)),
             Parameters {
@@ -775,19 +759,6 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
             Parameters {
                 items: vec![held],
                 terms: BTreeMap::from([("is".into(), deduced.clone())]),
-            },
-        );
-    }
-    // What the read asks of `by`: which rule each fact came through.
-    if let Some(by) = &fact.by {
-        held = Syntax::Application(
-            Box::new(Syntax::Constant(syntax::entity(&format!(
-                "{}:",
-                primitive::BY
-            ))?)),
-            Parameters {
-                items: vec![held],
-                terms: BTreeMap::from([("is".into(), by.clone())]),
             },
         );
     }
@@ -856,11 +827,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     let inner = || operand.items.first().and_then(reported);
     match word {
         Some("one" | "many" | "max" | "min") => inner(),
-        Some(word)
-            if word == primitive::IN || word == primitive::DEDUCED || word == primitive::BY =>
-        {
-            inner()
-        }
+        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
         Some(word) if word == primitive::CHANNEL => inner(),
         Some(word) if word == primitive::OPTIONAL => {
             let inner = inner()?;

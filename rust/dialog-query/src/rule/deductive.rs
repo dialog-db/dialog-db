@@ -304,16 +304,14 @@ impl DeductiveRule {
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
                 // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause, layer, whether it was deduced
-                // or the rule it came through stays an attribute read, which
-                // reads the deduced facts beside the written ones as it is
-                // evaluated and binds what it asks of each (see
-                // `AttributeQuery::evaluate`).
+                // asking for a fact's cause, layer or whether it was deduced
+                // stays an attribute read, which reads the deduced facts
+                // beside the written ones as it is evaluated and binds what
+                // it asks of each (see `AttributeQuery::evaluate`).
                 if query.written_only()
                     || !query.cause().is_blank()
                     || !query.layer().is_blank()
                     || !query.deduced().is_blank()
-                    || !query.by().is_blank()
                 {
                     return None;
                 }
@@ -795,25 +793,6 @@ impl DeductiveRule {
         self.origin.as_deref()
     }
 
-    /// The entity of the rule this one is as it was installed: its own,
-    /// or, for a head split from a source rule, the source's, and for a
-    /// rule rewritten within a layer, that of the rule it was rewritten
-    /// from. What a read that asks which rule a fact came through is
-    /// told (see [`BY`](crate::concept::query::BY)).
-    pub fn source(&self) -> Entity {
-        if let Some(origin) = self.origin() {
-            return origin.rule.source();
-        }
-        if let Some(source) = &self.analysis.source {
-            return source.clone();
-        }
-        match (self.compiled_identity(), self.analysis.plan_key.as_deref()) {
-            (Some(entity), _) => entity,
-            (None, Some((entity, _))) => entity.clone(),
-            (None, None) => self.this(),
-        }
-    }
-
     /// The layer the write this head concludes spells (`in:`), when it
     /// spells one: a constant, or a variable of the body. `None` for a
     /// write naming no layer, whose deduced facts lie where what they
@@ -834,15 +813,6 @@ impl DeductiveRule {
                 .first()
                 .and_then(|field| field.descriptor().layer()),
         }
-    }
-
-    /// This rule marked as a head split from the rule `source` is the
-    /// entity of, where it keeps no [`Origin`]: a head of a folding rule.
-    pub(crate) fn split_from(mut self, source: Entity) -> Self {
-        if let Some(analysis) = Arc::get_mut(&mut self.analysis) {
-            analysis.source = Some(source);
-        }
-        self
     }
 
     /// This rule marked as a head split from `origin`.

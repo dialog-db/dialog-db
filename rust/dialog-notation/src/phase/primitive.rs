@@ -7,7 +7,7 @@
 //!           |  (induce {:when set :assert set? :retract set?})
 //! member   ::= premise | (unless premise)
 //! premise  ::= fact | formula | constraint
-//! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean? :by rule?})
+//! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
 //! layer    ::= entity | _ | ?name
 //! selector ::= claim/one | claim/many | claim/max | claim/min
 //! relation ::= keyword | {:domain keyword :name term} | ?name
@@ -156,11 +156,6 @@ pub struct Fact {
     pub is: Syntax,
     /// Whether the fact was deduced, where the author asked.
     pub deduced: Option<Syntax>,
-    /// The rule the fact came through, where the author asked: a
-    /// variable, bound to the entity of the rule that deduced each fact,
-    /// or the entity of a rule, which reads that rule's facts. A fact
-    /// that asks is a deduced one: a written fact came through no rule.
-    pub by: Option<Syntax>,
 }
 
 impl Fact {
@@ -173,9 +168,6 @@ impl Fact {
         ];
         if let Some(deduced) = &self.deduced {
             entries.push((Syntax::Reference("deduced".into()), deduced.clone()));
-        }
-        if let Some(by) = &self.by {
-            entries.push((Syntax::Reference("by".into()), by.clone()));
         }
         Syntax::Application(
             Box::new(self.layer.clone()),
@@ -217,7 +209,6 @@ impl Fact {
         let mut of = None;
         let mut is = None;
         let mut deduced = None;
-        let mut by = None;
         for (key, value) in entries {
             match member(key) {
                 Some("the") => {
@@ -232,11 +223,10 @@ impl Fact {
                 Some("of") => of = Some(value.clone()),
                 Some("is") => is = Some(value.clone()),
                 Some("deduced") => deduced = Some(value.clone()),
-                Some("by") => by = Some(value.clone()),
                 _ => {
                     return Err(Error::Refused(format!(
                         "{written} says {key}: a fact says `:the`, `:of`, `:is` and, where it \
-                         is asked, `:deduced` and `:by`"
+                         is asked, `:deduced`"
                     )));
                 }
             }
@@ -249,7 +239,6 @@ impl Fact {
                 of,
                 is,
                 deduced,
-                by,
             })),
             _ => Err(Error::Refused(format!(
                 "{written} is a fact, and says `:the`, `:of` and `:is`"

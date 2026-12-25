@@ -173,9 +173,6 @@ mod range_order_tests;
 #[cfg(test)]
 mod deduced_constant_tests;
 
-/// A read asking which rule a fact came through, pinned as tests.
-#[cfg(test)]
-mod deduced_by_tests;
 /// A deductive rule whose head is a set of writes, evaluated once per
 /// query, pinned as tests.
 #[cfg(test)]

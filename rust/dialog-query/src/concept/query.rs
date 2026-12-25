@@ -1605,10 +1605,6 @@ impl ConceptQuery {
             // narrows and binds nothing more than it did before layers.
             let reads = Reads::of(&app);
             let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
-            // The rules the candidates came through, kept for a read
-            // that asks which ([`BY`]) and for no other.
-            let tells = reads.as_ref().is_some_and(|reads| reads.by.is_some());
-            let mut told = Told::default();
             // A read naming a layer evaluates the rules within it, by a
             // plan made when an input first asks for that layer, or for
             // each ([`ConceptRules::within_layer`]).
@@ -1662,7 +1658,7 @@ impl ConceptQuery {
                         continue;
                     }
                     for candidate in survivors.clone() {
-                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &told, &unseeded)? {
+                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
                             yield merged;
                         }
                     }
@@ -1770,14 +1766,6 @@ impl ConceptQuery {
                     if head.is_some() {
                         dispatch::tally::evaluated();
                     }
-                    // What every row of this alternative came through:
-                    // the stored scan's rows were written, a head's
-                    // deduced, by its rule where the read asks which.
-                    let through = match head {
-                        None => Through::WRITTEN,
-                        Some(head) if tells => told.through(&head.source()),
-                        Some(_) => Through::DEDUCED,
-                    };
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
                             if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
@@ -1832,11 +1820,7 @@ impl ConceptQuery {
                                     key,
                                     standing,
                                     layer,
-                                    // A remembered body is a rule's.
-                                    through: match through {
-                                        Through::WRITTEN => Through::DEDUCED,
-                                        through => through,
-                                    },
+                                    deduced: true,
                                     source: Source::Shared(shared.clone(), index),
                                 });
                             }
@@ -1868,12 +1852,12 @@ impl ConceptQuery {
                                 // The stored scan's row lies where its claim
                                 // was read from; a head's, where its write
                                 // says, or where what it cites lies.
-                                let (standing, layer) = match head {
+                                let (standing, layer, deduced) = match head {
                                     None => {
                                         let layer = standing
                                             .as_ref()
                                             .and_then(|standing| primary_as_none(standing.layer));
-                                        (standing, layer)
+                                        (standing, layer, false)
                                     }
                                     Some(_) => {
                                         let spelled = spelled_layer(write_layer, &row);
@@ -1882,7 +1866,7 @@ impl ConceptQuery {
                                             None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
                                         };
                                         lie_in(&mut standing, layer);
-                                        (standing, layer)
+                                        (standing, layer, true)
                                     }
                                 };
                                 candidates.push(Candidate {
@@ -1892,7 +1876,7 @@ impl ConceptQuery {
                                     key,
                                     standing,
                                     layer,
-                                    through,
+                                    deduced,
                                     source: Source::Owned(row),
                                 });
                             }
@@ -1936,12 +1920,7 @@ impl ConceptQuery {
                         // claim.
                         standing: folded.standing.clone(),
                         layer,
-                        // A fold's row says the rule that folded it where
-                        // the read asks which ([`read_relation`]).
-                        through: match row.get(BY) {
-                            Some(Value::Entity(rule)) if tells => told.through(rule),
-                            _ => Through::DEDUCED,
-                        },
+                        deduced: true,
                         source: Source::Folded,
                     });
                 }
@@ -1956,7 +1935,7 @@ impl ConceptQuery {
                 // elected, as a scan of that layer reads that layer alone.
                 let asked = match asked {
                     Some(asked) => {
-                        candidates.retain(|candidate| asked.admits(candidate, &told));
+                        candidates.retain(|candidate| asked.admits(candidate));
                         asked
                     }
                     None => Asked::NOTHING,
@@ -1964,9 +1943,8 @@ impl ConceptQuery {
 
                 // A field's pick keeps one candidate per entity, chosen
                 // among all of them; a plain read keeps what the
-                // cardinality keeps. A read binding the layer, whether a
-                // fact was deduced, or the rule it came through, elects
-                // within each.
+                // cardinality keeps. A read binding the layer, or whether
+                // a fact was deduced, elects within each.
                 if asked.elects_apart() {
                     for candidate in &mut candidates {
                         let apart = asked.apart(candidate);
@@ -1985,7 +1963,7 @@ impl ConceptQuery {
                     continue;
                 }
                 for candidate in survivors {
-                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &told, &unseeded)? {
+                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
                         yield merged;
                     }
                 }
@@ -1996,14 +1974,13 @@ impl ConceptQuery {
     /// Read this attribute concept, which `rules` derive, as an attribute
     /// read reads it: every candidate the stored claims and the rules
     /// offer, narrowed and bound by the layer, whether each was deduced,
-    /// the rule it came through, and its cause, as the terms ask (see
-    /// [`DEDUCED`], [`BY`] and [`CAUSE`]), and elected under the field's
-    /// cardinality or by `ranking`.
+    /// and its cause, as the terms ask (see [`DEDUCED`] and [`CAUSE`]),
+    /// and elected under the field's cardinality or by `ranking`.
     ///
     /// A relation on a cycle of rules is read by its fixpoint, which
-    /// keeps no layer, deduction, rule or cause of a row: a read asking
-    /// for any of them there is refused, but a read naming its layer by
-    /// a constant, which reads the fixpoint as a read naming none does.
+    /// keeps no layer, deduction or cause of a row: a read asking for
+    /// any of them there is refused, but a read naming its layer by a
+    /// constant, which reads the fixpoint as a read naming none does.
     ///
     /// `exact` is the narrowing of a read the rule joins with a read of
     /// another number type ([`ConceptNarrowing::exact_value`]), `None`
@@ -2030,7 +2007,6 @@ impl ConceptQuery {
             // layer the read binds is still refused: no row holds one.
             let asks = !(self.layer_free() || self.layer_constant())
                 || self.terms.get(DEDUCED).is_some()
-                || self.terms.get(BY).is_some()
                 || self.terms.get(CAUSE).is_some()
                 || ranking.is_some();
             if asks {
@@ -2042,8 +2018,8 @@ impl ConceptQuery {
                 return Box::pin(stream::once(future::ready(Err(EvaluationError::Store(
                     format!(
                         "`{relation}` is derived on a cycle of rules, whose rows keep no layer, \
-                         cause, pick, whether they were deduced or the rule they came \
-                         through: an attribute read asking for one is not supported there"
+                         cause, pick or whether they were deduced: an attribute read asking \
+                         for one is not supported there"
                     ),
                 )))));
             }
@@ -2062,21 +2038,7 @@ impl ConceptQuery {
             Box::pin(try_stream! {
                 let mut reduced = fixpoint::Folded::none();
                 for rule in rules.reducing() {
-                    let mut rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
-                    // A read asking which rule each fact came through
-                    // ([`BY`]) has every row a fold made say its rule.
-                    if self.terms.get(BY).is_some() {
-                        let through = Value::Entity(rule.source());
-                        rows = Arc::new(fixpoint::Folded::new(
-                            rows.iter()
-                                .cloned()
-                                .map(|mut answer| {
-                                    answer.row.insert(BY.to_string(), through.clone());
-                                    answer
-                                })
-                                .collect(),
-                        ));
-                    }
+                    let rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
                     reduced = also_reduced(reduced, rows);
                 }
                 for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
@@ -2776,7 +2738,6 @@ fn merge_candidate(
     candidate: Candidate,
     key_operand: &str,
     reads: Option<&Reads>,
-    told: &Told,
     unseeded: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
     let mut row = fixpoint::Row::new();
@@ -2786,9 +2747,8 @@ fn merge_candidate(
         row.insert(key_operand.to_string(), key);
     }
     // The layer a candidate lies in binds the field's layer, stored and
-    // deduced alike; whether it was deduced, the rule it came through,
-    // and the cause it stands on, bind what an attribute read asks of
-    // them.
+    // deduced alike; whether it was deduced, and the cause it stands on,
+    // bind what an attribute read asks of them.
     if let Some(reads) = reads {
         if let Some(slot) = &reads.slot {
             row.insert(
@@ -2797,17 +2757,7 @@ fn merge_candidate(
             );
         }
         if reads.deduced.is_some() {
-            row.insert(
-                DEDUCED.to_string(),
-                Value::Boolean(candidate.through.deduced()),
-            );
-        }
-        if reads.by.is_some() {
-            // Only a fact a rule deduced is asked for by its rule.
-            let Some(rule) = told.rule(candidate.through) else {
-                return Ok(None);
-            };
-            row.insert(BY.to_string(), Value::Entity(rule.clone()));
+            row.insert(DEDUCED.to_string(), Value::Boolean(candidate.deduced));
         }
     }
     if reads.is_some_and(|reads| reads.cause) {
@@ -2898,76 +2848,10 @@ struct Candidate {
     /// no fact and so has no standing, and four bytes so that a
     /// candidate is no larger for it.
     layer: Option<LayerId>,
-    /// Whether a rule deduced it, rather than a write storing it, and
-    /// which rule, for a read that asks.
-    through: Through,
+    /// Whether a rule deduced it, rather than a write storing it.
+    deduced: bool,
     source: Source,
 }
-
-/// What a candidate came through: a write that stored it, or a rule that
-/// deduced it, and which rule where the read asks ([`BY`]). Four bytes,
-/// the rule by its place among the rules the read has met ([`Told`]), so
-/// that a candidate is no larger for it than for whether it was deduced.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Through(u32);
-
-impl Through {
-    /// A write stored it.
-    const WRITTEN: Through = Through(0);
-    /// A rule deduced it, and the read does not ask which.
-    const DEDUCED: Through = Through(1);
-
-    /// Whether a rule deduced it.
-    fn deduced(self) -> bool {
-        self != Through::WRITTEN
-    }
-}
-
-/// The rules the candidates of one read came through, each once, for a
-/// read that asks which ([`BY`]): a candidate says its rule by the place
-/// of the rule here ([`Through`]).
-#[derive(Default)]
-struct Told {
-    /// The rules, each at its place. A relation has few, so one is found
-    /// by looking through them, and a read that asks nothing holds an
-    /// empty list and builds nothing.
-    rules: Vec<Entity>,
-}
-
-impl Told {
-    /// What a candidate `rule` deduced came through.
-    fn through(&mut self, rule: &Entity) -> Through {
-        let place = match self.rules.iter().position(|known| known == rule) {
-            Some(place) => place,
-            None => {
-                self.rules.push(rule.clone());
-                self.rules.len() - 1
-            }
-        };
-        // The first two say no rule. More rules than the rest count
-        // cannot be held, so the last place is never passed.
-        Through(
-            u32::try_from(place)
-                .ok()
-                .and_then(|place| place.checked_add(2))
-                .unwrap_or(u32::MAX),
-        )
-    }
-
-    /// The rule `through` says, where it says one.
-    fn rule(&self, through: Through) -> Option<&Entity> {
-        let place = through.0.checked_sub(2)?;
-        self.rules.get(usize::try_from(place).ok()?)
-    }
-}
-
-/// The parameter an attribute read binds the rule a fact came through
-/// to, beside `this` and the value of its attribute concept: the entity
-/// of the rule that deduced it, as the rule was installed
-/// ([`DeductiveRule::source`]). A read that asks reads deduced facts
-/// alone, each once a rule that deduces it, and elects within each rule.
-/// No field can be named so.
-pub(crate) const BY: &str = "~by";
 
 /// The parameter an attribute read binds whether a fact was deduced to,
 /// beside `this` and the value of its attribute concept: no field can
@@ -3100,16 +2984,13 @@ struct Reads {
     slot_term: Option<Term<Any>>,
     /// The caller's term for whether a fact was deduced.
     deduced: Option<Term<Any>>,
-    /// The caller's term for the rule a fact came through.
-    by: Option<Term<Any>>,
     /// Whether the caller asks for each fact's cause.
     cause: bool,
 }
 
 impl Reads {
     /// What `query` asks, or `None` when it asks for neither a layer,
-    /// whether a fact was deduced, the rule it came through, nor its
-    /// cause.
+    /// whether a fact was deduced, nor its cause.
     fn of(query: &ConceptQuery) -> Option<Box<Self>> {
         let layer = query
             .predicate
@@ -3128,15 +3009,13 @@ impl Reads {
         // (`~`): a concept read has none, and looks up neither.
         let asks = query.terms.keys().any(|name| name.starts_with(ASKED));
         let deduced = asks.then(|| query.terms.get(DEDUCED).cloned()).flatten();
-        let by = asks.then(|| query.terms.get(BY).cloned()).flatten();
         let cause = asks && query.terms.get(CAUSE).is_some();
-        (layer.is_some() || deduced.is_some() || by.is_some() || cause).then(|| {
+        (layer.is_some() || deduced.is_some() || cause).then(|| {
             Box::new(Reads {
                 layer,
                 slot,
                 slot_term,
                 deduced,
-                by,
                 cause,
             })
         })
@@ -3171,22 +3050,12 @@ impl Reads {
             },
             None => (None, false),
         };
-        let (rule, by_rule) = match &self.by {
-            Some(term) => match bound(term) {
-                Some(Value::Entity(rule)) => (Some(rule), false),
-                _ => (None, free(term)),
-            },
-            None => (None, false),
-        };
         Asked {
             layer,
             named,
             by_layer,
             deduced,
             by_deduced,
-            tells: self.by.is_some(),
-            rule,
-            by_rule,
         }
     }
 }
@@ -3219,14 +3088,6 @@ struct Asked {
     /// Whether the read binds whether each candidate was deduced, and
     /// elects within each.
     by_deduced: bool,
-    /// Whether the read asks which rule a candidate came through, and so
-    /// reads deduced facts alone.
-    tells: bool,
-    /// The one rule the read reads the facts of.
-    rule: Option<Entity>,
-    /// Whether the read binds the rule each candidate came through, and
-    /// elects within each rule.
-    by_rule: bool,
 }
 
 impl Asked {
@@ -3238,27 +3099,14 @@ impl Asked {
         by_layer: false,
         deduced: None,
         by_deduced: false,
-        tells: false,
-        rule: None,
-        by_rule: false,
     };
 
     /// Whether `candidate` is one this read asks for. A stored candidate
     /// was read by a scan of the layer the read names, so only a deduced
     /// one is narrowed to it here.
-    fn admits(&self, candidate: &Candidate, told: &Told) -> bool {
-        // A read asking which rule a fact came through reads what a rule
-        // deduced, and the facts of one rule where it names one.
-        if self.tells {
-            let Some(through) = told.rule(candidate.through) else {
-                return false;
-            };
-            if self.rule.as_ref().is_some_and(|rule| rule != through) {
-                return false;
-            }
-        }
+    fn admits(&self, candidate: &Candidate) -> bool {
         let layer = match self.layer {
-            Some(layer) if candidate.through.deduced() => match candidate.layer {
+            Some(layer) if candidate.deduced => match candidate.layer {
                 Some(lies) => lies == layer,
                 None => layer.is_primary(),
             },
@@ -3267,13 +3115,13 @@ impl Asked {
         layer
             && self
                 .deduced
-                .is_none_or(|deduced| deduced == candidate.through.deduced())
+                .is_none_or(|deduced| deduced == candidate.deduced)
     }
 
-    /// Whether the read elects within each layer, each kind of fact or
-    /// each rule, beside each cell.
+    /// Whether the read elects within each layer or each kind of fact,
+    /// beside each cell.
     fn elects_apart(&self) -> bool {
-        self.by_layer || self.by_deduced || self.by_rule
+        self.by_layer || self.by_deduced
     }
 
     /// What `candidate` is elected within beside its cell, for a read
@@ -3289,10 +3137,7 @@ impl Asked {
             apart.extend_from_slice(&layer.to_be_bytes());
         }
         if self.by_deduced {
-            apart.push(u8::from(candidate.through.deduced()));
-        }
-        if self.by_rule {
-            apart.extend_from_slice(&candidate.through.0.to_be_bytes());
+            apart.push(u8::from(candidate.deduced));
         }
         apart
     }

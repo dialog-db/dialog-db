@@ -174,8 +174,6 @@ mod premise_maintenance_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
-mod read_by_tests;
-#[cfg(test)]
 mod read_deduced_tests;
 #[cfg(test)]
 mod report_tests;

@@ -12,18 +12,15 @@
 //!               "pick": { "aggregate": .., "listed": [..] },
 //!               "optional": true },
 //!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term>,
-//!              "deduced": <term>, "by": <term> } }
+//!              "deduced": <term> } }
 //! ```
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause`, `in`, `deduced` and `by` when they are not the plain
-//! blank. `deduced` says whether a fact was deduced: `true` reads deduced
-//! facts only, `false` written facts only, a variable both, binding which
-//! each row is; left out, both. `by` asks which rule a fact came through:
-//! a variable is bound to the entity of the rule that deduced each fact,
-//! an entity reads the facts that rule deduced, and either reads deduced
-//! facts alone; left out, the read does not ask.
+//! value, `cause`, `in` and `deduced` when they are not the plain blank.
+//! `deduced` says whether a fact was deduced: `true` reads deduced facts
+//! only, `false` written facts only, a variable both, binding which each
+//! row is; left out, both.
 
 use serde::{Deserialize, Serialize, de};
 
@@ -82,27 +79,6 @@ struct Terms {
         deserialize_with = "boolean"
     )]
     deduced: Term<bool>,
-    #[serde(
-        default = "Term::blank",
-        skip_serializing_if = "plain_blank",
-        deserialize_with = "rule"
-    )]
-    by: Term<Entity>,
-}
-
-/// A `by` term as stored: a variable, or a constant that is an entity.
-/// Any other constant is refused, as an unknown key is: no rule is
-/// named by it.
-fn rule<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Term<Entity>, D::Error> {
-    let term = Term::<Entity>::deserialize(deserializer)?;
-    match &term {
-        Term::Constant(value) if !matches!(value, crate::Value::Entity(_)) => {
-            Err(de::Error::custom(format!(
-                "`by` is a rule's entity or a variable, not {value:?}"
-            )))
-        }
-        _ => Ok(term),
-    }
 }
 
 /// A `deduced` term as stored: a variable, or a constant that is a
@@ -149,7 +125,6 @@ impl Spelling {
                 cause: query.cause().clone(),
                 layer: query.layer().clone(),
                 deduced: query.deduced().clone(),
-                by: query.by().clone(),
             },
         }
     }
@@ -170,8 +145,7 @@ impl Spelling {
                 Some(cardinality),
             )
             .with_layer(terms.layer)
-            .with_deduced(terms.deduced)
-            .with_by(terms.by);
+            .with_deduced(terms.deduced);
             Read::Optional(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -185,8 +159,7 @@ impl Spelling {
                 Some(cardinality),
             )
             .with_layer(terms.layer)
-            .with_deduced(terms.deduced)
-            .with_by(terms.by);
+            .with_deduced(terms.deduced);
             Read::Scan(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -461,75 +434,6 @@ pub(crate) mod tests {
         assert!(
             serde_json::from_value::<Proposition>(wrong).is_err(),
             "a `deduced` that is no boolean is refused"
-        );
-    }
-
-    /// `by` is spelled beside `deduced`, left out when blank, and read
-    /// back as it was: a rule's entity, or a variable. A read that leaves
-    /// it out spells as it did before the key existed, so a body stored
-    /// before reads as it did and keeps its bytes.
-    #[dialog_common::test]
-    fn it_spells_the_rule_a_read_asks_for() {
-        let read = |by: Option<serde_json::Value>| {
-            let mut read = serde_json::json!({
-                "assert": { "the": "person/name", "cardinality": "many" },
-                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "name" } } }
-            });
-            if let Some(by) = by {
-                read["where"]["by"] = by;
-            }
-            read
-        };
-        let plain = serde_json::from_value::<Proposition>(read(None)).expect("a read");
-        let Proposition::Attribute(query) = &plain else {
-            panic!("an attribute read");
-        };
-        assert_eq!(query.by(), &Term::<Entity>::blank());
-        assert!(
-            serde_json::to_value(&plain).expect("spells")["where"]
-                .get("by")
-                .is_none(),
-            "a read that does not ask spells no `by`"
-        );
-        let rule: Entity = "rule:2dK3MnXUamtyEgco8PMqsPVBkqX9rEGdQqgGpvkPzzna"
-            .parse()
-            .expect("an entity");
-        for (spelled, expected) in [
-            (
-                serde_json::json!({ "entity:": rule.to_string() }),
-                Term::<Entity>::from(rule.clone()),
-            ),
-            (
-                serde_json::json!({ "?": { "name": "through" } }),
-                Term::<Entity>::var("through"),
-            ),
-        ] {
-            let json = read(Some(spelled.clone()));
-            let proposition = serde_json::from_value::<Proposition>(json.clone())
-                .unwrap_or_else(|error| panic!("{spelled}: reads: {error}"));
-            let Proposition::Attribute(query) = &proposition else {
-                panic!("{spelled}: an attribute read");
-            };
-            assert_eq!(query.by(), &expected, "{spelled}");
-            let spelled_again = serde_json::to_value(&proposition).expect("spells");
-            let Proposition::Attribute(again) =
-                serde_json::from_value::<Proposition>(spelled_again).expect("reads again")
-            else {
-                panic!("{spelled}: an attribute read again");
-            };
-            assert_eq!(again.by(), &expected, "{spelled}: spells as it was read");
-            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
-            let again: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
-            assert_eq!(
-                serde_ipld_dagcbor::to_vec(&again).expect("spells again"),
-                bytes,
-                "{spelled}: the stored bytes read back"
-            );
-        }
-        let wrong = read(Some(serde_json::json!("some rule")));
-        assert!(
-            serde_json::from_value::<Proposition>(wrong).is_err(),
-            "a `by` that is no entity is refused"
         );
     }
 

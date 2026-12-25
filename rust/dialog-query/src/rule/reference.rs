@@ -300,7 +300,7 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
         Shaped::Formula(cells) => ("formula", text(cells.formula().name())),
     };
     let parameters = shaped.parameters();
-    let mut terms = parameters
+    let terms = parameters
         .iter()
         .map(|(name, term)| {
             let reference = match parameters.shape(name) {
@@ -310,13 +310,6 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
             Some((text(name), reference))
         })
         .collect::<Option<Vec<_>>>()?;
-    // The rule a read names is no parameter of it, as nothing renames a
-    // constant, and is part of what it reads all the same.
-    if let Shaped::Read(read) = shaped
-        && read.by.is_constant()
-    {
-        terms.push((text("by"), term_reference(&Term::<Any>::from(&*read.by))?));
-    }
     Some(Type::MAP.map([
         (text("shaped"), text(kind)),
         (text("assert"), head),
