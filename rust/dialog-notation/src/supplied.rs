@@ -205,7 +205,7 @@ fn expansion(tree: &Value) -> Output {
     };
     // A form nested as deep as a composite holds is one level too deep
     // in a list: that is said, and nothing given.
-    let (expanded, said) = match data::list(expanded) {
+    let (expanded, said) = match data::tuple(expanded) {
         Ok(expanded) => (expanded, said),
         Err(error) => (
             list(Vec::new()),
@@ -219,7 +219,7 @@ fn expansion(tree: &Value) -> Output {
 /// path. Where it would not, empty text, which the engine refuses as a
 /// mistyped output, so the query fails saying so.
 fn list(items: Vec<Value>) -> Value {
-    data::list(items).unwrap_or_else(|_| Value::String(String::new()))
+    data::tuple(items).unwrap_or_else(|_| Value::String(String::new()))
 }
 
 /// What `syntax/expand` says it refused: a record of its `code`,
@@ -330,7 +330,7 @@ fn way(path: &[Segment]) -> Value {
         Segment::Said(at, of) => Value::String(format!("said {at} {of}")),
     });
     // A list of naturals and text always encodes.
-    Composite::list(segments).map_or(Value::String(String::new()), Value::Composite)
+    Composite::tuple(segments).map_or(Value::String(String::new()), Value::Composite)
 }
 
 /// The kind of what `diagnostic` says, as a word: its refusal's kind,
@@ -351,6 +351,7 @@ fn word(error: &Error) -> &str {
         Error::SaidType(..) => "said-type",
         Error::SaidTwice(_) => "said-twice",
         Error::MisplacedSaid(_) => "misplaced-said",
+        Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
         Error::Undeclared(_) => "undeclared",
         Error::Unfitting(..) => "unfitting",
@@ -397,6 +398,7 @@ fn word(error: &Error) -> &str {
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
+        Error::TypesNoRead(..) => "types-no-read",
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
         Error::Derived(_) => "derived",
@@ -570,7 +572,7 @@ mod tests {
         };
         let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
         let path = |of: &str| {
-            data::list(vec![Value::String(of.into())]).expect("a path of one segment encodes")
+            data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
         assert!(rows(&format!("{rule} @name :a/b @t/name \"it\")"))?.is_empty());
         for (said, code) in [("@name 3", "said-type"), ("@t/nmae 1", "undeclared")] {

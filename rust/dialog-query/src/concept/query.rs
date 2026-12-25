@@ -1166,14 +1166,8 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            //
-            // An attribute concept some rule derives folds in the layer each
-            // input asks for ([`relation`](Self::relation)), so its folds are
-            // made there.
-            let relational =
-                app.predicate.attribute_field().is_some() && !rules.installed().is_empty();
             let mut reduced: Vec<Folded> = Vec::new();
-            for rule in rules.reducing().filter(|_| !relational) {
+            for rule in rules.reducing() {
                 // The concept's own rule copies the facts its fields pick:
                 // a pick ties by the numbers held, and a number written out
                 // is met by them.
@@ -1216,9 +1210,9 @@ impl ConceptQuery {
             // An attribute concept some rule derives: candidates from the
             // stored scan, every head and every fold are elected per
             // entity and one row is built per winner.
-            if relational {
+            if app.predicate.attribute_field().is_some() && !rules.installed().is_empty() {
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await row in Box::pin(app.relation(rules, None, rows, env, narrowing, descent)) {
+                for await row in Box::pin(app.relation(rules, reduced, None, rows, env, narrowing, descent)) {
                     yield row?;
                 }
                 return;
@@ -1628,6 +1622,7 @@ impl ConceptQuery {
     fn relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
+        reduced: Vec<Folded>,
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
@@ -1648,8 +1643,6 @@ impl ConceptQuery {
                     // reads them so: a read whose every input names a layer reads
                     // only the rules rewritten within it.
                     let mut stored: Option<Arc<Disjunction>> = None;
-                    // The rows the rules as they are fold, folded with that plan.
-                    let mut reduced: Vec<Folded> = Vec::new();
                     // The layer the field reads, and whether a read asks if a fact
                     // was deduced or its cause: a deduced candidate knows its
                     // layer, and is narrowed or bound by it as a stored one is by
@@ -1660,7 +1653,7 @@ impl ConceptQuery {
                     // A read naming a layer evaluates the rules within it, by a
                     // plan made when an input first asks for that layer, or for
                     // each ([`ConceptRules::within_layer`]).
-                    let mut within: Vec<(Within, ConceptRules, Arc<Disjunction>, Vec<Folded>)> = Vec::new();
+                    let mut within: Vec<(Within, ConceptRules, Arc<Disjunction>)> = Vec::new();
                     let widen = app.widens();
                     let lens = lens(&app.terms);
                     let declared = declared(&app.predicate);
@@ -1746,9 +1739,9 @@ impl ConceptQuery {
                         let asked = reads.as_deref().map(|reads| reads.asked(&input));
                         let reading = asked.as_ref().and_then(Asked::within);
                         let in_layer = !matches!(reading, None | Some(Within::Places));
-                        let (planned, conjunctions, reduced) = match reading {
+                        let (planned, conjunctions) = match reading {
                             Some(reading) => {
-                                let at = match within.iter().position(|(read, ..)| *read == reading) {
+                                let at = match within.iter().position(|(read, _, _)| *read == reading) {
                                     Some(at) => at,
                                     None => {
                                         let layered = rules.within_layer(&reading)?;
@@ -1760,18 +1753,14 @@ impl ConceptQuery {
                                             (true, true) => Arc::new(plan.reading_stored()),
                                             _ => plan,
                                         };
-                                        let folded = folded(&layered, &app.terms, env, &descent).await?;
-                                        within.push((reading, layered, plan, folded));
+                                        within.push((reading, layered, plan));
                                         within.len() - 1
                                     }
                                 };
-                                let (_, layered, plan, folded) = &within[at];
-                                (layered, plan.conjunctions(), folded)
+                                let (_, layered, plan) = &within[at];
+                                (layered, plan.conjunctions())
                             }
                             None => {
-                                if stored.is_none() {
-                                    reduced = folded(&rules, &app.terms, env, &descent).await?;
-                                }
                                 let plan = stored.get_or_insert_with(|| {
                                     let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
                                     match (held || written.is_some(), stored_first) {
@@ -1779,7 +1768,7 @@ impl ConceptQuery {
                                         _ => plan,
                                     }
                                 });
-                                (&rules, plan.conjunctions(), &reduced)
+                                (&rules, plan.conjunctions())
                             }
                         };
                         let mut candidates: Vec<Candidate> = Vec::new();
@@ -1957,7 +1946,7 @@ impl ConceptQuery {
                                 }
                             }
                         }
-                        for folded in reduced {
+                        for folded in &reduced {
                             let row = &folded.answer.row;
                             let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
                                 continue;
@@ -1967,15 +1956,10 @@ impl ConceptQuery {
                             {
                                 continue;
                             }
-                            // A fold made within a layer lies in it. Any other lies
-                            // where the row it chose does; one that computed a value
-                            // chose none, and lies in the primary.
+                            // A fold lies where the row it chose does; one that
+                            // computed a value chose none, and lies in the primary.
                             let read = folded.answer.layers.as_slice();
-                            let placed = match folded.within {
-                                Some(layer) => Ok(primary_as_none(Some(layer))),
-                                None => candidate_layer(None, read, asks_layer),
-                            };
-                            let Ok(layer) = placed else {
+                            let Ok(layer) = candidate_layer(None, read, asks_layer) else {
                                 left_out.insert(unplaced(folded.rule.clone(), relation_name(), read));
                                 continue;
                             };
@@ -2168,7 +2152,12 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                for await row in self.relation(rules, ranking, selection, env, None, reading) {
+                let mut reduced: Vec<Folded> = Vec::new();
+                for rule in rules.reducing() {
+                    let rows = reduce_rows(rule, &self.terms, env, &reading, false).await?;
+                    reduced.extend(Folded::by(rule, rows));
+                }
+                for await row in self.relation(rules, reduced, ranking, selection, env, None, reading) {
                     yield row?;
                 }
             }),
@@ -2813,6 +2802,7 @@ impl ConceptQuery {
         }
         let rows = Box::pin(relation.relation(
             rules,
+            Vec::new(),
             Some(ranking),
             selection,
             env,
@@ -3529,43 +3519,19 @@ struct Folded {
     /// The row, standing as the input a selective fold chose and read from
     /// the layers that input was.
     answer: fixpoint::Answer,
-    /// The layer it was folded within, for a rule evaluated within one
-    /// ([`DeductiveRule::within_layer`]).
-    within: Option<LayerId>,
     /// The rule, for what a read reports of the row.
     rule: Option<Entity>,
-}
-
-/// The rows the reducing rules of `rules` fold, for a read of an attribute
-/// concept: each made in the layer its rule is evaluated within, if any.
-async fn folded<'a, Env>(
-    rules: &ConceptRules,
-    terms: &Parameters,
-    env: &'a Env,
-    descent: &Descent<'a>,
-) -> Result<Vec<Folded>, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    let mut folded = Vec::new();
-    for rule in rules.reducing() {
-        let own = ptr::eq(rule, rules.implicit());
-        let rows = reduce_rows(rule, terms, env, descent, own).await?;
-        folded.extend(Folded::by(rule, rows));
-    }
-    Ok(folded)
 }
 
 impl Folded {
     /// `answers`, folded by `rule`.
     fn by(
         rule: &DeductiveRule,
-        answers: Vec<(fixpoint::Answer, Option<LayerId>)>,
+        answers: Vec<fixpoint::Answer>,
     ) -> impl Iterator<Item = Self> + use<> {
         let rule = rule.source_identity();
-        answers.into_iter().map(move |(answer, within)| Folded {
+        answers.into_iter().map(move |answer| Folded {
             answer,
-            within,
             rule: rule.clone(),
         })
     }
@@ -4037,9 +4003,6 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 /// the caller join. Recomputed per query — incremental maintenance
 /// is milestone A5.
 ///
-/// A rule evaluated within a layer folds the rows of each layer apart,
-/// and each row comes with the layer it was folded within.
-///
 /// [`Reduce`]: crate::reduce::Reduce
 async fn reduce_rows<'a, Env>(
     rule: &DeductiveRule,
@@ -4047,7 +4010,7 @@ async fn reduce_rows<'a, Env>(
     env: &'a Env,
     descent: &Descent<'a>,
     own: bool,
-) -> Result<Vec<(fixpoint::Answer, Option<LayerId>)>, EvaluationError>
+) -> Result<Vec<fixpoint::Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
@@ -4092,23 +4055,23 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
-    let answers = folded.iter().filter_map(|matched| {
-        let row = fixpoint::project_complete(rule.conclusion(), matched)?;
-        let answer = fixpoint::Answer {
-            layers: matched.layers(),
-            ..fixpoint::Answer::new(row, chosen(matched))
-        };
-        Some((answer, within_layer(true, &None, matched)))
-    });
+    let answers = folded
+        .iter()
+        .filter_map(|matched| {
+            let row = fixpoint::project_complete(rule.conclusion(), matched)?;
+            Some(fixpoint::Answer {
+                layers: matched.layers(),
+                ..fixpoint::Answer::new(row, chosen(matched))
+            })
+        })
+        .collect();
     Ok(match held {
-        // The concept's own rule is never evaluated within a layer.
         true => {
-            let answers = answers.map(|(answer, _)| answer).collect();
             let mut answers = fixpoint::read_out(answers, rule.conclusion());
             fixpoint::mark_repeats(&mut answers);
-            answers.into_iter().map(|answer| (answer, None)).collect()
+            answers
         }
-        false => answers.collect(),
+        false => answers,
     })
 }
 

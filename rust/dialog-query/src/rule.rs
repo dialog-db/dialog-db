@@ -448,10 +448,9 @@ pub(crate) fn compile_concept<T: Compile>(
 pub(crate) fn compile_within<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
-    reduce: Vec<(String, ReduceSpec)>,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, head)
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
 }
 
 #[cfg(test)]
@@ -892,6 +891,7 @@ fn compile_rule_as<T: Compile>(
     if let Some(field) = stray {
         return Err(TypeError::UnknownField { field });
     }
+    canonical::reserved_in_premises(written.as_deref().unwrap_or(&analysis.premises))?;
     if shaped {
         canonical::reserved(&conclusion)?;
     }
@@ -1086,12 +1086,13 @@ fn encodable_constants(
         {
             spelled(Some(type_of.is.clone()))?;
         }
-        // A constant inside a map or a list of terms is stored as one
-        // is anywhere else.
+        // A constant or a type inside a map or a list of terms is stored as
+        // one is anywhere else.
         for (_, pattern) in premise.parameters().shapes() {
             for term in pattern.terms() {
-                if let Term::Constant(value) = term {
-                    refuse(value)?;
+                match term {
+                    Term::Constant(value) => refuse(value)?,
+                    variable => spelled(variable.kind())?,
                 }
             }
         }

@@ -69,6 +69,9 @@
 //! One rule of the notebook's was recorded again when an equality came to
 //! have no first side (#1435): `(unless (?old = ?k))` and
 //! `(unless (?k = ?old))` are one premise, under one identity.
+//! The four effects of the grocery and haiku todo fixtures were recorded
+//! again when their names left their bodies (#1481); an effect's label is
+//! the attribute it fires on alone.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -172,7 +175,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:GYU7kfYDjSiB642kT2t4vYWDjypVyGbpDZh3KhGeQh6f",
+            "induce rule:5RRxkBHgZGoyVED2NHLxHkfvG54m1TNdxz2FrVJuBgQS",
         ],
     ),
     (
@@ -180,9 +183,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
-            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
-            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
+            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
+            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
+            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
         ],
     ),
     (
@@ -190,9 +193,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
-            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
-            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
+            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
+            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
+            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
             "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
         ],

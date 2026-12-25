@@ -37,6 +37,7 @@ use crate::rule::canonical::{
 };
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
+use crate::rule::statement::Reach;
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
@@ -434,9 +435,8 @@ impl DeductiveRule {
 
     /// The runtime fold for a reducing rule: the [`Reduce`] over the
     /// *derived* grouping fields (`this` plus every head field not in
-    /// the reduce clause) and the checked entries, and for a rule
-    /// rewritten within a layer that layer, so each is folded apart.
-    /// `None` for a plain rule.
+    /// the reduce clause) and the checked entries. `None` for a
+    /// plain rule.
     pub fn reducer(&self) -> Option<Reduce> {
         if self.analysis.reduce.is_empty() {
             return None;
@@ -450,7 +450,6 @@ impl DeductiveRule {
                     .filter(|name| !reduced(name))
                     .map(String::from),
             )
-            .chain(self.reads_within().then(|| within::LAYER.to_string()))
             .collect();
         Some(Reduce::new(groups, self.analysis.reduce.clone()))
     }
@@ -1479,10 +1478,12 @@ impl DeductiveRule {
     /// field names, joined with stored scans of the concept's other
     /// fields. This is the concept's exact evaluation when the rule is
     /// the only source of those attributes and nothing is stored under
-    /// them. `None` when the heads share no attribute, when a shared
-    /// field is optional on either side (an optional concept field
-    /// admits entities the rule derives nothing for), or when the rule
-    /// folds.
+    /// them. `None` when the heads share no attribute, when the fields
+    /// over a relation the rule derives do not pair up one to one (two
+    /// fields over one relation, on either side, or one read under another
+    /// type or cardinality than it is written), when a shared field is
+    /// optional on either side (an optional concept field admits entities
+    /// the rule derives nothing for), or when the rule folds.
     pub fn covering(&self, concept: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
         use rename::{Rename, fresh_name, rename_premises, variables};
         use std::collections::BTreeSet;
@@ -1515,35 +1516,37 @@ impl DeductiveRule {
         // The rule's own operands that stand for a concept field, under
         // either name: these are never captured variables.
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
-        // The concept's layer variables its fields are read in.
-        let mut layers: BTreeSet<String> = BTreeSet::new();
-        // A head with two fields of one attribute derives both from the
-        // first, which binds one of the concept's variables and leaves
-        // the other unbound: compiling the covering rule refuses it, as
-        // the release before refused it, whatever layer a field names.
-        // Declining it here would leave the concept to the rule's
-        // heads, which read the two fields as one.
-        let repeated = concept.with().iter().any(|(_, field)| {
-            self.conclusion()
-                .with()
-                .iter()
-                .filter(|(_, head)| same_attribute(head, field))
-                .nth(1)
-                .is_some()
-        });
+        // The head fields a concept field stands for already.
+        let mut paired: BTreeSet<&str> = BTreeSet::new();
+        let heads: Vec<(&str, &ConceptFieldDescriptor, Reach)> = self
+            .conclusion()
+            .with()
+            .iter()
+            .map(|(name, head)| (name, head, Reach::of(head.the())))
+            .collect();
         for (name, field) in concept.with().iter() {
-            let Some((mine, head)) = self
-                .conclusion()
-                .with()
-                .iter()
-                .find(|(_, head)| same_attribute(head, field))
-            else {
+            let reach = Reach::of(field.the());
+            let mut deriving = heads.iter().filter(|(_, _, head)| head.overlaps(&reach));
+            let Some(&(mine, head, _)) = deriving.next() else {
                 continue;
             };
+            // One row of the body gives each head field one value, so the
+            // body is the concept's answer only where the fields pair up
+            // one to one. A relation the rule writes from two of its
+            // fields has the values of both, a relation the concept reads
+            // in two of its fields gives each of them a value of its own,
+            // and one read under another type or cardinality than the
+            // rule writes is not the head's field at all. The concept
+            // selects each attribute of such a read instead.
+            if deriving.next().is_some() || !same_attribute(head, field) || !paired.insert(mine) {
+                return Ok(None);
+            }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
-            // nothing for, which the rule's body never yields.
-            if field.is_optional() || head.is_optional() {
+            // nothing for, which the rule's body never yields. Nor does the
+            // body say which layer a row lies in, so a field naming one
+            // layer is not its answer either.
+            if field.is_optional() || head.is_optional() || field.descriptor().layer().is_some() {
                 return Ok(None);
             }
             shared.push(name);
@@ -1557,27 +1560,6 @@ impl DeductiveRule {
                     map.insert(The::key_operand(mine), The::key_operand(name));
                 }
             }
-            // A concept field read in a variable layer is derived into
-            // the layer the rule's head writes it into: the head's layer
-            // variable is the concept's. Any other layer the concept
-            // names (a constant one, or a variable the head writes no
-            // layer into, or one the head's value is) is not a renaming,
-            // so the rule is not the concept's exact evaluation.
-            if let Some(layer) = field.descriptor().layer().filter(|_| !repeated) {
-                let (Some(theirs), Some(mine)) =
-                    (layer.name(), head.descriptor().layer().and_then(Term::name))
-                else {
-                    return Ok(None);
-                };
-                if map.get(mine).is_some_and(|known| known != theirs) || kept.contains(mine) {
-                    return Ok(None);
-                }
-                kept.insert(mine.to_string());
-                layers.insert(theirs.to_string());
-                if mine != theirs {
-                    map.insert(mine.to_string(), theirs.to_string());
-                }
-            }
         }
         if shared.is_empty() {
             return Ok(None);
@@ -1585,8 +1567,7 @@ impl DeductiveRule {
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
         for variable in &taken {
-            if (targets.contains(variable) || layers.contains(variable)) && !kept.contains(variable)
-            {
+            if targets.contains(variable) && !kept.contains(variable) {
                 let fresh = fresh_name(variable, &taken, &map);
                 map.insert(variable.clone(), fresh);
             }
@@ -1658,6 +1639,64 @@ mod tests {
             Some(Cardinality::One),
         )
         .into()
+    }
+
+    /// A rule covers a concept only where the fields over the relations it
+    /// derives pair up one to one: not where the concept reads one of them
+    /// twice, where the rule writes one twice, or where a field reads one
+    /// under another type or cardinality than the rule writes, in either
+    /// order of the names.
+    #[dialog_common::test]
+    fn it_covers_a_concept_only_where_the_fields_pair_up() {
+        use serde_json::{Value as Json, json};
+
+        let text = |the: &str| json!({ "the": the, "as": "text:", "cardinality": "many" });
+        let one = |the: &str| json!({ "the": the, "as": "text:" });
+        let any = |the: &str| json!({ "the": the, "cardinality": "many" });
+        let covers = |head: Json, concept: Json| -> bool {
+            let names: Vec<&String> = head.as_object().unwrap().keys().collect();
+            let mut read = serde_json::Map::new();
+            let mut terms = serde_json::Map::new();
+            terms.insert("this".into(), json!({ "?": { "name": "this" } }));
+            for name in names {
+                read.insert(name.clone(), text(&format!("x/{name}")));
+                terms.insert(name.clone(), json!({ "?": { "name": name } }));
+            }
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": head },
+                "when": [{ "assert": { "with": read }, "where": terms }]
+            }))
+            .expect("the rule parses");
+            let concept: ConceptDescriptor =
+                serde_json::from_value(json!({ "with": concept })).expect("the concept parses");
+            descriptor
+                .compile()
+                .expect("the rule compiles")
+                .covering(&concept)
+                .expect("a cover compiles where there is one")
+                .is_some()
+        };
+
+        let v = || json!({ "v": text("y/v") });
+        let two = || json!({ "a": text("y/v"), "b": text("y/v") });
+        assert!(covers(v(), json!({ "p": text("y/v") })));
+        assert!(covers(v(), json!({ "p": text("y/v"), "o": text("y/o") })));
+        assert!(covers(
+            json!({ "v": text("y/v"), "o": text("y/o") }),
+            json!({ "o": text("y/v"), "v": text("y/o") })
+        ));
+
+        assert!(!covers(v(), two()));
+        assert!(!covers(
+            v(),
+            json!({ "p": text("y/v"), "q": text("y/v"), "r": text("y/v") })
+        ));
+        assert!(!covers(two(), json!({ "p": text("y/v") })));
+        assert!(!covers(two(), two()));
+        for other in [one("y/v"), any("y/v")] {
+            assert!(!covers(v(), json!({ "p": text("y/v"), "q": other })));
+            assert!(!covers(v(), json!({ "p": other, "q": text("y/v") })));
+        }
     }
 
     #[dialog_common::test]
