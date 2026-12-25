@@ -308,6 +308,20 @@ fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
     Some(answer)
 }
 
+/// Each of `rows` as it stands by the answers among its own that `finds`
+/// takes, but the rows it takes none of. Nearly always it takes them all, so
+/// the room for them is made at once.
+fn standing(
+    rows: Option<&BTreeMap<Vec<u8>, Held>>,
+    finds: impl Fn(&Answer) -> bool,
+) -> Vec<Answer> {
+    let mut answers = Vec::with_capacity(rows.map_or(0, BTreeMap::len));
+    for held in rows.into_iter().flat_map(BTreeMap::values) {
+        answers.extend(stands_by(held.iter().filter(|answer| finds(answer))));
+    }
+    answers
+}
+
 /// The identity of a row: each operand's name and value's
 /// [`identity_key`](Value::identity_key), length-framed, in the row's
 /// name order. Injective over values, so two rows share a key exactly
@@ -358,10 +372,7 @@ impl InMemoryAnswerTable {
     fn found(&self, concept: &ConceptDescriptor) -> Vec<Answer> {
         let layers = LayersRead::of(concept, None);
         let rows = self.total.get(&ProgramAnalysis::node(concept));
-        rows.into_iter()
-            .flat_map(BTreeMap::values)
-            .filter_map(|held| stands_by(held.iter().filter(|answer| answer.is_found(&layers))))
-            .collect()
+        standing(rows, |answer| answer.is_found(&layers))
     }
 
     /// Whether the total holds the row of `key` ([`row_key`]).
@@ -443,25 +454,11 @@ impl AnswerTable for InMemoryAnswerTable {
     }
 
     fn total(&self, concept: &Entity) -> Vec<Answer> {
-        self.total
-            .get(concept)
-            .map(|rows| {
-                rows.values()
-                    .filter_map(|held| stands_by(held.iter()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        standing(self.total.get(concept), |_| true)
     }
 
     fn delta(&self, concept: &Entity) -> Vec<Answer> {
-        self.delta
-            .get(concept)
-            .map(|rows| {
-                rows.values()
-                    .filter_map(|held| stands_by(held.iter()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        standing(self.delta.get(concept), |_| true)
     }
 }
 
