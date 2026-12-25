@@ -3615,6 +3615,23 @@ mod tests {
         Ok(())
     }
 
+    /// [`PersistentTree::root_buffered`] names what waits at the root alone,
+    /// and `None` where the root is not held.
+    #[dialog_common::test]
+    async fn it_names_what_waits_in_the_root() -> Result<()> {
+        let (tree, base, mut storage) = buffered_at_two_levels(NoveltyOp::Retract).await?;
+        let mut delta = Delta::zero();
+        let root = tree.persist(&mut delta)?;
+        spec_flush(&mut delta, &mut storage).await?;
+        let tree = SpecTree::at(crate::helpers::test_subject(), root);
+        let waits = tree.root_buffered(&storage).await?;
+        assert_eq!(waits, Some(vec![probe().to_vec()]), "the root's alone");
+        assert_eq!(tree.root_buffered(&test_storage()).await?, None, "not held");
+        let waits = base.root_buffered(&storage).await?;
+        assert_eq!(waits, Some(Vec::new()), "nothing waits");
+        Ok(())
+    }
+
     /// For a key buffered at two depths the SHALLOWEST op is the newest:
     /// writes land in the root buffer and a flush only moves ops downward, so
     /// deeper always means older. The live read resolves this correctly (the
