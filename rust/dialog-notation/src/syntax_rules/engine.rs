@@ -112,7 +112,7 @@ pub struct Rules {
     /// What the rules test of single parts of a form, by the word the
     /// form applies: each test's word, and the attribute the parts it
     /// holds of are kept under.
-    tests: BTreeMap<String, Vec<(String, AttributeDescriptor)>>,
+    tests: BTreeMap<String, Vec<(tested::Test, AttributeDescriptor)>>,
     /// The template of each conclusion a rule fills, by its key.
     heads: HashMap<String, Head>,
 }
@@ -360,7 +360,10 @@ fn compile(
 /// The claims of the relations the tests of `rules` are read by, each
 /// once.
 fn test_claims<'a>(rules: impl IntoIterator<Item = &'a Lowered>) -> Vec<String> {
-    let kinds: BTreeSet<&String> = rules.into_iter().flat_map(|rule| &rule.tests).collect();
+    let kinds: BTreeSet<&String> = rules
+        .into_iter()
+        .flat_map(|rule| rule.tests.keys())
+        .collect();
     kinds.into_iter().map(|kind| tested::claim(kind)).collect()
 }
 
@@ -1062,21 +1065,21 @@ impl Rules {
         }
         // What the rules test of single parts, by the words of the forms
         // whose parts they are.
-        let mut asked_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut asked_of: BTreeMap<&str, BTreeMap<&str, &tested::Test>> = BTreeMap::new();
         for rule in &lowered {
-            for kind in &rule.tests {
+            for (kind, test) in &rule.tests {
                 for word in &rule.words {
-                    asked_of.entry(word).or_default().insert(kind);
+                    asked_of.entry(word).or_default().insert(kind, test);
                 }
             }
         }
-        let mut tests: BTreeMap<String, Vec<(String, AttributeDescriptor)>> = BTreeMap::new();
+        let mut tests: BTreeMap<String, Vec<(tested::Test, AttributeDescriptor)>> = BTreeMap::new();
         for (word, kinds) in asked_of {
-            for kind in kinds {
+            for (kind, test) in kinds {
                 tests
                     .entry(word.to_string())
                     .or_default()
-                    .push((kind.to_string(), attribute(&tested::attribute(kind))?));
+                    .push((test.clone(), attribute(&tested::attribute(kind))?));
             }
         }
         for claim in test_claims(&lowered) {
@@ -1627,7 +1630,7 @@ impl Rules {
         let mut values: Vec<Option<Value>> = vec![None; parts.len()];
         for (kind, attribute) in tests {
             for (part, value) in parts.iter().zip(&mut values) {
-                if !part.holds(kind) {
+                if !kind.holds(part) {
                     continue;
                 }
                 let value = match value {
@@ -3598,7 +3601,7 @@ mod tests {
             needs: vec![Vec::new()],
             patterns: Vec::new(),
             heads: Vec::new(),
-            tests: BTreeSet::new(),
+            tests: BTreeMap::new(),
         };
         let prelude = phase::Rules::prelude();
         for eval in [Eval::Inverted, Eval::Engine] {

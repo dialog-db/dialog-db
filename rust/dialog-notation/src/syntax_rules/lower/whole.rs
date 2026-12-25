@@ -296,7 +296,7 @@ pub(in crate::syntax_rules) fn lowered(rule: &Read, survey: &Survey) -> Result<L
     let mut concludes = Vec::new();
     let mut rules = Vec::new();
     let mut needs = Vec::new();
-    let (core, tests) = tested::tested(&rule.core)?;
+    let (core, tests) = tested::tested(&rule.core, survey)?;
     for variant in variants(&core)? {
         let mut lowering = Lowering::of(&variant.core);
         let made = lowering.rule(&variant, survey)?;
