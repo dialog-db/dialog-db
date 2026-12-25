@@ -1,0 +1,195 @@
+//! Plays `SCRIPT`, a list of steps, on replicas kept on disk under `OUT`:
+//! written by one release, played on by another.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(deprecated)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result, bail};
+use dialog_capability::Subject;
+use dialog_corpus::{Changes, Entity, PICK, Fact, Selector, Statement as _, Update as _, Value};
+use dialog_credentials::{Credential, Ed25519Signer, SignerCredential};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{onboard, test_grant, test_state, test_system};
+use dialog_peer::{Peer, Session};
+use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_remote_fs::FsAddress;
+use dialog_repository::{Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, contact};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+use dialog_storage::resource::Resource;
+use dialog_varsig::Principal;
+use futures_util::TryStreamExt as _;
+use serde_json::{Value as Json, json};
+
+fn rule(name: &str) -> Json {
+    let v = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, field: &str, is: &str| {
+        json!({ "assert": { "with": { field: { "the": the, "as": "text:" } } }, "where": { "this": v("this"), field: v(is) } })
+    };
+    let head = |the: &str| json!({ "with": { "out": { "the": the, "as": "text:" } } });
+    match name {
+        "labels" => json!({ "assert!": head("out/label"), "when": [read("user/name", "name", "out")] }),
+        "later" => json!({ "assert!": head("out/later"), "when": [read("user/name", "name", "out")] }),
+        "noted" => json!({ "assert!": head("out/noted"), "when": [read("user/name", "name", "out")] }),
+        "forgets" => json!({ "retract!": head("user/nick"), "when": [read("user/name", "name", "name"), read("user/nick", "nick", "out")] }),
+        "alias" => json!({ "deduce": head("user/alias"), "when": [read("user/name", "name", "out")] }),
+        "echoes" => json!({ "assert!": head("out/echo"), "when": [read("user/alias", "alias", "out")] }),
+        other => panic!("no rule {other}"),
+    }
+}
+
+struct One {
+    session: Peer<NativeSpace, Session>,
+    branch: Branch,
+}
+
+async fn open(out: &std::path::Path, name: &str, owned: &Repository<SignerCredential>, signer: &Ed25519Signer) -> Result<One> {
+    let base = Directory::At(out.join(name).to_string_lossy().into_owned());
+    let fresh = !out.join(name).exists();
+    std::fs::create_dir_all(out.join(name))?;
+    let storage = Storage::<NativeSpace>::default().owned_by(test_system().await.did());
+    let credential = dialog_peer::OpenCredential::open("peer".to_string())
+        .at(base.clone())
+        .perform(&CredentialStore::<NativeSpace>::default())
+        .await?;
+    let peer = Peer::new(credential.clone())
+        .at(Location::new(base.clone(), "peer"))
+        .with(storage)
+        .space(test_state(&credential.did()))
+        .grant(test_grant().await)
+        .base(base)
+        .await?;
+    if fresh {
+        onboard(&peer).await?;
+    }
+    let session = peer.session(b"test").space(peer.state()).allow(Subject::any()).await?;
+    if fresh && std::env::var("ALONE").is_err() {
+        let chain = owned.access().claim(owned).delegate(peer.did()).perform(&session).await?;
+        peer.access().save(chain).perform(&session).await?;
+        let host = Principal::did(&Ed25519Signer::import(&[9u8; 32]).await?);
+        let vault = Location::at(out.join("vault").to_string_lossy().to_string());
+        contact(&host).add_address(SiteAddress::Fs(FsAddress::new(vault))).name("origin").perform(&session).await?;
+    }
+    let mine = peer.space("replica").open().perform(&session).await?;
+    let branch = mine.branch("main").open().perform(&session).await?;
+    if fresh && std::env::var("ALONE").is_err() {
+        let origin = contact("origin").connect().repository(Principal::did(signer)).open().perform(&session).await?;
+        let upstream = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(upstream).perform(&session).await?;
+    }
+    Ok(One { session, branch })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn play() -> Result<()> {
+    let Ok(script) = std::env::var("SCRIPT") else { return Ok(()) };
+    let out = PathBuf::from(std::env::var("OUT")?);
+    let steps: Vec<Vec<String>> = script
+        .split(';')
+        .map(|step| step.split_whitespace().map(str::to_string).collect())
+        .filter(|step: &Vec<String>| !step.is_empty())
+        .collect();
+    let signer = Ed25519Signer::import(&[7u8; 32]).await?;
+    let owned: Repository<SignerCredential> = SignerCredential::from(signer.clone()).into();
+    if !out.join("vault").exists() {
+        std::fs::create_dir_all(&out)?;
+        let vault = Location::at(out.join("vault").to_string_lossy().to_string());
+        owned.did().credential().key("self").save(Credential::Signer(owned.credential().clone())).perform(&FileSystem::open(&vault).await?).await?;
+    }
+    let mut peers: BTreeMap<String, One> = BTreeMap::new();
+    for step in &steps {
+        let step: Vec<&str> = step.iter().map(String::as_str).collect();
+        let who = step[1];
+        if !peers.contains_key(who) {
+            peers.insert(who.to_string(), open(&out, who, &owned, &signer).await.with_context(|| format!("open {who}"))?);
+        }
+        let One { session, branch } = &peers[who];
+        let done: Result<()> = async {
+            match step[0] {
+                "write" => {
+                    let mut batch = Changes::new();
+                    for row in step[2..].chunks(3) {
+                        batch.associate(row[0].parse()?, row[1].parse()?, Value::String(row[2].into()), PICK::One_);
+                    }
+                    branch.transaction().integrate(batch).commit().publish().perform(session).await?;
+                }
+                "rules" => {
+                    let mut transaction = branch.transaction();
+                    for name in &step[2..] {
+                        transaction = match rule(name).get("deduce") {
+                            Some(_) => transaction.assert(serde_json::from_value::<DeductiveRule>(rule(name))?),
+                            None => transaction.assert(serde_json::from_value::<InductiveRule>(rule(name))?),
+                        };
+                    }
+                    transaction.commit().publish().perform(session).await?;
+                }
+                "layer" => {
+                    let layer: Entity = step[2].parse()?;
+                    branch.transaction().assert(LayerDeclaration::new(layer.clone(), LayerType::Branch)).commit().publish().perform(session).await?;
+                    branch.refresh(session).await?;
+                    let stack = branch.stack().perform(session).await?;
+                    let mut transaction = stack.transaction();
+                    for name in &step[3..] {
+                        transaction = match rule(name).get("deduce") {
+                            Some(_) => transaction.assert(serde_json::from_value::<DeductiveRule>(rule(name))?.at(layer.clone())),
+                            None => transaction.assert(serde_json::from_value::<InductiveRule>(rule(name))?.at(layer.clone())),
+                        };
+                    }
+                    transaction.commit().publish().perform(session).await?;
+                }
+                // A commit through the stack, as an app with layers makes.
+                "stacked" => {
+                    let stack = branch.stack().perform(session).await?;
+                    let mut batch = Changes::new();
+                    for row in step[2..].chunks(3) {
+                        batch.associate(row[0].parse()?, row[1].parse()?, Value::String(row[2].into()), PICK::One_);
+                    }
+                    stack.transaction().integrate(batch).commit().publish().perform(session).await?;
+                }
+                // What the alias rule answers, on the branch and on the stack.
+                "ask" => {
+                    let concept: dialog_query::ConceptDescriptor = serde_json::from_value(json!({ "with": { "alias": { "the": "user/alias", "as": "text:" } } }))?;
+                    let mut terms = dialog_query::Parameters::new();
+                    for name in ["this", "alias"] {
+                        terms.insert(name.to_string(), dialog_query::Term::<dialog_query::Any>::var(name));
+                    }
+                    let query = dialog_query::ConceptQuery { predicate: concept, terms };
+                    use dialog_query::query::Output as _;
+                    let alone = branch.select(query.clone()).perform(session).try_vec().await?.len();
+                    let stack = branch.stack().perform(session).await?;
+                    let through = stack.query().select(query).perform(session).try_vec().await?.len();
+                    let pointer = branch.claims().select(Selector::new().the("dialog.branch/tree".parse()?)).to_owned().perform(session).await?.try_collect::<Vec<Fact>>().await?.len();
+                    println!("SHOW {} {who} alias: {alone} rows alone, {through} through the stack, {pointer} layers pointed at", step.get(2).unwrap_or(&""));
+                }
+                "push" => {
+                    branch.push().perform(session).await?;
+                }
+                "pull" => {
+                    branch.pull(Download::MinimalRanges).perform(session).await?;
+                }
+                "upgrade" => println!("UPGRADE {who}: {:?}", branch.upgrade_rules().perform(session).await?),
+                "show" => {
+                    for one in ["user/name", "user/nick", "out/label", "out/later", "out/noted", "out/echo"] {
+                        let selector = Selector::new().the(one.parse()?);
+                        let facts: Vec<Fact> = branch.claims().select(selector).to_owned().perform(session).await?.try_collect().await?;
+                        let mut said: Vec<String> = facts.into_iter().map(|fact| format!("{}={}", fact.of.to_string().replace("user:", ""), match fact.is { Value::String(text) => text, other => format!("{other:?}") })).collect();
+                        said.sort();
+                        println!("SHOW {} {who} {one}: {}", step.get(2).unwrap_or(&""), said.join(" "));
+                    }
+                }
+                other => bail!("no step {other}"),
+            }
+            branch.refresh(session).await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = done {
+            println!("ERROR {step:?}: {error:#}");
+        }
+    }
+    println!("PLAYED {}", steps.len());
+    Ok(())
+}
