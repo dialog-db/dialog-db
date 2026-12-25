@@ -191,6 +191,14 @@ impl Branch {
     /// fails the pull and leaves the head where it was: the branch never
     /// points at blocks the download was asked for and the store lacks.
     ///
+    /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
+    /// no layer, so one that both sides moved is read on its newer side alone
+    /// until a sync merges it, and [`Stack::set_aside`] says which layer waits
+    /// for that.
+    ///
+    /// [`Stack::sync`]: crate::Stack::sync
+    /// [`Stack::set_aside`]: crate::Stack::set_aside
+    ///
     /// Chain [`Pull::from`] to pull from one branch alone instead.
     pub fn pull(&self, download: Download) -> Pull<'_> {
         Pull::new(self, download)
