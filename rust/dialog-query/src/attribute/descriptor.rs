@@ -891,7 +891,7 @@ impl AttributeDescriptor {
         if let Some(content_type) = self.content_type {
             entries.push((
                 field::AS,
-                ENTITY.reference_of(content_type.uri().as_bytes()),
+                ENTITY.reference_of(identity::type_name(content_type).as_bytes()),
             ));
         }
         if !self.among().is_empty() {
@@ -1617,7 +1617,7 @@ mod collection_tests {
         if let Some(content_type) = sequence.content_type() {
             entries.push((
                 field::AS,
-                ENTITY.reference_of(content_type.uri().as_bytes()),
+                ENTITY.reference_of(identity::type_name(content_type).as_bytes()),
             ));
         }
         assert_eq!(sequence.reference(), ATTRIBUTE.map(entries));
