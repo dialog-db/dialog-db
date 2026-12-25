@@ -633,8 +633,10 @@ What this changes for you:
 - A rule laid over a query that the branch already holds keeps its place
   there too. It counted as the newest.
 - A rule or a fact this replica retracts in a layer it cannot read whole
-  fires no effect once the layer reads: the commit that retracted it has
-  run the rules over that already. A build between
+  fires no effect of the primary or of another layer once the layer reads:
+  the commit that retracted it has run those over that already. An effect
+  held by the unread layer itself has not run, and still fires on it, as
+  before. A build between
   [#1498](https://github.com/dialog-db/dialog-db/pull/1498) and this change
   fired the effects a second time, or, for a retracted rule, where the commit
   fires none.
