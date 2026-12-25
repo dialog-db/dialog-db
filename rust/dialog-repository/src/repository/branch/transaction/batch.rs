@@ -48,6 +48,7 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
+use crate::rules::source_attr;
 use crate::rules::syntax::refuse_joint;
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
@@ -1753,7 +1754,7 @@ where
                     env,
                 ))
             });
-            let source = crate::rules::source_attr();
+            let source = source_attr();
             let withdrawn = || {
                 let retracted = |(the, of, change): &(CorpusRelation, Entity, Change)| {
                     let gone = *the == source && matches!(change, Change::Retract(_));
