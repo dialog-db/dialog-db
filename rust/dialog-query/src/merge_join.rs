@@ -256,6 +256,29 @@ where
     }
 }
 
+/// `input`'s rows in ascending `key` order, for a merge of an input that
+/// arrives in another: a scan of a range of numbers, which is in value order.
+/// It reads the input to its end first, which is what a merge does with it
+/// anyway, so it asks a store for nothing more.
+pub(crate) fn sorted<'a, S, K, Key>(input: S, key: K) -> impl Selection + 'a
+where
+    S: Selection + 'a,
+    K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
+    Key: Ord + ConditionalSend + ConditionalSync + 'a,
+{
+    try_stream! {
+        let mut rows = Vec::new();
+        for await row in input {
+            let row = row?;
+            rows.push((key(&row), row));
+        }
+        rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (_, row) in rows {
+            yield row;
+        }
+    }
+}
+
 /// Intersects N selections all sorted on the same shared variable, joining
 /// every N-way group whose key is present on *every* input.
 ///
