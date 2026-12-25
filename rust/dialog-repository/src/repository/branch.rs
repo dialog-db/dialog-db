@@ -132,6 +132,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cause_match_tests;
+#[cfg(test)]
 mod cold_listing_tests;
 #[cfg(test)]
 mod cold_lookup_tests;
@@ -203,6 +205,8 @@ mod named_layer_tests;
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod optional_layer_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
