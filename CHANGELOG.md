@@ -2710,6 +2710,23 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A cold read of several relations waits for fewer round trips
+
+[#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
+
+A join asked how many facts each of its scans spans one after another, and
+each scan waited until the read knew whether a rule derives its relation. The
+scans are now weighed together, and each sets out while that question is on
+its way.
+
+What this changes for you:
+
+- A read of several relations on a replica that has yet to fetch them waits
+  for fewer round trips: 4 where it waited for 6, over three relations and one
+  layer. It fetches the same blocks and answers the same.
+
+Why: none of these answers decides whether the others are needed.
+
 ### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
 
 [#1140](https://github.com/dialog-db/dialog-db/pull/1140) (target notation
