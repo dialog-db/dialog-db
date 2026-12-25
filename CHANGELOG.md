@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription to what a branch reports of its rules follows the rules of a durable layer
+
+[#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
+
+A stack answers `dialog.rule/error`, `dialog.rule/invalid` and
+`dialog.rule/quarantined` over the rules of every layer it reads. A
+subscription to one of them did not see that a durable layer had moved to
+another tree, so a rule a peer wrote there and this release cannot use was
+in a read's rows and missing from the subscription's.
+
+What this changes for you:
+
+- A subscription to one of the three gives the row of such a rule at the next
+  poll after the layer moves, and gives it up once the rule is retracted.
+- So it does for a layer declared after the subscription was made.
+- A read answers as before, and so does a subscription over the primary.
+
+Why: what a replica sets aside is reported, to a standing read too.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
@@ -446,29 +465,6 @@ Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
 
-### A merge on a replica that holds part of the tree fetches what the two sides changed
-
-[#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
-
-A pull that merges compares both heads with the base they share, and loads a
-level of the trees at a time. It opened one root and loaded its children
-before it opened the other, so it fetched children both trees hold, which
-cancel once both roots are open. A merge of one fact a side could fetch most
-of a small tree. It now opens both sides before it loads.
-
-What this changes for you:
-
-- A merging pull on a partial replica fetches fewer blocks. With one fact
-  written on each side over 20,000 facts, it fetches 5 blocks (0.4 MB) where
-  it fetched 621 (27.8 MB).
-- A merge of large changes fetches less as well, in no more round trips: with
-  2,400 facts changed on each side of 20,000, 409 blocks where it fetched
-  658, in 41 round trips where it took 57.
-- The merged tree is the same.
-
-Why: a pull with a small change on each side is the common one, and what it
-fetched followed the shape of the tree and not the change.
-
 ### Breaking: one fact of several relations under `unless` leaves out what holds all of them
 
 [#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
@@ -503,6 +499,29 @@ stored form and their identity. A rule of this spelling gets another identity
 when it is written again. No release takes the spelling, but a branch written by
 a pre-release may hold such a rule: it goes on answering as two `unless` until
 it is retracted, so retract it before writing it again.
+
+### A merge on a replica that holds part of the tree fetches what the two sides changed
+
+[#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
+
+A pull that merges compares both heads with the base they share, and loads a
+level of the trees at a time. It opened one root and loaded its children
+before it opened the other, so it fetched children both trees hold, which
+cancel once both roots are open. A merge of one fact a side could fetch most
+of a small tree. It now opens both sides before it loads.
+
+What this changes for you:
+
+- A merging pull on a partial replica fetches fewer blocks. With one fact
+  written on each side over 20,000 facts, it fetches 5 blocks (0.4 MB) where
+  it fetched 621 (27.8 MB).
+- A merge of large changes fetches less as well, in no more round trips: with
+  2,400 facts changed on each side of 20,000, 409 blocks where it fetched
+  658, in 41 round trips where it took 57.
+- The merged tree is the same.
+
+Why: a pull with a small change on each side is the common one, and what it
+fetched followed the shape of the tree and not the change.
 
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
@@ -993,9 +1012,6 @@ What this changes for you:
 
 - A rule that joins the branch's metadata fires in every link of a batch, as it
   does when the links are published one at a time, each with its own revision.
-- A rule that joins a session fact still loses rows in the later links of a
-  batch on a branch without a stack
-  ([#1633](https://github.com/dialog-db/dialog-db/issues/1633)).
 - `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
   the batch's next transaction, answer the branch's metadata, with the tip of
   the batch as its revision. This holds for a batch of a stack from its first
@@ -3770,6 +3786,40 @@ manifest showed with `value_encoding`.
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
 
+### Breaking: a fallback is judged only in the rows it is given in
+
+[#1668](https://github.com/dialog-db/dialog-db/pull/1668), for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
+
+A fallback read of a value of `any`, `({:source ?s :fallback ?d} coalesce ?t)`
+with `?t` written where the claim takes a text, was judged in every row or in
+none. Read alone, one of another type took away the row whose source was
+there. Taken out by a pattern or by an equality, it was concluded, or stored,
+as it was. What the `coalesce` gives is judged now: a row with its source is
+given it, whatever the fallback, and a row with none and a fallback of another
+type is no match.
+
+What this changes for you:
+
+- A row that was missing is given, and one that held a value its claim does not
+  take is gone. A number is read as the claim's type, as one read alone is.
+- `Coalesce` reads what it gives through the kind of its `is`, where that has
+  one. A value of another kind failed the read with
+  `EvaluationError::KindMismatch`, and is no match now.
+
+Why: the maintainer's ruling of 2026-12-14 narrows `any` to the type it is sent
+to, and what is sent is what the `coalesce` gives.
+
+#### Compatibility and migration
+
+- A rule whose fallback comes out of a value of `any` and goes where a type is
+  claimed has another identity: its `coalesce` names the type of what it gives.
+  Every other rule is the one it was. v0.5.0 has no notation, so only a replica
+  written with a build between releases can hold one. There the stored rule
+  stands beside the one written again, and answers as it did, until it is
+  retracted.
+- Nothing is rewritten. An older build reads the new rule, and a row whose
+  value does not fit fails the read there.
+
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
 [#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
@@ -4202,6 +4252,27 @@ binds the subject is the planner's choice, which may not change an answer.
   command already sent: send the command again. A deduction is computed as
   it is read, and answers at once.
 
+### A read after a write that landed finds it, also when writers race
+
+[#1673](https://github.com/dialog-db/dialog-db/pull/1673), for [#1387](https://github.com/dialog-db/dialog-db/issues/1387).
+
+A cell, a
+branch's head among them, keeps what its store last answered. The store can
+answer the requests callers make at the same time in another order than it
+applied them, and the last answer was kept: that of an older write could
+put an older head back over a newer one.
+
+What this changes for you:
+
+- A branch or a stack that callers write through at the same time stands
+  at the newest head they published. Until its next write or refresh it
+  could stand at an older one, and a read then missed a write that had
+  reported it landed. Nothing was lost from the store.
+- A durable layer of the stack, and the revision of the primary that
+  `session:` records, follow the newest head in the same way.
+
+Why: a write that reports it landed is there for the next read.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the
@@ -4373,6 +4444,23 @@ forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
 
+### A credential store keeps every key when threads open it at once
+
+[#1678](https://github.com/dialog-db/dialog-db/pull/1678), for [#1677](https://github.com/dialog-db/dialog-db/issues/1677).
+
+Two threads that opened the keys of one directory for the first time at the
+same moment each opened a space for them, and the second took the place of the
+first. In memory that space was empty, so a key the first had just kept was
+gone, and the next open of its name made another key.
+
+What this changes for you:
+
+- Every thread goes on with the first space kept for a directory. A
+  `CredentialStore` on disk or in the browser answers as before.
+- `Pool` has a new method, `get_or_insert`.
+
+Why: a peer opened twice under one name has to act with one key.
+
 ### Fields over one relation each read every value a rule derives for it
 
 [#1290](https://github.com/dialog-db/dialog-db/pull/1290), which fixes
@@ -4495,6 +4583,36 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+
+### Every link of a batch reads the session
+
+[#1683](https://github.com/dialog-db/dialog-db/pull/1683), for [#1633](https://github.com/dialog-db/dialog-db/issues/1633).
+
+A transaction batch of a branch without a stack read the session in its first
+link only. A rule that joins a session fact stored rows for that link and none
+for the later ones, and one with an `unless` over such a fact stored rows it
+should not have, with no error.
+
+What this changes for you:
+
+- Each link reads the branch's session overlay as it stands when the link is
+  opened, with what the links before it wrote into `session:` and without what
+  they retracted. A batch stores, link by link, what its links store when they
+  are published one at a time, and what a batch of a stack stores.
+- `TransactionBatch::query` and `TransactionBatch::select` answer session
+  facts too, on a branch without a stack.
+- A session fact that one link writes and a later link retracts is gone once
+  the batch is published. On a branch without a stack it came back.
+- What a batch writes into the session still shows to other readers only once
+  the batch is published.
+- A batch's session writes land last, at its publish. Where something else writes
+  a one-valued session fact that a link wrote, before the batch is published, the
+  batch's value stands, for its later links' rules too. Links published one at a
+  time would have left the other's.
+- Rows an earlier release left out are not added, and rows it should not have
+  stored are not taken out: rules fire on writes made from now on.
+
+Why: a rule that loses rows with no error is a wrong answer nothing reports.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 
@@ -4725,6 +4843,37 @@ Why: what a check is given must end, whatever rule about syntax a
 document or a peer wrote. Counting at the places a review found costly
 left other places uncounted, review after review; one meter that every
 step of the matcher and the filler burns leaves none.
+
+### An optional read in a layer another premise binds keeps its row, in any premise order
+
+[#1476](https://github.com/dialog-db/dialog-db/pull/1476), for [#1331](https://github.com/dialog-db/dialog-db/issues/1331).
+
+`(?d :doc/note (option ?n) :in ?l)` beside `(?d :doc/shared* ?l)` reads the
+note of the layer `?l` names, and where that layer holds none it gives the row
+with no note. The optional read is now taken after a premise that names its
+layer, and a merge of the reads looks for the note in the layer of each row.
+
+What this changes for you:
+
+- These reads lost rows, and keep them now: a rule, a concept or a query with
+  an optional read in a layer a variable names, where another premise binds
+  the variable from many values or from a derived relation, or where the read
+  is merged with the other premises. The row of an entity with no value in
+  that layer was missing, in every premise order.
+- These reads failed, and answer now: the same, merged, where some entity has
+  no value of the relation in any layer. The error was `Can not set "l" to
+  Absent because it is already set`.
+- A live query over such a read follows every write. It missed a new entity
+  with no optional value, and dropped one whose optional value was retracted
+  ([#1523](https://github.com/dialog-db/dialog-db/issues/1523)).
+- Two optional reads of one variable, `(option ?n)`, compare what the layer
+  read holds. A value in another layer no longer drops the row.
+- A name no layer has, bound by a stored or a derived fact, is a layer that
+  holds nothing. A layer named by `=` or written in place answered so already.
+- The reads and their round trips are the same.
+
+Why: `option` says the row stays. Which premise bound the layer, and the order
+the engine reads in, are not the author's to know.
 
 ### Breaking: a rule about syntax refuses with a code its author chooses
 

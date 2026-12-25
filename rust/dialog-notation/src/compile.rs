@@ -3588,14 +3588,19 @@ impl Scope {
             }
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
-            // and the fallback where it is absent.
+            // and the fallback where it is absent. `as:` is the type of what
+            // it gives: a row it gives another is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
-                    cells.insert(cell.into(), self.term(term, None)?);
+                    let term = match (cell, formula.at("as")) {
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        _ => self.term(term, None)?,
+                    };
+                    cells.insert(cell.into(), term);
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
