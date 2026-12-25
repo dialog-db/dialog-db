@@ -1,0 +1,28 @@
+diff --git a/rust/dialog-query/src/definition/tests.rs b/rust/dialog-query/src/definition/tests.rs
+index 27aed04ce..c55a9cbe8 100644
+--- a/rust/dialog-query/src/definition/tests.rs
++++ b/rust/dialog-query/src/definition/tests.rs
+@@ -1183,3 +1183,23 @@ fn it_refuses_a_rule_with_too_many_orders_to_try() {
+     let definition = Definition::read(&holding(&said)).expect("a definition");
+     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
+ }
++
++#[test]
++fn zz_cost_of_canonical() {
++    for count in [16usize, 32, 64, 128, 256] {
++        let mut said = String::new();
++        for at in 1..=count {
++            for the in [":a/b", ":a/c"] {
++                said += &format!("(:memory claim/one {{:the {the} :of ?0 :is ?{at}}}) ");
++            }
++        }
++        let held = holding(&said);
++        let bytes = said.len();
++        let at = std::time::Instant::now();
++        let definition = Definition::read(&held).expect("a definition");
++        let read = at.elapsed();
++        let at = std::time::Instant::now();
++        let ok = definition.canonical().map(|_| ()).map_err(|error| error.to_string());
++        println!("## {count} alike, {bytes} bytes as text: read {read:?}, canonical {:?} {ok:?}", at.elapsed());
++    }
++}

@@ -584,3 +584,30 @@ async fn fifth() -> Result<()> {
     }
     Ok(())
 }
+#[tokio::test]
+async fn joint() -> Result<()> {
+    let c = "(claim (:app/a* any) :demo.app/a)\n(claim (:app/b* any) :demo.app/b)\n";
+    let form = ["(app/overdue todo:1)", "(app/other todo:2)"];
+    let other = "(deduce (?f :syntax/expansion* `(?t :app/x 1)) :name :app/other (?f :syntax/form `(app/other ?t)))\n";
+    let r1 = "(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)) (unless (?f :app/b* _)))\n(deduce (?f :syntax/warning* \"A\") (?f :app/a* _))\n";
+    let r2 =
+        "(deduce (?f :app/b* 1) (?f :syntax/form `(app/overdue ?t)) (unless (?f :app/a* _)))\n";
+    let o = format!("{OVERDUE}\n{other}");
+    run("cycle: mine alone", &format!("{c}{o}{r1}"), &form).await?;
+    run("cycle: theirs alone", &format!("{c}{o}{r2}"), &form).await?;
+    run("cycle: both", &format!("{c}{o}{r1}{r2}"), &form).await?;
+    let g1 = "(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)))\n";
+    let g2 = "(deduce (?f :syntax/warning* \"none\") (?f :syntax/form `(app/overdue ?t)) (unless (?f :app/a* _)))\n";
+    let g3 =
+        "(deduce (?f :app/a* ?n) (?f :syntax/form `(app/overdue ?t)) (?f :app/b* (count ?n)))\n";
+    run("fold: mine alone", &format!("{c}{o}{g1}{g2}"), &form).await?;
+    run("fold: theirs alone", &format!("{c}{o}{g3}"), &form).await?;
+    run("fold: both", &format!("{c}{o}{g1}{g2}{g3}"), &form).await?;
+    run(
+        "audit rule without an operator",
+        &format!("{o}(deduce (?f :syntax/warning* \"seen\") (?f :syntax/expansion* _))"),
+        &form,
+    )
+    .await?;
+    Ok(())
+}
