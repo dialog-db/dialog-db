@@ -253,6 +253,28 @@ pub struct Covered {
     pub taken: Vec<Version>,
 }
 
+/// What is left of the entries that several records cover, each settled
+/// against one state of the receiver: an entry by its entity-ordered key,
+/// with the claims of it no record takes out, or nothing when they take out
+/// all. An entry several records cover is one of these, less what each takes.
+pub fn surviving(covered: impl IntoIterator<Item = Covered>) -> Vec<(Key, Option<Datum>)> {
+    let mut left: Vec<(Key, Option<Datum>)> = Vec::new();
+    let mut at: HashMap<Key, usize> = HashMap::new();
+    for Covered { key, held, taken } in covered {
+        match at.get(&key) {
+            Some(&at) => {
+                let standing = left[at].1.take();
+                left[at].1 = standing.and_then(|standing| standing.retire_covered(&taken));
+            }
+            None => {
+                at.insert(key.clone(), left.len());
+                left.push((key, held.retire_covered(&taken)));
+            }
+        }
+    }
+    left
+}
+
 /// The entries of `named` that `record` takes out, each with the versions of
 /// it that go: those the record names, less those it names for another value.
 ///
@@ -317,7 +339,7 @@ impl Settled {
             .flat_map(|(_, held)| held.versions().copied())
             .collect();
         let mut settled = Self {
-            covered: Vec::new(),
+            covered: Vec::with_capacity(named.len()),
             unsettled: Vec::new(),
         };
         for (key, held) in named {
@@ -465,10 +487,15 @@ where
 }
 
 /// How many records [`screen_history`] screens ahead of the one it is
-/// emitting. Each covering record's slot scan is a read of the receiver's
-/// tree, which over a partial replica is a round trip; screened one at a
-/// time they would cost one round trip each, in a row.
-const SCREEN_LOOKAHEAD: usize = 16;
+/// emitting, and how many a graft repairs by together. Each covering
+/// record's slot scan is a read of the receiver's tree, which over a partial
+/// replica is a round trip, and what the scan leaves open is one of the
+/// history ([`taken`]). Screened one at a time they would cost one round trip
+/// each, in a row, and screened a few at a time one for every few. All of
+/// them are read in the end, so asking for more at once asks for nothing
+/// more, and a remote is still sent no more at once than the window of the
+/// scheduler its reads go through.
+pub const SCREEN_LOOKAHEAD: usize = 256;
 
 /// Screen the **history-region** slice of an incoming merge
 /// differential: every record appends (history keys are unique and
@@ -1282,6 +1309,50 @@ mod screen_tests {
             store.store(block.clone());
             observing.store(block);
         }
+    }
+
+    /// An entry several records cover stands on the claims none of them takes
+    /// out, and goes when together they take out all, though each was settled
+    /// against the whole entry.
+    #[dialog_common::test]
+    fn it_keeps_the_claims_no_record_takes_out() -> Result<()> {
+        let fact = Fact {
+            the: "task/label".parse()?,
+            of: Entity::new()?,
+            is: Value::String("label".into()),
+        };
+        let versions = [1u8, 2, 3].map(|at| Version::new(Origin::from([at; 32]), Edition::new(0)));
+        let mut held = Datum::for_fact(&fact);
+        held.version = Some(versions[0]);
+        held.collapsed = versions[1..].to_vec();
+        let covered = |key: u8, taken: &[Version]| Covered {
+            key: Key::from(vec![key]),
+            held: held.clone(),
+            taken: taken.to_vec(),
+        };
+
+        let left = surviving([
+            covered(1, &versions[..1]),
+            covered(2, &versions[..2]),
+            covered(1, &versions[1..2]),
+            covered(2, &versions[2..]),
+            covered(2, &versions[..1]),
+        ]);
+        let standing: Vec<(Key, Vec<Version>)> = left
+            .into_iter()
+            .map(|(key, datum)| {
+                let versions = datum.iter().flat_map(Datum::versions).copied().collect();
+                (key, versions)
+            })
+            .collect();
+        assert_eq!(
+            standing,
+            [
+                (Key::from(vec![1]), vec![versions[2]]),
+                (Key::from(vec![2]), Vec::new()),
+            ]
+        );
+        Ok(())
     }
 
     /// Screening covering records must scan their slots concurrently, and

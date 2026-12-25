@@ -2872,6 +2872,10 @@ What this changes for you:
 - A commit that replaces a value and then takes the new one out again, by
   retracting it or by replacing it too, now records a retraction of the
   replaced value as well. Without it that value would come back in a merge.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is about one round
+  trip more, for one retraction or for hundreds: they are settled together, up
+  to 256 at once.
 - `BufferedBatch::amend_reusing` and `BufferedBatch::apply_telling` take what
   the batches that wrote the version replaced, from
   `BufferedBatch::take_replaced`. Pass `Replaced::default()` for a batch that
