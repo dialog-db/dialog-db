@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base58::ToBase58 as _;
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Entity, MAX_DEPTH, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
 use dialog_query::session::{QuarantineReason, RuleRegistry};
@@ -851,6 +851,23 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("{what}: {error}"))
 }
 
+/// `error`, said of `form`.
+fn about(form: &Syntax, error: Error) -> Error {
+    match error {
+        Error::Refused(why) => Error::Refused(format!("{form}: {why}")),
+        error => error,
+    }
+}
+
+/// How deep a form nests before a value that holds it may pass
+/// [`MAX_DEPTH`]: a node is up to three composites deep.
+const DEEP: usize = MAX_DEPTH / 4;
+
+fn entity(name: String) -> Result<Entity, Error> {
+    name.parse()
+        .map_err(|error| refused("the entity of a form", error))
+}
+
 impl Rules {
     /// The rules about syntax `text` writes, with the claims of the
     /// relations of their authors' own that they read and conclude. A
@@ -1420,15 +1437,6 @@ impl Rules {
             forms: Forms::default(),
         };
         let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
-        let entity = |name: String| -> Result<Entity, Error> {
-            name.parse()
-                .map_err(|error| refused("the entity of a form", error))
-        };
-        let resolved = |attribute: &AttributeDescriptor, value: Value| {
-            attribute
-                .resolve(value)
-                .map_err(|error| refused("a fact of a form", error))
-        };
         for (at, form) in forms.iter().enumerate() {
             let same = seen.entry(numbered(form)).or_default();
             if let Some(before) = same.iter().find(|before| forms[**before] == *form) {
@@ -1440,79 +1448,100 @@ impl Rules {
             }
             same.push(at);
             held.forms.first.push(at);
-            // A tree that is kept as no value is refused as it was when
-            // every form was written as one.
-            if !fit::valid(form) {
-                form.value()?;
-            }
             let this = entity(format!("form:{at}"))?;
             held.forms.entities.push(this.clone());
-            let word = form.applies().unwrap_or_default();
-            let mut with = self
-                .parts_tested(word, form)?
-                .into_iter()
-                .map(|(attribute, part)| resolved(attribute, part))
-                .collect::<Result<Vec<_>, _>>()?;
-            // Where the engine evaluates the rules whole the form is
-            // kept as it is: nothing is matched here.
-            if self.eval == Eval::Engine {
-                let [operator, value, key, pairs, after] = &self.form;
-                with.push(resolved(operator, Value::String(word.to_string()))?);
-                with.push(resolved(value, form.value()?)?);
-                // The keyword pairs among its parts, read out once.
-                if let Some((named, last)) = keyed(form) {
-                    with.push(resolved(pairs, named.value()?)?);
-                    with.push(resolved(after, last.value()?)?);
-                }
-                for name in form
-                    .operand()
-                    .into_iter()
-                    .flat_map(|operand| operand.terms.keys())
-                {
-                    with.push(resolved(key, Value::String(name.clone()))?);
-                }
-                held.facts.push(ConceptStatement { this, with });
-                if self.words.contains(word) && !held.forms.words.contains(word) {
-                    held.forms.words.insert(word.to_string());
-                }
-                continue;
+            // A tree that is kept as no value, one that nests too deep
+            // among them, is refused at its form, and the others stand.
+            if let Err(error) = self.hold(at, form, this, &mut held) {
+                held.forms.refused.insert(at, about(form, error));
             }
-            let Some(indices) = self.by_word.get(word) else {
-                continue;
-            };
-            if !held.forms.words.contains(word) {
+        }
+        Ok(held)
+    }
+
+    /// Keep `form`, the one at `at`, as facts of `this` in `held`. Where
+    /// it cannot be kept no fact of it is.
+    fn hold<'f>(
+        &self,
+        at: usize,
+        form: &'f Syntax,
+        this: Entity,
+        held: &mut Held<'f>,
+    ) -> Result<(), Error> {
+        let resolved = |attribute: &AttributeDescriptor, value: Value| {
+            attribute
+                .resolve(value)
+                .map_err(|error| refused("a fact of a form", error))
+        };
+        if !fit::valid(form) {
+            form.value()?;
+        }
+        let word = form.applies().unwrap_or_default();
+        let mut with = self
+            .parts_tested(word, form)?
+            .into_iter()
+            .map(|(attribute, part)| resolved(attribute, part))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Where the engine evaluates the rules whole the form is
+        // kept as it is: nothing is matched here.
+        if self.eval == Eval::Engine {
+            let [operator, value, key, pairs, after] = &self.form;
+            with.push(resolved(operator, Value::String(word.to_string()))?);
+            with.push(resolved(value, form.value()?)?);
+            // The keyword pairs among its parts, read out once.
+            if let Some((named, last)) = keyed(form) {
+                with.push(resolved(pairs, named.value()?)?);
+                with.push(resolved(after, last.value()?)?);
+            }
+            for name in form
+                .operand()
+                .into_iter()
+                .flat_map(|operand| operand.terms.keys())
+            {
+                with.push(resolved(key, Value::String(name.clone()))?);
+            }
+            held.facts.push(ConceptStatement { this, with });
+            if self.words.contains(word) && !held.forms.words.contains(word) {
                 held.forms.words.insert(word.to_string());
             }
-            // Every pattern of the word, within what one form may spend.
-            let (_, own) = grant(form);
-            let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
-                let mut matched = Vec::with_capacity(indices.len());
-                for index in indices {
-                    let read = &self.patterns[*index];
-                    match every(form, &read.said.read, Order::Written) {
-                        Ok(ways) => matched.push((*index, ways)),
-                        Err(gave_up) => return Err((read, gave_up)),
-                    }
+            return Ok(());
+        }
+        let Some(indices) = self.by_word.get(word) else {
+            return Ok(());
+        };
+        if !held.forms.words.contains(word) {
+            held.forms.words.insert(word.to_string());
+        }
+        // Every pattern of the word, within what one form may spend.
+        let (_, own) = grant(form);
+        let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
+            let mut matched = Vec::with_capacity(indices.len());
+            for index in indices {
+                let read = &self.patterns[*index];
+                match every(form, &read.said.read, Order::Written) {
+                    Ok(ways) => matched.push((*index, ways)),
+                    Err(gave_up) => return Err((read, gave_up)),
                 }
-                Ok(matched)
-            });
-            let matched = match matched {
-                Ok(matched) => matched,
-                Err((read, gave_up)) => {
-                    held.forms
-                        .refused
-                        .insert(at, self.gave_up_on(form, read, gave_up));
-                    continue;
-                }
-            };
-            let mut each = Vec::new();
-            for (index, ways) in matched {
-                let read = &self.patterns[index];
-                // A way in which a run the rule reads member by member
-                // took no member is one the rule concludes nothing of:
-                // nothing is kept of it, and the engine is asked nothing
-                // about it.
-                let ways: Vec<Bindings<'f>> = match read.said.members.is_empty() {
+            }
+            Ok(matched)
+        });
+        let matched = match matched {
+            Ok(matched) => matched,
+            Err((read, gave_up)) => {
+                held.forms
+                    .refused
+                    .insert(at, self.gave_up_on(form, read, gave_up));
+                return Ok(());
+            }
+        };
+        let mut each = Vec::new();
+        for (index, ways) in matched {
+            let read = &self.patterns[index];
+            // A way in which a run the rule reads member by member
+            // took no member is one the rule concludes nothing of:
+            // nothing is kept of it, and the engine is asked nothing
+            // about it.
+            let ways: Vec<Bindings<'f>> = match read.said.members.is_empty() {
                     true => ways,
                     false => ways
                         .into_iter()
@@ -1523,60 +1552,59 @@ impl Rules {
                         })
                         .collect(),
                 };
-                if ways.is_empty() {
-                    continue;
-                }
-                if !read.said.each && read.said.kept.is_empty() {
-                    with.push(resolved(&read.fits, Value::Boolean(true))?);
-                } else {
-                    for (number, way) in ways.iter().enumerate() {
-                        let mut parts = Vec::with_capacity(read.parts.len());
-                        for ((attribute, name), takes) in
-                            read.parts.iter().zip(&read.said.kept).zip(&read.said.takes)
-                        {
-                            // A run the rule reads member by member is
-                            // kept so: a fact a member, and no list.
-                            if read.said.members.contains(name) {
-                                if let Some(Binding::Many(members) | Binding::Set(members)) =
-                                    way.get(name)
-                                {
-                                    for member in members {
-                                        parts.push(resolved(attribute, member.value()?)?);
-                                    }
+            if ways.is_empty() {
+                continue;
+            }
+            if !read.said.each && read.said.kept.is_empty() {
+                with.push(resolved(&read.fits, Value::Boolean(true))?);
+            } else {
+                for (number, way) in ways.iter().enumerate() {
+                    let mut parts = Vec::with_capacity(read.parts.len());
+                    for ((attribute, name), takes) in
+                        read.parts.iter().zip(&read.said.kept).zip(&read.said.takes)
+                    {
+                        // A run the rule reads member by member is
+                        // kept so: a fact a member, and no list.
+                        if read.said.members.contains(name) {
+                            if let Some(Binding::Many(members) | Binding::Set(members)) =
+                                way.get(name)
+                            {
+                                for member in members {
+                                    parts.push(resolved(attribute, member.value()?)?);
                                 }
-                                continue;
                             }
-                            // A variable under a key the form leaves out
-                            // took nothing: no fact says its part.
-                            if let Some(part) = kept(way, name, *takes)? {
-                                parts.push(resolved(attribute, part)?);
-                            }
+                            continue;
                         }
-                        match read.said.each {
-                            true => {
-                                let way = entity(format!("way:{at}-{index}-{number}"))?;
-                                with.push(resolved(&read.way, Value::Entity(way.clone()))?);
-                                if !parts.is_empty() {
-                                    each.push(ConceptStatement {
-                                        this: way,
-                                        with: parts,
-                                    });
-                                }
-                            }
-                            false => with.append(&mut parts),
+                        // A variable under a key the form leaves out
+                        // took nothing: no fact says its part.
+                        if let Some(part) = kept(way, name, *takes)? {
+                            parts.push(resolved(attribute, part)?);
                         }
                     }
-                }
-                if read.carried {
-                    held.forms.ways.insert((at, index), ways);
+                    match read.said.each {
+                        true => {
+                            let way = entity(format!("way:{at}-{index}-{number}"))?;
+                            with.push(resolved(&read.way, Value::Entity(way.clone()))?);
+                            if !parts.is_empty() {
+                                each.push(ConceptStatement {
+                                    this: way,
+                                    with: parts,
+                                });
+                            }
+                        }
+                        false => with.append(&mut parts),
+                    }
                 }
             }
-            held.facts.append(&mut each);
-            if !with.is_empty() {
-                held.facts.push(ConceptStatement { this, with });
+            if read.carried {
+                held.forms.ways.insert((at, index), ways);
             }
         }
-        Ok(held)
+        held.facts.append(&mut each);
+        if !with.is_empty() {
+            held.facts.push(ConceptStatement { this, with });
+        }
+        Ok(())
     }
 
     /// What the rules test of single parts of a form of `word`, as facts
@@ -1595,7 +1623,7 @@ impl Rules {
         let mut values: Vec<Option<Value>> = vec![None; parts.len()];
         for (kind, attribute) in tests {
             for (part, value) in parts.iter().zip(&mut values) {
-                if !tested::holds(kind, part) {
+                if !part.holds(kind) {
                     continue;
                 }
                 let value = match value {
@@ -2335,7 +2363,20 @@ impl Rules {
         written: &Syntax,
     ) -> Result<(), Error> {
         let (expansions, mut results) = match outcome {
-            Outcome::Nothing => return Err(Error::Unknown(chain.form.to_string())),
+            Outcome::Nothing => {
+                let (deep, _) = chain.form.extent();
+                return Err(match self.eval == Eval::Engine && deep >= DEEP {
+                    // The engine gives no row of a value it cannot build,
+                    // and says nothing of it.
+                    true => Error::Refused(format!(
+                        "{}: no rule concludes anything of it. It nests {deep} deep, and a \
+                         form a rule makes of it is not kept where its value nests more than \
+                         {MAX_DEPTH} deep",
+                        chain.form
+                    )),
+                    false => Error::Unknown(chain.form.to_string()),
+                });
+            }
             Outcome::Refused(error) => return Err(error),
             Outcome::Made {
                 expansions,
@@ -2653,6 +2694,17 @@ impl Rules {
                 warnings,
             );
         }
+        // The value of the form of the row at a place, or why it has none:
+        // it nests too deep, say.
+        let value_at = |at: usize, made: &Syntax| -> Result<Value, Error> {
+            made.value().map_err(|error| match error {
+                Error::Refused(why) => Error::Refused(format!(
+                    "{form}: what {} concludes of it is no form: {why}",
+                    self.called(rows[at].rule)
+                )),
+                error => error,
+            })
+        };
         let form_at = |at: usize| -> Result<&Syntax, Error> {
             match &rows[at].said {
                 Ok(Said::Form(made)) => Ok(made),
@@ -2677,13 +2729,13 @@ impl Rules {
             if let [at] = places.as_slice() {
                 let made = form_at(*at)?;
                 if !fit::valid(made) {
-                    made.value()?;
+                    value_at(*at, made)?;
                 }
                 return Ok(vec![(*at, vec![rows[*at].rule])]);
             }
             let mut distinct: BTreeMap<Entity, (usize, Vec<usize>)> = BTreeMap::new();
             for at in places {
-                let named = Syntax::entity_of(&form_at(at)?.value()?)?;
+                let named = Syntax::entity_of(&value_at(at, form_at(at)?)?)?;
                 let (_, rules) = distinct.entry(named).or_insert_with(|| (at, Vec::new()));
                 rules.push(rows[at].rule);
             }
@@ -2737,7 +2789,18 @@ impl Rules {
         };
         match said {
             Some(Value::String(text)) => Some(text),
-            _ => None,
+            // `{:at ?part :reason "…"}`: the reason, said of the part.
+            Some(said) => {
+                let record = data::entries(&said).ok().flatten()?;
+                let Some(Value::String(reason)) = record.get("reason") else {
+                    return None;
+                };
+                Some(match record.get("at").and_then(|part| tree(part).ok()) {
+                    Some(part) => format!("{part}: {reason}"),
+                    None => reason.clone(),
+                })
+            }
+            None => None,
         }
     }
 
@@ -3371,6 +3434,20 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
                 "constant" => Syntax::Constant(part("value")?.clone()),
                 "reference" => {
                     Syntax::Reference(data::spelled(part("name")?).ok_or_else(|| unread("name"))?)
+                }
+                "said" => {
+                    let said = data::items(part("relations")?)?
+                        .ok_or_else(|| unread("relations"))?
+                        .iter()
+                        .map(|pair| match data::items(pair)?.as_deref() {
+                            Some([Value::String(key), values]) => Ok(crate::syntax::Said {
+                                key: key.clone(),
+                                values: members(values)?,
+                            }),
+                            _ => Err(unread("relation said of it")),
+                        })
+                        .collect::<Result<Vec<_>, Error>>()?;
+                    Syntax::Said(Box::new(tree(part("form")?)?), said)
                 }
                 "map" => {
                     let entries =

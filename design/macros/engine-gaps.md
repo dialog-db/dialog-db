@@ -1726,7 +1726,8 @@ lowered.
    collects under `...` is nothing (and `... ?rest` alone is the empty
    collection), and every other variable of it is bound to nothing
    (`Binding::Nothing`). Nothing is no form, so `{:a (option ?x) :b ?x}`
-   does not fit `{:b 1}`, and a premise that reads `?x` does not hold. A
+   does not fit `{:b 1}`, and a premise that reads `?x` does not hold, so the
+   `unless` of one does, as in a rule over data. A
    conclusion that writes `?x`, where nothing that must hold names it as
    well, is refused where the rule is defined (`MayBeNothing`), which is
    what a rule over data does ("only an optional premise binds"). Before
@@ -1813,6 +1814,11 @@ piece:
 - **A set's part spread into the entries of a map**, `#{... (kv ?k ?v)}`
   to `{... {?k ?v}}`: the inversion writes it, the engine alone and a rule
   over data refuse it as not supported yet.
+- **A set of many alike variables linked in a chain or a ring**,
+  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation: past eight
+  or nine links the rule is refused where it is written, "too symmetric to
+  name canonically" (`TypeError::Unlabellable`), under every naming. It is
+  the limit premises of that shape already have.
 - **One variable for a set's rest and for another thing**, `?r #{... ?r}`:
   refused under both, though a form could fit it.
 - **`...` inside a pattern written after `...`**, `#{... [?a ... ?r]}`: the
@@ -1999,3 +2005,22 @@ Not verified:
     itself].
 18. No `CHANGELOG.md` entry for this piece: nothing a user of the crates
     can observe outside `SYNTAX_EVAL=engine` changed [an entry].
+
+## Tests of parts, and the rest of a call, after the second review
+
+- A type test beside a pattern is of a part the rule takes from its form: by
+  the pattern, as a member of a run, by a premise that takes a part apart, or
+  under another name, `(?z = ?x)`. A test of any other variable is refused
+  where the rule is read. It was accepted and never held, and under `unless`
+  always held.
+- A key of a map is a keyword to a test, though a pattern takes it as its
+  bare name.
+- `(?xs collection/member ?x)` over the rest of a call, `(app/a ... ?xs)`,
+  gives its parts in order, and none of its named parts, by both evaluators.
+- Left: a call's `... ?xs` also takes the named parts of the form by the
+  default evaluator, and by the engine alone the pattern does not fit a form
+  that has any. The two differ on such a form with nothing said.
+- A form too deep to be kept as a value (128 composites, about 40 to 60 nested
+  forms) is refused at its form, and the others of the text stand.
+- `{:at ?part :reason "..."}` of an error or a warning is told as the part and
+  the reason, at the form. Left: pointing at the part's own place in the text.

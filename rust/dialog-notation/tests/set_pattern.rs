@@ -213,6 +213,29 @@ async fn a_key_written_is_there_and_option_marks_one_that_may_not_be() -> Result
     Ok(())
 }
 
+/// A variable a record leaves out holds nothing: a premise that compares
+/// it does not hold, and the `unless` of one does, as in a rule about
+/// syntax (`tests/syntax_set_meaning.rs`).
+#[dialog_common::test]
+async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
+    for (premise, expected) in [
+        ("(?b = 2)", vec!["(order:10 :order/open :yes)"]),
+        ("(unless (?b = 2))", vec!["(order:9 :order/open :yes)"]),
+        (
+            "(unless (?b = 3))",
+            vec!["(order:10 :order/open :yes)", "(order:9 :order/open :yes)"],
+        ),
+    ] {
+        let rule = format!(
+            "(deduce (?o :order/open :yes)\n  \
+             (?o :order/record {{:a 1 :b (option ?b)}})\n  {premise})\n\
+             (select (?o :order/open :yes))"
+        );
+        assert_eq!(rows(&rule).await?, expected, "{premise}");
+    }
+    Ok(())
+}
+
 /// `collection/partition` gives the members that fit its pattern and
 /// the others, each a set as what it was given is.
 #[dialog_common::test]
@@ -324,7 +347,10 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
             "{pattern}: no rule is made of it"
         );
     }
-    for pattern in [r#"#{"pinned" ... ["assert" ?a] ...}"#] {
+    for pattern in [
+        r#"#{"pinned" ... ["assert" ?a] ...}"#,
+        r#"#{... ["assert" ?a] ... ?rest}"#,
+    ] {
         let checked = checked(&format!(
             "(deduce (?o :order/first 1) (?o :order/effects {pattern}))"
         ))?;

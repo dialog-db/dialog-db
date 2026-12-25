@@ -67,7 +67,6 @@
 //! itself repeated, a repeat of nothing, a variable only a template
 //! names once. Nothing is lowered to a rule that means something else.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
@@ -1508,6 +1507,15 @@ fn reads_member_of(premise: &Syntax, name: &str) -> bool {
         )
 }
 
+/// The variable a formula over a collection is asked of, `?xs` of
+/// `(?xs collection/member ?x)`.
+fn over_collection(premise: &Syntax) -> Option<&String> {
+    match phase::formula_parts(premise)? {
+        (Syntax::Variable(name), formula, _) if formula.starts_with("collection/") => Some(name),
+        _ => None,
+    }
+}
+
 /// The pattern a premise reads a form by, `(?f :syntax/form `pattern)`,
 /// with the form's variable.
 fn form_premise(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
@@ -1540,6 +1548,10 @@ struct Lowering {
     /// The variable that holds the way a form fits, for each pattern
     /// that keeps one.
     ways: BTreeMap<String, Syntax>,
+    /// For each variable that takes the rest of a call, which is kept as
+    /// its parts and its named parts beside them, the variable that holds
+    /// the parts alone: what a formula over a collection is asked of.
+    items: BTreeMap<String, String>,
     /// The runs kept member by member ([`Pattern::members`]): for each
     /// variable, what its members are facts of and the relation they
     /// are kept under.
@@ -1599,6 +1611,7 @@ impl Lowering {
             filled_about,
             carried: BTreeMap::new(),
             ways: BTreeMap::new(),
+            items: BTreeMap::new(),
             members: BTreeMap::new(),
             patterns: Vec::new(),
             heads: Vec::new(),
@@ -1688,6 +1701,9 @@ impl Lowering {
             .when
             .iter()
             .any(|member| folded(&member.form).is_some());
+        // Those that hold nothing where the form leaves their key out.
+        let nothing =
+            crate::pattern::collected::may_be_nothing(rule.when.iter().map(|member| &member.form));
         // The patterns first: they say what each variable holds.
         for member in &rule.when {
             let Some((subject, value)) = form_premise(&member.form) else {
@@ -1750,9 +1766,11 @@ impl Lowering {
                 }
             }
             // A form fits a pattern in one way or in none, so no way is
-            // told from another.
-            let each = false;
-            let takes = kept
+            // told from another. The way is kept where a part of it may
+            // be nothing: no fact says such a part, and the way still
+            // says that the form fits.
+            let each = kept.iter().any(|name| nothing.contains(name));
+            let mut takes = kept
                 .iter()
                 .map(|name| match self.holds.get(name) {
                     Some(Reads::Part(takes)) => Ok(*takes),
@@ -1765,6 +1783,34 @@ impl Lowering {
                 !kept.iter().chain(&carried).any(|held| held == name)
                     && inside.iter().filter(|other| *other == name).count() == 1
             });
+            // The rest of a call is kept as its parts and its named parts
+            // beside them. A formula over a collection is asked of its
+            // parts, which are kept alone for it.
+            let mut alone = "";
+            for at in 0..kept.len() {
+                let name = kept[at].clone();
+                let asked = rule
+                    .when
+                    .iter()
+                    .chain(&rule.unless)
+                    .filter(|member| over_collection(&member.form) == Some(&name))
+                    .count();
+                if takes[at] != Takes::ManyRow || asked == 0 {
+                    continue;
+                }
+                alone = "\nparts alone";
+                let here = inside.iter().filter(|other| **other == name).count();
+                if self.uses.get(&name).copied().unwrap_or(0) == here + asked {
+                    takes[at] = Takes::Many;
+                } else {
+                    let Syntax::Variable(parts) = self.fresh("parts") else {
+                        continue;
+                    };
+                    self.items.insert(name.clone(), parts);
+                    kept.push(name);
+                    takes.push(Takes::Many);
+                }
+            }
             // A run the rule names once here and otherwise only as what
             // a premise reads a member of.
             let members: Vec<String> = kept
@@ -1788,8 +1834,10 @@ impl Lowering {
                 id: named_by(
                     'p',
                     match members.is_empty() {
-                        true => format!("{pattern}\n{read}\n{kept:?}\n{each}"),
-                        false => format!("{pattern}\n{read}\n{kept:?}\n{each}\n{members:?}"),
+                        true => format!("{pattern}\n{read}\n{kept:?}\n{each}{alone}"),
+                        false => {
+                            format!("{pattern}\n{read}\n{kept:?}\n{each}\n{members:?}{alone}")
+                        }
                     },
                 ),
                 word: word.to_string(),
@@ -1825,11 +1873,18 @@ impl Lowering {
                         .insert(name.clone(), (holder.clone(), said.part(at)));
                     continue;
                 }
-                reads.push(fact(
-                    &holder,
-                    &said.part(at),
-                    Syntax::Variable(name.clone()),
-                ));
+                // The parts of the rest of a call alone go by a name of
+                // their own beside it.
+                let again = said.kept[..at].contains(name);
+                let part = match self.items.get(name).filter(|_| again) {
+                    Some(alone) => Syntax::Variable(alone.clone()),
+                    None => Syntax::Variable(name.clone()),
+                };
+                let part = match nothing.contains(name) {
+                    true => phase::apply("option", vec![part]),
+                    false => part,
+                };
+                reads.push(fact(&holder, &said.part(at), part));
             }
             for read in reads {
                 premises.push(match folds {
@@ -1923,7 +1978,7 @@ impl Lowering {
                 (None, Some(_)) if folds && unplaced => {
                     premises.push(placed(&member.form, session.clone()));
                 }
-                _ => premises.push(member.form.clone()),
+                _ => premises.push(self.over_items(&member.form)),
             }
         }
         for name in rule.when.iter().flat_map(|member| {
@@ -2036,9 +2091,21 @@ impl Lowering {
         Ok(
             match folds && reads.is_some() && phase::applied_layer(premise).is_none() {
                 true => placed(premise, phase::keyword(LAYER)),
-                false => premise.clone(),
+                false => self.over_items(premise),
             },
         )
+    }
+
+    /// `premise`, a formula over the rest of a call in it asked of the
+    /// parts alone ([`Self::items`]).
+    fn over_items(&self, premise: &Syntax) -> Syntax {
+        let alone = over_collection(premise).and_then(|name| self.items.get(name));
+        match (alone, premise) {
+            (Some(alone), Syntax::Application(_, operand)) => {
+                Syntax::Application(Box::new(Syntax::Variable(alone.clone())), operand.clone())
+            }
+            _ => premise.clone(),
+        }
     }
 
     /// A conclusion as it is lowered: a template of a relation of the

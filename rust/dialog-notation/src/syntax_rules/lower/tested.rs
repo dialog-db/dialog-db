@@ -9,9 +9,11 @@
 //! and a test is a read of that: `(?form :syntax-form/is-keyword* ?k)`.
 //! Both ways of evaluating the rules read the same facts.
 //!
-//! A test of a variable that is no part a pattern took, or a member of a
-//! run it took, is left as it was written: its value may be any value a
-//! fact holds.
+//! A variable tested is a part a pattern of the rule took, a member of a
+//! run it took, a part a premise takes apart from one of those, or another
+//! name for one, `(?z = ?x)`. A test of any other variable is refused: what
+//! it holds came through a relation a rule concludes, as a tree, and a test
+//! of the tree's value would hold of none.
 
 use super::*;
 use crate::phase::expand::{SHAPES, is_shaped};
@@ -40,7 +42,7 @@ pub(in crate::syntax_rules) fn claim(kind: &str) -> String {
 /// ([`SHAPES`]), or a type, of which the part is a constant: one
 /// that can be written where the type is declared, so `4` is an `integer`
 /// and a `float`, and `4.5` is no `integer`.
-pub(in crate::syntax_rules) fn holds(kind: &str, part: &Syntax) -> bool {
+fn holds(kind: &str, part: &Syntax) -> bool {
     if SHAPES.contains(&kind) {
         return is_shaped(kind, part);
     }
@@ -53,15 +55,43 @@ pub(in crate::syntax_rules) fn holds(kind: &str, part: &Syntax) -> bool {
     .is_ok_and(|kind| kind.holds(value))
 }
 
+/// A part of a form, as a pattern takes it.
+pub(in crate::syntax_rules) enum Part<'a> {
+    /// A node of the tree.
+    Node(&'a Syntax),
+    /// The key of an entry of a map or of a named part of a call, by its
+    /// name.
+    Key(&'a str),
+}
+
+impl Part<'_> {
+    /// Whether it is what `kind` says: a key is a keyword.
+    pub(in crate::syntax_rules) fn holds(&self, kind: &str) -> bool {
+        match self {
+            Part::Node(node) => holds(kind, node),
+            Part::Key(name) => holds(kind, &phase::keyword(name)),
+        }
+    }
+
+    /// The value a pattern's variable holds that took it.
+    pub(in crate::syntax_rules) fn value(&self) -> Result<Value, Error> {
+        match self {
+            Part::Node(node) => node.value(),
+            Part::Key(name) => Syntax::Reference(name.to_string()).value(),
+        }
+    }
+}
+
 /// Every part of `node`, itself first: what a variable of a pattern can
-/// take of it. A key is a part as the keyword it is written as.
-pub(in crate::syntax_rules) fn parts<'a>(node: &'a Syntax, found: &mut Vec<Cow<'a, Syntax>>) {
-    found.push(Cow::Borrowed(node));
-    let keyed = |entries: &'a [(Syntax, Syntax)], found: &mut Vec<Cow<'a, Syntax>>| {
+/// take of it. A key, `:k` in `{:k 1}`, is written as a keyword and taken
+/// by a pattern as the bare name `k`, so it is told as [`Part::Key`].
+pub(in crate::syntax_rules) fn parts<'a>(node: &'a Syntax, found: &mut Vec<Part<'a>>) {
+    found.push(Part::Node(node));
+    let keyed = |entries: &'a [(Syntax, Syntax)], found: &mut Vec<Part<'a>>| {
         for (key, value) in entries {
             match key {
                 Syntax::Reference(name) if name.is_empty() => {}
-                Syntax::Reference(name) => found.push(Cow::Owned(phase::keyword(name))),
+                Syntax::Reference(name) => found.push(Part::Key(name)),
                 key => parts(key, found),
             }
             parts(value, found);
@@ -72,7 +102,7 @@ pub(in crate::syntax_rules) fn parts<'a>(node: &'a Syntax, found: &mut Vec<Cow<'
             parts(operator, found);
             operand.items.iter().for_each(|item| parts(item, found));
             for (name, value) in &operand.terms {
-                found.push(Cow::Owned(phase::keyword(name)));
+                found.push(Part::Key(name));
                 parts(value, found);
             }
         }
@@ -155,15 +185,47 @@ pub(super) fn tested(rule: &Core) -> Result<(Core, BTreeSet<String>), Error> {
             }
         }
     }
-    // A member of a run is one part.
-    for member in &rule.when {
-        if let Syntax::Application(input, operand) = &member.form
-            && let Syntax::Variable(run) = &**input
-            && reads_member_of(&member.form, run)
-            && let Some(Syntax::Variable(one)) = operand.items.get(1)
-            && let Some((subject, true)) = held_by.get(run).cloned()
-        {
-            held_by.entry(one.clone()).or_insert((subject, false));
+    // What the other premises name of those parts, each found once what it
+    // is found by is.
+    loop {
+        let before = held_by.len();
+        for member in &rule.when {
+            // A part of a part, ``(?effect = `(assert ?fact))``.
+            if let Some((name, pattern)) = taken_apart(&member.form) {
+                if let Some((subject, false)) = held_by.get(name).cloned() {
+                    let mut found = BTreeMap::new();
+                    taken(pattern, false, &mut found);
+                    for (name, several) in found {
+                        held_by.entry(name).or_insert((subject.clone(), several));
+                    }
+                }
+                continue;
+            }
+            let Some((Syntax::Variable(input), formula, Syntax::Variable(output))) =
+                phase::formula_parts(&member.form)
+            else {
+                continue;
+            };
+            match (formula, held_by.get(input), held_by.get(output)) {
+                // A member of a run is one part.
+                (MEMBER, Some((subject, true)), None) => {
+                    let subject = subject.clone();
+                    held_by.insert(output.clone(), (subject, false));
+                }
+                // Another name for a part.
+                ("=", Some(part), None) => {
+                    let part = part.clone();
+                    held_by.insert(output.clone(), part);
+                }
+                ("=", None, Some(part)) => {
+                    let part = part.clone();
+                    held_by.insert(input.clone(), part);
+                }
+                _ => {}
+            }
+        }
+        if held_by.len() == before {
+            break;
         }
     }
     let mut read = |member: &phase::Member| -> Result<phase::Member, Error> {
@@ -172,7 +234,11 @@ pub(super) fn tested(rule: &Core) -> Result<(Core, BTreeSet<String>), Error> {
             return Ok(member);
         };
         let Some((subject, several)) = held_by.get(name) else {
-            return Ok(member);
+            return Err(Error::Refused(format!(
+                "{}: ?{name} is no part that a pattern of this rule takes, so nothing says \
+                 what it was written as: test it in the rule that takes it from the form",
+                member.form
+            )));
         };
         if *several {
             return Err(Error::Refused(format!(

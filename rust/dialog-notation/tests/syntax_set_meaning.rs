@@ -449,7 +449,8 @@ async fn a_part_names_no_variable_a_member_may_leave_out() -> Result<()> {
 /// A variable under `(option …)` is one form or nothing. A conclusion
 /// that writes one nothing else binds is refused; a premise that reads it
 /// does not hold where it is nothing; and nothing is no form, so the
-/// variable written in another place does not fit there.
+/// variable written in another place does not fit there. A premise under
+/// `unless` that reads it does not hold either, so the `unless` does.
 #[dialog_common::test]
 async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> {
     let premised = |premise: &str, template: &str| {
@@ -480,6 +481,21 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
         )
         .await?;
     }
+    comes_to(
+        "(claim (:app/skips* any) :app.form/skips)\n\
+         (deduce (?f :app/skips* ?s) (?f :syntax/form `(app/in {:skip ?s ... _})))\n\
+         (deduce (?f :syntax/expansion* `(app/out :taken))\n  \
+         (?f :syntax/form `(app/in {:a (option ?x) ... _}))\n  \
+         (unless (?f :app/skips* ?x)))",
+        &[
+            ("{:a 1 :skip 1}", None),
+            ("{:a 1 :skip 2}", Some(":taken")),
+            ("{:skip 2}", Some(":taken")),
+            ("{:a 1}", Some(":taken")),
+            ("{:b 1}", Some(":taken")),
+        ],
+    )
+    .await?;
     comes_to(
         &rule("{:a (option ?x) :b ?x}", "?x"),
         &[

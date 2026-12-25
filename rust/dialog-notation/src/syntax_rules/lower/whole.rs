@@ -602,7 +602,7 @@ impl Optional {
 /// form that has the key. Where the key is left out a variable of
 /// `PATTERN` under `...` took no member, so what a template spreads of
 /// it is nothing; any other variable of it is bound to nothing, so a
-/// rule that names it elsewhere concludes nothing of such a form.
+/// premise that names it does not hold of such a form.
 fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     // Each key that may be left out: the premise it is in, the key and
     // what its pattern names.
@@ -643,7 +643,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
         )));
     }
     // The pattern under `key` of the form the premise `at` reads.
-    fn under<'a>(core: &'a mut Core, at: usize) -> Option<&'a mut Parameters> {
+    fn under(core: &mut Core, at: usize) -> Option<&mut Parameters> {
         match core.when[at]
             .form
             .operand_mut()
@@ -700,18 +700,22 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             if choice & (1 << bit) == 0 {
                 continue;
             }
-            // A variable bound to nothing: a rule that names it
-            // anywhere else concludes nothing of such a form.
+            // A variable bound to nothing: a premise that names it does
+            // not hold of such a form, so a rule that asks for one
+            // concludes nothing, and one that asks for none has it. A
+            // form read under `unless` names variables of its own.
             for one in &named.ones {
                 let elsewhere = core
                     .when
                     .iter()
-                    .chain(&core.unless)
                     .chain(&core.assert)
                     .any(|member| names(&member.form, one));
                 if elsewhere {
                     continue 'choices;
                 }
+                core.unless.retain(|member| {
+                    form_premise(&member.form).is_some() || !names(&member.form, one)
+                });
             }
             // What took the members is nothing, wherever a template
             // writes it after `...`.
