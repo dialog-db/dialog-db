@@ -938,9 +938,9 @@ where
             let opening = self.open_window(&mut window, &mut late, first.as_mut(), storage);
             let ahead = async {
                 begun.store(true, Ordering::Relaxed);
-                let mut window = Window::default();
-                self.fill(&mut window, second.as_mut()).await?;
-                self.open_pending(window.changes.iter(), storage).await;
+                let (mut window, mut late) = (Window::default(), VecDeque::new());
+                self.open_window(&mut window, &mut late, second.as_mut(), storage)
+                    .await?;
                 Ok::<_, DialogSearchTreeError>(window)
             };
             futures_util::pin_mut!(opening, ahead);
