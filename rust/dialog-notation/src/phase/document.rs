@@ -783,8 +783,8 @@ fn declare_concept(
                 return Ok(None);
             }
             Err(crate::Error::Refused(format!(
-                "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `(claim (:{name} {}) \
+                "{tree} derives `:{name}`, and no claim of `:{name}` {UNCLAIMED_RECORD}: \
+                 declare a claim for it, `(claim (:{name} {}) \
                  :domain.name/{})`, or write the relation in full in its head, \
                  `:domain.name/{}`",
                 value.form(),
@@ -794,6 +794,10 @@ fn declare_concept(
         }
     }
 }
+
+/// What a concept is refused with whose relation has claims and none of what
+/// the head writes: a `deduce` of a map takes the one that fits.
+pub(crate) const UNCLAIMED_RECORD: &str = "with its record is declared";
 
 /// The `:when` of a definition written as a map, as its terms,
 /// `(deduce :when #{…} :assert #{…})`, or as a map its first item is,

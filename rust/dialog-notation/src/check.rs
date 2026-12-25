@@ -5,6 +5,8 @@
 //! analyzed trees. It gives what the document compiles to, and every
 //! diagnostic of every phase with where in the text it is.
 
+mod advice;
+
 use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
@@ -449,6 +451,13 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
 }
 
 fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    let trees = parsed.trees.clone();
+    let mut checked = checked_as_written(analyzer, parsed);
+    advice::advise(analyzer, &trees, &mut checked);
+    checked
+}
+
+fn checked_as_written(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
     let again = parsed.clone();
     let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
     let Retracted { gone, refused } = checked.retracted();
@@ -1123,6 +1132,12 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
 pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
+    let mut checked = forms_as_written(analyzer, text);
+    advice::advise(analyzer, &parse_document(text).trees, &mut checked);
+    checked
+}
+
+fn forms_as_written(analyzer: &Analyzer, text: &str) -> Checked {
     let mut checked = check_forms_without(analyzer, text, BTreeSet::new());
     let Retracted { mut gone, refused } = checked.retracted();
     let parted: BTreeSet<usize> = refused.keys().copied().collect();

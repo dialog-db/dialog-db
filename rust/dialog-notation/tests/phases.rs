@@ -327,8 +327,8 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     };
     let words: [(&str, &[&str]); 4] = [
         ("effect", &["effect"; 3]),
-        ("deduce", &["deduce", "deduce", "the"]),
-        ("deduce*", &["deduce*", "deduce*"]),
+        ("deduce", &["deduce", "the"]),
+        ("deduce*", &["deduce*"]),
         (
             "concept",
             &[
@@ -669,6 +669,122 @@ async fn it_refuses_a_deduce_without_a_map_and_shows_what_says_it() -> Result<()
             matches!(rows.as_slice(), [row] if row.ends_with(answer)),
             "{written}: {rows:?}"
         );
+    }
+    Ok(())
+}
+
+/// The error of a `deduce` that takes no map never shows a form that is
+/// refused, whatever the rule: what it shows is checked first. A rule that is
+/// refused however it is written is refused with why, and shows none.
+#[dialog_common::test]
+fn it_shows_a_deduce_without_a_map_no_form_that_is_refused() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:o/n natural) :xyz.o/n) (claim (:o/m* any) :xyz.o/m)
+        (claim (:o/t text) :xyz.o/t) (claim (:o/a any) :xyz.o/a) (claim (:o/w text) :xyz.o/w)
+        (claim (:o/w natural) :xyz.o/wn) (claim (:a/n natural) :xyz.a/n)
+        (claim (:a/f float) :xyz.a/f) (claim (:a/t text) :xyz.a/t)"#;
+    let heads = [
+        "deduce (?p :o/t ?x)",
+        "deduce (?p :o/a ?x)",
+        "deduce (?p :o/w (text ?x))",
+        "deduce (?p :o/w 1.0)",
+        "deduce (?x :o/t \"v\")",
+        "deduce (?p :o/n (count ?x))",
+        "deduce (:o/a ?x)",
+        "deduce (?p :o/a ?x) @name :app/one @description \"it said\"",
+        "deduce (:o/a ?x) @name :app/one",
+        "deduce (?p :o/a ?x) :name :app/x",
+        "deduce* [(?p :o/a ?x) (?p :o/m* ?x)] @name :app/one",
+    ];
+    let bodies = [
+        "(?p :a/t ?x)",
+        "(?p :a/t ?x) (?x = \"u\")",
+        "(?p :a/t ?z) (?x = ?z)",
+        "(?p :a/n ?x) (?x = 3)",
+        "(?p :a/f ?x) (?x = 1)",
+        "(?p :a/n ?x) (?x = 3) (?x = 4)",
+        "(?p :a/t ?x) (unless (?p :a/n ?y)) (?y = 3)",
+        "(?p :a/t ?x) (unless (?p :a/n ?y)) (?y = -3)",
+    ];
+    let (mut shown, mut none) = (0, 0);
+    for head in heads {
+        for body in bodies {
+            let refused = refusals(&format!("{CLAIMS} ({head} {body})"))?;
+            let [Error::Refused(message)] = refused.as_slice() else {
+                panic!("{head} {body}: {refused:?}");
+            };
+            match message.split_once(" is how this `") {
+                Some((form, _)) => {
+                    shown += 1;
+                    let refused = refusals(&format!("{CLAIMS} {form}"))?;
+                    assert!(refused.is_empty(), "{head} {body}: {form}: {refused:?}");
+                    assert_eq!(head.contains("@name"), form.contains("@name :app/one"));
+                    assert_eq!(head.contains("@desc"), form.contains("\"it said\""));
+                }
+                None => {
+                    none += 1;
+                    assert!(
+                        message.starts_with("this rule is refused however it is written"),
+                        "{head} {body}: {message}"
+                    );
+                }
+            }
+            // A tie under `unless` that its read cannot hold is refused in
+            // every spelling, and no map is shown that would take it (#1274).
+            if body.ends_with("-3)") {
+                assert!(message.contains("`-3` is no natural"), "{message}");
+            }
+        }
+    }
+    assert!(shown > 50 && none > 20, "{shown} shown, {none} not");
+    Ok(())
+}
+
+/// Which form is shown: a `concept` where it says the rule, a map where only
+/// that does, with what is tied to a text or a variable in place and what is
+/// tied to a number not, so it is the rule the short form was stored as.
+#[dialog_common::test]
+fn it_shows_the_form_that_says_the_rule() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:o/n natural) :xyz.o/n) (claim (:o/t text) :xyz.o/t)
+        (claim (:o/a any) :xyz.o/a) (claim (:o/w text) :xyz.o/w)
+        (claim (:o/w natural) :xyz.o/wn) (claim (:a/n natural) :xyz.a/n)
+        (claim (:a/f float) :xyz.a/f) (claim (:a/t text) :xyz.a/t)"#;
+    for (written, shown) in [
+        (
+            r#"(deduce (?p :o/t ?x) (?p :a/t ?x) (?x = "u"))"#,
+            r#"(concept (?p :o/t ?x) (?p :a/t ?x) (?x = "u"))"#,
+        ),
+        (
+            r#"(deduce (:o/t ?x) (?p :a/t ?x) (?x = "u"))"#,
+            r#"(deduce {:when #{(?p :a/t "u")} :assert #{(:o/t "u")}})"#,
+        ),
+        (
+            "(deduce (:o/t ?x) (?p :a/t ?z) (?x = ?z))",
+            "(deduce {:when #{(?p :a/t ?x)} :assert #{(:o/t ?x)}})",
+        ),
+        (
+            "(deduce (:o/a ?x) (?p :a/f ?x) (?x = 1))",
+            "(deduce {:when #{(?p :a/f ?x) (?x = 1)} :assert #{(:o/a ?x)}})",
+        ),
+        (
+            "(deduce (?p :o/n (count ?x)) (?p :a/n ?x) (?x = 3))",
+            "(deduce {:when #{(?p :a/n ?x) (?x = 3)} :assert #{(?p :o/n (count ?x))}})",
+        ),
+        (
+            "(deduce (?p :o/w (text ?x)) (?p :a/t ?x))",
+            "(deduce {:when #{(?p :a/t ?x)} :assert #{(?p :o/w (text ?x))}})",
+        ),
+        // The text writes the relation too, which a concept's is not.
+        (
+            r#"(deduce (?p :o/t ?x) (?p :a/t ?x)) (assert (p:1 :o/t "v"))"#,
+            "(deduce {:when #{(?p :a/t ?x)} :assert #{(?p :o/t ?x)}})",
+        ),
+    ] {
+        let refused = refusals(&format!("{CLAIMS} {written}"))?;
+        let [Error::Refused(message)] = refused.as_slice() else {
+            panic!("{written}: {refused:?}");
+        };
+        let said = message.split_once(" is how this `").map(|(said, _)| said);
+        assert_eq!(said.map(one), Some(one(shown)), "{written}: {message}");
     }
     Ok(())
 }

@@ -162,6 +162,9 @@ pub(crate) fn closed_select(
 enum Keep {
     /// None: the number is written in place of every variable tied to it.
     Nothing,
+    /// Every tie to a number, as a rule that is no concept keeps them
+    /// (#1114).
+    Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
     /// a comparison with a sized float read compares that type's nearest
@@ -248,7 +251,8 @@ fn closed_keeping(
         let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
         // A number is kept only for a class some read reads: written into
         // a comparison or formula it is compared as written.
-        let read = members.iter().any(|member| read_by_a_read.contains(member));
+        let read = keep != Keep::ReadNumbers
+            || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name));
         let constant = classes
             .constant(&root)
@@ -964,6 +968,17 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, Keep::Nothing)
+}
+
+/// `definition`, a `(deduce head …)` that takes no map, closed as the rule
+/// it was stored as is: a variable tied to a number is kept and compared
+/// with it by `=` ([`closed_keeping`]).
+pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, Keep::Numbers)
+}
+
+fn closed_definition_keeping(definition: &Syntax, keep: Keep) -> Result<Syntax, Error> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
@@ -975,7 +990,7 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
-    let (head, body) = closed_keeping(head, body, &optional, Keep::Nothing)?;
+    let (head, body) = closed_keeping(head, body, &optional, keep)?;
     let mut items = vec![head];
     items.extend(body);
     Ok(Syntax::Application(

@@ -76,23 +76,13 @@
 
 ; A `deduce` is written with a map, and the short way to derive a
 ; relation of a subject is a `concept`. A `deduce` of a fact and its
-; premises is refused with the concept that says it, and with where the
-; map is what says it: a concept's relation is only read. One of a fact
-; no concept has for its head, of no subject or with an attribute, is
-; refused with its map, and so is one of several facts, `deduce*`.
-(deduce {:when   #{(expand (deduce (?subject ?relation ?value) ... ?rest))
-                   (:keyword ?relation)}
-         :assert #{(refusal (concept (?subject ?relation ?value) ... ?rest) "is how this `deduce` is written, unless a text also asserts or retracts its relation: a concept's relation is only read, and a rule deriving one that is written too takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`")}
+; premises is refused, and so is one of several facts, `deduce*`. In a
+; document the check says which form is the one, having checked it.
+(deduce {:when   #{(expand (deduce ?head ... ?rest)) (:fact ?head)}
+         :assert #{(refusal (deduce ?head ... ?rest) "takes no map: a `concept` derives a relation of a subject, and any other rule is `(deduce {:when #{premise…} :assert #{fact…}})`")}
          :name   :deduce})
-(deduce {:when   #{(expand (deduce ?head ... {?key ?value} ... ?premise)) (:fact ?head)}
-         :assert #{(refusal (deduce {:when   #{... ?premise}
-                                     :assert #{?head}
-                                     ... {?key ?value}}) "is how this `deduce` is written: it takes a map")}
-         :name   :deduce})
-(deduce {:when   #{(expand (deduce* [... ?head] ... {?key ?value} ... ?premise))}
-         :assert #{(refusal (deduce {:when   #{... ?premise}
-                                     :assert #{... ?head}
-                                     ... {?key ?value}}) "is how this `deduce*` is written: a rule of several facts is a `deduce` with a map")}
+(deduce {:when   #{(expand (deduce* [... ?head] ... ?rest))}
+         :assert #{(refusal (deduce* [... ?head] ... ?rest) "is no form: a rule of several facts is a `deduce` with a map, `(deduce {:when #{premise…} :assert #{fact…}})`")}
          :name   :deduce*})
 (deduce {:when   #{(expand (deduce* ?head ... _)) (:fact ?head)}
          :assert #{(refusal ?head "is a head of `deduce*`, which is no form: `concept` derives one fact, and a rule of several is a `deduce` with a map, `(deduce {:when #{premise…} :assert #{fact…}})`")}
