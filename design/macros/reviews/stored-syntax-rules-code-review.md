@@ -208,3 +208,23 @@ Not run: the branch's own suites, wasm, and the filesystem store.
 The same 402 rules: 95 kept by both and answering the same, 106 refused only
 where they are stored. The six new ones are Z1 in
 `integration-merge-review.md`. The message for `` (?x = `name) `` is right.
+
+## A rule told by the entity it is stored under, at `45fe9e6e4`
+
+No fault found. The entity no longer depends on how a rule is lowered.
+
+- `probes/entities.rs`: the 1,975 rules answer as before in both evaluators, and
+  each has the same entity in both. 81 entities are shared by several texts, and
+  each time the texts say one rule (`(1 < ?x)` and `(?x > 1)`, `(?x = ?y)` turned
+  round, another name for a variable).
+- `probes/entities-by-type.rs`: one rule under claims of `any`, `integer`,
+  `natural`, `float` and `text` has five entities. All but `any` are refused by
+  `stored`, and a relation kept under `syntax/…` is refused where it is claimed,
+  so it cannot be taken for one of syntax once stored.
+- The 402 rules read from a text and from a branch still answer the same. Z1 is
+  still open here.
+
+A rule with no stored form is told by how it is written, so its approvals lapse
+when a later release stores it. The design says so, and the warning comes back.
+
+Not run: the branch's own suites, wasm, and the filesystem store.
