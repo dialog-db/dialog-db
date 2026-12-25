@@ -3800,8 +3800,9 @@ What this changes for you:
   that reads it is the same rule whichever of them have arrived.
 - A claim of the name under another relation beside the concept leaves the name
   open, `Error::Contested`. That is so too where you defined the concept with no
-  claim and later claim it under a relation of your own: retract the first
-  definition, or write in the document the line the refusal gives.
+  claim and later claim it under a relation of your own. The refusal gives the
+  line to write in the document, and the `(retract rule:…)` that takes the first
+  definition back.
 
 Why: the name of a concept was known only to the document that defined it, and
 the refusal's advice, to declare a claim, answered nothing.

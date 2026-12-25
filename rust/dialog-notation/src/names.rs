@@ -99,8 +99,12 @@ async fn against<S: Read<E>, E: Reader>(
     // nothing by a check, and none of it is the document's to land.
     let mut supplied = (!held.claims.is_empty()).then(|| analyzer.clone());
     let mut taken = Vec::new();
+    let mut definitions = held.definitions;
     for (name, claims) in held.claims {
         let Some(analyzer) = &mut supplied else { break };
+        if let Some(rules) = definitions.remove(&name) {
+            analyzer.relations_mut().defined_by(&name, rules);
+        }
         for claim in analyzer.relations_mut().supply(&name, claims) {
             if let Ok(stored) = claimed::StoredClaim::of(&claim) {
                 taken.push(Taken {
@@ -139,6 +143,8 @@ async fn against<S: Read<E>, E: Reader>(
 #[derive(Default)]
 struct Held {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// The retraction of each rule a concept of the name is defined by.
+    definitions: BTreeMap<String, Vec<String>>,
     set_aside: Vec<SetAside>,
 }
 
@@ -200,7 +206,8 @@ async fn held<S: Read<E>, E: Reader>(
                 Value::Bytes(body) => concept_in(name, of, body),
                 _ => None,
             });
-            Ok::<_, EvaluationError>(many.map(|many| (*name, many)).collect::<Vec<_>>())
+            let many: BTreeSet<bool> = many.collect();
+            Ok::<_, EvaluationError>((*name, of, many))
         })
     });
     let entities: BTreeSet<&Entity> = named.iter().flat_map(|(_, of)| of).collect();
@@ -216,8 +223,15 @@ async fn held<S: Read<E>, E: Reader>(
     let values: BTreeMap<&Entity, Vec<Value>> = values.into_iter().collect();
     let mut held = Held::default();
     // Several definitions of one concept are one relation.
-    let concepts: BTreeSet<(&String, bool)> = concepts.into_iter().flatten().collect();
-    for (name, many) in concepts {
+    let mut found: BTreeSet<(&String, bool)> = BTreeSet::new();
+    for (name, of, many) in concepts {
+        if !many.is_empty() {
+            let rules = held.definitions.entry(name.clone()).or_default();
+            rules.push(format!("(retract {of})"));
+        }
+        found.extend(many.into_iter().map(|many| (name, many)));
+    }
+    for (name, many) in found {
         // Which relation the name means, and not what its definitions give:
         // a rule that reads it is the same rule whichever of them are here.
         let concept = match many {

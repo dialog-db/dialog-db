@@ -218,10 +218,15 @@ async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.submit(&format!("{card} {cards}")).await?, milk);
     let claimed = format!("(claim (:todo/card* {{:title text}}) :app.todo/card) {card}");
     desk.submit(&claimed).await?;
-    assert!(matches!(desk.refused(cards).await?, Error::Contested(..)));
-    for rule in rules(&first) {
-        desk.submit(&format!("(retract {rule})")).await?;
-    }
+    let refused = desk.refused(cards).await?;
+    let Error::Contested(_, _, back) = &refused else {
+        panic!("{refused:?}");
+    };
+    // It says what takes the first definition back, and that is one step.
+    let [rule] = rules(&first).try_into().map_err(|of| anyhow!("{of:?}"))?;
+    assert_eq!(back, &[format!("(retract {rule})")]);
+    assert!(refused.to_string().contains(&back[0]), "{refused}");
+    desk.submit(&back[0]).await?;
     assert_eq!(desk.submit(cards).await?, milk);
     Ok(())
 }
@@ -261,11 +266,15 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let theirs = stored(other)?;
     desk.arrive(|changes| theirs.clone().assert(changes))
         .await?;
-    let open = Error::Contested(":todo/title".into(), {
-        let mut lines = [own, other].map(str::to_string);
-        lines.sort();
-        lines.to_vec()
-    });
+    let open = Error::Contested(
+        ":todo/title".into(),
+        {
+            let mut lines = [own, other].map(str::to_string);
+            lines.sort();
+            lines.to_vec()
+        },
+        Vec::new(),
+    );
     // It is refused where it is read, written, derived from or into, the
     // document evaluated before among them.
     for text in [
@@ -285,7 +294,7 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Some(open.clone())
     );
     // The line it gives, written in the document, says which is meant.
-    let Error::Contested(_, lines) = &open else {
+    let Error::Contested(_, lines, _) = &open else {
         unreachable!()
     };
     for line in lines {
@@ -349,7 +358,7 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     for name in ["badge/tag", "badge/tag*"] {
         let refused = desk.refused(&format!("(select (?b :{name} ?t))")).await?;
         assert!(
-            matches!(&refused, Error::Contested(said, claims)
+            matches!(&refused, Error::Contested(said, claims, _)
                 if *said == format!(":{name}") && claims.len() == 2),
             "{refused:?}"
         );
@@ -391,7 +400,7 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(claim (:m/note any) :app.m/note)".to_string(),
         "(claim (:m/note text) :peer.m/note)".to_string(),
     ];
-    let open = Error::Contested(":m/note".into(), lines.to_vec());
+    let open = Error::Contested(":m/note".into(), lines.to_vec(), Vec::new());
     let before = desk.branch.revision();
     for text in [
         effect,
@@ -406,7 +415,7 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     }
     let sizes = "(select (?t :m/size (natural ?x)))";
     assert!(
-        matches!(desk.refused(sizes).await?, Error::Contested(of, _) if of == ":m/size"),
+        matches!(desk.refused(sizes).await?, Error::Contested(of, _, _) if of == ":m/size"),
         "{sizes}"
     );
     assert_eq!(desk.branch.revision(), before);
@@ -482,7 +491,7 @@ async fn says_a_few<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     })
     .await?;
     let refused = desk.refused("(select (?t :m/note ?x))").await?;
-    assert!(matches!(&refused, Error::Contested(_, lines) if lines.len() == 200));
+    assert!(matches!(&refused, Error::Contested(_, lines, _) if lines.len() == 200));
     assert!(refused.to_string().ends_with(", and 192 more"), "{refused}");
     let checked = desk.check("(select (?t :m/other ?x))").await?;
     assert_eq!(checked.set_aside().len(), 200);
@@ -679,7 +688,7 @@ async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.arrive(|changes| theirs.clone().assert(changes))
             .await?;
         let refused = desk.refused(CARDS).await?;
-        let Error::Contested(_, lines) = &refused else {
+        let Error::Contested(_, lines, _) = &refused else {
             panic!("{refused:?}");
         };
         assert!(lines.iter().any(|line| line == claim), "{lines:?}");
