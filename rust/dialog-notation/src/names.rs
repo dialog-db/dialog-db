@@ -133,17 +133,22 @@ struct Held {
     set_aside: Vec<SetAside>,
 }
 
-/// What `store` holds under each of `names`: the entities of every name are
-/// read together, and then what each of those holds.
+/// What the primary of `store` holds under each of `names`: the entities of
+/// every name are read together, and then what each of those holds. Another
+/// layer's claims, a session's among them, are not looked at: what a document
+/// means does not turn on which session reads it.
 async fn held<S: Read<E>, E: Reader>(
     names: Vec<String>,
     store: &S,
     env: &E,
 ) -> Result<Held, EvaluationError> {
+    let Some(primary) = primary() else {
+        return Ok(Held::default());
+    };
     let query = |the: &str, of: Term<Entity>, is| {
-        the.parse::<dialog_query::Relation>()
-            .map(|the| AttributeQueryAll::new(Term::from(the), of, is, Term::var("cause")))
-            .ok()
+        let the = the.parse::<dialog_query::Relation>().ok()?;
+        let query = AttributeQueryAll::new(Term::from(the), of, is, Term::var("cause"));
+        Some(query.with_layer(Term::from(primary.clone())))
     };
     let named = names.iter().filter_map(|name| {
         let is = Term::Constant(claimed::called(name)?);
@@ -244,6 +249,11 @@ async fn ahead<S: Read<E>, E: Reader>(
     join(warm([on], subjects(trees), store, env), claims).await;
 }
 
+/// The layer claims are stored in and looked up in.
+fn primary() -> Option<Entity> {
+    dialog_repository::MEMORY.parse().ok()
+}
+
 /// Every fact of `of`.
 fn facts_of(of: &Entity) -> AttributeQueryAll {
     AttributeQueryAll::new(
@@ -322,7 +332,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     if claims.is_empty() {
         return BTreeSet::new();
     }
-    let Ok(primary) = dialog_repository::MEMORY.parse::<Entity>() else {
+    let Some(primary) = primary() else {
         return BTreeSet::new();
     };
     let primary = &primary;

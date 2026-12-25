@@ -539,6 +539,83 @@ async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
+/// A name is looked up where any fact read with no `:in` is, in the primary,
+/// whatever a session holds: a claim that a stack's session layer or a
+/// branch's overlay alone has is not found, and one there of a name the
+/// primary has a claim of leaves nothing open.
+///
+/// Read through a stack, whose session layer is `:session`, the overlay of the
+/// primary's branch is a part of the primary, for a claim as for every fact.
+async fn only_the_primary<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let ours = "(claim (:todo/title text) :app.todo/title)";
+    let other = "(claim (:todo/title text) :other.todo/title)";
+    let holding = |claim: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        stored(claim)?.assert(&mut changes);
+        Ok(changes)
+    };
+    let leaving = |claim: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        stored(claim)?.retract(&mut changes);
+        Ok(changes)
+    };
+    let analyzer = Analyzer::new()?;
+    let stack = desk.branch.stack().perform(desk.operator).await?;
+    let session = stack.session(&dialog_repository::SESSION.parse::<Entity>()?)?;
+
+    session.apply(holding(ours)?)?;
+    let by_stack = check_on(&analyzer, &stack, TITLES, desk.operator).await?;
+    let refused = by_stack
+        .refusals()
+        .next()
+        .and_then(|one| one.refusal.clone());
+    assert!(
+        matches!(&refused, Some(Error::Undeclared(_))),
+        "{refused:?}"
+    );
+    session.apply(leaving(ours)?)?;
+
+    desk.branch.overlay().apply(holding(ours)?)?;
+    let refused = desk.refused(TITLES).await?;
+    assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
+    no_refusal(&check_on(&analyzer, &stack, TITLES, desk.operator).await?);
+
+    // The same claim in the primary as well, and then another one beside it.
+    desk.submit(ours).await?;
+    let stack = desk.branch.stack().perform(desk.operator).await?;
+    let session = stack.session(&dialog_repository::SESSION.parse::<Entity>()?)?;
+    let found = async || -> Result<()> {
+        for checked in [
+            check_on(&analyzer, &stack, TITLES, desk.operator).await?,
+            desk.check(TITLES).await?,
+        ] {
+            no_refusal(&checked);
+            let taken: Vec<&str> = checked.taken().iter().map(|one| &*one.claim).collect();
+            assert_eq!(taken, [ours]);
+        }
+        Ok(())
+    };
+    session.apply(holding(ours)?)?;
+    found().await?;
+    session.apply(leaving(ours)?)?;
+    session.apply(holding(other)?)?;
+    found().await?;
+    session.apply(leaving(other)?)?;
+    desk.branch.overlay().apply(leaving(ours)?)?;
+    desk.branch.overlay().apply(holding(other)?)?;
+    let checked = desk.check(TITLES).await?;
+    no_refusal(&checked);
+    assert_eq!(checked.taken().len(), 1);
+    assert_eq!(checked.taken()[0].claim, ours);
+    Ok(())
+}
+
+on_both!(
+    only_the_primary,
+    it_looks_a_name_up_in_the_primary_alone_on_a_volatile_branch,
+    it_looks_a_name_up_in_the_primary_alone_on_a_filesystem_branch
+);
+
 on_both!(
     a_claim_in_session,
     it_writes_a_claim_a_session_alone_holds_on_a_volatile_branch,

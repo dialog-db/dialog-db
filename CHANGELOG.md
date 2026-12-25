@@ -3074,8 +3074,10 @@ What this changes for you:
 - A retraction by a name with more than one claim is refused too where one of
   them came from the database, whatever type it writes: a fact of ours could be
   left standing, and nothing said. Claim the name in the document to say which.
-- Names are looked up in the branch or stack's primary only. A claim that a
-  session overlay or another layer alone holds is not used.
+- Names are looked up where a fact read with no `:in` is, in `:memory`. A claim
+  that another layer alone holds, a session's say, is not used. The overlay of a
+  branch is `:session` to the branch, and to a stack over it, whose session layer
+  is its own, a part of `:memory`, as it is for every fact.
 - A document that does nothing but read every fact of a relation it does not
   claim, `(select (?t :todo/title ?x))`, waits one round trip more on a replica
   that holds none of the database than one that claims it. No other document
