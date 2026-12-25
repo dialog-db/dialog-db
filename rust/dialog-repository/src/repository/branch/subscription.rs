@@ -110,7 +110,7 @@ use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
-use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid};
+use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
 use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
@@ -1107,9 +1107,11 @@ where
         // What is laid over the query is judged before anything is read,
         // at the first poll it is laid for.
         if !self.laid.is_empty() && (!self.initialized || self.relaid) {
-            let line = Source::from(Arc::clone(&self.branch));
             let laid = Ephemeral::holding(self.laid.clone());
-            Box::pin(refuse_laid(laid, vec![line], env)).await?;
+            if let Some(refused) = refused_laid(&laid, Some(self.branch.rule_cache())) {
+                let line = Source::from(Arc::clone(&self.branch));
+                return Err(Box::pin(refuse_laid(refused, laid, vec![line], env)).await);
+            }
         }
         // What each layer name stands for, resolved where `current` and
         // the primary's session store stand: a resolution that changed

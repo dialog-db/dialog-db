@@ -61,7 +61,9 @@ use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::need_unread;
-use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
+use crate::rules::error::{
+    Hydrated, Laid, RuleError, judge, laid, source as rule_source, stored_as,
+};
 use crate::rules::graph::{Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
@@ -515,48 +517,58 @@ impl<'a> QueryLayer<'a> {
     }
 }
 
-/// Refuse a read whose caller laid a rule over it that the store would
-/// refuse at a commit for what it concludes: into a channel, into another
-/// layer, or an attribute Dialog-DB keeps. `laid` holds what the caller
-/// laid, and `lines` are the lines read.
+/// A rule laid over a read that the store would refuse at a commit for what
+/// it concludes ([`refused_laid`]): its entity, its body and why.
+pub(crate) type RefusedLaid = (Entity, Vec<u8>, RuleError);
+
+/// The first rule `laid` holds, by its entity, that the store would refuse
+/// at a commit for what it concludes: into a channel, into another layer, or
+/// an attribute Dialog-DB keeps. `laid` holds what the caller of a read laid
+/// over it, and `cache` remembers what each body is.
 ///
 /// Asked once, before the read reads anything, and of the rule's own body
 /// alone. Were it asked where the read reaches the rule, a rule a peer
 /// synced could lead a read there that answered until then, and the read
 /// would fail for what its caller cannot change.
 ///
-/// The error says a variable as the caller wrote it, by the map laid with
-/// the rule. Only where none is laid are the maps the lines hold read.
+/// Every read with a rule laid over it asks, so a sound rule is judged where
+/// it is held.
+pub(crate) fn refused_laid(
+    laid: &Ephemeral,
+    cache: Option<SharedRuleCache>,
+) -> Option<RefusedLaid> {
+    let refused = laid.each_of(rule_source(), |fact| {
+        let Value::Bytes(body) = &fact.is else {
+            return None;
+        };
+        let judged = match &cache {
+            Some(cache) => cache.judged(&fact.of, body),
+            None => judge(&fact.of, body),
+        };
+        match judged {
+            Err(
+                reason @ (RuleError::ChannelConclusion { .. }
+                | RuleError::Placed { .. }
+                | RuleError::Reserved { .. }),
+            ) => Some((fact.of.clone(), body.clone(), reason)),
+            _ => None,
+        }
+    });
+    refused
+        .into_iter()
+        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.cmp(y)))
+}
+
+/// The error of a read of `lines` over which `laid` lays the rule `refused`.
+///
+/// It says a variable as the caller wrote it, by the map laid with the rule.
+/// Only where none is laid are the maps the lines hold read.
 pub(crate) async fn refuse_laid(
+    (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
     env: &Erased,
-) -> Result<(), EvaluationError> {
-    let cache = lines.first().map(|line| line.as_view().rule_cache());
-    let refused = laid
-        .scan(&Selector::new().the(source_attr()))
-        .into_iter()
-        .filter_map(|fact| {
-            let Value::Bytes(body) = fact.is else {
-                return None;
-            };
-            let judged = match &cache {
-                Some(cache) => cache.judged(&fact.of, &body),
-                None => judge(&fact.of, &body),
-            };
-            match judged {
-                Err(
-                    reason @ (RuleError::ChannelConclusion { .. }
-                    | RuleError::Placed { .. }
-                    | RuleError::Reserved { .. }),
-                ) => Some((fact.of, body, reason)),
-                _ => None,
-            }
-        })
-        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.cmp(y)));
-    let Some((rule, body, reason)) = refused else {
-        return Ok(());
-    };
+) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
         source::pick(maps, &body_variables(&body)?, name)
@@ -568,15 +580,17 @@ pub(crate) async fn refuse_laid(
                 sources: lines,
                 ..Composite::default()
             };
-            QueryEnv::over(composite, laid, env)
-                .said_boxed(&rule, reason)
-                .await?
+            let env = QueryEnv::over(composite, laid, env);
+            match env.said_boxed(&rule, reason).await {
+                Ok(said) => said,
+                Err(error) => return error,
+            }
         }
     };
-    Err(EvaluationError::RefusedRule {
+    EvaluationError::RefusedRule {
         rule: rule.to_string(),
         reason: reason.to_string(),
-    })
+    }
 }
 
 /// [`QueryLayer::metadata`] held as a line, shared with every other
@@ -780,9 +794,12 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
-                if !layer.changes.is_empty() {
+                if !layer.changes.is_empty()
+                    && let Some(refused) =
+                        refused_laid(&overlay, views.first().map(View::rule_cache))
+                {
                     let lines = views.iter().map(View::to_source).collect();
-                    Box::pin(refuse_laid(overlay.clone(), lines, env)).await?;
+                    Err(Box::pin(refuse_laid(refused, overlay.clone(), lines, env)).await)?;
                 }
                 // Only a read through a stack resolves its layers, boxed
                 // so a read through none carries no state for it.
@@ -4965,7 +4982,7 @@ impl<'a> QueryEnv<'a> {
         }
         // The rules the caller laid over this query. One the store would
         // refuse for what it concludes never comes here: the query was
-        // refused before it read ([`refuse_laid`]). One refused for the
+        // refused before it read ([`refused_laid`]). One refused for the
         // program it is in, or for what it needs, is left out and
         // reported, and the rest answers: a peer's rule can bring that
         // about.

@@ -68,7 +68,8 @@ use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
 use crate::repository::branch::session::{
-    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, refuse_laid, shared_metadata,
+    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, refuse_laid, refused_laid,
+    shared_metadata,
 };
 use crate::repository::source::View;
 use crate::{Answered, Ephemeral, RemoteSite, Report, Staged};
@@ -366,9 +367,9 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                     Ephemeral::holding(overlay)
                 };
 
-                if laid {
+                if laid && let Some(refused) = refused_laid(&overlay, Some(view.rule_cache())) {
                     let line = vec![view.to_source()];
-                    Box::pin(refuse_laid(overlay.clone(), line, env)).await?;
+                    Err(Box::pin(refuse_laid(refused, overlay.clone(), line, env)).await)?;
                 }
 
                 // A transaction query is just a single-line `QueryEnv`.

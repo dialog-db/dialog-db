@@ -1109,7 +1109,7 @@ impl Derived {
 }
 
 /// The relation a rule body is stored under, built once.
-fn source() -> &'static Relation {
+pub(crate) fn source() -> &'static Relation {
     static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
     &SOURCE
 }
