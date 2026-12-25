@@ -1000,6 +1000,12 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         rings(&[5]),
         rings(&[3, 4]),
         rings(&[3, 3, 3, 3]),
+        // An `=` between two that do the same, and a ring of them.
+        (branches(2, 1).0 + "({1} = {2})", 3),
+        (branches(3, 1).0 + "({1} = {2}) ({2} = {3}) ({3} = {1})", 4),
+        (branches(4, 1).0 + "({1} = {2}) ({3} = {4})", 5),
+        (branches(4, 1).0 + "([{1} {2}] = [{3} {4}])", 5),
+        (branches(4, 1).0 + "([{1} {2}] = [{2} {1}]) ({3} < {4})", 5),
         branches(3, 1),
         branches(16, 3),
         branches(7, 2),
@@ -1044,6 +1050,106 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_ne!(input("{:a 1}"), input("'{:a 1}"));
     assert_eq!(input("{:a [1]}"), input("{:a '[1]}"));
     assert_eq!(input("[1]"), input("'[1]"));
+}
+
+/// A premise that says no layer is written with the one it reads, `:memory`,
+/// or `:channel` where its relation ends with `!`. So there is one way to
+/// write it, and `_`, which reads every layer, is another rule.
+#[dialog_common::test]
+fn it_tells_the_layers_apart() {
+    let read = |layer| canonical_of(&fact(layer, ":a/b", "{0}", "_"), &names(1, 0));
+    let layers = [":memory", ":channel", "_"].map(read);
+    let distinct: BTreeSet<String> = layers
+        .iter()
+        .map(|rule| rule.reference().to_string())
+        .collect();
+    assert_eq!(distinct.len(), layers.len());
+
+    let unsaid = "(deduce {:when #{(claim/one {:the :a/b :of ?0 :is _})} \
+                  :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})";
+    let refused = Definition::read(&value(unsaid));
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Premise,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// What says one thing in two ways has one value, and what only looks so has
+/// two.
+#[dialog_common::test]
+fn it_says_each_part_in_one_way() {
+    let base = fact("_", ":a/b", "{0}", "{1}") + &fact("_", ":a/c", "{0}", "{2}");
+    let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
+    for (one, other) in [
+        ("({1} = 1)", "(1 = {1})"),
+        ("({1} < 1)", "(1 > {1})"),
+        ("({1} >= 1)", "(1 <= {1})"),
+        ("({1} < {2})", "({2} > {1})"),
+        ("({1} >= {2})", "({2} <= {1})"),
+        ("({1} = {2})", "({2} = {1})"),
+        ("(unless ({1} = {2}))", "(unless ({2} = {1}))"),
+        ("({1} = [{0} {2}])", "([{0} {2}] = {1})"),
+        ("([{1} {0}] = [{2} {1}])", "([{2} {1}] = [{1} {0}])"),
+        ("((text {1}) = {2})", "({2} = (text {1}))"),
+        (
+            "(_ claim/one {:the :x/y :of {1} :is {3}})",
+            "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(_ claim/one {:the :x/y :of {1} :is (text {3})})",
+            "(_ claim/one {:the :x/y :of {1} :is (text _)})",
+        ),
+        (
+            "({3} claim/many {:the :x/y :of {1} :is _})",
+            "(_ claim/many {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(unless ({3} claim/one {:the :x/y :of {1} :is _}))",
+            "(unless (_ claim/one {:the :x/y :of {1} :is _}))",
+        ),
+        (
+            "(_ claim/one {:the :x/y :of {1} :is _ :deduced {3}})",
+            "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        // One premise, once the variables that each names once are blanks.
+        (
+            "(_ claim/one {:the :x/y :of {1} :is {3}}) (_ claim/one {:the :x/y :of {1} :is {4}})",
+            "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        // And then the entity both read is named once as well.
+        (
+            "(_ claim/one {:the :x/y :of {5} :is {3}}) (_ claim/one {:the :x/y :of {5} :is {4}})",
+            "(_ claim/one {:the :x/y :of _ :is _})",
+        ),
+    ] {
+        assert_eq!(with(one), with(other), "{one}");
+    }
+    for (one, other) in [
+        ("({1} < {2})", "({2} < {1})"),
+        ("({1} starts-with {2})", "({2} starts-with {1})"),
+        ("({1} starts-with \"a\")", "(\"a\" starts-with {1})"),
+        ("([{1} {0}] = [{2} {1}])", "([{1} {0}] = [{1} {2}])"),
+        (
+            "({3} claim/one {:the :x/y :of {1} :is _})",
+            "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(_ claim/one {:the :x/y :of {1} :is _ :deduced true})",
+            "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(_ claim/one {:the :x/y :of {1} :is (option {3})})",
+            "(_ claim/one {:the :x/y :of {1} :is {3}})",
+        ),
+    ] {
+        assert_ne!(with(one), with(other), "{one}");
+    }
 }
 
 /// The numbers are part of the format, so they do not move.

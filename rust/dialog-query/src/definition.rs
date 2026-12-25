@@ -74,6 +74,7 @@ use std::collections::BTreeSet;
 mod canonical;
 mod error;
 mod read;
+mod settle;
 #[cfg(test)]
 mod tests;
 mod word;

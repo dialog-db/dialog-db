@@ -1,6 +1,20 @@
 //! The one value a rule is written as, whatever its author called its
 //! variables and in whatever order they wrote its parts.
 //!
+//! First each part that can be said in several ways is said in one:
+//!
+//! - A composite with no variable in it is a constant: `[1 2]` is `'[1 2]`.
+//! - A comparison has a constant after what is none, and else is `<` or `<=`.
+//!   Of the other sides of an `=` the one with the lesser reference is first,
+//!   with each variable in it `?`.
+//! - A premise is said once, and a variable that is named once, in a premise,
+//!   is `_`. A layer stays a variable where the premise must hold and picks
+//!   one of the values (all but `claim/many`): it picks one in each layer, and
+//!   with `_` one of all of them.
+//! - `:deduced _` is left out.
+//!
+//! What an `=` ties is not put in its place yet (#1526).
+//!
 //! A set has no order, so what is left to decide is the names of the
 //! variables. They are `?0`, `?1`, … by what each does in the rule. This is
 //! part of the format: another implementation has to number them the same way.
@@ -18,8 +32,12 @@
 //!    that premise in the order of `R(path)`, and the next colour is
 //!    `h(c, …)` over these, sorted. Rounds go on while each leaves more
 //!    colours than there were.
+//!    An `=` whose sides are the same but for their variables has no first
+//!    side: a path into either begins with the index 0, and a place in one has
+//!    the variables of its own side before those of the other.
 //! 5. Where each variable has a colour to itself, they are numbered in the
-//!    order of their colours, and the value under those numbers is a whole.
+//!    order of their colours, and the value under those numbers is a whole. Of
+//!    the sides of such an `=` the one with the lesser reference is first.
 //! 6. Where some share a colour, the least such colour is taken, and each of
 //!    those that hold it is set apart in turn: its colour becomes
 //!    `h(R("!"), c)`, and it goes on from 4. Of the wholes this ends in, the
@@ -30,10 +48,9 @@
 //! Colours and references are ordered as bytes. A rule that would end in more
 //! than [`WHOLES`] is refused.
 
+use super::settle::settled;
 use super::word::{self, symbol, word};
-use super::{
-    CanonicalError, Constraint, Definition, Fact, Formula, Member, Premise, Shape, Term, Written,
-};
+use super::{CanonicalError, Definition, WriteError};
 use crate::corpus::{Composite, Draft, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,10 +72,10 @@ fn joined<'a>(parts: impl IntoIterator<Item = &'a Colour>) -> Colour {
 
 impl Definition {
     /// The one value of the rule this is. Another that differs from it in the
-    /// names of its variables, in the order of its parts, or in how a
-    /// composite with no variable in it is written, has the same.
+    /// names of its variables, in the order of its parts, or in a way to say
+    /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
-        let value = settled(self).write()?;
+        let value = settled(self)?.write()?;
         let rule = Rule::new(&value)?;
         let mut search = Search {
             rule: &rule,
@@ -68,95 +85,6 @@ impl Definition {
         };
         search.number(rule.refined(rule.first()))?;
         Ok(search.least.map_or(value, |(_, least)| least))
-    }
-}
-
-/// `definition` with each composite that has no variable in it as a constant:
-/// `[1 2]` is `'[1 2]`.
-fn settled(definition: &Definition) -> Definition {
-    let mut definition = definition.clone();
-    let (when, writes) = match &mut definition {
-        Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
-        Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
-    };
-    for member in when {
-        let (Member::Holds(premise) | Member::Unless(premise)) = member;
-        match premise {
-            Premise::Fact(Fact { is, .. }) => settle(is),
-            Premise::Constraint(Constraint { left, right, .. }) => {
-                settle(left);
-                settle(right);
-            }
-            Premise::Formula(Formula { input, output, .. }) => {
-                // The record of a formula names its several inputs, which one
-                // input that is a map does not.
-                for side in [input, output] {
-                    match side {
-                        Shape::Record { entries, .. } => {
-                            entries.iter_mut().for_each(|(_, held)| settle(held));
-                        }
-                        side => settle(side),
-                    }
-                }
-            }
-            Premise::Typed(_) => {}
-        }
-    }
-    for write in writes.into_iter().flatten() {
-        if let Written::Each(is) = &mut write.is {
-            settle(is);
-        }
-    }
-    definition
-}
-
-fn settle(shape: &mut Shape) {
-    if let Some(constant) = settled_parts(shape)
-        // One that cannot be made is left for `write` to refuse.
-        && let Ok(held) = constant.value()
-    {
-        *shape = Shape::Term(Term::Constant(held));
-    }
-}
-
-/// What `shape` is where it has no variable in it. Where it has one, the
-/// parts of it that have none are made constants. So each part is made once.
-fn settled_parts(shape: &mut Shape) -> Option<Draft> {
-    let (parts, open): (Vec<&mut Shape>, bool) = match shape {
-        Shape::Term(Term::Constant(value)) => return Some(Draft::Value(value.clone())),
-        Shape::Term(_) => return None,
-        Shape::Optional(held) => (vec![held.as_mut()], true),
-        Shape::Record { entries, rest } => (
-            entries.iter_mut().map(|(_, held)| held).collect(),
-            rest.is_some(),
-        ),
-        Shape::Tuple(items) | Shape::List(items) => {
-            (items.first.iter_mut().collect(), items.rest.is_some())
-        }
-    };
-    let (parts, drafts): (Vec<_>, Vec<_>) = parts
-        .into_iter()
-        .map(|part| {
-            let draft = settled_parts(part);
-            (part, draft)
-        })
-        .unzip();
-    if open || drafts.iter().any(Option::is_none) {
-        for (part, draft) in parts.into_iter().zip(drafts) {
-            if let Some(Ok(held)) = draft.map(|draft| draft.value()) {
-                *part = Shape::Term(Term::Constant(held));
-            }
-        }
-        return None;
-    }
-    let drafts = drafts.into_iter().flatten();
-    match shape {
-        Shape::Record { entries, .. } => {
-            let keys = entries.iter().map(|(key, _)| key.clone());
-            Some(Draft::Map(keys.zip(drafts).collect()))
-        }
-        Shape::List(_) => Some(Draft::List(drafts.collect())),
-        _ => Some(Draft::Tuple(drafts.collect())),
     }
 }
 
@@ -170,7 +98,7 @@ enum Mode {
 }
 
 /// A variable's name and the steps to it, to what stands in its place.
-type Named<'a> = &'a mut dyn FnMut(&str, &[Value]) -> Result<Draft, CanonicalError>;
+type Named<'a> = &'a mut dyn FnMut(&str, &[Value]) -> Result<Draft, WriteError>;
 
 /// `value`, a member of a set of a definition, with each variable replaced.
 fn renamed(
@@ -178,7 +106,7 @@ fn renamed(
     mode: Mode,
     path: &mut Vec<Value>,
     name: Named<'_>,
-) -> Result<Draft, CanonicalError> {
+) -> Result<Draft, WriteError> {
     let Value::Composite(composite) = value else {
         return match word(value).and_then(|word| word.strip_prefix('?')) {
             Some(variable) => name(variable, path),
@@ -219,8 +147,8 @@ fn renamed(
 /// it, given the key it is under.
 fn changed(
     value: &Value,
-    mut change: impl FnMut(&Value, &Value) -> Result<Draft, CanonicalError>,
-) -> Result<Draft, CanonicalError> {
+    mut change: impl FnMut(&Value, &Value) -> Result<Draft, WriteError>,
+) -> Result<Draft, WriteError> {
     let Value::Composite(form) = value else {
         return Ok(Draft::Value(value.clone()));
     };
@@ -247,11 +175,77 @@ fn changed(
     Ok(Draft::List(parts))
 }
 
+/// The reference of `value` with each variable in it as `?`.
+pub(super) fn blanked(value: &Value) -> Result<Colour, WriteError> {
+    let blank = renamed(value, Mode::Plain, &mut Vec::new(), &mut |_, _| blank())?;
+    Ok(reference(&blank.value()?))
+}
+
+fn blank() -> Result<Draft, WriteError> {
+    let blank = symbol("?").map(Draft::Value);
+    blank.ok_or_else(|| WriteError::Name(String::new()))
+}
+
+/// Where the sides of `member` are, if it is an `=` whose sides differ in
+/// their variables alone: under `unless`, or not.
+fn twins(member: &Value) -> Result<Option<usize>, WriteError> {
+    let parts = |value: &Value| match value {
+        Value::Composite(held) if held.is_list() => held.items().collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let (depth, held) = match parts(member).as_slice() {
+        [opens, held] if word(opens) == Some(word::UNLESS) => (1, parts(held)),
+        _ => (0, parts(member)),
+    };
+    Ok(match held.as_slice() {
+        [left, is, right] if word(is) == Some("=") && blanked(left)? == blanked(right)? => {
+            Some(depth)
+        }
+        _ => None,
+    })
+}
+
+/// A member that [`twins`] holds of, numbered, with its sides in one order.
+fn ordered(member: Draft) -> Result<Draft, WriteError> {
+    let Draft::List(mut parts) = member else {
+        return Ok(member);
+    };
+    match parts.len() {
+        2 => {
+            let held = parts.pop().map(ordered).transpose()?;
+            parts.extend(held);
+        }
+        3 if reference(&parts[2].value()?) < reference(&parts[0].value()?) => parts.swap(0, 2),
+        _ => {}
+    }
+    Ok(Draft::List(parts))
+}
+
 /// A premise that holds a variable: its shape, and its variables in the order
-/// of the references of their paths, each with its place.
+/// of the references of their paths, each with its place. One that [`twins`]
+/// holds of has the slots of each of its sides, so in two parts.
 struct Atom {
     shape: Colour,
-    slots: Vec<(usize, Colour)>,
+    sides: Vec<Vec<(usize, Colour)>>,
+}
+
+impl Atom {
+    fn slots(&self) -> impl Iterator<Item = &(usize, Colour)> {
+        self.sides.iter().flatten()
+    }
+
+    /// The slots as they are met from `side`: its own, then the other's.
+    fn from(&self, side: usize) -> impl Iterator<Item = &(usize, Colour)> {
+        let (before, after) = self.sides.split_at(side);
+        after.iter().chain(before).flatten()
+    }
+
+    /// Its variables, each as `to` gives it. Neither side is the first, so of
+    /// the two orders it is the lesser.
+    fn variables(&self, to: impl Fn(usize) -> usize) -> Vec<usize> {
+        let from = |side| self.from(side).map(|(at, _)| to(*at)).collect::<Vec<_>>();
+        (0..self.sides.len()).map(from).min().unwrap_or_default()
+    }
 }
 
 /// What a rule's variables are told apart by.
@@ -259,23 +253,35 @@ struct Rule {
     /// The names its author gave them. A variable is its index here.
     variables: Vec<String>,
     atoms: Vec<Atom>,
-    /// Where each variable stands: an atom, and a slot of it.
-    places: Vec<Vec<(usize, usize)>>,
+    /// Where each variable stands: an atom, a side of it and a slot of that.
+    places: Vec<Vec<(usize, usize, usize)>>,
+    /// Which members of the sets [`twins`] holds of, in the order they are in.
+    twins: Vec<bool>,
     /// The atoms by their shapes and variables alone.
     held: BTreeSet<(Colour, Vec<usize>)>,
 }
 
 impl Rule {
-    fn new(value: &Value) -> Result<Self, CanonicalError> {
-        let mut found: Vec<(Colour, Vec<(Colour, String)>)> = Vec::new();
+    fn new(value: &Value) -> Result<Self, WriteError> {
+        type Slot = (usize, Colour, String);
+        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+        let mut twinned = Vec::new();
         changed(value, |key, member| {
-            let mut slots = Vec::new();
+            let twins = twins(member)?;
+            twinned.push(twins.is_some());
+            let mut slots: Vec<Slot> = Vec::new();
             let blanked = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, path| {
-                let path = Value::Composite(Composite::tuple(path.iter().cloned())?);
-                slots.push((reference(&path), name.to_string()));
-                symbol("?")
-                    .map(Draft::Value)
-                    .ok_or_else(|| super::WriteError::Name(String::new()).into())
+                let mut path = path.to_vec();
+                let mut side = 0;
+                if let Some(at) = twins
+                    && path.get(at) == Some(&Value::UnsignedInt(2))
+                {
+                    path[at] = Value::UnsignedInt(0);
+                    side = 1;
+                }
+                let path = Value::Composite(Composite::tuple(path)?);
+                slots.push((side, reference(&path), name.to_string()));
+                blank()
             })?;
             if !slots.is_empty() {
                 let shape = Draft::List(vec![Draft::Value(key.clone()), blanked]).value()?;
@@ -286,42 +292,41 @@ impl Rule {
         })?;
         let names: BTreeSet<&String> = found
             .iter()
-            .flat_map(|(_, slots)| slots.iter().map(|(_, name)| name))
+            .flat_map(|(_, slots)| slots.iter().map(|(_, _, name)| name))
             .collect();
         let variables: Vec<String> = names.into_iter().cloned().collect();
-        let atoms: Vec<Atom> = found
-            .iter()
-            .map(|(shape, slots)| Atom {
-                shape: *shape,
-                slots: slots
-                    .iter()
-                    .filter_map(|(path, name)| {
-                        let variable = variables.binary_search(name).ok()?;
-                        Some((variable, joined([shape, path])))
-                    })
-                    .collect(),
-            })
-            .collect();
+        let mut atoms = Vec::new();
         let mut places = vec![Vec::new(); variables.len()];
-        for (at, atom) in atoms.iter().enumerate() {
-            for (slot, (variable, _)) in atom.slots.iter().enumerate() {
-                places[*variable].push((at, slot));
+        for (shape, slots) in &found {
+            let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
+            for (side, path, name) in slots {
+                let Ok(variable) = variables.binary_search(name) else {
+                    continue;
+                };
+                sides.resize(sides.len().max(side + 1), Vec::new());
+                places[variable].push((atoms.len(), *side, sides[*side].len()));
+                sides[*side].push((variable, joined([shape, path])));
             }
+            atoms.push(Atom {
+                shape: *shape,
+                sides,
+            });
         }
         let held = atoms
             .iter()
-            .map(|atom| (atom.shape, atom.variables()))
+            .map(|atom| (atom.shape, atom.variables(|at| at)))
             .collect();
         Ok(Rule {
             variables,
             atoms,
             places,
+            twins: twinned,
             held,
         })
     }
 
-    fn place(&self, (atom, slot): (usize, usize)) -> &Colour {
-        &self.atoms[atom].slots[slot].1
+    fn place(&self, (atom, side, slot): (usize, usize, usize)) -> &Colour {
+        &self.atoms[atom].sides[side][slot].1
     }
 
     /// Step 3.
@@ -349,7 +354,7 @@ impl Rule {
                     let mut seen: Vec<Colour> = places
                         .iter()
                         .map(|at| {
-                            let beside = self.atoms[at.0].slots.iter();
+                            let beside = self.atoms[at.0].from(at.1);
                             let beside = beside.map(|(variable, _)| &colours[*variable]);
                             joined([self.place(*at)].into_iter().chain(beside))
                         })
@@ -416,17 +421,11 @@ impl Rule {
             && self
                 .atoms
                 .iter()
-                .filter(|atom| atom.slots.iter().any(|(at, _)| to[*at] != *at))
+                .filter(|atom| atom.slots().any(|(at, _)| to[*at] != *at))
                 .all(|atom| {
-                    let moved = atom.variables().into_iter().map(|at| to[at]).collect();
+                    let moved = atom.variables(|at| to[at]);
                     self.held.contains(&(atom.shape, moved))
                 })
-    }
-}
-
-impl Atom {
-    fn variables(&self) -> Vec<usize> {
-        self.slots.iter().map(|(variable, _)| *variable).collect()
     }
 }
 
@@ -499,13 +498,18 @@ impl Search<'_> {
             .enumerate()
             .map(|(number, at)| (self.rule.variables[*at].as_str(), number))
             .collect();
+        let mut twins = self.rule.twins.iter();
         let value = changed(self.value, |_, member| {
-            renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
+            let numbered = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
                 let number = numbers.get(name).copied().unwrap_or_default();
                 symbol(&format!("?{number}"))
                     .map(Draft::Value)
-                    .ok_or_else(|| super::WriteError::Name(name.to_string()).into())
-            })
+                    .ok_or_else(|| WriteError::Name(name.to_string()))
+            })?;
+            match twins.next() {
+                Some(true) => ordered(numbered),
+                _ => Ok(numbered),
+            }
         })?
         .value()?;
         let whole = reference(&value);
