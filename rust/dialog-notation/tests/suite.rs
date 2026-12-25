@@ -52,6 +52,8 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "cycle_beside_number.rs"]
+mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
 #[path = "deep_chain.rs"]
@@ -84,6 +86,8 @@ mod equalities;
 mod every_place;
 #[path = "fallback_types.rs"]
 mod fallback_types;
+#[path = "fired_numbers.rs"]
+mod fired_numbers;
 #[path = "float32_boundaries.rs"]
 mod float32_boundaries;
 #[path = "float32_class.rs"]
@@ -92,6 +96,8 @@ mod float32_class;
 mod float32_members;
 #[path = "float32_rereview.rs"]
 mod float32_rereview;
+#[path = "float_ties.rs"]
+mod float_ties;
 #[path = "forms.rs"]
 mod forms;
 #[path = "fresh.rs"]
@@ -184,6 +190,8 @@ mod narrowing;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "number_grid.rs"]
+mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
 #[path = "numbers.rs"]
@@ -202,6 +210,8 @@ mod paged_query;
 mod pages;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_of_one_value.rs"]
+mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
 #[path = "policy.rs"]
@@ -304,10 +314,14 @@ mod view;
 mod view_shapes;
 #[path = "views.rs"]
 mod views;
+#[path = "whole_record.rs"]
+mod whole_record;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_constants.rs"]
+mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
 #[path = "written_types.rs"]

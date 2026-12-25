@@ -313,7 +313,9 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
 /// unstarred concept's field or a markup slot, is refused at the check,
 /// `ShapeError::Undetermined`, and nothing of the document is written,
 /// the write beside it included. An election is no remedy, since it
-/// elects in each layer, so `(max ?x)` is refused alike.
+/// elects in each layer: of a starred relation it is refused alike, and
+/// of one with no star as an election of one value
+/// (`pick_of_one_value.rs`).
 #[dialog_common::test]
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
@@ -327,7 +329,8 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             "x",
         ),
         (
-            "(concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+            "(claim (:todo/label* text) :app.todo/label)
+             (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
         ),
     ] {
@@ -374,8 +377,8 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::check(
         &dialog_notation::Analyzer::new()?,
-        "(claim (:todo/title text) :app.todo/title)
-         (concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+        "(claim (:todo/label* text) :app.todo/label)
+         (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(
@@ -384,7 +387,6 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         "{said:?}"
     );
     for body in [
-        "(?t :todo/title (max ?x) :in _)",
         "(?t :todo/title ?x :in _)",
         "(?t :todo/title ?x :in :session)",
     ] {

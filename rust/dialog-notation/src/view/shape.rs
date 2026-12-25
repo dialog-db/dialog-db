@@ -155,8 +155,9 @@ pub enum ShapeError {
     /// or read `:in _`.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
-         its place, or in a concept's head, and read that concept; read ?{0} of a relation \
+         elect the greatest or the least where ?{0} is read of a relation named with a `*`, \
+         `(max ?{0})` or `(min ?{0})` in its place, or in a concept's head, and read that \
+         concept; read ?{0} of a relation \
          that holds one value a subject; show each as a row of a spread, in markup an \
          element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
