@@ -522,12 +522,12 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
 /// taken for a key.
 #[dialog_common::test]
 async fn it_refuses_a_key_a_coalesce_cannot_give_for_what_it_is() -> Result<()> {
-    for listing in [":l/at*", ":l/named*"] {
+    for (listing, key) in [(":l/at*", "N1"), (":l/named*", "a")] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(LISTS).await?;
         let rule = format!(
             "(induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :r/key (option ?u))
-                              ({{:source (text ?u) :fallback \"N1\"}} coalesce ?k)}}
+                              ({{:source (text ?u) :fallback {key:?}}} coalesce ?k)}}
                        :assert #{{(l:1 {listing} {{?k ?t}})}}}})"
         );
         let error = notebook.submit(&rule).await.expect_err(&rule);
