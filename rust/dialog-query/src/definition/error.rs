@@ -224,3 +224,24 @@ pub enum WriteError {
     #[error(transparent)]
     Composite(#[from] CompositeError),
 }
+
+/// Why a rule has no canonical value.
+#[derive(Debug, PartialEq, Error)]
+pub enum CanonicalError {
+    /// It holds what no value says.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// Too many of its variables do the same in it, so that nothing tells
+    /// which comes first.
+    #[error(
+        "too many variables of the rule do the same in it to number them: remove premises that \
+         say again what others say"
+    )]
+    Alike,
+}
+
+impl From<CompositeError> for CanonicalError {
+    fn from(error: CompositeError) -> Self {
+        CanonicalError::Write(error.into())
+    }
+}

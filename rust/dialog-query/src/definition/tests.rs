@@ -890,3 +890,190 @@ fn it_tells_apart_what_a_rules_identity_does() {
         }
     }
 }
+
+/// The canonical value of a rule of `premises`, which name the variables
+/// `{0}`, `{1}`, … by the `names` given.
+fn canonical_of(premises: &str, names: &[String]) -> Value {
+    let mut said = premises.to_string();
+    for (at, name) in names.iter().enumerate() {
+        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+    }
+    let head = format!("(_ claim/one {{:the :c/d :of ?{} :is true}})", names[0]);
+    let rule = value(&format!(
+        "(deduce {{:when #{{{said}}} :assert #{{{head}}}}})"
+    ));
+    let definition = Definition::read(&rule).expect("a definition");
+    let canonical = definition.canonical().expect("a canonical value");
+    let again = Definition::read(&canonical).expect("a canonical value is a definition");
+    assert_eq!(again.canonical().as_ref(), Ok(&canonical), "{said}");
+    canonical
+}
+
+/// A read of `is` of `of`, in the layer `layer`.
+fn fact(layer: &str, the: &str, of: &str, is: &str) -> String {
+    format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+}
+
+/// `count` names, in an order that `turn` decides.
+fn names(count: usize, turn: usize) -> Vec<String> {
+    let mut left: Vec<usize> = (0..count).collect();
+    let mut seed = turn;
+    let mut names = Vec::new();
+    while !left.is_empty() {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963);
+        names.push(format!("v{}", left.remove((seed >> 33) % left.len())));
+    }
+    names
+}
+
+/// Rings of these many variables each, over one relation.
+fn rings(sizes: &[usize]) -> (String, usize) {
+    let (mut said, mut from) = (fact("_", ":a/b", "{0}", "_"), 1);
+    for size in sizes {
+        for at in 0..*size {
+            let next = from + (at + 1) % size;
+            let (of, is) = (format!("{{{}}}", from + at), format!("{{{next}}}"));
+            said.push_str(&fact("_", ":ring/next", &of, &is));
+        }
+        from += size;
+    }
+    (said, from)
+}
+
+/// Branches of `width` variables each that do the same.
+fn branches(count: usize, width: usize) -> (String, usize) {
+    let mut said = String::new();
+    for branch in 0..count {
+        let mut of = "{0}".to_string();
+        for at in 0..width {
+            let is = format!("{{{}}}", 1 + branch * width + at);
+            said.push_str(&fact("_", &format!(":a/b{at}"), &of, &is));
+            of = is;
+        }
+    }
+    (said, 1 + count * width)
+}
+
+/// What an author calls the variables is no part of the canonical value, also
+/// where nothing but the least whole decides between them, and what differs
+/// in anything else has another.
+#[dialog_common::test]
+fn it_numbers_variables_alike_whatever_they_are_called() {
+    let on = |layers: &[&str]| -> String {
+        let read =
+            |(at, layer): (usize, &&str)| fact(layer, &format!(":x/f{}", at / 2), "{1}", "_");
+        fact("_", ":cmd/target", "{0}", "{1}")
+            + &layers.iter().enumerate().map(read).collect::<String>()
+    };
+    let rules = [
+        (fact("_", ":a/b", "{0}", "[{1} (text {2}) ... {3}]"), 4),
+        (
+            fact("_", ":a/b", "{0}", "`({1} ~(text {2}) (quote {3}))"),
+            4,
+        ),
+        (
+            fact(
+                "{1}",
+                "{:domain :a.list :name {2}}",
+                "{0}",
+                "{:a {3} ... {4}}",
+            ),
+            5,
+        ),
+        (
+            fact("_", ":a/b", "{0}", "{1}") + "({1} < {2}) ({:of {1}} math/sum {2})",
+            3,
+        ),
+        (
+            fact("_", ":a/b", "{0}", "{1}") + "({1} < {2}) ({:of {2}} math/sum {1})",
+            3,
+        ),
+        // Layers of a checked target: one, two, and which reads share them.
+        (on(&["{2}", "{2}"]), 3),
+        (on(&["{2}", "{3}"]), 4),
+        (on(&["{2}", "{3}", "{2}", "{2}"]), 4),
+        (on(&["{2}", "{3}", "{2}", "{3}"]), 4),
+        (on(&["session:one", "session:two", "{2}"]), 3),
+        rings(&[2, 3]),
+        rings(&[5]),
+        rings(&[3, 4]),
+        rings(&[3, 3, 3, 3]),
+        branches(3, 1),
+        branches(16, 3),
+        branches(7, 2),
+    ];
+    let mut seen: Vec<Value> = Vec::new();
+    for (premises, count) in rules {
+        let canonical = canonical_of(&premises, &names(count, 0));
+        for turn in 1..12 {
+            let other = canonical_of(&premises, &names(count, turn));
+            assert_eq!(other, canonical, "{premises}");
+        }
+        assert!(!seen.contains(&canonical), "{premises}");
+        seen.push(canonical);
+    }
+}
+
+/// A composite with no variable in it is one constant however it is written.
+/// The record of a formula is no such composite: it names several inputs.
+#[dialog_common::test]
+fn it_writes_a_composite_of_constants_as_a_constant() {
+    let one = |is: &str| canonical_of(&fact("_", ":a/b", "{0}", is), &names(1, 0));
+    for (parts, constant) in [
+        ("[1 :b]", "'[1 :b]"),
+        ("[]", "'[]"),
+        ("{:a [1] :b '{:c 2}}", "'{:a [1] :b {:c 2}}"),
+        ("`(f [1])", "'(f [1])"),
+        ("(option [1])", "(option '[1])"),
+    ] {
+        assert_eq!(one(parts), one(constant), "{parts}");
+        assert_eq!(
+            read_back(&one(parts)),
+            read_back(&reading(constant)),
+            "{parts}"
+        );
+    }
+    assert_ne!(one("[1 _]"), one("[1 '_]"));
+    assert_ne!(one("[1 ... _]"), one("[1]"));
+    let input = |input: &str| {
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({input} f/f {{1}})");
+        canonical_of(&said, &names(2, 0))
+    };
+    assert_ne!(input("{:a 1}"), input("'{:a 1}"));
+    assert_eq!(input("{:a [1]}"), input("{:a '[1]}"));
+    assert_eq!(input("[1]"), input("'[1]"));
+}
+
+/// The numbers are part of the format, so they do not move.
+#[dialog_common::test]
+fn it_numbers_as_the_format_says() {
+    let (premises, count) = rings(&[2, 3]);
+    let ring = canonical_of(&premises, &names(count, 0));
+    let read = canonical_of(
+        &(fact("{1}", ":a/b", "{0}", "[{2} ... {3}]") + "({2} < {3})"),
+        &names(4, 0),
+    );
+    assert_eq!(
+        [ring, read].map(|value| value.reference().to_string()),
+        [
+            "5b76c893e265b15d0614821d4dd3dc4c093123d64851f9c21179af5dd334ba25",
+            "fdb9d45d876206750d539d8d1a99b9da6804961ed58389eb77eef291b3e9251f",
+        ]
+    );
+}
+
+/// Variables that nothing tells apart and that are no mirrors of each other
+/// have each of their orders tried, up to a bound.
+#[dialog_common::test]
+fn it_refuses_a_rule_with_too_many_orders_to_try() {
+    let sizes: Vec<usize> = (3..10).collect();
+    let (premises, count) = rings(&sizes);
+    let mut said = premises;
+    for (at, name) in names(count, 0).iter().enumerate() {
+        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+    }
+    let definition = Definition::read(&holding(&said)).expect("a definition");
+    assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
+}
