@@ -188,6 +188,8 @@ mod lower;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "merge_order.rs"]
+mod merge_order;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
