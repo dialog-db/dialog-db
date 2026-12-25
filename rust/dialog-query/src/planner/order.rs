@@ -13,7 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::feasibility::Needs;
 use super::{Planner, RelativeBound};
-use super::{Waits, enabled_filters, keyed_cost, narrowed_cost, relative_cost};
+use super::{Waits, awaits_relative_bound, enabled_filters};
+use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
 use crate::{Environment, Premise, Proposition, Term, Value};
@@ -244,11 +245,14 @@ impl<'a> Order<'a> {
     /// The premise to take next and what it costs: the one that costs least
     /// and, of several, the first of
     ///
-    /// 1. the one whose bindings let more of the remaining filters run,
+    /// 1. one that is no read of a collection's entries whose key has a
+    ///    bound that is still to be bound: that one reads every entry now,
+    ///    and a range of them, or one, later;
+    /// 2. the one whose bindings let more of the remaining filters run,
     ///    which then cut the rows the others are read for;
-    /// 2. the one after which the rest of the body costs least, as far as
+    /// 3. the one after which the rest of the body costs least, as far as
     ///    [`AHEAD`] lets it be followed;
-    /// 3. the one that sorts first by what it is, its variables told apart
+    /// 4. the one that sorts first by what it is, its variables told apart
     ///    by where they occur and not by name ([`compare`](Self::compare)).
     fn next(&self, way: &Way) -> Option<(usize, Price)> {
         let (cost, only, tie) = way.least()?;
@@ -257,6 +261,12 @@ impl<'a> Order<'a> {
         }
         let mut tied = way.tied(cost);
         if !self.idle(way, &tied) {
+            if let Some(relative) = self.costs.relative {
+                let premises = self.costs.premises;
+                keep_least(&mut tied, |at| {
+                    awaits_relative_bound(&premises[at], &way.bound, relative)
+                });
+            }
             keep_least(&mut tied, |at| {
                 usize::MAX
                     - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
@@ -328,8 +338,8 @@ impl<'a> Order<'a> {
     /// concept of many fields is a tie of all of them, and is settled so
     /// without going on from each.
     ///
-    /// Where a range moves the costs of premises that
-    /// hold neither, all are kept.
+    /// Where a range moves the costs of premises that hold none of its
+    /// variables, all are kept.
     fn represent(&self, way: &Way, tied: &mut Vec<usize>) {
         if self.ranging {
             return;
