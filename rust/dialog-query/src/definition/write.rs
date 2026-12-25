@@ -81,7 +81,7 @@ fn named(name: &str) -> Result<Draft, WriteError> {
         .ok_or_else(|| WriteError::Name(name.to_string()))
 }
 
-fn member(member: &Member) -> Result<Draft, WriteError> {
+pub(super) fn member(member: &Member) -> Result<Draft, WriteError> {
     match member {
         Member::Holds(held) => premise(held),
         Member::Unless(absent) => {
@@ -243,6 +243,14 @@ pub(super) fn bare(value: &Value) -> bool {
     !matches!(value, Value::Composite(_)) && !word::is_mark(value)
 }
 
+/// `held` as it is written, for a message.
+pub(super) fn spelled(held: &Term) -> String {
+    match term(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn term(term: &Term) -> Result<Draft, WriteError> {
     match term {
         Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
@@ -252,7 +260,7 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
     }
 }
 
-fn shape(held: &Shape) -> Result<Draft, WriteError> {
+pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Term(held) => term(held),
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), shape),
