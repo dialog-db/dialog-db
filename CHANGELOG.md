@@ -52,6 +52,8 @@ What this changes for you:
   it concludes in turn, are refused where they are read, `Error::Together`,
   with their places among the forms given. They were read, and every round a
   form of theirs started failed.
+- A rule about syntax may be written as a `concept`: it is the `deduce` the
+  notation makes of it, and one rule with it.
 - `syntax_rules::Outcome::Expansion` and `Outcome::Results` are one variant,
   `Outcome::Made { expansions, results }`.
 

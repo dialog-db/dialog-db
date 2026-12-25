@@ -872,6 +872,16 @@ fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
     }
 }
 
+/// The word a rule is written by beside `deduce`: the prelude brings a
+/// `concept` to the `deduce` it is, named by the relation it defines.
+pub(super) const CONCEPT: &str = "concept";
+
+/// Whether `form` is written as a rule about syntax may be: as a
+/// `deduce`, or as the `concept` that is one.
+pub(super) fn written_as_rule(form: &Syntax) -> bool {
+    matches!(form.applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
+}
+
 /// The rule about syntax `form` is, read.
 pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error> {
     // The notation's own expander takes a `deduce` that concludes an
@@ -888,8 +898,8 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     let mut core = match Core::read(form).map_err(|(_, error)| error)? {
         Some(core) => core,
         // Written with its head first, it is the core form the
-        // prelude's rule for `deduce` makes of it.
-        None if form.applies() == Some(Kind::Deduce.word()) => {
+        // prelude's rule for `deduce` or `concept` makes of it.
+        None if written_as_rule(form) => {
             if let Some(head) = form.operand().and_then(|operand| operand.items.first())
                 && head.applies() == Some("refusal")
             {
@@ -953,6 +963,9 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         (None, Syntax::Constant(Value::String(text))) => text.clone(),
         (None, other) => other.to_string(),
     });
+    // The name the prelude gives a `concept` is the relation it defines,
+    // which every rule that concludes the relation would share.
+    let name = name.filter(|_| written.applies() != Some(CONCEPT));
     Ok(Read {
         core,
         name,
@@ -976,12 +989,14 @@ pub(super) struct Said {
     pub(super) syntax: bool,
 }
 
-/// What the `deduce` `form` says of relations. One the notation's own
+/// What the `deduce` or `concept` `form` says of relations. One the notation's own
 /// rules cannot bring to its core form says of none, and is about
 /// syntax where it holds a backtick.
 pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
     let mut said = Said {
-        syntax: quoted(form),
+        // A concept may hold a backtick as its value, so what it says of
+        // relations alone tells whether it is one.
+        syntax: form.applies() != Some(CONCEPT) && quoted(form),
         ..Said::default()
     };
     // Read as [`read`] reads it, the relation of an expansion under a name

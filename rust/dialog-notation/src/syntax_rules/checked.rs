@@ -9,7 +9,7 @@ use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
 use crate::live::Reader;
-use crate::phase::{self, Kind};
+use crate::phase;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Severity, Syntax, Written, check_trees,
     parse_document,
@@ -32,7 +32,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// for.
 ///
 /// 1. The rules about syntax of the text are told from its other forms.
-///    A `deduce` is one where it holds syntax after a backtick or names
+///    A `concept` is the `deduce` it stands for. A `deduce` is one where it holds syntax after a backtick or names
 ///    one of the notation's relations of syntax, `:syntax/…`, and where
 ///    it concludes a relation that such a rule reads. A `claim` is
 ///    theirs where it claims a relation that one of them concludes.
@@ -86,9 +86,7 @@ pub async fn check<E: Reader>(
     let prelude = phase::Rules::prelude();
     let said: Vec<Option<lower::Said>> = trees
         .iter()
-        .map(|tree| {
-            (tree.applies() == Some(Kind::Deduce.word())).then(|| lower::said(tree, &prelude))
-        })
+        .map(|tree| lower::written_as_rule(tree).then(|| lower::said(tree, &prelude)))
         .collect();
     let mut about: BTreeSet<usize> = said
         .iter()

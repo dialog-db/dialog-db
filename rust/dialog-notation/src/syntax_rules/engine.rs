@@ -29,8 +29,8 @@ use super::{Eval, fit, record};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
+use crate::phase;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
-use crate::phase::{self, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, check, data};
@@ -834,7 +834,7 @@ impl Rules {
             }
             match tree.applies() {
                 Some("claim") => claims.push(tree.to_string()),
-                Some(word) if word == Kind::Deduce.word() => {
+                _ if lower::written_as_rule(tree) => {
                     read.push(lower::read(tree, &prelude)?);
                     places.push(place);
                 }

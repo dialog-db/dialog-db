@@ -564,3 +564,45 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     assert_eq!(told(&rule("app/m*", "demo.app/one", turned))?, one);
     Ok(())
 }
+
+/// A rule about syntax written as a `concept` is the `deduce` it stands
+/// for: one entity, one expansion, and the check of a text finds it. A
+/// concept that says nothing of syntax stays a form of the text.
+#[dialog_common::test]
+async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
+    let body = "(?f :syntax/expansion* `(assert (?t :todo/overdue true)))
+  (?f :syntax/form `(app/overdue ?t))";
+    let concept = format!("(concept {body})");
+    for eval in [Eval::Inverted, Eval::Engine] {
+        assert_eq!(
+            told(&concept, eval)?,
+            told(&format!("(deduce {body})"), eval)?
+        );
+        let made = expanded(&concept, "(app/overdue todo:1)", eval).await??;
+        let made: Vec<String> = made.forms.iter().map(ToString::to_string).collect();
+        assert_eq!(made, ["(assert (todo:1 :todo/overdue true))"], "{eval:?}");
+    }
+    let (operator, _profile) = test_session_with_peer().await;
+    let text = format!(
+        "(claim (:todo/overdue boolean) :demo.todo/overdue)
+{concept}
+(concept (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
+(app/overdue todo:1)"
+    );
+    let checked =
+        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, &text, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert_eq!(checked.origin().len(), 1);
+    assert!(
+        checked
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Deduce(_))),
+        "the other concept is compiled"
+    );
+    Ok(())
+}
