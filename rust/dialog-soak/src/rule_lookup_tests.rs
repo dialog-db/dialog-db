@@ -49,6 +49,7 @@ fn rule(the: &str) -> Result<DeductiveRule> {
 /// one space, each on a replica of its own that fetches only what it asks.
 #[tokio::test(start_paused = true)]
 async fn it_looks_two_keys_in_two_leaves_up_in_the_trips_of_one() -> Result<()> {
+    let _counting = crate::COUNTING.lock().await;
     let scenario = Scenario {
         kind: Kind::Join,
         entities: 1000,

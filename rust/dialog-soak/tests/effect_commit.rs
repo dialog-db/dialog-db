@@ -168,7 +168,6 @@ fn effect(at: usize, trigger: &str, head: Option<&str>) -> Result<InductiveRule>
         ]
     }))?;
     Ok(rule.labeled(Label {
-        name: Some(format!("app/effect-{at}")),
         trigger: Some(trigger.into()),
     })?)
 }

@@ -168,6 +168,12 @@ fn it_refuses_a_stray_comma_and_a_key_that_says_nothing() {
     ] {
         assert_eq!(refused(text), [expected], "{text}");
     }
+    // `@name*` is no key, so it is not what a second name is told to write.
+    let twice = Error::SaidTwice("name".into()).to_string();
+    assert!(!twice.contains("@name*"), "{twice}");
+    assert!(twice.contains("once for each `@name`"), "{twice}");
+    let twice = Error::SaidTwice("doc/tag".into()).to_string();
+    assert!(twice.contains("`@doc/tag* …, …`"), "{twice}");
     assert!(
         matches!(refused("(f @doc/Tag :a)").as_slice(), [(Error::InvalidRelation(_), at)] if at == "@doc/Tag"),
         "{:?}",

@@ -5122,9 +5122,9 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
     for write in [
         r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
         r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
-        r#"(effect (?t :todo/name ?n) :name :todo/home-set (assert (?t :todo/home {:name ?n})))"#,
-        r#"(effect (?t :todo/name ?n) :name :todo/home-unset (retract (?t :todo/home {:name ?n})))"#,
-        r#"(effect (?t :todo/name ?n) :name :todo/home-memo (assert (?t :todo/home {:name ?n} :in :memory)))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-set (assert (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-unset (retract (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-memo (assert (?t :todo/home {:name ?n} :in :memory)))"#,
         r#"(induce {:when #{(?t :todo/name ?n)} :assert #{(?t :todo/home {:name ?n})}})"#,
     ] {
         let refused = notebook

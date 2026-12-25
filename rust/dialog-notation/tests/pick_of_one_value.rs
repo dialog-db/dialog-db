@@ -33,7 +33,7 @@ fn forms(premise: &str) -> Vec<String> {
         format!("(deduce (?x :o/m* ?v) {premise})"),
         format!("(concept (?x :o/held {{:v ?v}}) {premise})"),
         format!("(concept (?x :o/held {{:v (max ?v)}}) {premise})"),
-        format!("(effect (?x :k/s* _) :name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
+        format!("(effect (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
         format!("(select (?x :k/s* ?v) (unless {premise}))"),

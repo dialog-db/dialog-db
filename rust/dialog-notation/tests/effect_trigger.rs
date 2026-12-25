@@ -49,7 +49,7 @@ const CLAIMS: &str = r#"(claim (:c/done text) :app.c/done)
 (concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
-const TAKES: &str = r#"(effect (?x :c/done ?v) :name :app/e
+const TAKES: &str = r#"(effect (?x :c/done ?v) @name :app/e
   (?x :o/v* ?v)
   (retract (?x :o/v* ?v)))"#;
 
@@ -58,7 +58,7 @@ const TAKES_ON_EITHER: &str = r#"(induce {:when #{(?x :c/done ?v) (?x :o/v* ?v)}
   :retract #{(?x :o/v* ?v)}})"#;
 
 /// Copies what a thing holds when it is done.
-const COPIES: &str = r#"(effect (?x :c/done _) :name :app/copy
+const COPIES: &str = r#"(effect (?x :c/done _) @name :app/copy
   (?x :o/v* ?v)
   (assert (?x :o/out* ?v)))"#;
 
@@ -244,12 +244,12 @@ async fn no_other_premise_fires<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let lifted = r#"(effect (?x :c/done ?d) :name :app/unless
+    let lifted = r#"(effect (?x :c/done ?d) @name :app/unless
         (unless (?x :o/hold true)) (assert (?x :o/out* ?d)))"#;
-    let derived = r#"(effect (?x :c/done ?d) :name :app/derived
+    let derived = r#"(effect (?x :c/done ?d) @name :app/derived
         (?x :o/open* ?v) (assert (?x :o/out* ?v)))"#;
-    let written = r#"(effect (?x :c/done ?d) :name :app/first (assert (?x :o/v* ?d)))
-        (effect (?x :c/done ?d) :name :app/second
+    let written = r#"(effect (?x :c/done ?d) @name :app/first (assert (?x :o/v* ?d)))
+        (effect (?x :c/done ?d) @name :app/second
           (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
     for installed in INSTALLED {
         let mut n = holding(&operator, &repository, lifted, installed).await?;
@@ -304,7 +304,7 @@ async fn fires_on_a_concept<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let ready = r#"(effect (?x :c/ready {:done ?d}) :name :app/ready
+    let ready = r#"(effect (?x :c/ready {:done ?d}) @name :app/ready
         (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
     for installed in INSTALLED {
         let mut n = holding(&operator, &repository, ready, installed).await?;
@@ -353,7 +353,7 @@ async fn fires_on_what_arrives<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let ready = r#"(effect (?x :c/ready {:done ?d}) :name :app/ready
+    let ready = r#"(effect (?x :c/ready {:done ?d}) @name :app/ready
         (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
     for (rule, arrives) in [(COPIES, "app.c/done"), (ready, "app.c/note")] {
         let mut n = holding(&operator, &repository, rule, Installed::Live).await?;
@@ -391,7 +391,7 @@ where
     Peer<S, Session>: Writer,
 {
     // `?x` done is what fires; `?y`, named by its note, is emptied.
-    let rule = r#"(effect (?x :c/done "all") :name :app/empties
+    let rule = r#"(effect (?x :c/done "all") @name :app/empties
         (?y :o/hold true)
         (retract (?y :c/done _))
         (assert (?y :o/out* "emptied")))"#;
@@ -430,9 +430,9 @@ async fn a_ring_through_its_heads_is_refused<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let counts = r#"(effect (?x :c/done _) :name :app/count
+    let counts = r#"(effect (?x :c/done _) @name :app/count
         (?x :o/count ?n) ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
-    let ring = r#"(effect (?x :o/count ?n) :name :app/ring
+    let ring = r#"(effect (?x :o/count ?n) @name :app/ring
         ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
     let count = "(select (?x :o/count ?n))";
@@ -471,16 +471,16 @@ where
         (claim (:order/address text) :app.order/address)
         (claim (:order/shipping text) :app.order/shipping)
         (claim (:order/shipped integer) :app.order/shipped)";
-    let on_paid = "(effect (?x :order/paid true) :name :app/ship
+    let on_paid = "(effect (?x :order/paid true) @name :app/ship
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
     let on_ready = "(concept (?x :order/ready {:address ?a})
   (?x :order/paid true)
   (?x :order/address ?a))
-(effect (?x :order/ready {:address ?a}) :name :app/ship
+(effect (?x :order/ready {:address ?a}) @name :app/ship
   (assert (?x :order/shipping ?a)))";
     // Counts each firing.
-    let counts = "(effect (?x :order/ready {:address ?a}) :name :app/count
+    let counts = "(effect (?x :order/ready {:address ?a}) @name :app/count
         (?x :order/shipped ?n) ({:of ?n :with 1} math/sum ?m)
         (assert (?x :order/shipped ?m)))";
     let ready = format!("{on_ready}\n{counts}");
@@ -534,7 +534,7 @@ async fn a_retraction_fires_what_it_derives<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let opened = r#"(effect (?x :o/open* ?v) :name :app/opened
+    let opened = r#"(effect (?x :o/open* ?v) @name :app/opened
         (assert (?x :o/out* ?v)))"#;
     for installed in INSTALLED {
         let mut n = holding(&operator, &repository, opened, installed).await?;
@@ -641,7 +641,7 @@ where
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
             let rule = format!(
-                "{derives}\n(effect {head} :name :app/copy (?x :o/v* ?v) (assert (?x :o/out* ?v)))"
+                "{derives}\n(effect {head} @name :app/copy (?x :o/v* ?v) (assert (?x :o/out* ?v)))"
             );
             let main = holding(&operator, &repository, &rule, Installed::Live).await?;
             let stack = main.branch.stack().perform(&operator).await?;
@@ -743,7 +743,7 @@ where
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
         for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
             let rule = format!(
-                "{claims}\n(effect {head} :name :app/copy (?x :o/v* _ :in _)
+                "{claims}\n(effect {head} @name :app/copy (?x :o/v* _ :in _)
                     (assert (?x :o/out* ?k)))"
             );
             let mut n = holding(&operator, &repository, &rule, Installed::Live).await?;
@@ -827,7 +827,7 @@ where
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
-        (effect (?x :o/free* ?k) :name :app/free (assert (?x :o/out* ?k)))"#;
+        (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
         let rules = format!("{claims}\n{noted}\n{free}");
         let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
@@ -843,7 +843,7 @@ where
 
     // Two rules derive a relation of one value, and the one that stood
     // over the other goes.
-    let effect = "(effect (?x :o/blocked ?k) :name :app/blocked (assert (?x :o/out* ?k)))";
+    let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let rules = format!("{claims}\n{noted}\n{done}\n{effect}");
     let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
     n.submit(r#"(assert (x:1 :c/note "note")) (assert (x:1 :c/done "done"))"#)
@@ -875,7 +875,7 @@ where
     Peer<S, Session>: Writer,
 {
     let claims = "(claim (:o/blocked text) :app.o/blocked)";
-    let effect = "(effect (?x :o/blocked ?k) :name :app/blocked (assert (?x :o/out* ?k)))";
+    let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
     // The second rule concludes what the first one did: nothing is new.
@@ -913,7 +913,7 @@ where
 {
     use dialog_repository::{Download, LayerDeclaration, LayerType};
     for (ours, theirs) in [(1, 4), (4, 1)] {
-        let rule = "(effect (?x :c/done ?k :in _) :name :app/copy (?x :o/v* ?v :in _)
+        let rule = "(effect (?x :c/done ?k :in _) @name :app/copy (?x :o/v* ?v :in _)
             (assert (?x :o/out* ?v)))";
         let main = holding(&operator, &repository, rule, Installed::Live).await?;
         let stack = main.branch.stack().perform(&operator).await?;
@@ -1068,8 +1068,8 @@ where
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
-        (effect (?x :o/free* ?k) :name :app/free (assert (?x :o/out* ?k)))"#;
-    let blocked = "(effect (?x :o/blocked ?k) :name :app/blocked (assert (?x :o/out* ?k)))";
+        (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
+    let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {
         let transaction = n.branch.transaction().assert(changes);
         transaction.commit().publish().perform(&operator).await?;
