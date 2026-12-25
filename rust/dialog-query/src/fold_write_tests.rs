@@ -10,9 +10,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use serde_json::{Value as Json, json};
 
+use crate::Term;
 use crate::error::TypeError;
+use crate::reduce::Aggregator;
 use crate::rule::body::{WRITES_FORMAT, format_of};
+use crate::rule::write::Fold;
 use crate::rule::{DeduceDescriptor, DeductiveRule, InduceDescriptor};
+use dialog_number::Rounding;
 
 const LIST: &str = "probe.entry/list";
 const POSITION: &str = "probe.entry/position";
@@ -103,6 +107,55 @@ fn it_stores_a_fold_beside_the_value_it_folds() {
         .collect();
     assert_eq!(folds.len(), 2, "{definition}");
     assert_eq!(rule.reduce().len(), 2, "it runs as two folds");
+}
+
+/// Every fold is either read back from the body it is stored in, as the
+/// same rule, or refused where the rule is compiled: no fold compiles
+/// into a body [`DeductiveRule::decode`] refuses.
+#[dialog_common::test]
+fn it_reads_back_every_fold_it_compiles() {
+    let unfolded: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [write(TITLES, "list", "title", None)],
+        "when": body("entry", "list", "position", "title")
+    }))
+    .expect("a descriptor");
+    let mut taken = Vec::new();
+    for apply in [
+        Aggregator::Count,
+        Aggregator::CountDistinct,
+        Aggregator::Sum,
+        Aggregator::Min,
+        Aggregator::Max,
+        Aggregator::Avg,
+        Aggregator::DecimalAvg {
+            places: 2,
+            round: Rounding::Nearest,
+        },
+        Aggregator::Last,
+        Aggregator::Top,
+        Aggregator::Distinct,
+        Aggregator::List,
+    ] {
+        let by = (apply == Aggregator::List).then(|| Term::var("position"));
+        let mut descriptor = unfolded.clone();
+        descriptor.deduce.assert[0].fold = Some(Fold { apply, by });
+        match descriptor.compile() {
+            Ok(rule) => {
+                let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
+                assert_eq!(read.this(), rule.this(), "{apply}");
+                assert_eq!(read.encode(), rule.encode(), "{apply}");
+                taken.push(apply);
+            }
+            Err(error) => assert!(
+                matches!(error, TypeError::WriteFold { .. }),
+                "{apply}: {error}"
+            ),
+        }
+    }
+    assert_eq!(
+        taken,
+        [Aggregator::Count, Aggregator::Distinct, Aggregator::List]
+    );
 }
 
 /// The fold is part of the identity: a count and a list of one value are

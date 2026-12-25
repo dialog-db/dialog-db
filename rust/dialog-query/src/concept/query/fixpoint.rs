@@ -1027,7 +1027,7 @@ where
                     message: error.to_string(),
                 })?;
             partials = evaluate_stage(&plan, partials, env, descent).await?;
-            scope.extend(&plan.binds);
+            scope.absorb(&plan.binds);
             stages.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
             let connected = siblings.iter().position(|index| {

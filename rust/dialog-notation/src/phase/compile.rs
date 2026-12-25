@@ -628,7 +628,7 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
 /// name. A keyword holding `/` or `.` is no name half of an attribute,
 /// which is a symbol with neither (`dialog-corpus/src/model/symbol.rs`),
 /// and is refused, not rewritten into one.
-fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
+pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
     let name = match key {
         Syntax::Constant(Value::String(text)) => return Ok(Some(text.clone())),
         // A keyword written as a map's key reads as a name.

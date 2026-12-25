@@ -78,6 +78,22 @@ impl Environment {
         delta
     }
 
+    /// Adds all names from `other`, as [`extend`](Self::extend) does, for a
+    /// caller that does not ask which were new: planning a rule binds each
+    /// step's variables this way, and the delta was a set built to be
+    /// dropped.
+    pub(crate) fn absorb(&mut self, other: &Environment) {
+        if self.is_empty() {
+            self.clone_from(other);
+            return;
+        }
+        for name in other.variables.iter() {
+            if !self.variables.contains(name) {
+                Arc::make_mut(&mut self.variables).insert(name.clone());
+            }
+        }
+    }
+
     /// Iterate over the bound variable names.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.variables.iter().map(|s| s.as_str())
@@ -100,6 +116,34 @@ impl fmt::Display for Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Absorbing binds what extending does, and leaves the other set, whose
+    /// names it may share, as it was.
+    #[dialog_common::test]
+    fn it_absorbs_what_it_would_extend_by() {
+        let of = |names: &[&str]| {
+            let mut env = Environment::new();
+            for name in names {
+                env.add(*name);
+            }
+            env
+        };
+        for (held, other) in [
+            (vec![], vec![]),
+            (vec![], vec!["x", "y"]),
+            (vec!["x"], vec![]),
+            (vec!["x"], vec!["x", "y"]),
+            (vec!["x", "y"], vec!["x"]),
+        ] {
+            let (mut absorbed, mut extended, other) = (of(&held), of(&held), of(&other));
+            let before = of(&other.iter().collect::<Vec<_>>());
+            absorbed.absorb(&other);
+            extended.extend(&other);
+            assert_eq!(absorbed, extended);
+            absorbed.add("z");
+            assert_eq!(other, before);
+        }
+    }
 
     #[dialog_common::test]
     fn it_adds_and_contains() {
