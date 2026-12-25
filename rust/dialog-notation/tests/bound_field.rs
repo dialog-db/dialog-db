@@ -136,7 +136,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
 fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
     for premise in [r#"(?h starts-with "x")"#, "(?h :app/title ?x)"] {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{PAGES}\n(concept (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 \
                  ?t]) {premise})"
@@ -160,7 +160,7 @@ fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
 /// display's policies, asserting nothing of it is kept when one is.
 fn refusals(document: &str) -> Result<Vec<Error>> {
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{PAGES}\n{document}"),
     );
     let refusals: Vec<Error> = checked
@@ -353,7 +353,7 @@ async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Re
     for document in [
         format!("(induce {{:when #{{{premises}}} :assert #{{(?p :app/cached ?h)}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?p :app/cached ?h)}}}})"),
-        "(effect (?p :app/title ?t) :name :app/cache (?h = [1 ?t]) (?h = ?t)
+        "(effect (?p :app/title ?t) @name :app/cache (?h = [1 ?t]) (?h = ?t)
            (assert (?p :app/cached ?h)))"
             .to_string(),
     ] {
@@ -408,7 +408,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         ("(deduce (?p :app/cached ?h)", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
-            "(effect (?p :app/title ?t) :name :app/cache",
+            "(effect (?p :app/title ?t) @name :app/cache",
             " (assert (?p :app/cached ?h)))",
         ),
     ] {

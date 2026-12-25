@@ -3,6 +3,10 @@ mod induce;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]
+mod later_links_tests;
+#[cfg(test)]
+mod later_session_tests;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;
@@ -14,12 +18,14 @@ mod quarantine;
 mod refuse_tests;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
+mod retractions;
 mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
 use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
+pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
@@ -37,7 +43,9 @@ pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::stack::registry::Registry;
-use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, Snapshot, Staged};
+use crate::{
+    Branch, CommitError, Ephemeral, PublishError, RemoteSite, Report, Revision, Snapshot, Staged,
+};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
@@ -109,6 +117,9 @@ pub struct Transaction<L: Line> {
     /// which its reads and its induction see, and which take the writes
     /// named for them.
     stack: Option<StackContext>,
+    /// Where the commit puts what it found of the facts this transaction
+    /// retracts, if asked ([`tell`](Self::tell)).
+    tell: Option<Retractions>,
 }
 
 /// What a transaction through a [`Stack`](crate::Stack) carries: the
@@ -223,6 +234,7 @@ impl<L: Line> Transaction<L> {
             changes: Staged::default(),
             transients: Staged::default(),
             stack: None,
+            tell: None,
         }
     }
 
@@ -231,6 +243,26 @@ impl<L: Line> Transaction<L> {
     /// its memory layers instead of landing in the tree.
     pub(crate) fn with_stack(mut self, stack: StackContext) -> Self {
         self.stack = Some(stack);
+        self
+    }
+
+    /// Mark the rules this transaction writes as ones the line holds
+    /// already, in the form an earlier release stored them: its commit is
+    /// not refused for what they amount to together (see
+    /// [`Staged::restates`]).
+    pub(crate) fn restating(mut self) -> Self {
+        self.changes.restate();
+        self
+    }
+
+    /// Report into `report` what the commit could not check. The commit of
+    /// a rule judges it with the rules it may recur through, fetching
+    /// those this replica does not hold. One that cannot be fetched now
+    /// refuses nothing: the commit lands, and `report` holds
+    /// [`Entry::RecursionUnchecked`](crate::Entry::RecursionUnchecked). It
+    /// can be read once the commit returns.
+    pub fn reporting(mut self, report: &Report) -> Self {
+        self.changes.report_into(report.clone());
         self
     }
 
@@ -243,6 +275,41 @@ impl<L: Line> Transaction<L> {
     /// Retract a claim from this transaction.
     pub fn retract<C: Statement>(mut self, claim: C) -> Self {
         self.changes.retract(claim);
+        self
+    }
+
+    /// Have the commit put in `retractions` which of the facts this
+    /// transaction retracts it found stored, and which it did not: the
+    /// commit reads each one to take it out, so this reads nothing more.
+    /// What `retractions` held is dropped now, so a transaction built again
+    /// for another try ([`Branch::transact`]) starts it afresh. A later
+    /// transaction on the same chain is asked for itself, with a
+    /// [`Retractions`] of its own.
+    ///
+    /// ```no_run
+    /// # use dialog_repository::{Branch, Retractions};
+    /// # use dialog_corpus::Changes;
+    /// # async fn example<Env>(branch: &Branch, env: &Env, retract: Changes) -> anyhow::Result<()>
+    /// # where Env: dialog_repository::StackEnv {
+    /// let retractions = Retractions::new();
+    /// branch
+    ///     .transact(|transaction| {
+    ///         let transaction = transaction.integrate(retract.clone()).tell(&retractions);
+    ///         async move { Ok::<_, dialog_repository::CommitError>(transaction) }
+    ///     })
+    ///     .perform(env)
+    ///     .await?;
+    /// for retraction in retractions.take() {
+    ///     if !retraction.held {
+    ///         println!("{:?} was not stored", retraction.fact);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn tell(mut self, retractions: &Retractions) -> Self {
+        retractions.take();
+        self.tell = Some(retractions.clone());
         self
     }
 
@@ -289,6 +356,7 @@ impl<L: Line> Transaction<L> {
             canonicalize: false,
             amend: false,
             stack: self.stack,
+            tell: self.tell,
         }
     }
 }
@@ -435,6 +503,7 @@ pub struct TransactionCommit<L: Line> {
     pub(super) canonicalize: bool,
     pub(super) amend: bool,
     pub(super) stack: Option<StackContext>,
+    pub(super) tell: Option<Retractions>,
 }
 
 impl<L: Line> TransactionCommit<L> {
@@ -520,7 +589,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
@@ -530,6 +599,8 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            &[],
+            self.tell,
             env,
         ))
         .await?;

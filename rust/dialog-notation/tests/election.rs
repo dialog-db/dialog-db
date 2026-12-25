@@ -79,11 +79,18 @@ impl Replica {
 
     /// `text` checked and committed through the stack.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
+        self.analyzer.applied(&checked);
         transaction
             .commit()
             .publish()
@@ -101,7 +108,7 @@ impl Replica {
     /// The rows `select` answers, sorted, and what is said of what its
     /// read left out.
     async fn warned(&self, select: &str) -> Result<(Vec<String>, Vec<String>)> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -118,7 +125,7 @@ impl Replica {
 
     /// `select`, a select of a shaped rule's value, subscribed.
     fn watch(&self, select: &str) -> Result<Watched> {
-        let subscription = check(&mut self.analyzer.clone(), select)
+        let subscription = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -190,8 +197,8 @@ fn set_in_place(edits: &[Edit]) -> bool {
 
 /// The refusal `text` meets at the check, after `claims`.
 fn refusal(text: &str) -> Result<Option<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    Ok(check(&mut analyzer, text)
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    Ok(check(&analyzer, text)
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone()))
 }
@@ -826,8 +833,9 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 /// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
 /// a select or read by a rule or a concept rather than a view (V1,
 /// 043dd7687): one value a subject, the greatest or the least of the
-/// relation's values of it, starred or not, the subject a constant or
-/// in the answer. Before 043dd7687 each of these was refused at the
+/// relation's values of it, the subject a constant or in the answer; a
+/// relation with no star holds one value, and electing it is refused
+/// (`pick_of_one_value.rs`). Before 043dd7687 each of these was refused at the
 /// check, `Error::Refused` "(max …) is a fold, and stands only in a
 /// field of a head that derives", so no query the check accepted
 /// answers otherwise now. A read of no subject, `(_ :board/score* (max
@@ -837,7 +845,6 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view() -> Result<()> {
     let replica = Replica::open(
         r#"(claim (:board/score* integer) :app.board/score)
-(claim (:board/level integer) :app.board/level)
 (claim (:board/high {:best integer}) :app.board/high)
 (claim (:board/low {:best integer}) :app.board/low)
 (concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
@@ -846,9 +853,7 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
-(assert (b:2 :board/score* 5))
-(assert (b:1 :board/level 4))
-(assert (b:2 :board/level 7))"#,
+(assert (b:2 :board/score* 5))"#,
     )
     .await?;
     for (select, answered) in [
@@ -863,12 +868,6 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
         (
             "(select (?b :board/score* (min ?x)))",
             vec!["(b:1 :board/score* 1)", "(b:2 :board/score* 2)"],
-        ),
-        // An unstarred claim holds one value a subject: electing it
-        // answers that value.
-        (
-            "(select (?b :board/level (max ?x)))",
-            vec!["(b:1 :board/level 4)", "(b:2 :board/level 7)"],
         ),
         (
             "(select (?b :board/high {:best ?y}))",
@@ -1214,12 +1213,9 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
         rows[0].contains(r#"[:span "x"]"#) && rows[1].contains(r#"[:span "y"]"#),
         "{rows:?}"
     );
-    let steps = check(
-        &mut starred.analyzer.clone(),
-        "(select (b:1 :board/chips* ?v))",
-    )
-    .steps()
-    .to_vec();
+    let steps = check(&starred.analyzer, "(select (b:1 :board/chips* ?v))")
+        .steps()
+        .to_vec();
     let [Step::Query(query)] = steps.as_slice() else {
         bail!("a starred tree head keeps no shape: its select is a query: {steps:?}");
     };
@@ -1440,7 +1436,7 @@ struct Kept {
 impl Kept {
     /// `select` kept on `replica`, polled once.
     async fn open(replica: &Replica, select: &str) -> Result<Self> {
-        let query = check(&mut replica.analyzer.clone(), select)
+        let query = check(&replica.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -1556,7 +1552,7 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
 
 /// The query `select` asks.
 fn asked(replica: &Replica, select: &str) -> Result<ConceptQuery> {
-    check(&mut replica.analyzer.clone(), select)
+    check(&replica.analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -2586,7 +2582,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
-    let query = check(&mut replica.analyzer.clone(), select)
+    let query = check(&replica.analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -2664,8 +2660,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             false,
         ),
     ] {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &text);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -2692,8 +2688,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
     let rule = "(claim (:board/set any) :app.board/set)
 (deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{SCORES}\n{rule}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
         .steps()
         .iter()
@@ -3277,7 +3273,7 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
                    (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
                    (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
                    (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
-                   (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                   (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                      (assert (?t :todo/seen* ?i)))"#
             ))
             .await?;
@@ -3370,9 +3366,9 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     for find in FINDS {
         let mut replica = Replica::open(&format!(
             r#"{OVERRULED}
-               (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+               (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                  (assert (?t :todo/seen* ?i)))
-               (effect (?t :todo/title! ?c) :name :app.todo/hearing
+               (effect (?t :todo/title! ?c) @name :app.todo/hearing
                  (assert (?t :todo/none ?c)))"#
         ))
         .await?;

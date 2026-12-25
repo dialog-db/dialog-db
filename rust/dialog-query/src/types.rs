@@ -207,6 +207,12 @@ define_descriptor!(
 );
 
 define_descriptor!(
+    /// Descriptor for composite tuples.
+    TupleType,
+    Type::Tuple
+);
+
+define_descriptor!(
     /// Descriptor for composite lists.
     ListType,
     Type::List

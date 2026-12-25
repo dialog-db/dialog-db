@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::repository::archive::routes;
+use crate::repository::branch::induction::OwedCell;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
 use dialog_capability::Provider;
 use dialog_common::Holds;
@@ -44,7 +45,7 @@ impl OpenBranch {
         }
 
         let revision = self.branch.revision();
-        revision.resolve().perform(env).await?;
+        super::resolve_readable(&revision, env).await?;
 
         let tracking = self.branch.tracking();
         tracking.resolve().perform(env).await?;
@@ -61,6 +62,7 @@ impl OpenBranch {
 
         let branch = Branch {
             writer: writer.clone(),
+            owed: OwedCell::of(&self.branch, caches.owed),
             reference: self.branch,
             revision,
             tracking,
@@ -78,11 +80,13 @@ impl OpenBranch {
             spine: caches.spine,
             identity_cache: Arc::new(Mutex::new(None)),
             metadata_cache: Arc::new(Mutex::new(None)),
+            dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
             answers: Arc::default(),
             routes: held.routes(),
         };
+        branch.load_dropped();
         // From here on a miss of this repository's blocks through `env`
         // hydrates from what the branch tracks, for as long as a handle of
         // it is open.

@@ -1792,6 +1792,119 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
     Ok(())
 }
 
+/// A push onto a remote whose head is at a format level past what this
+/// release reads is refused by its level, before anything moves, and
+/// the remote keeps that head. The remote's head is planted as a newer
+/// release would publish it: Alice's pushed head, made to require a
+/// newer format and signed again by its issuer.
+#[dialog_common::test]
+async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) = setup_repo_with_s3_remote(&operator, &profile, &s3, "requires").await?;
+    let fact = |of: &str| {
+        Instruction::Assert(
+            Fact {
+                the: "user/name".parse().expect("an attribute"),
+                of: of.parse().expect("an entity"),
+                is: Value::String(of.into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )
+    };
+    alice
+        .commit(stream::iter(vec![fact("user:a")]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required.clone()).perform(&operator).await?;
+
+    alice
+        .commit(stream::iter(vec![fact("user:b")]))
+        .perform(&operator)
+        .await?;
+    let pushed = alice.push().perform(&operator).await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(crate::PushError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the push is refused: {pushed:?}"
+    );
+
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    assert_eq!(
+        remote.revision(),
+        Some(required),
+        "the remote keeps its head"
+    );
+    Ok(())
+}
+
+/// A pull of a remote whose head is at a format level past what this
+/// release reads is refused by its level when the head is verified, and
+/// nothing of it is adopted.
+#[dialog_common::test]
+async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) =
+        setup_repo_with_s3_remote(&operator, &profile, &s3, "requires-pull").await?;
+    alice
+        .commit(stream::iter(vec![Instruction::Assert(
+            Fact {
+                the: "user/name".parse()?,
+                of: "user:a".parse()?,
+                is: Value::String("a".into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required).perform(&operator).await?;
+
+    let bob = repo.branch("bob").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    bob.set_upstream(upstream).perform(&operator).await?;
+    let pulled = bob
+        .pull(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await;
+    assert!(
+        matches!(
+            &pulled,
+            Err(crate::PullError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the pull is refused: {pulled:?}"
+    );
+    assert_eq!(bob.revision(), None, "nothing adopted");
+    Ok(())
+}
+
 /// A push after a reset behind the sync base is refused, not taken for a
 /// fast-forward. Bob pushes B and then C; Alice pulls C, resets to B, and
 /// pushes. The remote still sits at Alice's sync base, so the tree check
@@ -5406,7 +5519,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
 
     let (expected_blocks, expected_blobs) = drain(
         repo_a
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_a),
     )
@@ -5446,7 +5559,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // itself is absent, and everything under it is unreachable.
     let (local_blocks, local_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .sparse()
             .perform(&operator_b),
@@ -5469,7 +5582,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
         .await?;
     let (downloaded_blocks, downloaded_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .download(upstream)
             .perform(&operator_b),
@@ -5485,7 +5598,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // And the fetched content was cached locally on the way through, so a
     // plain export now succeeds where it found nothing before.
     let (cached_blocks, cached_blobs) =
-        drain(repo_b.snapshot(revision).export().perform(&operator_b)).await?;
+        drain(repo_b.snapshot(revision)?.export().perform(&operator_b)).await?;
     assert_eq!(
         (cached_blocks, cached_blobs),
         (expected_blocks, expected_blobs),
@@ -5648,7 +5761,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
     // only surface at the destination, at read time.
     let refused = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_b),
     )
@@ -5667,7 +5780,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
         .perform(&operator_b)
         .await?;
     let items = repo_b
-        .snapshot(revision)
+        .snapshot(revision)?
         .export()
         .download(upstream)
         .perform(&operator_b);
@@ -7484,7 +7597,7 @@ async fn it_hydrates_a_spill_a_legacy_remote_holds_as_a_block(s3: S3Address) -> 
         .perform(&operator_a)
         .await?;
     let items = repo_a
-        .snapshot(revision.clone())
+        .snapshot(revision.clone())?
         .export()
         .perform(&operator_a);
     futures_util::pin_mut!(items);
@@ -8733,4 +8846,7 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
 mod lost_blocks;
 mod push_costs;
 mod races;
+// Native only: the cross-target job would look for its half in the browser.
+#[cfg(not(feature = "web-integration-tests"))]
+mod spawned;
 mod undecodable;

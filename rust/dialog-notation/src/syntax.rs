@@ -59,7 +59,7 @@ use merkle_reference::Reference;
 
 use crate::Error;
 use crate::data;
-use crate::form::{Form, Kind, Mark, Part};
+use crate::form::{Form, Kind, Mark, Part, said_relation};
 use crate::written::{Note, Path, Segment, Slot, Written};
 
 /// Everything the notation names for itself is under this namespace,
@@ -283,7 +283,7 @@ pub fn told_with(text: &str, names: &BTreeMap<String, String>) -> String {
 
 /// The hash [`derived`] names the domain by.
 fn hashed(concept: &str, name: &str) -> Result<String, Error> {
-    let framed = data::list([data::text(concept), data::text(name)])?;
+    let framed = data::tuple([data::text(concept), data::text(name)])?;
     let reference = framed.reference();
     let bytes = reference.as_bytes();
     let mut hash = String::with_capacity(DERIVED_LENGTH);
@@ -543,6 +543,10 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(&Syntax, String)> {
                 }
             }
             Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Said(form, said) => {
+                open.extend(said.iter().rev().flat_map(|said| said.values.iter().rev()));
+                open.push(form);
+            }
             _ => {}
         }
     }
@@ -615,6 +619,27 @@ pub enum Syntax {
     Map(Vec<(Syntax, Syntax)>),
     /// A tuple, `[a b]`.
     Tuple(Vec<Syntax>),
+    /// An application with what is said of it, `(concept … @name
+    /// :todo/card)`: the application with none of it among its parts, and
+    /// each relation in the order written. The way to a part of the
+    /// application is the same with it and without it.
+    Said(Box<Syntax>, Vec<Said>),
+}
+
+/// A relation said of a form: `@name :todo/card`, `@doc/tag* :a, :b`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    /// The key as written, without its `@`: `name`, `doc/tag*`.
+    pub key: String,
+    /// Its values, in the order written: one where the key has no star.
+    pub values: Vec<Syntax>,
+}
+
+impl Said {
+    /// The relation the key names ([`said_relation`]).
+    pub fn relation(&self) -> String {
+        said_relation(&self.key)
+    }
 }
 
 /// What an operator is applied to.
@@ -719,6 +744,9 @@ pub(crate) fn tree(
             return Err(error);
         }
     };
+    if let Some(mark) = mark {
+        written.commas.extend(&mark.commas);
+    }
     if let (Some(mark), Some(mut note)) = (mark, note) {
         // An atom's token is kept where a printer would spell it
         // otherwise.
@@ -784,6 +812,7 @@ fn made<'a>(
             Syntax::Map(nodes)
         }
         Form::Application(head, parts) => {
+            let mut relations = Vec::new();
             let mut operand = Parameters::default();
             // Whether `of:` has been written: a second is a parameter name twice.
             let mut of_said = false;
@@ -806,6 +835,32 @@ fn made<'a>(
                             of: None,
                         });
                         bare.push((part, part_mark));
+                    }
+                    Part::Said(key, values) => {
+                        let said = relations.len();
+                        let start = label_mark.map(|(at, _)| *at).unwrap_or_default();
+                        let mut nodes = Vec::new();
+                        for (value_at, value) in values.iter().enumerate() {
+                            path.push(Segment::Said(said, value_at));
+                            let inside = part_mark.and_then(|mark| mark.parts.get(value_at));
+                            let node = tree(value, inside, false, path, written);
+                            // A comment above `@key` is about its first value.
+                            if value_at == 0
+                                && let (Some((_, comments)), Some(noted)) =
+                                    (label_mark, written.notes.get_mut(path.as_slice()))
+                            {
+                                noted.comments.splice(0..0, comments.iter().cloned());
+                            }
+                            path.pop();
+                            nodes.push(node?);
+                        }
+                        if let Some(note) = note.as_mut() {
+                            note.said.push(start);
+                        }
+                        relations.push(Said {
+                            key: key.clone(),
+                            values: nodes,
+                        });
                     }
                     Part::Named(label, part) => {
                         let item = primary && label == "of";
@@ -857,7 +912,11 @@ fn made<'a>(
             if let Some(note) = note.as_mut() {
                 note.order = order;
             }
-            Syntax::Application(Box::new(operator?), operand)
+            let application = Syntax::Application(Box::new(operator?), operand);
+            match relations.is_empty() {
+                true => application,
+                false => Syntax::Said(Box::new(application), relations),
+            }
         }
     })
 }
@@ -890,7 +949,7 @@ fn node<'a>(
 }
 
 fn list(nodes: &[Syntax]) -> Result<Value, Error> {
-    data::list(
+    data::tuple(
         nodes
             .iter()
             .map(Syntax::value)
@@ -927,6 +986,7 @@ impl Syntax {
     /// | `:reference` | `name`, a symbol |
     /// | `:map` | `entries`, a map from node to node |
     /// | `:tuple` | `items`, a list of nodes |
+    /// | `:said` | `form`, a node; `relations`, a list of `[key values]`, in the order of the keys |
     pub fn value(&self) -> Result<Value, Error> {
         match self {
             Syntax::Application(operator, operand) => node(
@@ -985,16 +1045,28 @@ impl Syntax {
                                 "{self} says the {what} {twice} twice"
                             )));
                         }
-                        data::list(
+                        data::tuple(
                             pairs
                                 .into_iter()
-                                .map(|(key, value)| data::list([key, value]))
+                                .map(|(key, value)| data::tuple([key, value]))
                                 .collect::<Result<Vec<_>, Error>>()?,
                         )?
                     },
                 )],
             ),
             Syntax::Tuple(items) => node("tuple", [("items", list(items)?)]),
+            Syntax::Said(form, said) => {
+                // What is said of a form says the same in any order.
+                let mut pairs = said
+                    .iter()
+                    .map(|said| data::tuple([data::text(&said.key), list(&said.values)?]))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                pairs.sort_by_key(|pair| pair.to_bytes());
+                node(
+                    "said",
+                    [("form", form.value()?), ("relations", data::tuple(pairs)?)],
+                )
+            }
         }
     }
 
@@ -1078,6 +1150,12 @@ impl Syntax {
                 value.variables(into);
             }),
             Syntax::Tuple(items) => items.iter().for_each(|item| item.variables(into)),
+            Syntax::Said(form, said) => {
+                form.variables(into);
+                said.iter()
+                    .flat_map(|said| &said.values)
+                    .for_each(|value| value.variables(into));
+            }
             Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
         }
     }
@@ -1105,6 +1183,15 @@ impl Syntax {
                     }
                 }
                 Syntax::Tuple(items) => open.extend(items.iter().map(|item| (item, depth + 1))),
+                Syntax::Said(form, said) => {
+                    parts -= 1;
+                    open.push((form, depth));
+                    open.extend(
+                        said.iter()
+                            .flat_map(|said| &said.values)
+                            .map(|value| (value, depth + 1)),
+                    );
+                }
                 Syntax::Variable(_)
                 | Syntax::Blank
                 | Syntax::Constant(_)
@@ -1183,6 +1270,15 @@ impl Syntax {
                 Syntax::Map(entries) => entries.iter().enumerate().any(|(at, (name, value))| {
                     inside(Segment::Key(at), name, path) || inside(Segment::Value(at), value, path)
                 }),
+                Syntax::Said(form, said) => {
+                    find(form, part, path)
+                        || said.iter().enumerate().any(|(at, said)| {
+                            said.values
+                                .iter()
+                                .enumerate()
+                                .any(|(of, value)| inside(Segment::Said(at, of), value, path))
+                        })
+                }
                 _ => false,
             }
         }
@@ -1272,6 +1368,16 @@ impl Syntax {
                 );
                 Form::Application(Box::new(operator.form()), parts)
             }
+            Syntax::Said(form, said) => {
+                let mut form = form.form();
+                if let Form::Application(_, parts) = &mut form {
+                    parts.extend(said.iter().map(|said| {
+                        let values = said.values.iter().map(Syntax::form).collect();
+                        Part::Said(said.key.clone(), values)
+                    }));
+                }
+                form
+            }
             Syntax::Variable(name) => Form::Variable(name.clone()),
             Syntax::Blank => Form::Blank,
             Syntax::Constant(value) => match value {
@@ -1295,9 +1401,13 @@ impl Syntax {
                     _ => Form::Symbol(entity.as_str().to_string()),
                 },
                 Value::Symbol(_) => Form::Symbol(data::spelled(value).unwrap_or_default()),
-                // A map or a list is written as the tree it is answered
-                // as, which reads back as that tree.
-                Value::Composite(_) => crate::compile::written(value).form(),
+                // A map or a tuple is written as the tree it is answered
+                // as, which reads back as that tree. A list has no written
+                // form, and is shown as bytes are.
+                Value::Composite(_) => match crate::compile::written(value) {
+                    Syntax::Constant(_) => Form::Symbol(UNWRITTEN.into()),
+                    tree => tree.form(),
+                },
                 // Bytes have no written form: they are shown as `…`, which
                 // reads as a name and so as no value, and `printed`
                 // refuses them.
@@ -1343,8 +1453,8 @@ fn spread_forms(tree: &Syntax) -> Vec<Form> {
     ]
 }
 
-/// What bytes are shown as where a tree that holds them is shown: a
-/// name, so that it reads back as no value.
+/// What a value with no written form, bytes or a list, is shown as where a
+/// tree that holds it is shown: a name, so that it reads back as no value.
 const UNWRITTEN: &str = "…";
 
 /// The float that is the same number as the decimal `value`, the one a
@@ -1357,15 +1467,21 @@ pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
     Value::Float(float).same_number(value).then_some(float)
 }
 
-/// Whether `value` has no written form: bytes, a decimal no float is, or
-/// a map or a list that holds one of them.
+/// Whether `value` has no written form: bytes, a decimal no float is, a
+/// list, or a map, a tuple or a set that holds one of them. Parentheses are
+/// not data without a quote, and a quoted form is the map of the form, so
+/// nothing written says a list.
 fn unwritable(value: &Value) -> bool {
     match value {
         Value::Bytes(_) | Value::Record(_) => true,
+        // A comma ends a word, so an entity with one in it reads back as
+        // another, `geo:1,2` as `geo:1` and `2`.
+        Value::Entity(entity) => entity.as_str().contains(','),
         Value::Decimal(_) => written_decimal(value).is_none(),
         Value::Composite(composite) if composite.is_map() => composite
             .entries()
             .any(|(key, value)| unwritable(&key) || unwritable(&value)),
+        Value::Composite(composite) if composite.is_list() => true,
         Value::Composite(composite) => composite.items().any(|item| unwritable(&item)),
         _ => false,
     }
@@ -1373,15 +1489,16 @@ fn unwritable(value: &Value) -> bool {
 
 impl Syntax {
     /// The text that says this and reads back as it, or `Unsupported`
-    /// where it holds a value the notation has no written form for, bytes
-    /// or a decimal no float is. A map or a list reads back as the tree it
-    /// is answered as.
+    /// where it holds a value the notation has no written form for, bytes,
+    /// a decimal no float is or a list. A map or a tuple reads back as the
+    /// tree it is answered as.
     pub fn printed(&self) -> Result<String, Error> {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
                 Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
-                    "bytes, and a decimal no number literal reads back as, have no written \
-                     form, so a tree that holds them is not printed"
+                    "bytes, a decimal no number literal reads back as, an entity with a comma \
+                     in it and a list have no written form, so a tree that holds them is \
+                     not printed"
                         .into(),
                 )),
                 Syntax::Application(operator, operand) => {
@@ -1393,6 +1510,12 @@ impl Syntax {
                     .iter()
                     .try_for_each(|(key, value)| check(key).and_then(|()| check(value))),
                 Syntax::Tuple(items) => items.iter().try_for_each(check),
+                Syntax::Said(form, said) => {
+                    check(form)?;
+                    said.iter()
+                        .flat_map(|said| &said.values)
+                        .try_for_each(check)
+                }
                 _ => Ok(()),
             }
         }
@@ -1534,6 +1657,24 @@ fn from_value(value: &Value) -> Result<Syntax, Error> {
                     .collect::<Result<_, Error>>()?,
             ),
             "tuple" => Syntax::Tuple(nodes(&node, "items")?),
+            "said" => Syntax::Said(
+                Box::new(from_value(part("form")?)?),
+                data::items(part("relations")?)?
+                    .ok_or_else(|| unread("relations"))?
+                    .iter()
+                    .map(|pair| match data::items(pair)?.as_deref() {
+                        Some([Value::String(key), values]) => Ok(Said {
+                            key: key.clone(),
+                            values: data::items(values)?
+                                .ok_or_else(|| unread("relations"))?
+                                .iter()
+                                .map(from_value)
+                                .collect::<Result<_, Error>>()?,
+                        }),
+                        _ => Err(unread("relations")),
+                    })
+                    .collect::<Result<_, Error>>()?,
+            ),
             other => {
                 return Err(Error::Read(format!(
                     "a node of no type this reads: {other}"
@@ -1676,7 +1817,7 @@ mod tests {
                     ("type", keyword("parameters")),
                     (
                         "items",
-                        data::list([data::record([
+                        data::tuple([data::record([
                             ("type", keyword("variable")),
                             ("name", data::text("t")),
                         ])?])?,
@@ -1937,7 +2078,7 @@ mod tests {
             Err(Error::Read("a node with no type".into()))
         );
         assert_eq!(
-            Syntax::try_from(&data::list([keyword("verb")])?),
+            Syntax::try_from(&data::tuple([keyword("verb")])?),
             Err(Error::Read("a node with no type".into()))
         );
         assert_eq!(
@@ -2167,7 +2308,7 @@ mod tests {
             ("title", data::text("Buy milk")),
             (
                 "tags",
-                data::list([data::text("errand"), data::text("home")])?,
+                data::tuple([data::text("errand"), data::text("home")])?,
             ),
         ])?;
         for value in [
@@ -2180,7 +2321,7 @@ mod tests {
             data::entity("open:")?,
             data::symbol("xyz.todo/text")?,
             map.clone(),
-            data::list([map, data::list([])?, Value::UnsignedInt(1u64.into())])?,
+            data::tuple([map, data::tuple([])?, Value::UnsignedInt(1u64.into())])?,
         ] {
             let printed = Syntax::Constant(value.clone()).printed()?;
             assert_eq!(
@@ -2192,7 +2333,7 @@ mod tests {
         for bytes in [
             Value::Bytes(vec![1, 2]),
             Value::Record(vec![3]),
-            data::list([Value::Bytes(vec![4])])?,
+            data::tuple([Value::Bytes(vec![4])])?,
         ] {
             assert!(
                 matches!(
@@ -2348,6 +2489,38 @@ mod tests {
             assert!(
                 refused.as_deref().is_some_and(|said| said.starts_with(why)),
                 "{name}: {refused:?}"
+            );
+        }
+    }
+
+    /// A list has no written form: `printed` refuses it, and it is shown as
+    /// what reads back as no value, alone and inside a value that has one.
+    #[test]
+    fn it_prints_no_list() {
+        let entity = |uri: &str| Value::Entity(uri.parse().expect("an entity"));
+        for items in [
+            vec![],
+            vec![Value::UnsignedInt(1), Value::UnsignedInt(2)],
+            vec![entity("done:"), Value::UnsignedInt(1)],
+            vec![Value::Symbol("math/add".parse().expect("a symbol"))],
+        ] {
+            let value = Value::Composite(Composite::list(items).expect("a list"));
+            let within = Value::Composite(
+                Composite::tuple([Value::UnsignedInt(1), value.clone()]).expect("a tuple"),
+            );
+            for (value, shown) in [(value.clone(), "…"), (within, "[1 …]")] {
+                let tree = Syntax::Constant(value);
+                let refused = tree.printed();
+                assert!(
+                    matches!(refused, Err(Error::Unsupported(_))),
+                    "{tree:?}: {refused:?}"
+                );
+                assert_eq!(tree.to_string(), shown);
+            }
+            assert_eq!(
+                crate::compile::written(&value),
+                Syntax::Constant(value),
+                "an answer holds the value itself"
             );
         }
     }

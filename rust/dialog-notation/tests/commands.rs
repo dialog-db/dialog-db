@@ -71,8 +71,8 @@ fn resolved(text: &str, relations: &Relations) -> Result<Syntax, (Vec<Segment>, 
 /// The refusals `text` meets after the claims of `claims`, each with
 /// where it is said.
 fn refusals(claims: &str, text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| {
@@ -87,8 +87,8 @@ fn refusals(claims: &str, text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
 /// What `text` compiles to after `claims`: each rule by its entity, and
 /// each command issued once.
 fn steps(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -171,13 +171,13 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
 fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
     let mark = phase::read(TODO)?
         .into_iter()
-        .find(|form| {
-            form.operand().is_some_and(|operand| {
-                operand
-                    .items
-                    .iter()
-                    .any(|item| item.as_label() == Some("todo/mark-done"))
-            })
+        .find_map(|form| match form {
+            dialog_notation::Syntax::Said(form, said) => said
+                .iter()
+                .flat_map(|said| &said.values)
+                .any(|name| name.as_label() == Some("todo/mark-done"))
+                .then_some(*form),
+            _ => None,
         })
         .expect("todo/mark-done");
     let core = phase::expand(&mark)
@@ -189,12 +189,15 @@ fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
             r#"(induce {:when   #{(_ :todo/complete! {:todo ?todo})}
                         :assert #{(?todo :todo/status :done)}
                         :on     :todo/complete!
-                        :name   :todo/mark-done
                         :description "No receipt is wanted, so the rule does not bind the invocation."})"#
         )
     );
     let toggle = phase::read(GROCERY)?
         .into_iter()
+        .map(|form| match form {
+            dialog_notation::Syntax::Said(form, _) => *form,
+            form => form,
+        })
         .find(|form| form.applies() == Some("effect"))
         .expect("the flip");
     let core = phase::expand(&toggle)
@@ -663,8 +666,8 @@ const MADE_UNDER: &str = "
 /// `:list/remaining` counts rows (`tests/relations.rs`).
 fn accepted(sends: bool) -> Result<String> {
     let parsed = dialog_notation::parse_document(TODO);
-    let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::check_forms(&mut analyzer, TODO);
+    let analyzer = Analyzer::new()?;
+    let checked = dialog_notation::check_forms(&analyzer, TODO);
     let lines: Vec<&str> = TODO.lines().collect();
     let mut kept = String::new();
     for (at, _) in parsed.trees.iter().enumerate() {
@@ -886,7 +889,7 @@ async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
         .submit(
             r#"; Flag a todo urgent.
                (effect (_ :todo/flag! {:todo ?todo})
-                 :name :todo/flag
+                 @name :todo/flag
                  (assert (?todo :todo/tag* "urgent")))
 
                (claim (:todo/flag {:todo entity})
@@ -1015,7 +1018,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
                         {:the :demo.grocery/request :cardinality :many})
                       ; A request toggles its item: its payload is sent whole.
                       (effect (?request :grocery/request* ?payload)
-                        :name :grocery/requested
+                        @name :grocery/requested
                         (assert (:grocery/toggle! ?payload)))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(
@@ -1089,7 +1092,7 @@ const SCHEDULE: &str = r#"
   {:the :app.todo/schedule})
 (claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
 (effect (_ :todo/plan! {:todo ?todo})
-  :name :todo/schedule
+  @name :todo/schedule
   (?todo :todo/due (option ?due))
   (assert (:todo/schedule! {:todo ?todo :due (option ?due)})))
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
@@ -1440,7 +1443,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = |analyzer: &mut Analyzer, text: &str| {
+    let checked = |analyzer: &Analyzer, text: &str| {
         let checked = check(analyzer, text);
         let refused: Vec<String> = checked
             .refusals()
@@ -1449,14 +1452,15 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         assert!(refused.is_empty(), "{text}: {refused:?}");
         checked
     };
-    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let routes = checked(&analyzer, &format!("{MAIL}\n{ROUTES}"));
     let (transaction, _) =
-        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+        dialog_notation::stage(stack.transaction(), &analyzer, &routes, &notebook.operator).await?;
     transaction
         .commit()
         .publish()
         .perform(&notebook.operator)
         .await?;
+    analyzer.applied(&routes);
 
     let mut page = notebook
         .page(
@@ -1473,9 +1477,9 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         })?
         .text()?;
     assert_eq!(sent, r#"(:mail/send! {:to "ada"})"#);
-    let post = checked(&mut analyzer, &sent);
+    let post = checked(&analyzer, &sent);
     let (transaction, _) =
-        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+        dialog_notation::stage(stack.transaction(), &analyzer, &post, &notebook.operator).await?;
     let report = transaction
         .commit()
         .publish()
@@ -1500,7 +1504,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         "(select (?i :mail/out {:to ?t} :in :memory))",
         "(select (?i :mail/out {:to ?t}))",
     ] {
-        let read = checked(&mut analyzer, read);
+        let read = checked(&analyzer, read);
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
@@ -1553,8 +1557,8 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
                             (?i :mail/send {:to ?t} :in ?l)}
                   :assert #{(?i :mail/relay! {:to ?t} :in ?l)}})",
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{MAIL}\n{refused}"));
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{MAIL}\n{refused}"));
         let errors: Vec<Error> = checked
             .refusals()
             .filter_map(|said| said.refusal.clone())
@@ -1575,7 +1579,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = |analyzer: &mut Analyzer, text: &str| {
+    let checked = |analyzer: &Analyzer, text: &str| {
         let checked = check(analyzer, text);
         let refused: Vec<String> = checked
             .refusals()
@@ -1584,18 +1588,19 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
         assert!(refused.is_empty(), "{text}: {refused:?}");
         checked
     };
-    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let routes = checked(&analyzer, &format!("{MAIL}\n{ROUTES}"));
     let (transaction, _) =
-        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+        dialog_notation::stage(stack.transaction(), &analyzer, &routes, &notebook.operator).await?;
     transaction
         .commit()
         .publish()
         .perform(&notebook.operator)
         .await?;
+    analyzer.applied(&routes);
 
-    let post = checked(&mut analyzer, r#"(:mail/send! {:to "ada"})"#);
+    let post = checked(&analyzer, r#"(:mail/send! {:to "ada"})"#);
     let (transaction, _) =
-        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+        dialog_notation::stage(stack.transaction(), &analyzer, &post, &notebook.operator).await?;
     transaction
         .commit()
         .publish()
@@ -1607,7 +1612,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
         "(select (?i :mail/relayed* ?t))",
         "(select (?i :mail/defaulted* ?t))",
     ] {
-        let read = checked(&mut analyzer, read);
+        let read = checked(&analyzer, read);
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
@@ -1650,7 +1655,7 @@ async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = |analyzer: &mut Analyzer, text: &str| {
+    let checked = |analyzer: &Analyzer, text: &str| {
         let checked = check(analyzer, text);
         let refused: Vec<String> = checked
             .refusals()
@@ -1663,18 +1668,24 @@ async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
         format!("{OUTBOX}\n{routes}"),
         r#"(:mail/send! {:to "ada"})"#.into(),
     ] {
-        let document = checked(&mut analyzer, &document);
-        let (transaction, _) =
-            dialog_notation::stage(stack.transaction(), &document, &notebook.operator).await?;
+        let document = checked(&analyzer, &document);
+        let (transaction, _) = dialog_notation::stage(
+            stack.transaction(),
+            &analyzer,
+            &document,
+            &notebook.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
             .perform(&notebook.operator)
             .await?;
+        analyzer.applied(&document);
     }
     let mut rows = Vec::new();
     for read in reads {
-        let read = checked(&mut analyzer, read);
+        let read = checked(&analyzer, read);
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
@@ -1757,13 +1768,13 @@ async fn it_refuses_retracting_a_command_in_a_named_channel() -> Result<()> {
     for retract in [
         "(induce {:when    #{(?i :mail/relay {:to ?t} :in channel:outbox)}
                   :retract #{(?i :mail/relay {:to ?t} :in channel:outbox)}})",
-        "(effect (?i :mail/relay {:to ?t} :in channel:outbox) :name :mail/drop
+        "(effect (?i :mail/relay {:to ?t} :in channel:outbox) @name :mail/drop
            (retract (?i :mail/relay {:to ?t} :in channel:outbox)))",
         "(induce {:when    #{(?i :mail/send! {:to ?t})}
                   :retract #{(?i :mail/send! {:to ?t})}})",
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{OUTBOX}\n{retract}"));
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{OUTBOX}\n{retract}"));
         let errors: Vec<Error> = checked
             .refusals()
             .filter_map(|said| said.refusal.clone())

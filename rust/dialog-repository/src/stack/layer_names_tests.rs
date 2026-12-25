@@ -1653,7 +1653,6 @@ async fn needing_rename_scenario<S: PeerSpace>(
     let needing = |layer: &str| -> Result<Vec<Decoded>> {
         let needs = || vec!["doc/derived".to_string()];
         let label = Label {
-            name: Some("app/see".into()),
             trigger: Some("cmd.ping/target".into()),
         };
         let mut rules = Vec::new();

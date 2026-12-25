@@ -28,7 +28,7 @@ use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::pattern::Pattern;
@@ -101,6 +101,10 @@ pub struct TypeEnv {
     by_name: HashMap<String, Kind>,
     narrowings: Vec<Narrowing>,
     dead_optionality: Vec<DeadOptionality>,
+    /// The variables a positive equality ties to a constant, directly or
+    /// through others, each with what a value equal to it may be of
+    /// ([`Self::tied`]).
+    tied: HashMap<String, Kind>,
     /// The slots that hold values of their type whatever the body binds,
     /// where the body is one that is known of.
     typed_slots: Typed,
@@ -191,6 +195,10 @@ impl TypeEnv {
         // every premise has contributed so premise order never decides
         // which side narrows the other.
         let mut equalities: Vec<(VarId, VarId)> = Vec::new();
+        // Variables a positive equality ties to a constant, with the kind
+        // the constant is of, settled once every premise has contributed
+        // (see [`Self::settle_constants`]).
+        let mut constants: Vec<(VarId, Primitive)> = Vec::new();
         // The variables a pattern makes hold composites: what an equality
         // sets equal to a map or a list, a rest and a run.
         // Checked once every premise has contributed (see
@@ -319,6 +327,17 @@ impl TypeEnv {
                     let vb = ctx.var_for_name(b);
                     equalities.push((va, vb));
                 }
+                for (side, other) in [
+                    (&equality.this, &equality.is),
+                    (&equality.is, &equality.this),
+                ] {
+                    if let (Pattern::Term(side), Pattern::Term(Term::Constant(value))) =
+                        (side, other)
+                        && let Some(name) = side.name()
+                    {
+                        constants.push((ctx.var_for_name(name), Self::kin(value)));
+                    }
+                }
             }
 
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
@@ -396,7 +415,15 @@ impl TypeEnv {
         }
         Self::settle_signed(&mut ctx, &signed)?;
         Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        // Last, so a type the head gives has reached every variable tied to
+        // its own: a constant narrows what the types leave open, and
+        // conflicts with none.
+        if !constants.is_empty() {
+            Self::settle_constants(&mut ctx, &constants);
+            Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        }
 
+        let tied = Self::tied_to_constants(&ctx, &constants, &equalities);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
@@ -425,6 +452,7 @@ impl TypeEnv {
         }
 
         Ok(Self {
+            tied,
             typed_slots: fit::typed(premises, &by_name),
             by_name,
             narrowings,
@@ -445,6 +473,94 @@ impl TypeEnv {
             Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
         }
         .normalized()
+    }
+
+    /// The types a value equal to `value` may be of: its own, or for a
+    /// number those of every number, as an equality compares two numbers by
+    /// their value whatever types they are of.
+    fn kin(value: &Value) -> Primitive {
+        let own = Primitive::singleton(value.data_type());
+        match own.intersect(Primitive::NUMBERS) {
+            Some(_) => Primitive::NUMBERS,
+            None => own,
+        }
+    }
+
+    /// Each variable `constants` ties to a constant, or `equalities` tie to
+    /// one so tied, with the types a value equal to the constant may be of
+    /// ([`Self::kin`]). One tied to constants of different kinds is of
+    /// neither: no row holds it.
+    fn tied_to_constants(
+        ctx: &Context,
+        constants: &[(VarId, Primitive)],
+        equalities: &[(VarId, VarId)],
+    ) -> HashMap<String, Kind> {
+        if constants.is_empty() {
+            return HashMap::new();
+        }
+        let mut kin: HashMap<VarId, Option<Primitive>> = HashMap::new();
+        let meet = |held: Option<Option<Primitive>>, with: Option<Primitive>| match held {
+            Some(held) => held.zip(with).and_then(|(held, with)| held.intersect(with)),
+            None => with,
+        };
+        for (var, own) in constants {
+            let met = meet(kin.get(var).copied(), Some(*own));
+            kin.insert(*var, met);
+        }
+        loop {
+            let mut changed = false;
+            for &(a, b) in equalities {
+                for (from, to) in [(a, b), (b, a)] {
+                    let Some(own) = kin.get(&from).copied() else {
+                        continue;
+                    };
+                    let held = kin.get(&to).copied();
+                    let met = meet(held, own);
+                    if held != Some(met) {
+                        kin.insert(to, met);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        ctx.named_vars()
+            .filter_map(|(name, var)| {
+                let own = (*kin.get(var)?)?;
+                Some((name.clone(), Kind::from(own)))
+            })
+            .collect()
+    }
+
+    /// Narrow each variable tied to a constant to what a value equal to it
+    /// may be ([`Self::kin`]), so a read of the variable elects among those,
+    /// as a read with the constant written in it does. A variable whose
+    /// type holds some of them keeps only those, and may be missing where
+    /// it might have been. One whose type holds none is left as it is: the
+    /// equality holds of no row, and refuses none.
+    fn settle_constants(ctx: &mut Context, constants: &[(VarId, Primitive)]) {
+        for (var, kin) in constants {
+            let open = match ctx.resolve(&Inferred::Variable(*var)) {
+                Inferred::Static(kind) => kind,
+                Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
+            };
+            let membership = open.primitive_part();
+            let Some(narrowed) = membership
+                .intersect(*kin)
+                .filter(|kept| *kept != membership)
+            else {
+                continue;
+            };
+            let target = match open.is_optional() {
+                true => Kind::from(narrowed).optional(),
+                false => Kind::from(narrowed),
+            };
+            // The target is of the types the variable holds, so the two
+            // meet.
+            let _ = ctx.unify(&Inferred::Variable(*var), &Inferred::Static(target));
+        }
     }
 
     /// Type each signed formula output from what its scheme has
@@ -533,7 +649,7 @@ impl TypeEnv {
                 let Some(first) = iter.next() else {
                     continue;
                 };
-                let Some(meet) = iter.try_fold(first, |acc, next| acc.intersect(&next)) else {
+                let Some(meet) = iter.try_fold(first, |acc, next| Self::shared(&acc, &next)) else {
                     continue;
                 };
                 for &v in members {
@@ -559,6 +675,26 @@ impl TypeEnv {
             Self::settle_signed(ctx, signed)?;
         }
         Ok(())
+    }
+
+    /// What two variables set equal are both read as, or `None` where they
+    /// are read apart, each through its own type.
+    ///
+    /// A sized whole number is read from a number of any type, so what it
+    /// shares with a type that holds floats and no whole number is a float
+    /// read as a whole one, of which no value is. The two are read apart, as
+    /// a `natural:` and a `float:` are, which share nothing: the quotient of
+    /// a `natural:8` is the quotient of its number.
+    fn shared(a: &Kind, b: &Kind) -> Option<Kind> {
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        a.intersect(b).filter(|shared| {
+            shared.sized_view().is_none_or(|view| {
+                let held = Primitive::singleton(view.storage());
+                held.intersect(whole).is_none()
+                    || shared.primitive_part().intersect(whole).is_some()
+            })
+        })
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -684,7 +820,7 @@ impl TypeEnv {
     ///   written with no type is any present value, or, as a member of
     ///   a map that is built, whose variable a premise declares
     ///   `optional`, any value or none;
-    /// - a rest is a map and a run is a list, so each is checked against
+    /// - a rest is a map and a run is a tuple or a list, so each is checked against
     ///   its corresponding composite shape.
     fn infer_shape(
         ctx: &mut Context,
@@ -696,6 +832,7 @@ impl TypeEnv {
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
+            Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
             Pattern::List(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
@@ -801,8 +938,7 @@ impl TypeEnv {
     /// on the first value of another kind it yields, where a pattern is
     /// to drop that row.
     fn check_records(ctx: &mut Context, records: &[String]) -> Result<(), InferenceError> {
-        let composite =
-            Primitive::singleton(ValueType::Map).union(Primitive::singleton(ValueType::List));
+        let composite = Primitive::singleton(ValueType::Composite);
         for name in records {
             let var = ctx.var_for_name(name);
             let kind = Self::resolve(ctx, var);
@@ -953,6 +1089,15 @@ impl TypeEnv {
     /// Look up the inferred type for a variable by name.
     pub fn get(&self, name: &str) -> Option<&Kind> {
         self.by_name.get(name)
+    }
+
+    /// The types a value of `name` may be of where a positive equality ties
+    /// it to a constant, directly or through other variables: the
+    /// constant's own, or every number's for a number. Unlike what a sibling
+    /// premise types the variable as ([`Self::get`]), this is said of the
+    /// value itself, so it holds within `unless` as outside it.
+    pub fn tied(&self, name: &str) -> Option<&Kind> {
+        self.tied.get(name)
     }
 
     /// Record a variable's type directly, bypassing inference. Used

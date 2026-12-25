@@ -47,11 +47,11 @@ const WRITES: [(&str, &str); 7] = [
     ("into", "(deduce (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
     (
         "effect",
-        "(effect (?t :c/v ?v) :name :app/e (assert (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (assert (?t :out/v* ?v)))",
     ),
     (
         "retract",
-        "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
     ),
     (
         "send",
@@ -63,11 +63,12 @@ const WRITES: [(&str, &str); 7] = [
 /// What `write` is refused with beside `claims`; `None` where it is taken.
 fn refusal(claims: &str, write: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let declared = check(&mut analyzer, claims);
+    let declared = check(&analyzer, claims);
     if let Some(refused) = declared.refusals().next() {
         return Err(anyhow!("{claims}: {}", refused.message));
     }
-    let checked = check(&mut analyzer, write);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, write);
     checked
         .refusals()
         .next()
@@ -150,9 +151,9 @@ fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
         for from in listings(&[":done", ":todo"]) {
             for into in listings(&[":done", ":todo"]) {
                 let mut analyzer = Analyzer::new()?;
-                check(&mut analyzer, &claims(&from, &into));
-                check(&mut analyzer, &concept(&from));
-                let checked = check(&mut analyzer, write);
+                analyzer.applied(&check(&analyzer, &claims(&from, &into)));
+                analyzer.applied(&check(&analyzer, &concept(&from)));
+                let checked = check(&analyzer, write);
                 assert_eq!(checked.refusals().count(), 0, "{write} {from} {into}");
                 let rules: Vec<String> = checked
                     .steps()
@@ -340,7 +341,8 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
                 .chain(order.iter().map(String::as_str))
                 .chain([write])
             {
-                let checked = check(&mut analyzer, document);
+                let checked = check(&analyzer, document);
+                analyzer.applied(&checked);
                 let refused = checked.refusals().next().map(|refused| &refused.message);
                 assert!(
                     refused.is_none(),
@@ -610,7 +612,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
                 "{claims} (concept (?x :k/r* {{:a ?v}}) {reads})
                  (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
             );
-            let checked = check(&mut Analyzer::new()?, &document);
+            let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
             Ok(checked
                 .steps()
@@ -683,7 +685,7 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
         );
         for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
             let concept = format!("(concept (?x :k/w* ?v) {})", order.join(" "));
-            let retract = "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))";
+            let retract = "(effect (?x :k/w* ?v) @name :app/e (retract (?x :o/v* ?v)))";
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
                 match &refused {
@@ -747,7 +749,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
     ] {
         let refused = refusal(
             &claims(from, into),
-            "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
         )?;
         let Some(refused @ Error::Mistyped(_)) = refused else {
             panic!("{from} {into}: {refused:?}");
@@ -756,7 +758,10 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert!(message.contains(said), "{from} {into}: {message}");
         assert_eq!(message.contains(nothing), said == nothing, "{message}");
         assert_eq!(
-            message.contains(&format!("read ?v through a claim of `{into}` over")),
+            message.contains(&match into.starts_with('[') {
+                true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
+                false => format!("read ?v through a claim of `{into}` over"),
+            }),
             said != nothing,
             "{message}"
         );
@@ -779,10 +784,10 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let program = |concept: Option<&str>, premise: &str| {
         let retract = "(retract (?x :o/v* ?v))";
         match concept {
-            None => format!("(effect (?x :c/a ?v) :name :app/e {premise} {retract})"),
+            None => format!("(effect (?x :c/a ?v) @name :app/e {premise} {retract})"),
             Some(read) => format!(
                 "(concept (?x :k/w* ?v) (?x :c/a ?v) (?x :c/b ?v) {read})
-                 (effect (?x :k/w* ?v) :name :app/e {premise} {retract})"
+                 (effect (?x :k/w* ?v) @name :app/e {premise} {retract})"
             ),
         }
     };
@@ -800,7 +805,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
             };
             let message = refused.to_string();
             assert!(
-                message.contains("read ?v through a claim of `[:done]` over the attribute"),
+                message.contains("read ?v as the cases where it is read, `([:done] ?v)`"),
                 "{message}"
             );
             assert!(!message.contains("premise `"), "{message}");
@@ -809,6 +814,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let narrower = "(?x :c/done ?v)";
     for effect in [
         program(None, narrower),
+        // As the refusal says to read it.
+        "(effect (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
         program(Some(""), narrower),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -864,7 +871,7 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
                (?t :c/label ?l) {read})"
         ),
-        to => format!("(effect (?t :c/label ?l) :name :app/e {read} ({to}))"),
+        to => format!("(effect (?t :c/label ?l) @name :app/e {read} ({to}))"),
     };
     for to in [
         "assert (?t :out/v* ?v)",
@@ -892,15 +899,17 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 // A premise in the concept alone changes nothing here.
                 let message = refused.map(|refused| refused.to_string());
                 assert_eq!(
-                    message.is_some_and(|message| message.ends_with(
-                        "read ?v through a claim of `[:done :todo]` over the attribute it is \
-                         read from, in a premise beside this write"
-                    )),
+                    message.is_some_and(|message| message
+                        .ends_with("read ?v as the cases where it is read, `([:done :todo] ?v)`")),
                     said.is_none(),
                     "{program}"
                 );
                 for listed in [
                     format!("{read} (?t :c/v ?v)"),
+                    // As the refusal says, where a fact reads it.
+                    read.replace(":k/w ?v", ":k/w ([:done :todo] ?v)")
+                        .replace(":k/w ?w", ":k/w ([:done :todo] ?w)")
+                        .replace("{:a ?v}", "{:a ([:done :todo] ?v)}"),
                     format!("{read} (?v = :done)"),
                     format!("(?u = :done) (?v = ?u) {read}"),
                 ] {
@@ -910,6 +919,75 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 if said.is_some() {
                     let taken = refusal(claims, &format!("{claim} {program}"))?;
                     assert!(taken.is_none(), "{claim} {program}: {taken:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A value read through a claim of `any` is refused into a listing however
+/// it is written there, as one of a concept no claim is written for is
+/// (#1368), and taken where it is read through a claim of the listing as
+/// well, or given a case of it. The attribute read through the listing holds
+/// listed cases only here: a read does not leave out another claim's.
+#[dialog_common::test]
+async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
+    let claims = "(claim (:app/button {:html any}) :xyz.app/button)
+         (claim (:c/label text) :xyz.c/label)
+         (claim (:c/any any) :xyz.c/any)
+         (claim (:c/many* any) :xyz.c/many)
+         (claim (:c/r {:m any}) :xyz.c/r)
+         (claim (:c/done [:done]) :xyz.c/done)
+         (claim (:out/v* [:done]) :xyz.out/v)
+         (claim (:out/k {text [:done]}) :xyz.out.k)
+         (claim (:raw/v* any) :xyz.out/v)
+         (claim (:raw/k {text any}) :xyz.out.k)
+         (claim (:send/v {:x [:done]}) :xyz.send/v)";
+    let facts =
+        "(assert (x:1 :c/any :huge)) (assert (x:1 :c/r {:m :huge})) (assert (x:1 :c/label \"k\"))
+         (assert (x:2 :c/any :done)) (assert (x:2 :c/r {:m :done})) (assert (x:2 :c/label \"k\"))
+         (assert (x:2 :c/done :done))";
+    for read in [
+        "(?t :c/any ?v)",
+        "(?t :c/r {:m ?v})",
+        "(?t :c/any ?w) (?v = ?w)",
+        "(?t :c/many* (max ?v))",
+    ] {
+        for write in [
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
+            "(deduce (?t :out/v* ?v) (?t :c/label ?l) READ)",
+            "(deduce (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
+            "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])
+               (?t :c/label ?l) READ)",
+        ] {
+            let program = write.replace("READ", read);
+            let refused = refusal(claims, &program)?;
+            assert!(
+                matches!(&refused, Some(Error::Unlisted(unlisted))
+                    if unlisted.bound == "any" && unlisted.listing == "[:done]"),
+                "{program}: {refused:?}"
+            );
+            // A fold's output is read by no premise beside it.
+            if read.contains("max") {
+                continue;
+            }
+            for beside in ["(?t :c/done ?v)", "(?v = :done)"] {
+                let program = write.replace("READ", &format!("{read} {beside}"));
+                let taken = refusal(claims, &program)?;
+                assert!(taken.is_none(), "{program}: {taken:?}");
+                let mut notebook = Notebook::open().await?;
+                for document in [claims, &program, facts] {
+                    notebook.submit(document).await?;
+                }
+                for select in ["(select (?t :raw/v* ?v))", "(select (?t :raw/k {?k ?v}))"] {
+                    let stored = notebook.submit(select).await?.0;
+                    assert!(
+                        stored.iter().all(|row| !row.contains(":huge")),
+                        "{program}: {stored:?}"
+                    );
                 }
             }
         }

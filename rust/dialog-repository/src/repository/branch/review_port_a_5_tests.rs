@@ -38,7 +38,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::concept::query::ConceptQuery;
-use dialog_query::notation::is_laid_only;
+use dialog_query::notation::is_own;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::{AttributeQuery, DeductiveRule, Parameters, Premise, Proposition, Term};
 use futures_util::{StreamExt as _, TryStreamExt as _};
@@ -70,7 +70,9 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a stored family.
+/// A concept's derived field: a family of stored rules. No fact is stored
+/// under one on purpose, and a peer's would pass for what the rule derives
+/// (#1055), so a read answers it no more than one under a laid relation.
 const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
@@ -399,9 +401,9 @@ async fn stacked<S: PeerSpace>(
 
 /// A peer's facts of `doc:9`, `"Z"`, under every laid relation, a
 /// stored family and `dialog.notes`, in the primary and in
-/// `memory:notes`: no read naming no relation answers one under a laid
-/// relation, whatever its shape, and each still answers the others it
-/// covers.
+/// `memory:notes`: no read naming no relation answers one under a relation
+/// of the notation's own, whatever its shape, and each still answers the
+/// others it covers.
 async fn wildcard_shapes_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -423,17 +425,17 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
         (
             "an entity",
             Selector::new().of(doc(9)),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[NOTES, "doc/forged"],
         ),
         (
             "a value",
             Selector::new().is(z.clone()),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[NOTES, "doc/forged"],
         ),
         (
             "the namespace",
             Selector::new().the_starting_with("dialog.n"),
-            &[DERIVED, NOTES],
+            &[NOTES],
         ),
         (
             "a family",
@@ -448,12 +450,12 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
         (
             "a shorter prefix",
             Selector::new().the_starting_with("dialog."),
-            &[DERIVED, NOTES],
+            &[NOTES],
         ),
         (
             "the empty prefix",
             Selector::new().the_starting_with(""),
-            &[DERIVED, NOTES, "doc/forged", "doc/title"],
+            &[NOTES, "doc/forged", "doc/title"],
         ),
         (
             "a name",
@@ -467,25 +469,25 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
             Selector::new()
                 .of(doc(9))
                 .with_name_shape(NameShape::Symbol),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[NOTES, "doc/forged"],
         ),
         (
             "a range",
             Selector::new()
                 .the_at_least("dialog.n")
                 .the_less_than("dialog.o"),
-            &[DERIVED, NOTES],
+            &[NOTES],
         ),
         (
             "a range from below",
             Selector::new().the_at_least("a").of(doc(9)),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[NOTES, "doc/forged"],
         ),
     ];
     let mut failures = Vec::new();
     for (shape, selector, kept) in shapes {
         let found = claimed(&branch, operator, selector).await?;
-        let laid: Vec<&String> = found.iter().filter(|the| is_laid_only(the)).collect();
+        let laid: Vec<&String> = found.iter().filter(|the| is_own(the)).collect();
         let missing: Vec<&&str> = kept
             .iter()
             .filter(|the| !found.iter().any(|found| found == *the))
@@ -497,10 +499,7 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
         }
     }
     let found = stacked(&branch, operator, &doc(9)).await?;
-    if found
-        .iter()
-        .any(|the| the.contains("dialog.n.") && !the.contains(DERIVED))
-    {
+    if found.iter().any(|the| the.contains("dialog.n.")) {
         failures.push(format!("through a stack: {found:?}"));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

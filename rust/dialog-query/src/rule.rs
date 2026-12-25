@@ -766,6 +766,26 @@ fn compile_rule_as<T: Compile>(
             }
         };
 
+    // A read of blanks alone is feasible as the planner orders by, since a
+    // blank requires no binding, and has nothing to look up by in any
+    // order. Refused here rather than at every read of the conclusion.
+    for premise in &analysis.premises {
+        let proposition = match premise {
+            Premise::Assert(proposition) => proposition,
+            Premise::Unless(Negation(proposition)) => proposition,
+        };
+        let unconstrained = match proposition {
+            Proposition::Attribute(query) => query.is_unconstrained(),
+            Proposition::OptionalAttribute(query) => query.query().is_unconstrained(),
+            _ => false,
+        };
+        if unconstrained {
+            return Err(TypeError::UnconstrainedRead {
+                premise: Box::new(premise.clone()),
+            });
+        }
+    }
+
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
@@ -871,6 +891,7 @@ fn compile_rule_as<T: Compile>(
     if let Some(field) = stray {
         return Err(TypeError::UnknownField { field });
     }
+    canonical::reserved_in_premises(written.as_deref().unwrap_or(&analysis.premises))?;
     if shaped {
         canonical::reserved(&conclusion)?;
     }
@@ -1065,12 +1086,13 @@ fn encodable_constants(
         {
             spelled(Some(type_of.is.clone()))?;
         }
-        // A constant inside a map or a list of terms is stored as one
-        // is anywhere else.
+        // A constant or a type inside a map or a list of terms is stored as
+        // one is anywhere else.
         for (_, pattern) in premise.parameters().shapes() {
             for term in pattern.terms() {
-                if let Term::Constant(value) = term {
-                    refuse(value)?;
+                match term {
+                    Term::Constant(value) => refuse(value)?,
+                    variable => spelled(variable.kind())?,
                 }
             }
         }

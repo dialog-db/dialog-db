@@ -22,10 +22,17 @@
 //! while they waited, and the budget and `ASKED_AHEAD` objects more. The
 //! first part has no limit here: a reader that waits is let through, and so
 //! is each read asked for beside it, and all of them may then be left. Both
-//! are counted for each thread.
+//! are counted for each thread. A reader is not there when its request
+//! is polled in its place, as the scheduler of a peer does
+//! ([`dialog_common::is_driven_for_another`]): the task needs no such help,
+//! and an answer taken so would lie unread and uncounted.
 //!
 //! A request held back is sent with the permit it was given, which may have
 //! run out by the time its reader comes.
+//!
+//! The access service answers a read with the object's bytes as well, and a
+//! page may read from both, so `dialog-remote-ucan` sends its reads through
+//! `open` here, and they share one budget.
 //!
 //! Elsewhere the reader drives the request. A native client opens the
 //! connections it needs, so an unread response blocks no other request.
@@ -45,6 +52,8 @@ pub(crate) async fn fetch(permit: Permit) -> Result<(StatusCode, Bytes), S3Error
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub(crate) use browser::fetch;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use browser::{Opened, open};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser {
@@ -54,7 +63,11 @@ mod browser {
     use std::rc::Rc;
     use std::task::{Poll, Waker};
 
+    use dialog_common::is_driven_for_another;
     use futures_util::future::{AbortHandle, Abortable, select};
+
+    use reqwest::Response;
+    use reqwest::header::HeaderMap;
 
     use super::{Bytes, Permit, S3Error, StatusCode};
 
@@ -69,7 +82,8 @@ mod browser {
     thread_local! {
         /// The bytes of bodies read, or being read, and not yet taken.
         static UNREAD: Cell<u64> = const { Cell::new(0) };
-        /// The requests sent and not yet answered.
+        /// The requests sent and not yet answered, or answered with a body
+        /// of a length nothing said, still being read.
         static ASKED: Cell<usize> = const { Cell::new(0) };
         /// The tasks that wait for room to send their request.
         static WAITING: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
@@ -140,34 +154,46 @@ mod browser {
         }
     }
 
-    type Answer = Result<(StatusCode, Bytes, Unread), S3Error>;
-
-    /// What a request's task and its reader leave for one another.
-    #[derive(Default)]
-    struct Desk {
-        answer: RefCell<Option<Answer>>,
+    /// What a request's task and its reader leave for one another: the
+    /// answer's head on one desk, its body on another.
+    struct Desk<Answer> {
+        answer: RefCell<Option<Result<Answer, S3Error>>>,
         /// Whether the reader polled since the task last asked.
         came: Cell<bool>,
         reader: RefCell<Option<Waker>>,
         task: RefCell<Option<Waker>>,
     }
 
-    impl Desk {
+    impl<Answer> Default for Desk<Answer> {
+        fn default() -> Self {
+            Self {
+                answer: RefCell::default(),
+                came: Cell::default(),
+                reader: RefCell::default(),
+                task: RefCell::default(),
+            }
+        }
+    }
+
+    impl<Answer> Desk<Answer> {
         /// Leaves `answer` for the reader.
-        fn leave(&self, answer: Answer) {
+        fn leave(&self, answer: Result<Answer, S3Error>) {
             self.answer.replace(Some(answer));
             wake(&self.reader);
         }
 
         /// Takes the answer, once it is there. This is the reader's side.
-        async fn take(&self) -> Answer {
+        async fn take(&self) -> Result<Answer, S3Error> {
             poll_fn(|context| {
-                if let Some(answer) = self.answer.take() {
+                let is_reader = !is_driven_for_another();
+                if is_reader && let Some(answer) = self.answer.take() {
                     return Poll::Ready(answer);
                 }
                 self.reader.replace(Some(context.waker().clone()));
-                self.came.set(true);
-                wake(&self.task);
+                if is_reader {
+                    self.came.set(true);
+                    wake(&self.task);
+                }
                 Poll::Pending
             })
             .await
@@ -215,13 +241,49 @@ mod browser {
 
     /// The status and the whole body `permit` answers with.
     pub(crate) async fn fetch(permit: Permit) -> Result<(StatusCode, Bytes), S3Error> {
-        let desk = Rc::new(Desk::default());
+        let opened = open(permit.send()).await?;
+        Ok((opened.status, opened.bytes().await?))
+    }
+
+    /// An answer whose head is here, and whose body is read on whether or
+    /// not anybody waits for it. Dropping it ends its request.
+    pub struct Opened {
+        /// The answer's status.
+        pub status: StatusCode,
+        /// The answer's headers.
+        pub headers: HeaderMap,
+        body: Rc<Desk<(Bytes, Unread)>>,
+        _abort: Abort,
+    }
+
+    impl Opened {
+        /// The whole body.
+        pub async fn bytes(self) -> Result<Bytes, S3Error> {
+            let (body, _unread) = self.body.take().await?;
+            Ok(body)
+        }
+    }
+
+    /// The answer to the request `send` sends, once its head is here. The
+    /// request is not sent before this is polled, nor, where there is no
+    /// room, before its reader waits.
+    pub async fn open<Request>(send: Request) -> Result<Opened, S3Error>
+    where
+        Request: Future<Output = Result<Response, S3Error>> + 'static,
+    {
+        let head = Rc::new(Desk::default());
+        let body = Rc::new(Desk::default());
         let (abort, registration) = AbortHandle::new_pair();
         let task = {
-            let desk = desk.clone();
+            let (head, body) = (head.clone(), body.clone());
             async move {
-                let answer = request(permit, &desk).await;
-                desk.leave(answer);
+                match request(send, &head).await {
+                    Err(error) => head.leave(Err(error)),
+                    Ok((response, share)) => {
+                        head.leave(Ok((response.status(), response.headers().clone())));
+                        body.leave(read(response, share).await);
+                    }
+                }
             }
         };
         wasm_bindgen_futures::spawn_local(async move {
@@ -229,27 +291,52 @@ mod browser {
             let _ = Abortable::new(task, registration).await;
         });
         let _abort = Abort(abort);
-        let (status, body, _unread) = desk.take().await?;
-        Ok((status, body))
+        let (status, headers) = head.take().await?;
+        Ok(Opened {
+            status,
+            headers,
+            body,
+            _abort,
+        })
     }
 
-    async fn request(permit: Permit, desk: &Desk) -> Answer {
+    /// What a response is counted as while its body is read.
+    enum Share {
+        /// The length it said its body has.
+        Said(Unread),
+        /// A request without an answer, as long as nothing says how much
+        /// there is to read.
+        Unsaid(Asked),
+    }
+
+    /// The response to what `send` sends, once there is room or its reader
+    /// waits at `head`, and the share of its body.
+    async fn request<Head>(
+        send: impl Future<Output = Result<Response, S3Error>>,
+        head: &Desk<Head>,
+    ) -> Result<(Response, Share), S3Error> {
         if !is_room() {
-            select(pin!(room()), pin!(desk.waits())).await;
+            select(pin!(room()), pin!(head.waits())).await;
         }
         let asked = Asked::count();
-        let response = permit.send().await?;
-        let status = response.status();
-        let length = response.content_length();
+        let response = send.await?;
         // Counted before the request is not, so that no other is let through
         // between the two.
-        let mut unread = Unread::count(length.unwrap_or(0));
-        drop(asked);
+        let share = match response.content_length() {
+            Some(length) => Share::Said(Unread::count(length)),
+            None => Share::Unsaid(asked),
+        };
+        Ok((response, share))
+    }
+
+    /// The body of `response`, counted as `share` until it is here.
+    async fn read(response: Response, share: Share) -> Result<(Bytes, Unread), S3Error> {
         let body = response.bytes().await?;
-        if length.is_none() {
-            unread = Unread::count(body.len() as u64);
-        }
-        Ok((status, body, unread))
+        let unread = match share {
+            Share::Said(unread) => unread,
+            Share::Unsaid(_asked) => Unread::count(body.len() as u64),
+        };
+        Ok((body, unread))
     }
 
     #[cfg(all(test, feature = "helpers", dialog_test_wasm_integration))]

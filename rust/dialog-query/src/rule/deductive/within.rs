@@ -229,6 +229,21 @@ impl DeductiveRule {
         Ok(rule)
     }
 
+    /// Whether a member of this rule reads the layer it is read in and binds
+    /// none, where no other member binds it ([`Within::Each`] keeps such a
+    /// rule as it is): one under `unless`, or an optional one. What the rule
+    /// deduces then differs from one layer to another, and a read that has
+    /// not bound the layer cannot say how.
+    pub(crate) fn asks_its_layer(&self, cyclic: &[usize]) -> Result<bool, TypeError> {
+        for (index, premise) in self.analysis.premises.iter().enumerate() {
+            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+            if !cyclic.contains(&index) && layered(proposition)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether this rule, which a read binding each layer evaluates as it
     /// is, would be evaluated within any one layer a read names, its body
     /// reading the same in each: its deductions then hold within every

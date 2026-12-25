@@ -35,10 +35,15 @@ fn relations(text: &str) -> Result<Relations> {
     Ok(relations)
 }
 
-/// The form of `text` that applies `word`.
+/// The form of `text` that applies `word`, without what is said of it,
+/// which the check takes off before any phase reads it.
 fn form(text: &str, word: &str) -> Result<Syntax> {
     forms(text)?
         .into_iter()
+        .map(|form| match form {
+            Syntax::Said(form, _) => *form,
+            form => form,
+        })
         .find(|form| form.applies() == Some(word))
         .ok_or_else(|| anyhow::anyhow!("no {word}"))
 }
@@ -70,7 +75,6 @@ fn it_reads_the_comment_above_a_form_as_its_description() -> Result<()> {
     assert_eq!(
         form(GROCERY, "effect")?,
         one(r#"(effect (_ :grocery/toggle! {:item ?item})
-                 :name :grocery/flip
                  :description "Toggling an item flips whether it is done."
                  (?item :grocery/item {:done ?done})
                  (?done boolean/not ?flipped)
@@ -101,7 +105,6 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
                   :on          :grocery/toggle!
-                  :name        :grocery/flip
                   :description "Toggling an item flips whether it is done."})"#
         )
     );
@@ -261,7 +264,6 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
                   :on          :grocery/toggle!
-                  :name        :grocery/flip
                   :description "Toggling an item flips whether it is done."})"#
         )]
     );
@@ -324,7 +326,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             .collect()
     };
     let words: [(&str, &[&str]); 4] = [
-        ("effect", &["effect"; 5]),
+        ("effect", &["effect"; 3]),
         ("deduce", &["deduce", "the"]),
         ("deduce*", &["deduce*", "deduce*"]),
         (
@@ -442,7 +444,7 @@ fn it_refuses_all_as_any_name_nothing_defines() -> Result<()> {
     for written in [
         format!("(NAME {write})"),
         format!("(assert (NAME {fact} {other}))"),
-        format!("(effect {fact} :name :grocery/x (NAME {other}) (assert {fact}))"),
+        format!("(effect {fact} @name :grocery/x (NAME {other}) (assert {fact}))"),
     ] {
         let all = refusals(&written.replace("NAME", "all"))?;
         let unknown = refusals(&written.replace("NAME", "frobnicate"))?;
@@ -492,9 +494,10 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        let checked = check(&mut analyzer, &claims);
+        let checked = check(&analyzer, &claims);
+        analyzer.applied(&checked);
         anyhow::ensure!(checked.refusals().next().is_none());
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         Ok(checked
             .refusals()
             .map(|diagnostic| {
@@ -515,7 +518,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
     for written in [
         format!("(NAME (assert {fact}))"),
         format!("(assert (NAME {fact} {other}))"),
-        format!("(effect {fact} :name :grocery/x (NAME {other}) (assert {fact}))"),
+        format!("(effect {fact} @name :grocery/x (NAME {other}) (assert {fact}))"),
         format!("(select (NAME {read} {read}))"),
         format!("(select {read} (NAME {read}))"),
     ] {
@@ -615,8 +618,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
     let refused = |text: &str| -> Result<Vec<(Vec<Segment>, Error)>> {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &format!("{GROCERY}\n{text}"));
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{GROCERY}\n{text}"));
         Ok(checked
             .refusals()
             .filter_map(|diagnostic| {
@@ -652,7 +655,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
 #[dialog_common::test]
 async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     const TOGGLE: &str = r#"(deduce {:when   #{(expand (app/toggle ?flag ?command))}
-         :assert #{(syntax (effect (_ ?command {:item ?item}) :name :grocery/flip
+         :assert #{(syntax (effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean/not ?flipped)
                              (assert (?item ?flag ?flipped))))}
@@ -670,7 +673,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
             (
                 "grocery/toggle",
                 vec![],
-                "(effect (_ :grocery/toggle! {:item ?item[0]}) :name :grocery/flip \
+                "(effect (_ :grocery/toggle! {:item ?item[0]}) \
                  (?item[0] :grocery/done ?was[0]) (?was[0] boolean/not ?flipped[0]) \
                  (assert (?item[0] :grocery/done ?flipped[0])))"
             ),
@@ -679,7 +682,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                 vec![],
                 "(induce {:when #{(_ :grocery/toggle! {:item ?item[0]}) (?item[0] :grocery/done \
                  ?was[0]) (?was[0] boolean/not ?flipped[0])} :assert #{(?item[0] :grocery/done \
-                 ?flipped[0])} :name :grocery/flip :on :grocery/toggle!})"
+                 ?flipped[0])} :on :grocery/toggle!})"
             ),
         ]
     );
@@ -747,7 +750,6 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
                   :assert #{(:memory claim/one
                               {:the :demo.grocery/done :of ?item :is ?flipped})}
                   :on          :demo.grocery/toggle
-                  :name        :grocery/flip
                   :description "Toggling an item flips whether it is done."})"#
         )
     );
@@ -799,8 +801,8 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
 /// The rules `text` compiles to, by their entities, after `claims`, and
 /// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -847,8 +849,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                         (?done boolean/not ?flipped)}
               :assert #{(:memory claim/one
                           {:the :demo.grocery/done :of ?item :is ?flipped})}
-              :on     :demo.grocery/toggle
-              :name   :grocery/flip})
+              :on     :demo.grocery/toggle})
            (deduce
              {:when   #{(_ claim/one
                           {:the :demo.grocery/item :of ?item
@@ -864,39 +865,27 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
     Ok(())
 }
 
-/// The compile step's result names the rule as its `:name` said, and,
-/// written with no `:on`, keeps the name out of the rule: the same rule
-/// with another name is the same entity. An effect's name is part of it
-/// (`tests/effect.rs`).
+/// What a rule is called is no part of it: an `induce` with a `:name` is
+/// refused where it is compiled, with `:on` or without.
 #[dialog_common::test]
-fn it_gives_the_name_after_a_head_from_the_compile_step() -> Result<()> {
+fn it_refuses_a_name_among_the_parts_of_an_induce() -> Result<()> {
     let relations = relations(GROCERY)?;
-    let compile = |text: &str| -> Result<phase::Compiled> {
-        let core = phase::expand(&one(text))
-            .map_err(|(_, e)| e)?
-            .expect("a core form");
+    for on in ["", ":on :grocery/toggle!"] {
+        let core = phase::expand(&one(&format!(
+            "(induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
+                                (?item :grocery/done ?done) (?done boolean/not ?flipped)}}
+                      :assert #{{(?item :grocery/done ?flipped)}}
+                      :name   :grocery/flip {on}}})"
+        )))
+        .map_err(|(_, e)| e)?
+        .expect("a core form");
         let resolved = phase::resolve(&core, &relations).map_err(|(_, e)| e)?;
-        Ok(phase::compile(&resolved.primitive)?)
-    };
-    let flip = compile(
-        "(induce {:when   #{(_ :grocery/toggle! {:item ?item})
-                            (?item :grocery/done ?done) (?done boolean/not ?flipped)}
-                  :assert #{(?item :grocery/done ?flipped)}
-                  :name   :grocery/flip})",
-    )?;
-    let invert = compile(
-        "(induce {:when   #{(_ :grocery/toggle! {:item ?item})
-                            (?item :grocery/done ?done) (?done boolean/not ?flipped)}
-                  :assert #{(?item :grocery/done ?flipped)}
-                  :name   :grocery/invert})",
-    )?;
-    assert_eq!(flip.name, Some(one(":grocery/flip")));
-    assert_eq!(invert.name, Some(one(":grocery/invert")));
-    let entity = |compiled: &phase::Compiled| match compiled.steps.as_slice() {
-        [Step::Induce(rule)] => rule.this().to_string(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(entity(&flip), entity(&invert));
+        let refused = phase::compile(&resolved.primitive);
+        assert!(
+            matches!(&refused, Err(Error::NameWithin(name)) if name == ":grocery/flip"),
+            "{on}: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -968,8 +957,8 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     );
     assert!(
         matches!(&ambiguous, Err((_, Error::Several(_, heads, _))) if heads == &[
-            "(:grocery/size text)".to_string(),
             "(:grocery/size natural)".to_string(),
+            "(:grocery/size text)".to_string(),
         ]),
         "{ambiguous:?}"
     );
@@ -987,11 +976,11 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
 #[dialog_common::test]
 fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
     let text = format!(
-        "{GROCERY}\n(effect (_ :grocery/toggle! {{:item ?i}}) :name :grocery/priced\n  \
+        "{GROCERY}\n(effect (_ :grocery/toggle! {{:item ?i}}) @name :grocery/priced\n  \
          (?i :grocery/name ?n :grocery/price ?p)\n  (assert (?i :grocery/done true)))"
     );
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
     let [refused] = refused.as_slice() else {
         panic!("{refused:?}");
@@ -999,7 +988,7 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
     assert!(matches!(&refused.refusal, Some(Error::Undeclared(name)) if name == ":grocery/price"));
     assert_eq!(
         refused.path,
-        vec![Segment::Item(9), Segment::Item(3), Segment::Item(2)]
+        vec![Segment::Item(9), Segment::Item(1), Segment::Item(2)]
     );
     let span = refused.span.expect("a place");
     let lines: Vec<&str> = text.lines().collect();
@@ -1250,8 +1239,8 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1384,7 +1373,8 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &claims);
+    let checked = check(&analyzer, &claims);
+    analyzer.applied(&checked);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -1393,7 +1383,7 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
     Ok(documents
         .iter()
         .map(|document| {
-            check(&mut analyzer, document)
+            check(&analyzer, document)
                 .refusals()
                 .filter_map(|diagnostic| diagnostic.refusal.clone())
                 .collect()
@@ -1463,17 +1453,19 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
 }
 
 /// A concept checked again, edited so that a member is of another type,
-/// by the analyzer that checked it before: the claim the edit infers
-/// replaces the one before, and a read of it fits that one.
+/// by the analyzer that checked it before: neither definition is judged by
+/// the type the other gives the member, whichever is first, and a read of the
+/// concept fits both.
 #[dialog_common::test]
-fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<()> {
-    let refused = refusals_in_turn(&[
-        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/name ?v))
-         (select (?e :demo.b/entry {:v ?v}))",
-        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/done ?v))
-         (select (?e :demo.b/entry {:v ?v}))",
-    ])?;
-    assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
+fn it_takes_a_concept_edited_so_that_a_member_is_of_another_type() -> Result<()> {
+    let name = "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/name ?v))
+         (select (?e :demo.b/entry {:v ?v}))";
+    let done = "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/done ?v))
+         (select (?e :demo.b/entry {:v ?v}))";
+    for turns in [[name, done, name], [done, name, done]] {
+        let refused = refusals_in_turn(&turns)?;
+        assert!(refused.iter().all(Vec::is_empty), "{turns:?}: {refused:?}");
+    }
     Ok(())
 }
 
@@ -1520,14 +1512,15 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         );
         assert!(relations.claims(short).is_empty(), "{text}");
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let each = dialog_notation::check_forms(&mut analyzer, &text);
+        let each = dialog_notation::check_forms(&analyzer, &text);
+        analyzer.applied(&each);
         assert!(
             each.refusals()
                 .any(|refused| matches!(&refused.refusal, Some(Error::Reserved(_)))),
             "{:?}",
             each.diagnostics()
         );
-        let read = check(&mut analyzer, &format!("(select (?e :{short} ?v))"));
+        let read = check(&analyzer, &format!("(select (?e :{short} ?v))"));
         assert!(
             read.refusals()
                 .any(|refused| matches!(&refused.refusal, Some(Error::Undeclared(_)))),
@@ -1603,8 +1596,8 @@ fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
   (?a = [:button {{:onclick (:grocery/toggle! {{:item ?item}})}} ?name])
   (?b = [:button {{:onclick (:grocery/toggle! {{:item item:9}})}} "nine"]))"#
     );
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1705,15 +1698,16 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .collect::<Vec<_>>()
         .join("\n");
     let checked = dialog_notation::check_forms(
-        &mut analyzer,
+        &analyzer,
         &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
+    analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_some(),
         "{:?}",
         checked.diagnostics()
     );
-    let read = check(&mut analyzer, "(select (?x :my/q ?y))");
+    let read = check(&analyzer, "(select (?x :my/q ?y))");
     let refused: Vec<Error> = read
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1848,7 +1842,7 @@ fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
                  :assert #{(syntax (frobnicate ?x))}
                  :name   :app/nothing})";
     let refusals = |text: &str| -> Result<(Vec<Error>, usize)> {
-        let checked = check(&mut Analyzer::new()?, &format!("{rule}\n{text}"));
+        let checked = check(&Analyzer::new()?, &format!("{rule}\n{text}"));
         Ok((
             checked
                 .refusals()

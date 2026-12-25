@@ -28,14 +28,16 @@
 //!   resumes them. What moves back is the selector and its rank, never
 //!   the walk: the queue still holds only descriptions.
 
+use std::future::poll_fn;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use futures_util::future::join;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -45,6 +47,7 @@ use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
+use crate::repository::branch::session::Ahead;
 use crate::repository::source::Source;
 use crate::{Index, Routes};
 
@@ -52,6 +55,21 @@ use crate::{Index, Routes};
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + 'a>>;
+
+/// What `main` answers, and where it has to wait for a store or a remote,
+/// `ahead` run beside it and finished too: reads something after it makes
+/// anyway, so that both take the round trips of the longer one. Where
+/// `main` waits for nothing, `ahead` is not made.
+pub(crate) async fn alongside<T, Ahead: Future<Output = ()>>(
+    main: impl Future<Output = T>,
+    ahead: impl FnOnce() -> Ahead,
+) -> T {
+    let mut main = pin!(main);
+    match poll_fn(|context| Poll::Ready(main.as_mut().poll(context))).await {
+        Poll::Ready(answer) => answer,
+        Poll::Pending => join(main, ahead()).await.0,
+    }
+}
 
 /// One taken hint: the walk, and the description it was started from,
 /// kept beside it so a driver that ends before the walk does can hand
@@ -69,6 +87,10 @@ impl Future for Job<'_> {
         self.walk.as_mut().poll(context)
     }
 }
+
+/// How many lookups of rows an evaluation holds ([`Likelihood::Needed`])
+/// are walked at once.
+const NEEDED_LIMIT: usize = 256;
 
 /// A stream that also drives the env's [`PreloadQueue`]: polling it
 /// executes queued preload hints, borrowing `env` for exactly the
@@ -92,6 +114,12 @@ pub(crate) struct Driven<'a, S> {
     routes: Option<Routes>,
     env: &'a Erased,
     budget: FetchBudget,
+    /// The lookups of rows the stream's own evaluation holds. Whatever the
+    /// budget, they are made, up to [`NEEDED_LIMIT`] at once: the
+    /// evaluation makes each itself once its reader asks for the row.
+    /// What is left of them ends with the stream.
+    ahead: Arc<Ahead>,
+    needed_inflight: usize,
     likely_inflight: usize,
     maybe_inflight: usize,
     inflight: FuturesUnordered<Job<'a>>,
@@ -109,8 +137,12 @@ where
         sources: Vec<Source>,
         env: &'a Erased,
         queue: Arc<PreloadQueue>,
+        ahead: Arc<Ahead>,
     ) -> Self {
+        ahead.drive(queue.clone());
         Self {
+            ahead,
+            needed_inflight: 0,
             routes: None,
             inner: stream,
             budget: queue.budget(),
@@ -124,18 +156,29 @@ where
     }
 
     /// Start pending jobs up to the budget. Returns whether any started.
-    fn start_jobs(&mut self) -> bool {
+    ///
+    /// The lookups of rows the evaluation holds are started where it is
+    /// `parked`, waiting for something: until then it finds what it reads
+    /// at hand, and walking a lookup ahead of it is work for nothing.
+    fn start_jobs(&mut self, parked: bool) -> bool {
         let mut started = false;
         loop {
             let likely_spare = self.likely_inflight < self.budget.likely;
             let maybe_spare = self.maybe_inflight < self.budget.maybe;
-            if !likely_spare && !maybe_spare {
-                return started;
-            }
-            let Some((selector, likelihood)) = self.queue.next(likely_spare, maybe_spare) else {
+            let needed = parked && self.needed_inflight < NEEDED_LIMIT;
+            let needed = needed
+                .then(|| self.ahead.needed())
+                .flatten()
+                .map(|selector| (selector, Likelihood::Needed));
+            let next = match needed {
+                None if likely_spare || maybe_spare => self.queue.next(likely_spare, maybe_spare),
+                needed => needed,
+            };
+            let Some((selector, likelihood)) = next else {
                 return started;
             };
             match likelihood {
+                Likelihood::Needed => self.needed_inflight += 1,
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
             }
@@ -176,6 +219,7 @@ where
     fn reap(&mut self, context: &mut Context<'_>) {
         while let Poll::Ready(Some(likelihood)) = self.inflight.poll_next_unpin(context) {
             match likelihood {
+                Likelihood::Needed => self.needed_inflight -= 1,
                 Likelihood::Likely => self.likely_inflight -= 1,
                 Likelihood::Maybe => self.maybe_inflight -= 1,
             }
@@ -191,7 +235,8 @@ where
 /// what that path does: with a zero budget it is refused (speculation was
 /// turned off, so it is dropped), a selector already pending in its rank
 /// is not enqueued twice, and it queues behind fresher hints, under the
-/// same drop-oldest bound.
+/// same drop-oldest bound. A lookup of a row the evaluation held is
+/// refused too: no other evaluation needs it.
 ///
 /// A walk that ended, completed or failed, has left `inflight` and is
 /// not handed back: an error ends a walk normally (the `break` in
@@ -239,14 +284,15 @@ where
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        this.start_jobs();
+        this.start_jobs(false);
         this.reap(context);
         let polled = this.inner.poll_next_unpin(context);
         // The inner poll may have enqueued new work (an evaluator hook
         // firing mid-evaluation): start it now so it overlaps with the
         // very fetch the inner stream is parked on, instead of waiting
-        // for the next wake.
-        if this.start_jobs() {
+        // for the next wake. A walk that finds its range local ends as it
+        // is polled and leaves room for the next.
+        while this.start_jobs(polled.is_pending()) {
             this.reap(context);
         }
         polled
@@ -344,7 +390,9 @@ mod tests {
     use dialog_storage::DialogStorageError;
     use dialog_varsig::did;
     use futures_util::future::poll_fn;
-    use futures_util::stream;
+    use futures_util::{TryStreamExt as _, stream};
+    use std::pin::pin;
+    use std::task::Poll;
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -859,35 +907,50 @@ mod tests {
     /// A replica that adopted, by reference, the head an origin pushed to
     /// a filesystem remote, so it holds none of the tree: 4 rounds of 40
     /// entities' `a/name` and `b/name`. Returns the replica's counting env
-    /// and its branch, which has learned which relations its head's rules
-    /// derive (none).
+    /// and its branch, which holds what the `derives` index says of the
+    /// relations the tests here read (that no rule derives them).
     ///
-    /// A replica's first read of a head learns that once, by one read of
-    /// the `derives` index, and on a partial replica the index's leaf may
-    /// lie outside every range the tests here walk, wherever the tree's
-    /// leaf boundaries fall. The walks and reads these tests pin are
-    /// theirs alone, so the fixture learns the rules first; what learning
-    /// them costs a cold replica is pinned by
-    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica`.
+    /// A replica's first read of a relation looks up the relation's key
+    /// and its collection's in the `derives` index, and on a partial
+    /// replica their leaf may lie outside every range the tests here
+    /// walk, wherever the tree's leaf boundaries fall. The walks and
+    /// reads these tests pin are theirs alone, so the fixture reads the
+    /// keys first; what they cost a cold replica is pinned by
+    /// `it_pays_the_lookups_of_its_own_keys_on_a_cold_replica`.
     async fn partial_replica() -> Result<(Replica, crate::Branch)> {
-        let origin = Origin::publish(None, None).await?;
+        let origin = Origin::publish(None, &[]).await?;
         let (env, replica) = origin.replica().await?;
         learn_rules(&env, &replica).await?;
         Ok((env, replica))
     }
 
-    /// Have `replica` learn which relations its head's rules derive, as
-    /// its first read of the head does: a read of the rules' `derives`
-    /// index, which is what learning them reads, and which leaves the
-    /// set kept for the head.
+    /// Have `replica` hold what the `derives` index says of `a/name` and
+    /// `b/name`: the keys a read of either looks up.
     async fn learn_rules(env: &Replica, replica: &crate::Branch) -> Result<()> {
-        replica
-            .query()
-            .select(attribute_query("dialog.rule/derives"))
-            .perform(env)
-            .try_vec()
-            .await?;
+        for relation in ["a/name", "b/name"] {
+            look_up(env, replica, relation).await?;
+        }
         Ok(())
+    }
+
+    /// Read the two keys of the `derives` index a read of `relation`
+    /// looks up, its own and its collection's, and nothing else; the
+    /// facts found there.
+    async fn look_up(env: &Replica, replica: &crate::Branch, relation: &str) -> Result<Vec<Fact>> {
+        let (domain, _) = relation.split_once('/').expect("a domain and a name");
+        let mut found = Vec::new();
+        for on in [format!("on:{relation}"), format!("on:{domain}/_symbol")] {
+            let facts: Vec<Fact> = replica
+                .claims()
+                .select(selector("dialog.rule/derives").is(Value::Entity(on.parse()?)))
+                .to_owned()
+                .perform(env)
+                .await?
+                .try_collect()
+                .await?;
+            found.extend(facts);
+        }
+        Ok(found)
     }
 
     /// An origin that pushed 4 rounds of 40 entities' `a/name` and
@@ -901,7 +964,7 @@ mod tests {
     impl Origin {
         /// Under `seed`, when one is given, every identity the origin
         /// mints is the seed's, so its tree is the same in every run.
-        async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
+        async fn publish(seed: Option<&Seed>, rules: &[DeductiveRule]) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -948,14 +1011,12 @@ mod tests {
             let source = repository.branch("main").open().perform(&operator).await?;
             let remote = origin.branch("main").open().perform(&operator).await?;
             source.set_upstream(remote).perform(&operator).await?;
-            if let Some(rule) = rule {
-                source
-                    .transaction()
-                    .assert(rule)
-                    .commit()
-                    .publish()
-                    .perform(&operator)
-                    .await?;
+            if !rules.is_empty() {
+                let mut transaction = source.transaction();
+                for rule in rules {
+                    transaction = transaction.assert(rule);
+                }
+                transaction.commit().publish().perform(&operator).await?;
             }
             for batch in rounds(4, 40)? {
                 source
@@ -1056,59 +1117,58 @@ mod tests {
     /// branch's rule cache assembled and served while it ran.
     struct Cost {
         rows: usize,
+        /// The looks for a block in the local archive. A block that two of a
+        /// read's lookups want at once is looked for by each.
         gets: u64,
+        /// The blocks fetched from the remote. A block asked for while a
+        /// fetch of it is out is answered by that fetch.
         hydrations: u64,
         assembled: usize,
         reused: usize,
-        gathered: usize,
+        looked_up: usize,
     }
 
     async fn cost_of(env: &Replica, replica: &crate::Branch, read: AttributeQuery) -> Result<Cost> {
         let cache = replica.rule_cache();
         let gets = env.count("archive::Get");
-        let hydrations = env.count("hydrate::Hydrate");
+        let (hydrations, _) = env.fetched_blocks();
         let assembled = cache.assembled();
         let reused = cache.reused();
-        let gathered = cache.gathered();
+        let looked_up = cache.looked_up();
         let rows = replica.query().select(read).perform(env).try_vec().await?;
         Ok(Cost {
             rows: rows.len(),
             gets: env.count("archive::Get") - gets,
-            hydrations: env.count("hydrate::Hydrate") - hydrations,
+            hydrations: env.fetched_blocks().0 - hydrations,
             assembled: cache.assembled() - assembled,
             reused: cache.reused() - reused,
-            gathered: cache.gathered() - gathered,
+            looked_up: cache.looked_up() - looked_up,
         })
     }
 
     /// A read of a relation no rule derives costs what the read of its
     /// written facts alone costs, which is what it cost before a read saw
     /// deduced facts, while the head's rules derive another relation:
-    /// once a replica knows which relations its head's rules derive, the
-    /// read asks for no rules and reads nothing beyond its range.
+    /// once a replica holds what the `derives` index says of the
+    /// relation, the read asks for no rules and reads nothing beyond its
+    /// range.
     ///
     /// Two partial replicas of one origin hold the same tree and read
-    /// alike, the first plainly and the second written facts alone, so
-    /// each holds the blocks the other does: the `derives` index, which
-    /// the first reads, learning its rules, and the second reads as
-    /// written facts. Then the first
+    /// alike, the first plainly and the second written facts alone, and
+    /// both look the relation's keys up first, so each holds the blocks
+    /// the other does. Then the first
     /// reads `b/name` plainly and the second reads its written facts
     /// alone: the block reads and the fetches are equal, and the plain
     /// read neither assembles nor is served a rule set.
     #[dialog_common::test]
     async fn it_reads_a_relation_no_rule_derives_at_the_cost_of_its_written_facts() -> Result<()> {
         let rule = naming_rule()?;
-        let origin = Origin::publish(None, Some(&rule)).await?;
+        let origin = Origin::publish(None, &[rule]).await?;
         let (plain_env, plain) = origin.replica().await?;
         let (written_env, written) = origin.replica().await?;
 
-        cost_of(&plain_env, &plain, attribute_query("dialog.rule/derives")).await?;
-        cost_of(
-            &written_env,
-            &written,
-            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
-        )
-        .await?;
+        look_up(&plain_env, &plain, "b/name").await?;
+        look_up(&written_env, &written, "b/name").await?;
 
         let read = cost_of(&plain_env, &plain, attribute_query("b/name")).await?;
         let written_read = cost_of(
@@ -1168,23 +1228,25 @@ mod tests {
     /// head's rules derive `c/name`.
     ///
     /// - A read of written facts alone (`deduced: false`) is the base: it
-    ///   asks nothing about rules, gathers no set of derived relations
-    ///   and assembles no rule set, cold or warm.
-    /// - The first plain read costs the base and one read of the
-    ///   `derives` index: exactly what a replica that reads the index's
-    ///   written facts and then the base pays, block for block.
-    /// - The second plain read costs nothing: the set is kept for the
-    ///   head, and the range is held.
+    ///   asks nothing about rules, looks no key of theirs up and
+    ///   assembles no rule set, cold or warm.
+    /// - The first plain read costs the base and the lookups of two keys
+    ///   of the `derives` index: it fetches exactly the blocks that a
+    ///   replica that reads those two keys and then the base does. The base
+    ///   is read beside the lookups, so one block both want is looked for in
+    ///   the archive twice.
+    /// - The second plain read costs nothing: that no rule is filed under
+    ///   either key is kept for the head, and the range is held.
     ///
     /// The origin's identities are a fixed seed's, so its tree, and where
     /// its leaf boundaries fall, is the same in every run, and the counts
     /// are pinned.
     #[dialog_common::test]
-    async fn it_pays_one_read_of_the_rule_index_on_a_cold_replica() -> Result<()> {
+    async fn it_pays_the_lookups_of_its_own_keys_on_a_cold_replica() -> Result<()> {
         let seed = Seed::new(COLD_SEED);
         let _entropy = seed.entropy();
         let rule = naming_rule()?;
-        let origin = Origin::publish(Some(&seed), Some(&rule)).await?;
+        let origin = Origin::publish(Some(&seed), &[rule]).await?;
         let written_only = || attribute_query("b/name").with_deduced(Term::from(false));
 
         // The base, cold and then warm: no question about rules.
@@ -1194,22 +1256,17 @@ mod tests {
         assert_eq!(base.rows, 4 * 40);
         for (read, cost) in [("cold", &base), ("warm", &warm)] {
             assert_eq!(
-                (cost.gathered, cost.assembled, cost.reused),
+                (cost.looked_up, cost.assembled, cost.reused),
                 (0, 0, 0),
                 "a {read} read of written facts asks nothing about rules"
             );
         }
         assert_eq!((warm.gets, warm.hydrations), (0, 0));
 
-        // The index's written facts, then the base, on a replica of its
-        // own: what the first plain read should cost.
+        // The two keys, then the base, on a replica of its own: what the
+        // first plain read should cost.
         let (index_env, index_replica) = origin.replica().await?;
-        let index = cost_of(
-            &index_env,
-            &index_replica,
-            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
-        )
-        .await?;
+        let index = cost_of_lookup(&index_env, &index_replica, "b/name").await?;
         let after_index = cost_of(&index_env, &index_replica, written_only()).await?;
 
         let (plain_env, plain) = origin.replica().await?;
@@ -1218,17 +1275,20 @@ mod tests {
         assert_eq!(first.rows, 4 * 40);
         assert_eq!(second.rows, 4 * 40);
         assert_eq!(
-            (first.gathered, first.assembled),
-            (1, 0),
-            "the first read gathers the derived relations and asks for no rules"
+            (first.looked_up, first.assembled),
+            (2, 0),
+            "the first read looks its two keys up and asks for no rules"
         );
         assert_eq!(
-            (first.gets, first.hydrations),
-            (
-                index.gets + after_index.gets,
-                index.hydrations + after_index.hydrations
-            ),
-            "the first read costs the base and one read of the `derives` index"
+            first.hydrations,
+            index.1 + after_index.hydrations,
+            "the first read fetches the base and the lookups of its two keys"
+        );
+        assert_eq!(
+            first.gets,
+            index.0 + after_index.gets + 1,
+            "and looks once more for the block its lookups and its scan, \
+             which sets out beside them, both want"
         );
         assert_eq!(
             (base.gets, base.hydrations, first.gets, first.hydrations),
@@ -1243,7 +1303,7 @@ mod tests {
             (
                 second.gets,
                 second.hydrations,
-                second.gathered,
+                second.looked_up,
                 second.assembled
             ),
             (0, 0, 0, 0),
@@ -1252,9 +1312,209 @@ mod tests {
         Ok(())
     }
 
+    /// A read dropped while it looks up a relation's rules leaves nothing
+    /// kept that is not so: however far it got, the next read answers in
+    /// full. Both keys are looked up at once and the first yes answers, so
+    /// a lookup is dropped underway in the ordinary course too.
+    #[dialog_common::test]
+    async fn it_answers_after_a_read_dropped_at_any_point_of_its_lookups() -> Result<()> {
+        let origin = Origin::publish(None, &[naming_rule()?]).await?;
+        let (env, replica) = origin.replica().await?;
+        let whole = cost_of(&env, &replica, attribute_query("c/name")).await?;
+        assert_eq!(whole.rows, 4 * 40, "every row is a rule's");
+
+        let mut dropped = 0;
+        loop {
+            let (env, replica) = origin.replica().await?;
+            let mut left = dropped + 1;
+            let finished = {
+                let mut read = pin!(cost_of(&env, &replica, attribute_query("c/name")));
+                poll_fn(|context| match read.as_mut().poll(context) {
+                    Poll::Ready(read) => Poll::Ready(Some(read)),
+                    Poll::Pending => {
+                        left -= 1;
+                        if left == 0 {
+                            Poll::Ready(None)
+                        } else {
+                            Poll::Pending
+                        }
+                    }
+                })
+                .await
+            };
+            if let Some(read) = finished {
+                assert_eq!(read?.rows, whole.rows);
+                break;
+            }
+            dropped += 1;
+            let after = cost_of(&env, &replica, attribute_query("c/name")).await?;
+            assert_eq!(
+                after.rows, whole.rows,
+                "after a read dropped at poll {dropped}"
+            );
+        }
+        assert!(
+            dropped > 1,
+            "a cold read waits, so there is a point to drop it at"
+        );
+        Ok(())
+    }
+
     /// The base's block reads and fetches and the first plain read's, on
     /// the tree [`COLD_SEED`] writes.
-    const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 4, 4);
+    const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 5, 4);
+
+    /// The block reads and fetches of [`look_up`].
+    async fn cost_of_lookup(
+        env: &Replica,
+        replica: &crate::Branch,
+        relation: &str,
+    ) -> Result<(u64, u64)> {
+        let gets = env.count("archive::Get");
+        let (hydrations, _) = env.fetched_blocks();
+        look_up(env, replica, relation).await?;
+        Ok((
+            env.count("archive::Get") - gets,
+            env.fetched_blocks().0 - hydrations,
+        ))
+    }
+
+    /// Have `env` take no hints, so what it fetches is what a read asks
+    /// for itself.
+    async fn fetch_nothing_ahead(env: &Replica) {
+        Provider::<Speculation>::execute(env, ())
+            .await
+            .set_budget(FetchBudget::ZERO);
+    }
+
+    /// Rules having nothing to do with `a`, `b` or `c`: `u<n>/name` from
+    /// `v<n>/name`.
+    fn unrelated_rules(count: usize) -> Result<Vec<DeductiveRule>> {
+        (0..count)
+            .map(|n| {
+                let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+                    "when": [{
+                        "assert": { "with": { "name": { "the": format!("v{n}/name"), "as": "text:" } } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "name": { "?": { "name": "name" } }
+                        }
+                    }],
+                    "deduce": [{
+                        "attribute": { "the": format!("u{n}/name"), "as": "text:", "cardinality": "many" },
+                        "of": { "?": { "name": "this" } },
+                        "is": { "?": { "name": "name" } }
+                    }]
+                }))?;
+                Ok(descriptor.compile()?)
+            })
+            .collect()
+    }
+
+    /// The rules a read has nothing to do with cost it nothing, however
+    /// many the head holds: on a replica holding none of the tree, with
+    /// 1,000 of them, a read of a relation no rule derives reads and
+    /// fetches the blocks of the lookups of its own two keys and of its
+    /// written facts, and a read of one a rule derives reads besides
+    /// those only that rule's body, and what the body reads.
+    ///
+    /// Both are measured against a replica of the same head reading just
+    /// those ranges, one by one. The second is pinned with nothing
+    /// fetched ahead: resolving a rule hints the bodies of every rule,
+    /// which is not a read's own fetch (#1305).
+    #[dialog_common::test]
+    async fn it_fetches_nothing_of_the_rules_a_read_has_nothing_to_do_with() -> Result<()> {
+        let naming = naming_rule()?;
+        let mut rules = unrelated_rules(1000)?;
+        rules.push(naming.clone());
+        let origin = Origin::publish(None, &rules).await?;
+        let written = |the: &str| attribute_query(the).with_deduced(Term::from(false));
+
+        // How much of the tree the index of every rule is: what a read
+        // must stay far below for this fixture to say anything.
+        let (env, replica) = origin.replica().await?;
+        let whole = cost_of(&env, &replica, written("dialog.rule/derives")).await?;
+
+        let (env, replica) = origin.replica().await?;
+        let lookups = cost_of_lookup(&env, &replica, "b/name").await?;
+        assert!(
+            whole.hydrations > lookups.1 + 2,
+            "fixture: the whole index is {} blocks and the lookups {}",
+            whole.hydrations,
+            lookups.1
+        );
+        let facts = cost_of(&env, &replica, written("b/name")).await?;
+        for ahead in [true, false] {
+            let (env, replica) = origin.replica().await?;
+            if !ahead {
+                fetch_nothing_ahead(&env).await;
+            }
+            let read = cost_of(&env, &replica, attribute_query("b/name")).await?;
+            assert_eq!(read.rows, 4 * 40);
+            assert_eq!(
+                read.hydrations,
+                lookups.1 + facts.hydrations,
+                "a relation no rule derives: its two lookups and its facts, \
+                 fetching ahead: {ahead}"
+            );
+            // The scan sets out beside the lookups, and a block both want is
+            // looked for by each.
+            assert!(
+                read.gets <= lookups.0 + facts.gets + 1,
+                "{} looks for a block, fetching ahead: {ahead}",
+                read.gets
+            );
+        }
+
+        let (env, replica) = origin.replica().await?;
+        let (hydrations, _) = env.fetched_blocks();
+        for relation in ["c/name", "a/name"] {
+            look_up(&env, &replica, relation).await?;
+            cost_of(&env, &replica, written(relation)).await?;
+        }
+        let body: Vec<Fact> = replica
+            .claims()
+            .select(selector("dialog.rule/source").of(naming.this()))
+            .to_owned()
+            .perform(&env)
+            .await?
+            .try_collect()
+            .await?;
+        assert_eq!(body.len(), 1, "fixture: the rule's body");
+        let concerned = env.fetched_blocks().0 - hydrations;
+        let query = || {
+            AttributeQuery::new(
+                Term::from(
+                    "c/name"
+                        .parse::<dialog_query::Relation>()
+                        .expect("an attribute"),
+                ),
+                Term::var("this"),
+                Term::var("name"),
+                Term::blank(),
+                None,
+            )
+        };
+        let (env, replica) = origin.replica().await?;
+        fetch_nothing_ahead(&env).await;
+        let derived = cost_of(&env, &replica, query()).await?;
+        assert_eq!(derived.rows, 4 * 40);
+        assert!(
+            derived.hydrations <= concerned,
+            "a relation a rule derives fetched {} blocks, and what concerns it is {concerned}",
+            derived.hydrations
+        );
+        // Said and not asserted: the first resolution of any rule hints
+        // the index and the body of every rule to be fetched ahead.
+        let (env, replica) = origin.replica().await?;
+        let ahead = cost_of(&env, &replica, query()).await?;
+        println!(
+            "a derived relation, blocks fetched: {concerned} concern it, {} without fetching \
+             ahead, {} with",
+            derived.hydrations, ahead.hydrations
+        );
+        Ok(())
+    }
 
     /// Enqueue a `Likely` hint for `attribute` through the env.
     async fn hint(env: &Replica, attribute: &str) {
@@ -1321,11 +1581,11 @@ mod tests {
     /// never yields, until the driver is idle, so it pins what a walk
     /// fetches rather than how long a query happens to last.
     ///
-    /// The replica learns which relations its head's rules derive before
+    /// The replica holds what the `derives` index says of the relation before
     /// the walk ([`partial_replica`]): the read the test pins then fetches
-    /// its range alone. A cold replica's first read also reads the
-    /// `derives` index once, which
-    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica` pins.
+    /// its range alone. A cold replica's first read also looks its
+    /// keys up in the `derives` index, which
+    /// `it_pays_the_lookups_of_its_own_keys_on_a_cold_replica` pins.
     #[dialog_common::test]
     async fn it_fetches_a_hinted_range_a_partial_replica_lacks() -> Result<()> {
         let (env, replica) = partial_replica().await?;
@@ -1338,6 +1598,7 @@ mod tests {
             vec![Source::from(replica.clone())],
             erased,
             queue.clone(),
+            Arc::default(),
         );
         drive_to_idle(&mut driver).await;
         assert_eq!(queue.pending(), 0, "the driver took the hint");
@@ -1375,6 +1636,7 @@ mod tests {
             sources.clone(),
             erased,
             queue.clone(),
+            Arc::default(),
         );
         poll_fn(|context| {
             let _ = first.poll_next_unpin(context);
@@ -1393,7 +1655,13 @@ mod tests {
             "the dropped driver handed its unfinished hint back"
         );
 
-        let mut second = Driven::new(stream::pending::<()>(), sources, erased, queue.clone());
+        let mut second = Driven::new(
+            stream::pending::<()>(),
+            sources,
+            erased,
+            queue.clone(),
+            Arc::default(),
+        );
         drive_to_idle(&mut second).await;
         drop(second);
         assert_eq!(queue.pending(), 0, "the second driver finished the walk");

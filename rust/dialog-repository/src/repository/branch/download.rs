@@ -169,6 +169,9 @@ impl<'a> DownloadBranch<'a> {
     /// Download `revision` instead of the branch's current head: how a
     /// caller brings local a revision it prepared and has not adopted,
     /// so the head never advances past the blocks the store holds.
+    ///
+    /// One this release does not read ([`Revision::readable`]) is refused
+    /// when the download is performed, before anything is fetched.
     pub fn of(mut self, revision: Revision) -> Self {
         self.revision = Some(revision);
         self
@@ -196,6 +199,9 @@ impl<'a> DownloadBranch<'a> {
             + ConditionalSync
             + 'static,
     {
+        if let Some(revision) = &self.revision {
+            super::readable_head(revision)?;
+        }
         let branch = self.branch;
         let scope = match self.extent {
             Download::MinimalRanges => return Ok(()),
@@ -277,7 +283,7 @@ impl<'a> DownloadBranch<'a> {
         // The items themselves carry nothing the local store does not
         // already hold by the time they are yielded, so draining the
         // stream is the whole job.
-        let export = Snapshot::cold(branch.subject(), revision, &HeldCaches::of(env))
+        let export = Snapshot::cold(branch.subject(), revision, &HeldCaches::of(env))?
             .export()
             .download(remote);
         let export = match scope {

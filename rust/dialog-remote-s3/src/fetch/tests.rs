@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use dialog_capability::{Provider, Subject, did};
 use dialog_common::time::sleep;
-use dialog_common::{Buffer, ConditionalSend, Held, Holds};
+use dialog_common::{Buffer, ConditionalSend, Held, Holds, Priority, Scheduler};
 use dialog_corpus::helpers::CountingBlocks;
 use dialog_corpus::tree::{Corpus, CorpusExt as _, spill_cache};
 use dialog_corpus::{ArchiveDelta, Cardinality, Fact, Instruction, Selector, Value};
 use dialog_effects::archive::{self, ArchiveError, Get};
-use dialog_effects::blob::{self, Read};
+use dialog_effects::blob::{self, BlobError, Read};
 use dialog_effects::prelude::*;
 use dialog_search_tree::helpers::test_subject;
 use futures_util::future::{Either, join, join_all, select};
@@ -234,6 +234,47 @@ async fn it_bounds_what_it_asks_for_ahead(address: SlowObjectsAddress) -> anyhow
     Ok(())
 }
 
+/// The bound holds too while another read of the same scheduler waits,
+/// which polls the requests of the readers that are away. That read is
+/// answered, and so are they, each asked for once.
+#[dialog_common::test]
+async fn it_bounds_what_it_asks_for_ahead_beside_a_read_that_waits(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    const READS: usize = 40;
+    let client = Client::new(&address);
+    let scheduler = Scheduler::<&'static str, String, Result<usize, String>>::new(64);
+    let read = |name: String| {
+        let client = client.clone();
+        scheduler.join("server", name.clone(), Priority::Demand, move || async move {
+            (client.block(HUGE, name).await).map_err(|error| error.to_string())
+        })
+    };
+    let mut left: Vec<_> = (0..READS)
+        .map(|at| Box::pin(read(format!("left-{at}"))))
+        .collect();
+    leave(&mut left).await;
+
+    for at in 0..3 {
+        let next = in_time(async { Ok(read(format!("next-{at}")).await) }).await?;
+        assert_eq!(next, Ok(HUGE));
+        sleep(LATE).await;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use super::browser::{ASKED_AHEAD, UNREAD_BUDGET, unread};
+        let bound = UNREAD_BUDGET + (ASKED_AHEAD * HUGE) as u64;
+        assert!(unread() <= bound, "{} bytes held", unread());
+        let asked = client.seen().await?.asked - 3;
+        assert!((asked * HUGE) as u64 <= bound, "{asked} asked for ahead");
+    }
+    for read in in_time(async { Ok(join_all(left).await) }).await? {
+        assert_eq!(read, Ok(HUGE));
+    }
+    assert_eq!(client.seen().await?.asked, READS + 3);
+    Ok(())
+}
+
 /// Reads dropped at any point leave nothing counted behind.
 #[dialog_common::test]
 async fn it_counts_nothing_for_reads_that_are_dropped(
@@ -393,4 +434,66 @@ async fn it_reads_between_the_rows_of_a_reverse_scan(
     let selector = Selector::new().the("doc/body".parse()?);
     let rows = corpus.scan_reverse(store, spill_cache(), selector);
     read_between_rows(&client, values, rows).await
+}
+
+/// What goes wrong reaches the reader, one that waits and one that was away
+/// when it went wrong, for more reads than are asked for ahead; and nothing
+/// stays counted for it, so the next read is answered.
+#[dialog_common::test]
+async fn it_tells_the_reader_what_went_wrong(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    const READS: usize = 20;
+    let client = Client::new(&address);
+    for wrong in [
+        "short",
+        "closed",
+        "status-500",
+        "status-401",
+        "status-403",
+        "status-404",
+    ] {
+        for away in [false, true] {
+            let told = format!("{wrong}, away {away}");
+            let name = |at| format!("{wrong}-{away}-{at}");
+            let mut blocks: Vec<_> = (0..READS)
+                .map(|at| Box::pin(client.block(LARGE, name(at))))
+                .collect();
+            let mut blobs: Vec<_> = (0..READS)
+                .map(|at| Box::pin(client.blob(LARGE, name(at))))
+                .collect();
+            if away {
+                leave(&mut blocks).await;
+                leave(&mut blobs).await;
+            }
+            let reads = join(join_all(blocks), join_all(blobs));
+            let (blocks, blobs) = in_time(async { Ok(reads.await) }).await?;
+            for block in blocks {
+                match wrong {
+                    // No block is there, which is no error.
+                    "status-404" => assert_eq!(block?, 0, "{told}"),
+                    _ => {
+                        let error = block.expect_err(&told).downcast::<ArchiveError>()?;
+                        let refused = matches!(error, ArchiveError::Authorization(_));
+                        assert!(
+                            refused || matches!(error, ArchiveError::Storage(_)),
+                            "{told}: {error:?}"
+                        );
+                        assert_eq!(refused, wrong.starts_with("status-40"), "{told}: {error:?}");
+                    }
+                }
+            }
+            for blob in blobs {
+                let error = blob.expect_err(&told).downcast::<BlobError>()?;
+                let expected = match wrong {
+                    "status-404" => matches!(error, BlobError::NotFound(_)),
+                    "status-401" | "status-403" => matches!(error, BlobError::Authorization(_)),
+                    _ => matches!(error, BlobError::Storage(_)),
+                };
+                assert!(expected, "{told}: {error:?}");
+            }
+            #[cfg(target_arch = "wasm32")]
+            assert_eq!(super::browser::counted(), (0, 0), "{told}");
+        }
+    }
+    assert_eq!(in_time(client.block(LARGE, "next".into())).await?, LARGE);
+    Ok(())
 }

@@ -19,8 +19,9 @@ name: 'Test'
 
 concurrency:
   # Each commit on main or an integration branch gets its own group, so
-  # every merge runs to the end and keeps its artifacts. Other refs cancel
-  # a run a newer push replaces.
+  # every merge runs its gates to the end and keeps their artifacts. Other
+  # refs cancel a run a newer push replaces. On feat/notation-integration
+  # the `tests` job alone gives way to a newer merge (see there).
   group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
 
@@ -322,6 +323,16 @@ jobs:
     name: 'Tests'
     needs: ['lint_nix']
     runs-on: 'ubuntu-latest'
+    # A newer merge into feat/notation-integration holds what the older ones
+    # brought, so its tests replace theirs, one configuration at a time. The
+    # gates are not in this group: each merge records the sweep that pull
+    # requests are compared with (scripts/ci/base-sweep.sh). Every other run,
+    # one started by hand too, has a group of its own here. GitHub does not
+    # promise the order: an older merge whose tests start later cancels a
+    # newer one's, which then have to be run again.
+    concurrency:
+      group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
       matrix:
         configuration:
@@ -363,6 +374,12 @@ jobs:
           # Only main writes the cache: an upload must not fail a PR's
           # checks, and an unmerged branch must not write what main reads.
           skipPush: ${{ github.ref != 'refs/heads/main' }}
+      # The two largest test programs are compiled at the same time and want
+      # more memory together than the runner has (#1488). In the background:
+      # the disk has room only once nothing-but-nix is done with it.
+      - name: 'Add swap'
+        shell: bash
+        run: scripts/ci/swap.sh start
       # TMPDIR and cargo's home live on the large /nix volume, not the
       # root filesystem. nothing-but-nix leaves the root filesystem only
       # root-safe-haven (16GB) of free space, which the test artifacts
@@ -385,3 +402,7 @@ jobs:
             --set-env-var TMPDIR /nix/tmp \
             --set-env-var CARGO_HOME /nix/cargo \
             --command ${{ matrix.configuration }}
+      - name: 'Report memory and swap'
+        if: always()
+        shell: bash
+        run: scripts/ci/swap.sh report
