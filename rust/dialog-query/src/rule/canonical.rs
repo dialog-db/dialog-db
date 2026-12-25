@@ -45,12 +45,12 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
 use std::slice::from_ref;
 
-use crate::Entity;
 use crate::attribute::The;
 use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -73,6 +73,7 @@ use crate::rule::reference;
 use crate::rule::write::{Polarity, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
+use crate::{Entity, Environment};
 
 /// The most spellings the tie-breaking search tells apart among its
 /// leaves. A rule whose leaves spell more ways has no canonical
@@ -1285,46 +1286,189 @@ pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
     premise_key(holed).unwrap_or_else(|| format!("{holed:?}").into_bytes())
 }
 
-/// What each of `premises`, of these `shapes`, is among the others,
-/// whatever its variables are called and in whatever order the premises are
-/// listed: the colour of its [`shape`] and of the variables it holds, each
-/// told apart by where else it occurs. Two that swap under some renaming
-/// always have one colour. Two of one colour are alike as far as refining
-/// tells, which for bodies as regular as two triangles beside a hexagon is
-/// not all of it. It names nothing and searches nothing, so it costs a hash
-/// or two for each place a variable occurs, each round it refines.
-pub(crate) fn structure(premises: &[Premise], shapes: Vec<Vec<u8>>) -> Vec<[u8; 32]> {
-    let atoms: Vec<Atom> = premises
-        .iter()
-        .zip(shapes)
-        .map(|(premise, shape)| Atom {
-            shape,
-            slots: held(premise),
-        })
-        .collect();
-    let locals: Vec<String> = atoms
-        .iter()
-        .flat_map(|atom| &atom.slots)
-        .map(|(_, name)| name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let occurrences = Occurrences::new(&locals, &atoms);
-    let colours = refine(initial(&occurrences), &occurrences, false);
-    atoms
-        .iter()
-        .zip(&occurrences.places)
-        .map(|(atom, places)| {
-            let mut hasher = begin(&[&atom.shape]);
-            for ((key, _), place) in atom.slots.iter().zip(places) {
-                absorb(&mut hasher, key.as_bytes());
-                if let Some(place) = place {
-                    absorb(&mut hasher, &colours[*place]);
+/// The premises of a body as atoms, told apart by where the variables they
+/// hold occur and never by what those are called.
+pub(crate) struct Body {
+    atoms: Vec<Atom>,
+    /// How many of `atoms` are premises, which come first.
+    premises: usize,
+    locals: Vec<String>,
+    /// Of each of `locals`, where it occurs, as far as refining tells.
+    colours: Vec<Colour>,
+}
+
+/// Where a variable stands in a [`Body`]: 0 and its place among those
+/// refining tells from every other, or that of its branch among the
+/// branches, from 1, and its place there.
+pub(crate) type Stand = (usize, usize);
+
+impl Body {
+    /// The body of `premises`, of these `shapes`. A variable `bound` holds is
+    /// one of an atom of its own as well, so that it is told from one nothing
+    /// has bound yet.
+    pub fn of(
+        premises: &[Premise],
+        shapes: impl IntoIterator<Item = Vec<u8>>,
+        bound: &Environment,
+    ) -> Self {
+        let mut atoms: Vec<Atom> = premises
+            .iter()
+            .zip(shapes)
+            .map(|(premise, shape)| Atom {
+                shape,
+                slots: held(premise),
+            })
+            .collect();
+        let locals: BTreeSet<String> = atoms
+            .iter()
+            .flat_map(|atom| &atom.slots)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let bound = locals.iter().filter(|name| bound.contains(name));
+        atoms.extend(bound.map(|name| Atom {
+            shape: b"bound".to_vec(),
+            slots: vec![(String::new(), name.clone())],
+        }));
+        let locals: Vec<String> = locals.into_iter().collect();
+        let occurrences = Occurrences::new(&locals, &atoms);
+        let colours = refine(initial(&occurrences), &occurrences, false);
+        Self {
+            premises: premises.len(),
+            atoms,
+            locals,
+            colours,
+        }
+    }
+
+    /// The variables the premise at `index` holds, in the order of its slots.
+    pub fn held(&self, index: usize) -> impl Iterator<Item = &String> {
+        self.atoms[index].slots.iter().map(|(_, name)| name)
+    }
+
+    /// What each premise is among the others, whatever the variables are
+    /// called and in whatever order the premises are listed: the colour of its
+    /// [`shape`] and of the variables it holds. Two that swap under some
+    /// renaming always have one colour. Two of one colour are alike as far as
+    /// refining tells, which for bodies as regular as two triangles beside a
+    /// hexagon is not all of it.
+    pub fn structure(&self) -> Vec<Colour> {
+        let locals = self.locals.iter().map(String::as_str);
+        let colours: BTreeMap<&str, &Colour> = locals.zip(&self.colours).collect();
+        self.atoms[..self.premises]
+            .iter()
+            .map(|atom| {
+                let mut hasher = begin(&[&atom.shape]);
+                for (key, name) in &atom.slots {
+                    absorb(&mut hasher, key.as_bytes());
+                    if let Some(colour) = colours.get(name.as_str()) {
+                        absorb(&mut hasher, *colour);
+                    }
                 }
+                *hasher.finalize().as_bytes()
+            })
+            .collect()
+    }
+
+    /// Where each variable stands. Under any other names, or with the
+    /// premises listed in another order, each place goes to the same variable
+    /// or to one that swaps with it under a renaming that leaves the body what
+    /// it is. `None` where [`labelling`] finds more ways to number a branch
+    /// than it tries.
+    ///
+    /// The variables refining tells from every other are fixed, and without
+    /// them the rest falls into branches, which share none. So each branch is
+    /// numbered by itself, and the branches are sorted by how they are
+    /// spelled: two spelled alike swap whole. Numbering the body as one costs
+    /// a body of a hundred alike reads seconds.
+    pub fn stands(&self) -> Option<BTreeMap<String, Stand>> {
+        let mut stands: BTreeMap<String, Stand> = BTreeMap::new();
+        let mut fixed: BTreeMap<&str, String> = BTreeMap::new();
+        for (at, class) in classes(&self.colours).iter().enumerate() {
+            if let [only] = class.as_slice() {
+                let name = &self.locals[*only];
+                stands.insert(name.clone(), (0, at));
+                fixed.insert(name, format!("fixed {at}"));
             }
-            *hasher.finalize().as_bytes()
-        })
-        .collect()
+        }
+        let mut branches: Vec<(Vec<u8>, Rename)> = Vec::new();
+        for (locals, atoms) in self.branches(&fixed) {
+            let named = |classes: &[Vec<String>]| {
+                let numbered = classes.iter().enumerate();
+                let names = numbered.flat_map(|(at, class)| {
+                    let name = format!("{at:08}");
+                    class.iter().map(move |local| (local.clone(), name.clone()))
+                });
+                Ok::<Rename, Infallible>(names.collect())
+            };
+            let spelled = |names: &Rename| {
+                let mut spelled: Vec<_> = atoms
+                    .iter()
+                    .map(|atom| {
+                        let slots = atom.slots.iter();
+                        let slots = slots.map(|(key, name)| (key, names.get(name).unwrap_or(name)));
+                        (&atom.shape, slots.collect::<Vec<_>>())
+                    })
+                    .collect();
+                spelled.sort();
+                Ok(format!("{spelled:?}").into_bytes())
+            };
+            let Ok(names) = labelling(&locals, &atoms, named, spelled);
+            let names = names?;
+            let Ok::<_, Infallible>(spelling) = spelled(&names);
+            branches.push((spelling, names));
+        }
+        branches.sort();
+        for (at, (_, names)) in branches.into_iter().enumerate() {
+            for (local, place) in names {
+                stands.insert(local, (at + 1, place.parse().ok()?));
+            }
+        }
+        Some(stands)
+    }
+
+    /// The branches the body falls into without the variables of `fixed`: the
+    /// variables of each, and the atoms that hold them, in which a fixed one
+    /// is called what `fixed` says.
+    fn branches(&self, fixed: &BTreeMap<&str, String>) -> Vec<(Vec<String>, Vec<Atom>)> {
+        let mut joined = Orbits::new(self.locals.len());
+        let places: BTreeMap<&str, usize> = self
+            .locals
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !fixed.contains_key(name.as_str()))
+            .map(|(at, name)| (name.as_str(), at))
+            .collect();
+        let free = |atom: &Atom| -> Vec<usize> {
+            let names = atom.slots.iter().map(|(_, name)| name.as_str());
+            names.filter_map(|name| places.get(name).copied()).collect()
+        };
+        for atom in &self.atoms {
+            let free = free(atom);
+            for pair in free.windows(2) {
+                joined.join(&vec![(pair[0], pair[1])]);
+            }
+        }
+        let mut branches: BTreeMap<usize, (Vec<String>, Vec<Atom>)> = BTreeMap::new();
+        for (name, at) in &places {
+            let branch = branches.entry(joined.find(*at)).or_default();
+            branch.0.push(name.to_string());
+        }
+        for atom in &self.atoms {
+            let Some(at) = free(atom).first().copied() else {
+                continue;
+            };
+            let slots = atom.slots.iter().map(|(key, name)| {
+                let called = fixed.get(name.as_str()).unwrap_or(name);
+                (key.clone(), called.clone())
+            });
+            let branch = branches.entry(joined.find(at)).or_default();
+            branch.1.push(Atom {
+                shape: atom.shape.clone(),
+                slots: slots.collect(),
+            });
+        }
+        branches.into_values().collect()
+    }
 }
 
 /// The names a labeling assigns the variables: the spelling with the

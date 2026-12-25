@@ -209,7 +209,7 @@ impl Planner {
             proved,
             relative,
         };
-        let (order, bound) = Order::new(costs).of(scope)?;
+        let (order, bound) = Order::new(costs, scope).plan()?;
         let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
 
         for Taken {

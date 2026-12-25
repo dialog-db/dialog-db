@@ -2,9 +2,10 @@
 //! and again, and of several that cost the same the one after which the rest
 //! costs least.
 //!
-//! Never the one listed first. The order premises are listed in is the
-//! order they were written in or, in a rule read back from storage, that of
-//! their relations' names, and neither says what a plan costs.
+//! Never the one listed first, nor one picked by what a variable is called.
+//! The order premises are listed in is the order they were written in or, in
+//! a rule read back from storage, that of their relations' names. Neither
+//! that nor a variable's name says what a plan costs.
 
 use std::cell::{Cell, OnceCell};
 use std::cmp::Ordering;
@@ -141,7 +142,7 @@ impl Way {
 /// Where a premise sorts among those of its shape.
 #[derive(Clone, Copy, Default)]
 struct Place {
-    /// The place of its structure ([`canonical::structure`]) among all.
+    /// The place of its structure ([`canonical::Body::structure`]) among all.
     structure: usize,
     /// Its own.
     own: usize,
@@ -150,6 +151,8 @@ struct Place {
 /// The ordering of a body's premises into a plan.
 pub(super) struct Order<'a> {
     costs: Costs<'a>,
+    /// What is bound before the first of them.
+    scope: &'a Environment,
     needs: Vec<Needs>,
     /// Each premise's shape ([`canonical::shape`]) and, of premises of one
     /// shape, their places ([`Place`]), read where a tie asks, so a plan
@@ -167,11 +170,12 @@ pub(super) struct Order<'a> {
 }
 
 impl<'a> Order<'a> {
-    /// The ordering of `costs`' premises.
-    pub fn new(costs: Costs<'a>) -> Self {
+    /// The ordering of `costs`' premises where `scope` is bound.
+    pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
         Order {
             needs: costs.premises.iter().map(Needs::of).collect(),
             costs,
+            scope,
             shapes: OnceCell::new(),
             places: OnceCell::new(),
             shared: OnceCell::new(),
@@ -181,21 +185,20 @@ impl<'a> Order<'a> {
         }
     }
 
-    /// Every premise, in the order the plan takes them where `scope` is
-    /// bound, and what is bound after them; the error a body fails with
-    /// where some can never run.
-    pub fn of(self, scope: &Environment) -> Result<(Vec<Taken>, Environment), TypeError> {
+    /// Every premise, in the order the plan takes them, and what is bound
+    /// after them; the error a body fails with where some can never run.
+    pub fn plan(self) -> Result<(Vec<Taken>, Environment), TypeError> {
         let offers = self.needs.iter().enumerate();
         let mut way = Way {
             offers: offers
-                .map(|(at, needs)| self.costs.of(at, needs, scope))
+                .map(|(at, needs)| self.costs.of(at, needs, self.scope))
                 .collect(),
-            bound: scope.clone(),
+            bound: self.scope.clone(),
         };
         let mut order = Vec::with_capacity(self.needs.len());
         while let Some((index, price)) = self.next(&way) {
             let scope = way.bound.clone();
-            let binds = self.plan(&mut way, index);
+            let binds = self.take(&mut way, index);
             order.push(Taken {
                 index,
                 cost: price.cost,
@@ -273,7 +276,7 @@ impl<'a> Order<'a> {
     /// the cheapest of its turn.
     fn rest(&self, way: &Way, index: usize, steps: usize) -> u128 {
         let mut way = way.clone();
-        self.plan(&mut way, index);
+        self.take(&mut way, index);
         let mut rest: u128 = 0;
         for _ in 0..steps {
             let Some((cost, mut index, tie)) = way.least() else {
@@ -289,7 +292,7 @@ impl<'a> Order<'a> {
                 }
             }
             rest = rest.saturating_add(cost.cost as u128);
-            self.plan(&mut way, index);
+            self.take(&mut way, index);
         }
         rest
     }
@@ -389,10 +392,9 @@ impl<'a> Order<'a> {
 
     /// Which of two premises sorts first: by what it is called, by its
     /// shape, then by where else the variables it holds occur. Two still
-    /// tied are alike in all but the names of their variables, as far as
-    /// [`canonical::structure`] tells, so the plans that go on from each
-    /// differ in those names alone. The names then decide, so that a body
-    /// has one plan however it is listed.
+    /// tied swap under a renaming that leaves the body what it is, so the
+    /// plans that go on from each read the same. Nothing asks what a variable
+    /// is called ([`places`](Self::places)).
     fn compare(&self, one: usize, other: usize) -> Ordering {
         self.called(one)
             .cmp(&self.called(other))
@@ -438,18 +440,32 @@ impl<'a> Order<'a> {
         shapes[index].get_or_init(|| canonical::shape(&self.costs.premises[index]))
     }
 
-    /// The [`Place`] of each premise.
+    /// The [`Place`] of each premise: by its structure and, of several of one
+    /// structure, by where the variables they hold stand
+    /// ([`canonical::Body::stands`]). A body that has more ways to number its
+    /// variables than are tried is no rule that compiles; the names decide in
+    /// a query of one, so that it too has one plan however it is listed.
     fn places(&self) -> &[Place] {
         self.places.get_or_init(|| {
             let premises = self.costs.premises;
-            let shapes = (0..premises.len())
-                .map(|at| self.shape(at).to_vec())
-                .collect();
-            let mut sorted: Vec<_> = canonical::structure(premises, shapes)
-                .into_iter()
-                .zip(premises.iter().map(canonical::held))
+            let shapes = (0..premises.len()).map(|at| self.shape(at).to_vec());
+            let body = canonical::Body::of(premises, shapes, self.scope);
+            let structures = body.structure();
+            let stands = match structures.iter().collect::<HashSet<_>>().len() {
+                apart if apart == premises.len() => None,
+                _ => body.stands(),
+            };
+            let stand = |name| match &stands {
+                Some(stands) => (stands.get(name), None),
+                None => (None, Some(name)),
+            };
+            let mut sorted: Vec<_> = structures
+                .iter()
                 .enumerate()
-                .map(|(at, (structure, held))| (structure, held, at))
+                .map(|(at, structure)| {
+                    let held: Vec<_> = body.held(at).map(stand).collect();
+                    (structure, held, at)
+                })
                 .collect();
             sorted.sort();
             let mut places = vec![Place::default(); premises.len()];
@@ -467,7 +483,7 @@ impl<'a> Order<'a> {
     /// Plan the premise at `index` on `way`, and give the variables it
     /// binds. What the premises that hold one of them cost is asked again:
     /// the others cost what they did, or still cannot run.
-    fn plan(&self, way: &mut Way, index: usize) -> Environment {
+    fn take(&self, way: &mut Way, index: usize) -> Environment {
         let binds = self.binds(way, index);
         way.offers[index] = Offer::Taken;
         if binds.is_empty() {
@@ -526,9 +542,10 @@ mod tests {
     use super::super::Planner;
     use super::exhaustive;
     use crate::rule::DeduceDescriptor;
-    use crate::{DeductiveRule, Environment};
+    use crate::{DeductiveRule, Environment, Premise};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
+    use std::collections::HashMap;
 
     /// A stream of numbers that is the same each run.
     struct Draw(u64);
@@ -661,6 +678,101 @@ mod tests {
             }
         }
         assert!(compared > 1000, "{compared} compared");
+        Ok(())
+    }
+
+    /// The steps of the plan of `atoms`, reads of one relation from a
+    /// variable to another, with the variable 0 bound: each as the variables
+    /// it reads, where variable `at` is called `v{names[at]}`.
+    fn walked(atoms: &[(usize, usize)], names: &[usize]) -> Result<Vec<(usize, usize)>> {
+        let called = |at: usize| format!("v{}", names[at]);
+        let when: Vec<Json> = atoms
+            .iter()
+            .flat_map(|(of, is)| field(1, 0, &called(*of), &called(*is)))
+            .collect();
+        let premises: Vec<Premise> = when
+            .into_iter()
+            .map(|premise| Ok(Premise::Assert(serde_json::from_value(premise)?)))
+            .collect::<Result<_>>()?;
+        let mut scope = Environment::new();
+        scope.add(called(0).as_str());
+        let plan = Planner::from(premises).plan(&scope)?;
+        let number = |premise: &Premise, slot: &str| {
+            let name = premise.parameters().get(slot)?.name()?.to_string();
+            names.iter().position(|at| format!("v{at}") == name)
+        };
+        let steps = plan.steps.iter().map(|step| {
+            let premise = step.as_premise();
+            Some((number(&premise, "of")?, number(&premise, "is")?))
+        });
+        steps
+            .collect::<Option<_>>()
+            .ok_or_else(|| anyhow::anyhow!("a step of no two variables"))
+    }
+
+    /// Whether some renumbering of the variables that keeps 0 and leaves
+    /// `atoms` what they are takes the plan `one` to `other`.
+    fn swaps(atoms: &[(usize, usize)], one: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
+        let mut to: HashMap<usize, usize> = HashMap::from([(0, 0)]);
+        let mut from: HashMap<usize, usize> = HashMap::from([(0, 0)]);
+        one.iter().zip(other).all(|(one, other)| {
+            [(one.0, other.0), (one.1, other.1)].iter().all(|(a, b)| {
+                *to.entry(*a).or_insert(*b) == *b && *from.entry(*b).or_insert(*a) == *a
+            })
+        }) && atoms
+            .iter()
+            .all(|(of, is)| atoms.contains(&(to[of], to[is])))
+    }
+
+    /// What a variable is called says nothing of what a plan reads: under
+    /// any names a body has one plan, but for premises that swap under a
+    /// renaming that leaves the body what it is. Rings, chains, stars and
+    /// copies of them through one relation are where names once decided.
+    #[dialog_common::test]
+    fn it_plans_a_body_the_same_whatever_its_variables_are_called() -> Result<()> {
+        let ring = |at: usize, size: usize| (0..size).map(move |i| (at + i, at + (i + 1) % size));
+        let mut bodies: Vec<Vec<(usize, usize)>> = vec![
+            // Two triangles beside a hexagon, none bound: refining alone does
+            // not tell a premise of one from one of the other.
+            [(0, 1)]
+                .into_iter()
+                .chain(ring(2, 3))
+                .chain(ring(5, 3))
+                .chain(ring(8, 6))
+                .collect(),
+        ];
+        bodies.extend((2..7).map(|size| ring(0, size).collect()));
+        let mut draw = Draw(3);
+        for _ in 0..400 {
+            let variables = 2 + draw.below(7);
+            let mut atoms: Vec<(usize, usize)> = (1..variables)
+                .map(|at| match (draw.below(at), draw.below(2)) {
+                    (near, 0) => (near, at),
+                    (near, _) => (at, near),
+                })
+                .collect();
+            for _ in 0..draw.below(3) {
+                atoms.push((draw.below(variables), draw.below(variables)));
+            }
+            atoms.sort();
+            atoms.dedup();
+            bodies.push(atoms);
+        }
+        for atoms in bodies {
+            let variables = 1 + atoms.iter().map(|(of, is)| *of.max(is)).max().unwrap_or(0);
+            let mut names: Vec<usize> = (0..variables).collect();
+            let known = walked(&atoms, &names)?;
+            for _ in 0..6 {
+                for at in (1..variables).rev() {
+                    names.swap(at, draw.below(at + 1));
+                }
+                let plan = walked(&atoms, &names)?;
+                assert!(
+                    swaps(&atoms, &known, &plan),
+                    "{atoms:?}\n{known:?}\n{plan:?}, called {names:?}"
+                );
+            }
+        }
         Ok(())
     }
 }
