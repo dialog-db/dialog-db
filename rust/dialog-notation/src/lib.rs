@@ -401,6 +401,7 @@ impl Error {
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
+            Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Contested(name, claims) => Error::Contested(name, claims),
@@ -440,6 +441,10 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Of a record written, whole or by a member that may be missing, what
+    /// the write does that its claim does not take, why, and a way to have it
+    /// taken; `None` of any other value.
+    pub whole: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
     /// fallback does not fit and how to have the write taken; `None` of any
     /// other value.
@@ -501,6 +506,9 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        if let Some(whole) = &self.whole {
+            return format!("{} {whole}", self.write);
+        }
         if let Some(given) = &self.given {
             return format!(
                 "{} writes {}, where its claim takes {}: {given}",
@@ -1127,6 +1135,21 @@ pub enum Error {
          it, so its name ends in `*`, {1}"
     )]
     UnstarredPosition(String, String),
+    /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
+    /// whose name has no star: a subject holds one value of it, so there
+    /// is nothing to elect among, and the election would count a value a
+    /// concurrent write lost to the relation's own. Read `:in _` it is
+    /// refused alike: the greatest of the layers' values is elected in a
+    /// concept's head. The premise as written, the relation and the
+    /// electing word.
+    #[error(
+        "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
+         `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
+         The `{2}` of its values in several layers is elected in a head, `(concept (?e :my/pick \
+         {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
+        claim = .1.trim_end_matches('!')
+    )]
+    ElectsOne(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.

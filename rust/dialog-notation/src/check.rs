@@ -1820,6 +1820,7 @@ mod tests {
             Error::CollectionAttribute(..) => "collection-attribute",
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
+            Error::ElectsOne(..) => "elects-one",
             Error::ClaimLayer(..) => "claim-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Contested(..) => "contested",
