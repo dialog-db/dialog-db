@@ -115,7 +115,12 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + if datum.has_reserved() { 40 } else { 0 }
+                // The slot takes its bytes filled or not. A fact weighs it when
+                // filled, as every release has, so a tree that holds the
+                // per-fact cause keeps its shape. A record that names what it
+                // takes out does not: no release so far has stored one.
+                let cause = datum.has_reserved() && datum.supersedes.is_empty();
+                40 + if cause { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())

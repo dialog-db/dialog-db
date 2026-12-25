@@ -255,3 +255,24 @@ async fn a_retraction_deletes_the_entry_and_its_slot() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A tree splits by what its entries weigh. A fact with the slot filled weighs
+/// what it always has, so the trees that hold one keep their shape, and a
+/// record that says which claims it takes out weighs what one that does not
+/// would: the slot takes its bytes either way.
+#[dialog_common::test]
+async fn a_record_weighs_the_same_whether_it_names_what_it_takes_out() -> anyhow::Result<()> {
+    let weight = |datum: Datum| State::Added(datum).payload_weight();
+    let written = Some(version(1, 2));
+    let mut plain = Datum::default();
+    plain.version = written;
+    assert_eq!(weight(filled([7; 32], written)?), weight(plain) + 40);
+
+    let mut record = filled([7; 32], written)?;
+    record.supersedes = vec![version(1, 1)];
+    let mut unnamed = Datum::default();
+    unnamed.version = written;
+    unnamed.supersedes = vec![version(1, 1)];
+    assert_eq!(weight(record), weight(unnamed));
+    Ok(())
+}
