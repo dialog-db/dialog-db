@@ -663,16 +663,14 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // no effect stored, and one that fires costs the trip its body reads
     // in: which rows it reads for is known once the difference is.
     //
-    // A derived head does follow the number of layers. Its rule reads the
-    // cell the commit itself writes, in one layer after another
-    // (dialog-db/dialog-db#1332). After a pull that changed a document
-    // beside the one written those reads fetch nothing, and the count is
-    // flat; apart from it each layer costs a trip, whichever commit comes
-    // first, as it did before what is owed was kept (7, 9 and 16).
+    // A derived head reads the cell the commit itself writes, in the layers
+    // together, so its count is the one of a title written after a pull
+    // (`SETTLED`), whichever commit comes first and however many layers
+    // there are.
     let pulled = |the| Commit::KindsAfterLayerPull(the, BESIDE);
     let alone = |the| Commit::AloneAfterLayerPull(the, BESIDE);
     let mut moved = Vec::new();
-    for (layers, apart) in [(1, 6), (3, 8), (10, 15)] {
+    for layers in [1, 3, 10] {
         let any = |trigger| on(1, trigger, layers, all);
         let within = |head| Stored {
             head: Some(head),
@@ -704,18 +702,23 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 pulled("doc/title"),
                 [3, 4],
             ),
-            ("a derived head", any(derived), pulled("doc/title"), [6, 7]),
+            (
+                "a derived head",
+                any(derived),
+                pulled("doc/title"),
+                [SETTLED, SETTLED + 1],
+            ),
             (
                 "a derived head, a document apart",
                 any(derived),
                 Commit::KindsAfterLayerPull("doc/title", APART),
-                [apart, apart + 1],
+                [SETTLED, SETTLED + 1],
             ),
             (
                 "a derived head, the branch alone first",
                 any(derived),
                 Commit::AloneAfterLayerPull("doc/title", APART),
-                [1, apart + 1],
+                [1, SETTLED + 1],
             ),
             (
                 "a head of any layer, the branch alone first",
