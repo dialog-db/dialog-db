@@ -3756,9 +3756,18 @@ impl QueryEnv<'_> {
         let rows = of_each(&self.sources, |line, source| {
             let selector = selector.clone();
             async move {
-                let facts = self.select_tree(source, selector).await;
-                let facts = facts
-                    .map_err(|error| EvaluationError::Store(format!("derives index: {error:?}")))?;
+                let failed = |error: DialogCorpusError| {
+                    EvaluationError::Store(format!("derives index: {error:?}"))
+                };
+                // The rows are read whole, so their leaves are asked for
+                // together: one after another they would be a round trip each,
+                // more the more relations rules derive here.
+                if self.verdict.is_none() {
+                    let reads: &dyn TreeEnv = self.env;
+                    let select = crate::Select::from_view(source.as_view(), selector.clone());
+                    select.open_range(reads).await.map_err(failed)?;
+                }
+                let facts = self.select_tree(source, selector).await.map_err(failed)?;
                 Ok::<_, EvaluationError>(
                     facts
                         .into_iter()

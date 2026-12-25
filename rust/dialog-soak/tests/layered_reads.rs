@@ -74,6 +74,9 @@ enum Read {
     Derived,
     /// The kinds and the tag of every document.
     Join,
+    /// Every entry of one document in the collection `doc`: its kinds, its
+    /// body and its labels.
+    Entries,
 }
 
 const READS: [Read; 13] = [
@@ -247,6 +250,24 @@ fn rule(the: &str) -> Result<DeductiveRule> {
 
 /// The query `read` makes of a stack of `layers` layers.
 fn query(read: Read, layers: usize) -> Result<PremiseQuery> {
+    if read == Read::Entries {
+        let entries: Proposition = serde_json::from_value(json!({
+            "assert": { "with": { "v": {
+                "the": { "domain": "doc", "keyed": "dictionary" },
+                "as": "text:",
+                "cardinality": "many"
+            } } },
+            "where": {
+                "this": { "entity:": "doc:7" },
+                "v": { "?": { "name": "v" } },
+                "v/key": { "?": { "name": "k" } }
+            }
+        }))?;
+        return Ok(PremiseQuery::new(
+            vec![Premise::Assert(entries)],
+            ["v", "k"],
+        )?);
+    }
     let one = || -> Result<Term<Entity>> { Ok(Term::from("doc:7".parse::<Entity>()?)) };
     let any = || Term::<Any>::from(&Term::<String>::var("is"));
     let (the, of, is) = match read {
@@ -389,6 +410,7 @@ async fn cost(site: &Site, layers: usize, read: Read, ahead: bool) -> Result<Cos
             let expected = match read {
                 Read::Relation | Read::Join => layers * DOCUMENTS,
                 Read::Entity | Read::AnyLayer | Read::EachLayer | Read::Derived => layers,
+                Read::Entries => 3 * layers,
                 _ => 1,
             };
             (rows.len(), expected)
@@ -444,6 +466,16 @@ const OTHERS: [Others; 4] = [
     (8, 60, [(4, 18), (5, 25)]),
 ];
 
+/// As [`OTHERS`], of the entries of a collection, one of them derived: a trip
+/// for the names of the relations rules derive into it, one for the rules, one
+/// for the rows, and reading ahead one more at ten layers.
+const ENTRIES: [Others; 4] = [
+    (1, 10, [(2, 2), (2, 2)]),
+    (1, 60, [(3, 3), (3, 4)]),
+    (3, 60, [(3, 8), (3, 14)]),
+    (10, 60, [(3, 21), (4, 30)]),
+];
+
 /// The round trips of a cold read do not follow how many layers the stack
 /// has, and it asks for no more than it did when it asked them in turn.
 #[tokio::test(start_paused = true)]
@@ -462,6 +494,20 @@ async fn it_reads_its_layers_together() -> Result<()> {
                 if cost.trips > trips || cost.requests > requests || cost.blocks > requests {
                     over.push(format!("{case}, at most {trips} and {requests}"));
                 }
+            }
+        }
+    }
+    // The names of the relations rules derive into a collection are read
+    // together, and not a leaf after another.
+    for (layers, others, most) in ENTRIES {
+        let site = site(layers, others).await?;
+        for (ahead, (trips, requests)) in [false, true].into_iter().zip(most) {
+            let cost = cost(&site, layers, Read::Entries, ahead).await?;
+            let case =
+                format!("{layers} layers of {others} others, entries, ahead {ahead}: {cost:?}");
+            println!("{case}");
+            if cost.trips > trips || cost.requests > requests {
+                over.push(format!("{case}, at most {trips} and {requests}"));
             }
         }
     }

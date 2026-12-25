@@ -5,6 +5,7 @@ use std::{marker::PhantomData, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
+use futures_util::{StreamExt as _, stream};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -22,6 +23,9 @@ use crate::{
     TreeWalker, Value, into_owned,
 };
 use dialog_capability::{Provider, Subject};
+
+/// How many nodes [`PersistentTree::open_range`] reads at once.
+const RANGE_READS: usize = 16;
 
 /// A node on a range estimate's edge path, with the range's bound on each
 /// side it cuts through (`None` where the range runs past the node's edge).
@@ -461,6 +465,43 @@ where
             };
         }
         Ok(())
+    }
+
+    /// Read the nodes a scan from `start` to `end` goes through, each level
+    /// of the tree together: one round trip a level, where the scan finds a
+    /// leaf only once it has read the one before.
+    ///
+    /// For a caller about to read the whole of the range: the scan then finds
+    /// its nodes in the node cache the environment holds, and none is read
+    /// that it would not read. At most [`RANGE_READS`] are read at once. A
+    /// node that is missing or fails to load is left to the scan, which says
+    /// so. Nothing is read of an empty tree.
+    pub async fn open_range<Env>(&self, start: &[u8], end: &[u8], storage: &Env)
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut level: Vec<Blake3Hash> = self.stored_root().cloned().into_iter().collect();
+        while !level.is_empty() {
+            let reads = level.into_iter().map(|hash| async move {
+                let node: Result<PersistentNode<Key, Value>, _> =
+                    self.reading.node(storage, &hash).await;
+                let node = node.ok()?;
+                let index = node.as_index().ok()?;
+                let (first, last) = (index.route(start).ok()?, index.route(end).ok()?);
+                let children = (first..=last).map(|at| index.hash_at(at).ok().cloned());
+                Some(children.flatten().collect::<Vec<_>>())
+            });
+            level = stream::iter(reads)
+                .buffered(RANGE_READS)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+        }
     }
 
     /// The first answer `accept` gives to an op still buffered on the route

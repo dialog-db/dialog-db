@@ -345,6 +345,24 @@ impl Select<'_> {
         CorpusExt::read_shared_route(tree, store, self.selector, other).await
     }
 
+    /// Read the nodes this select goes through, each level of the tree
+    /// together, for a caller about to read all of its rows (see
+    /// [`CorpusExt::open_range`]).
+    pub(crate) async fn open_range<S>(self, store: S) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(());
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        CorpusExt::open_range(tree, store, self.selector).await
+    }
+
     /// [`execute`](Self::execute) materializing every row from the scan's
     /// own key parse — the fast path behind [`SelectOwned`], which by
     /// definition materializes everything and would otherwise pay a second

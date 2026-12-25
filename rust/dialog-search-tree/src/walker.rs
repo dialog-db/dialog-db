@@ -1939,6 +1939,43 @@ mod prefetch_tests {
         Ok(())
     }
 
+    /// Opening a range reads the nodes a scan of it goes through, none beside
+    /// them, and the scan that follows reads nothing.
+    #[dialog_common::test]
+    async fn it_opens_a_range_by_the_nodes_its_scan_reads() -> Result<()> {
+        let mut storage = ObservingBlocks::new();
+        let tree = built_tree(&mut storage).await?;
+        let backend = storage.clone();
+
+        for (first, last) in [(100u32, 100u32), (100, 103), (0, 150), (0, u32::MAX)] {
+            let (start, end) = (first.to_be_bytes(), last.to_be_bytes());
+            let cold = || Tree::at(crate::helpers::test_subject(), tree.root().clone());
+
+            backend.reset();
+            let store = crate::helpers::Holding::new(&storage);
+            let scanned: Vec<_> = cold()
+                .stream_range(start..=end, &store)
+                .try_collect()
+                .await?;
+            let scan_reads: HashSet<_> = backend.read_log().into_iter().collect();
+
+            backend.reset();
+            let store = crate::helpers::Holding::new(&storage);
+            cold().open_range(&start, &end, &store).await;
+            let opened: HashSet<_> = backend.read_log().into_iter().collect();
+            assert_eq!(opened, scan_reads, "{first} to {last}");
+
+            backend.reset();
+            let after: Vec<_> = cold()
+                .stream_range(start..=end, &store)
+                .try_collect()
+                .await?;
+            assert_eq!(after.len(), scanned.len(), "{first} to {last}");
+            assert_eq!(backend.read_log(), vec![], "{first} to {last}");
+        }
+        Ok(())
+    }
+
     /// The first time a scan waits it has asked for every sibling its range
     /// can still visit, though each read here wakes itself within its first
     /// poll, of which one poll of a set starts no more than two. Over a store

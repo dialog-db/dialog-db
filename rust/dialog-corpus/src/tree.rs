@@ -885,6 +885,22 @@ pub trait CorpusExt {
             + ConditionalSend
             + ConditionalSync
             + Clone;
+
+    /// Read the nodes a scan of `selector` goes through, each level of the
+    /// tree together, so that a scan about to read all of them finds them in
+    /// the node cache (see `PersistentTree::open_range`).
+    async fn open_range<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1140,6 +1156,26 @@ impl CorpusExt for Corpus {
         let other = selector_range(&other.for_manifest(&manifest), &manifest);
         let (one, other) = (one.start().as_ref(), other.start().as_ref());
         Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
+    }
+
+    async fn open_range<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        // Built under the manifest the facts were written with, as `scan` does.
+        let manifest = self.manifest(&store).await?;
+        let range = selector_range(&selector.for_manifest(&manifest), &manifest);
+        let (start, end) = (range.start().as_ref(), range.end().as_ref());
+        PersistentTree::open_range(&self, start, end, &store).await;
+        Ok(())
     }
 
     fn scan<'s, S>(
