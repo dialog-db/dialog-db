@@ -26,3 +26,19 @@ impl Command for Estimate {
     /// caller should treat the range as unknown (maximally broad).
     type Output = Result<Option<u64>, DialogCorpusError>;
 }
+
+/// Command for asking whether what a selector reads is held locally, without
+/// fetching anything: `false` where a scan of it would have to ask a remote
+/// for a block first.
+///
+/// The range's edge paths are what is looked at, as by [`Estimate`]. For the
+/// few facts of one entity that is all a scan of them reads.
+///
+/// A planner uses it where one plan is the faster over what is held and the
+/// other fetches fewer blocks.
+pub struct AtHand;
+
+impl Command for AtHand {
+    type Input = Selector<Constrained>;
+    type Output = bool;
+}

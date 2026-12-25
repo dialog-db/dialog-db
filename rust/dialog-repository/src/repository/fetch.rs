@@ -47,6 +47,7 @@ use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
+use crate::repository::branch::session::Ahead;
 use crate::repository::source::Source;
 use crate::{Index, Routes};
 
@@ -87,6 +88,10 @@ impl Future for Job<'_> {
     }
 }
 
+/// How many lookups of rows an evaluation holds ([`Likelihood::Needed`])
+/// are walked at once.
+const NEEDED_LIMIT: usize = 256;
+
 /// A stream that also drives the env's [`PreloadQueue`]: polling it
 /// executes queued preload hints, borrowing `env` for exactly the
 /// stream's lifetime. Hints it took and did not finish go back to the
@@ -109,6 +114,12 @@ pub(crate) struct Driven<'a, S> {
     routes: Option<Routes>,
     env: &'a Erased,
     budget: FetchBudget,
+    /// The lookups of rows the stream's own evaluation holds. Whatever the
+    /// budget, they are made, up to [`NEEDED_LIMIT`] at once: the
+    /// evaluation makes each itself once its reader asks for the row.
+    /// What is left of them ends with the stream.
+    ahead: Arc<Ahead>,
+    needed_inflight: usize,
     likely_inflight: usize,
     maybe_inflight: usize,
     inflight: FuturesUnordered<Job<'a>>,
@@ -126,8 +137,12 @@ where
         sources: Vec<Source>,
         env: &'a Erased,
         queue: Arc<PreloadQueue>,
+        ahead: Arc<Ahead>,
     ) -> Self {
+        ahead.drive(queue.clone());
         Self {
+            ahead,
+            needed_inflight: 0,
             routes: None,
             inner: stream,
             budget: queue.budget(),
@@ -141,18 +156,29 @@ where
     }
 
     /// Start pending jobs up to the budget. Returns whether any started.
-    fn start_jobs(&mut self) -> bool {
+    ///
+    /// The lookups of rows the evaluation holds are started where it is
+    /// `parked`, waiting for something: until then it finds what it reads
+    /// at hand, and walking a lookup ahead of it is work for nothing.
+    fn start_jobs(&mut self, parked: bool) -> bool {
         let mut started = false;
         loop {
             let likely_spare = self.likely_inflight < self.budget.likely;
             let maybe_spare = self.maybe_inflight < self.budget.maybe;
-            if !likely_spare && !maybe_spare {
-                return started;
-            }
-            let Some((selector, likelihood)) = self.queue.next(likely_spare, maybe_spare) else {
+            let needed = parked && self.needed_inflight < NEEDED_LIMIT;
+            let needed = needed
+                .then(|| self.ahead.needed())
+                .flatten()
+                .map(|selector| (selector, Likelihood::Needed));
+            let next = match needed {
+                None if likely_spare || maybe_spare => self.queue.next(likely_spare, maybe_spare),
+                needed => needed,
+            };
+            let Some((selector, likelihood)) = next else {
                 return started;
             };
             match likelihood {
+                Likelihood::Needed => self.needed_inflight += 1,
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
             }
@@ -193,6 +219,7 @@ where
     fn reap(&mut self, context: &mut Context<'_>) {
         while let Poll::Ready(Some(likelihood)) = self.inflight.poll_next_unpin(context) {
             match likelihood {
+                Likelihood::Needed => self.needed_inflight -= 1,
                 Likelihood::Likely => self.likely_inflight -= 1,
                 Likelihood::Maybe => self.maybe_inflight -= 1,
             }
@@ -208,7 +235,8 @@ where
 /// what that path does: with a zero budget it is refused (speculation was
 /// turned off, so it is dropped), a selector already pending in its rank
 /// is not enqueued twice, and it queues behind fresher hints, under the
-/// same drop-oldest bound.
+/// same drop-oldest bound. A lookup of a row the evaluation held is
+/// refused too: no other evaluation needs it.
 ///
 /// A walk that ended, completed or failed, has left `inflight` and is
 /// not handed back: an error ends a walk normally (the `break` in
@@ -256,14 +284,15 @@ where
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        this.start_jobs();
+        this.start_jobs(false);
         this.reap(context);
         let polled = this.inner.poll_next_unpin(context);
         // The inner poll may have enqueued new work (an evaluator hook
         // firing mid-evaluation): start it now so it overlaps with the
         // very fetch the inner stream is parked on, instead of waiting
-        // for the next wake.
-        if this.start_jobs() {
+        // for the next wake. A walk that finds its range local ends as it
+        // is polled and leaves room for the next.
+        while this.start_jobs(polled.is_pending()) {
             this.reap(context);
         }
         polled
@@ -1550,6 +1579,7 @@ mod tests {
             vec![Source::from(replica.clone())],
             erased,
             queue.clone(),
+            Arc::default(),
         );
         drive_to_idle(&mut driver).await;
         assert_eq!(queue.pending(), 0, "the driver took the hint");
@@ -1587,6 +1617,7 @@ mod tests {
             sources.clone(),
             erased,
             queue.clone(),
+            Arc::default(),
         );
         poll_fn(|context| {
             let _ = first.poll_next_unpin(context);
@@ -1605,7 +1636,13 @@ mod tests {
             "the dropped driver handed its unfinished hint back"
         );
 
-        let mut second = Driven::new(stream::pending::<()>(), sources, erased, queue.clone());
+        let mut second = Driven::new(
+            stream::pending::<()>(),
+            sources,
+            erased,
+            queue.clone(),
+            Arc::default(),
+        );
         drive_to_idle(&mut second).await;
         drop(second);
         assert_eq!(queue.pending(), 0, "the second driver finished the walk");

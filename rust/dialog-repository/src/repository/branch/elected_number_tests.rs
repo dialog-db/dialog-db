@@ -1,10 +1,11 @@
 //! A cardinality-one write meets the claim a read elects, and no other
 //! (#1426).
 //!
-//! A cell may hold several numbers that read as the one written: a `4.3`
-//! reads as 4 to a reader of whole numbers. Writing the number the cell
-//! already answers with changes nothing, whichever others stand beside it,
-//! and a write that does change the cell takes no version of theirs.
+//! A cell may hold several numbers. Writing the one the cell already answers
+//! with changes nothing, whichever others stand beside it, and a write that
+//! does change the cell takes no version of theirs. A `4.3` is not the number
+//! 4, though a reader of whole numbers reads it so: a 4 written over it is
+//! written.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -93,7 +94,7 @@ async fn cell<S: PeerSpace>(
 }
 
 /// Writing the elected number changes nothing, and writing another takes no
-/// version of a number that only reads as it.
+/// version of a number that shares its whole part.
 async fn meets_the_elected<S: PeerSpace>(peer: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
     let session = &peer.0;
     let (four, more, seven) = (
@@ -102,12 +103,12 @@ async fn meets_the_elected<S: PeerSpace>(peer: &(Peer<S, Session>, Peer<S>)) -> 
         Value::UnsignedInt(7),
     );
 
-    // The elected claim reads as the written value: nothing to write.
+    // The elected claim is the written number: nothing to write.
     for (values, written) in [
         ([&more, &four], &four),
         ([&four, &more], &more),
-        // An integer 4 is what a cell that answers 4.3 reads as.
-        ([&four, &more], &four),
+        // The same number in another type.
+        ([&more, &four], &Value::Float(4.0)),
     ] {
         let branch = holding(peer, &values.map(Value::clone)).await?;
         let (head, before) = (branch.revision(), cell(&branch, session).await?);
@@ -119,17 +120,21 @@ async fn meets_the_elected<S: PeerSpace>(peer: &(Peer<S, Session>, Peer<S>)) -> 
     // The elected claim is another number: it goes, and what stands beside
     // it stays as it was. The written number keeps the versions of its own
     // claim and takes none of its neighbour's.
-    for values in [
-        [&more, &four, &seven],
-        [&four, &more, &seven],
-        [&more, &seven, &seven],
+    for (values, elected) in [
+        (vec![&more, &four, &seven], &seven),
+        (vec![&four, &more, &seven], &seven),
+        (vec![&more, &seven, &seven], &seven),
+        // A 4 is written over a 4.3, whether or not the cell holds a 4.
+        (vec![&four, &more], &more),
+        (vec![&more], &more),
     ] {
-        let branch = holding(peer, &values.map(Value::clone)).await?;
+        let written: Vec<Value> = values.iter().copied().cloned().collect();
+        let branch = holding(peer, &written).await?;
         let before = cell(&branch, session).await?;
         write(&branch, session, &four, Cardinality::One).await?;
         let head = branch.revision().expect("the branch has a head").version();
         let mut expected = before.clone();
-        expected.remove(&format!("{seven:?}"));
+        expected.remove(&format!("{elected:?}"));
         expected
             .entry(format!("{four:?}"))
             .or_default()

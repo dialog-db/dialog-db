@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use super::caused::{refused_for, refused_on, replace};
 use super::*;
 use crate::Stack;
+use crate::rules::source_attr;
 use crate::{LayerDeclaration, LayerType, PublishError, session_layer};
 
 /// Commit `rules`, and whether the graph cleared the commit.
@@ -437,6 +438,43 @@ async fn unread_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// Bytes that are no rule, stored by a peer under the entity of a rule held,
+/// leave the graph what it is without them: a commit apart from the rule is
+/// cleared, and one closing a cycle through it is refused. Withdrawing the
+/// rule leaves the bytes, and the cycle is open; written again over them,
+/// the rule is refused for closing it.
+async fn beside_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    for (name, bytes) in [("before", vec![0u8]), ("after", vec![0xff])] {
+        let branch = seeded(&repo, operator, name).await?;
+        install(&branch, operator, &[&i1, &i2, &r]).await?;
+        let mut changes = Changes::new();
+        changes.associate(
+            source_attr(),
+            r.this(),
+            Value::Bytes(bytes),
+            dialog_corpus::Cardinality::Many,
+        );
+        arrive(&branch, operator, changes).await?;
+        for (to, from) in [("z/a", "y/w"), ("z/b", "z/a")] {
+            let rule = link(to, from)?;
+            assert!(cleared(&branch, operator, &[&rule]).await?, "{name}: {to}");
+        }
+        refused(&branch, operator, &t, name).await;
+
+        replace(&branch, operator, &[&r], &[]).await?;
+        install(&branch, operator, &[&t]).await?;
+        let before = branch.revision();
+        let committed = install(&branch, operator, &[&r]).await;
+        assert_eq!(refused_for(name, &committed), r.this(), "{name}");
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
+        replace(&branch, operator, &[&t], &[&r]).await?;
+        refused(&branch, operator, &t, name).await;
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -491,6 +529,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 layers_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_judges_by_a_rule_whatever_stands_beside_it() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                beside_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]
