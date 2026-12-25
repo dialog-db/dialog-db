@@ -3079,7 +3079,8 @@ What this changes for you:
 - A document that does nothing but read every fact of a relation it does not
   claim, `(select (?t :todo/title ?x))`, waits one round trip more on a replica
   that holds none of the database than one that claims it. No other document
-  measured waits more.
+  measured waits more, and an app that writes its claims in the document pays
+  nothing.
 - `(retract claim:…)` takes a claim back, with its names.
 - A claim that is stored is not written again, so a document of claims and
   reads makes no revision when it is evaluated again.
