@@ -113,15 +113,13 @@ A rule may also conclude a relation of its own, which other rules about syntax r
 
 Expanding repeats until no form has an expansion left.
 
-An expansion is a form, so it has facts of its own. Beside its form the compiler says what it came from and which rule gave it:
+Beside each conclusion the compiler says which rule gave it:
 
 ```clj
-(form:E :syntax/form   (assert (person:ada :app/greeting "Hello")))
-(form:E :syntax/source form:F)
-(form:E :syntax/rule   ?rule)
+(?form :syntax/origin* {:concluded ?expansion :kind :expansion :rule ?rule})
 ```
 
-Following `:syntax/source` leads from any form back to one that was written, which has no source. A rule or a query can read these. Nobody writes them.
+A rule or a query can read this. Nobody writes it.
 
 ## Variables of the expansion's own
 
