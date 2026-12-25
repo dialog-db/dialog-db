@@ -13,6 +13,7 @@ use std::fmt;
 
 use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
+use crate::planner::as_stored;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
@@ -122,6 +123,15 @@ impl Equality {
             }
             _ => term.clone(),
         };
+        // A member beside a read that rounds is the number the record holds,
+        // as a read of `any` gives it (`as_stored`).
+        let member = |term: &Term<Any>| match (term.name(), leaf(term).kind()) {
+            (Some(name), Some(kind)) if term.kind().is_none() && types.meets_number(name) => {
+                let kind = as_stored(None, &kind).unwrap_or(kind);
+                Term::typed_var(name.to_string(), kind)
+            }
+            _ => leaf(term),
+        };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
         let side = |pattern: Pattern| match pattern {
@@ -132,7 +142,7 @@ impl Equality {
                         && term.name().is_some_and(|name| types.get(name).is_some())
                 }) =>
             {
-                composite.map_terms(&leaf)
+                composite.map_terms(&member)
             }
             composite => composite,
         };
@@ -155,18 +165,18 @@ impl Equality {
     }
 
     /// Whether `this_val` and `is_val`, the values of the terms `this` and
-    /// `is`, are one value as this constraint decides it. Two variables of
-    /// declared types are compared as one variable read by both reads
-    /// them: through the meet of their types ([`Kind::intersect`]), as a
-    /// join of the two reads binds one variable of that type, so a peer's
-    /// `2^53 + 1` read as `any` and a `float:` read of it are one value
-    /// here as they are one in the join, and `!=`, which is the absence
-    /// of this, keeps exactly the rows the join leaves out. A value the
-    /// meet does not read is no value of the joined variable, so it equals
-    /// nothing. Any other pair, a constant among them, is compared as it
-    /// was read ([`Self::holds`]): a literal takes its reading of the
-    /// variable's type at planning (`read_literals`).
+    /// `is`, are one value as this constraint decides it. Two numbers are
+    /// compared as each was read ([`Self::holds`]), as a join of the two
+    /// reads meets them: `4.3` read as `any` is not the natural `4` (#1081),
+    /// and `!=`, the absence of this, keeps exactly the rows the join leaves
+    /// out. Two other values of variables of declared types are compared
+    /// through the meet of their types ([`Kind::intersect`]): one the meet
+    /// does not read is no value of the joined variable, so it equals
+    /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        if this_val.data_type().is_number() && is_val.data_type().is_number() {
+            return Self::holds(this_val, is_val);
+        }
         let meet = match (this, is) {
             (Term::Variable { .. }, Term::Variable { .. }) => this
                 .kind()

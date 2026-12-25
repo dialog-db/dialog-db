@@ -26,6 +26,8 @@ mod answer_shapes;
 mod answers;
 #[path = "answers_kept.rs"]
 mod answers_kept;
+#[path = "any_as_stored.rs"]
+mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
 #[path = "bound_field.rs"]

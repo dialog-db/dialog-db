@@ -1300,6 +1300,65 @@ Why: a buffered write is an entry of the tree like any other.
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
 
+### Breaking: a float has no size
+
+[#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
+
+`float:32` and `float:64` are gone. A number has one form in Dialog, and
+`float:` reads it as the 64-bit float nearest it, which is all `float:64`
+did. `float:32` read many stored numbers as one, so a join, a comparison and
+a rule could each answer something else of the same two numbers. Where an
+entry below names `float32` or `float64`, it speaks of development builds:
+neither is a type of this release.
+
+What this changes for you:
+
+- **Notation:** `float32` and `float64` are refused wherever a type is
+  written, `Error::SizedFloat`, naming the word. Write `float`. Both are
+  still names: a case of an enum, a member of a record.
+- **Rust:** a field of `f32` or `f64` declares `float:`.
+  `ValueDataType::F32` and `ValueDataType::F64` are gone, for
+  `ValueDataType::Float`. An `f32` field still reads as the nearest `f32`,
+  but what a query compares and joins is the number stored: `0.1f32` asked of
+  a stored `0.1` finds nothing, as in 0.5.0. A number past the greatest
+  `f32` reads as infinity, where the row was left out.
+- **JSON:** a descriptor or a rule that says `float:32` or `float:64` is read
+  as one that says `float:`.
+- A number written out tied to a variable that an `any` relation and a float
+  one read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 0.1)`, is taken under `float`,
+  and so is arithmetic of such a variable. Both were taken under `float32`
+  and `float64` alone. Beside a `natural` or an `integer` they are refused,
+  as before.
+- A number written with an exponent and no point, `1e300`, is read as a number
+  where no type stands beside it, `(?v < 1e300)` in a rule, as `1.0e300` is.
+  It was refused there.
+
+Why: a type that rounds what it reads makes two numbers equal in one place
+and not in another.
+
+#### Compatibility and migration
+
+- **Facts** are as they were. No release stored a number as a sized float:
+  one written through `float:32` is stored as the `float:` it was rounded to,
+  and every release reads it.
+- **Claims and descriptors** of 0.5.0 that declare `float:32` or `float:64`
+  open, and read as `float:`. One of `float:64` answers as before. One of
+  `float:32` answers the numbers as they are stored, unrounded.
+- **Rules** of 0.5.0 move with every other rule, by `Branch::upgrade_rules`,
+  and nothing more is to be run. One that joined or compared through
+  `float:32` does so by the number stored.
+  It is moved, and not set aside as a rule this release cannot read is, so
+  one of `float:32` may answer other rows than it did. The upgrade names
+  each in the new `RulesUpgraded::sized_floats`, beside `ordered_layers`, for
+  a person to look at. One that a peer of
+  0.5.0 writes after the upgrade answers nothing, and `dialog.rule/invalid`
+  lists it, until `Branch::upgrade_rules` is run again.
+- An attribute declared `float:64` has the identity of one declared `float:`.
+  To find a concept by the identity 0.5.0 gave it, where a field was sized,
+  use `concept_identity_v1_of` with the sizes, `SizedFloats`.
+- A rule a development build of 0.6 stored under a sized float answers nothing
+  until `Branch::upgrade_rules` is run.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
@@ -2537,6 +2596,47 @@ Why: what a write replaces has to be the claim a read answers with.
 - Nothing is rewritten, and what a replica stores and syncs keeps its form. A
   number that was given another's version before keeps it until it is replaced
   or retracted.
+
+### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
+
+[#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
+
+Where an `any` read and a read of a number type met in one variable, the
+`any` read took the other's type. A stored `4.3` was read as `4`, and met the
+`natural` `4` beside it. Read through a concept, or under `unless`, the same
+number was `4.3`. So one row was in the join of two reads and in the `unless`
+of the same two.
+
+What this changes for you:
+
+- `(?p :a/any ?v) (?p :a/n ?v)`, `:a/n` a `natural`, no longer holds of a
+  `4.3` and a `4`. It holds of a `4.0` and a `4`. The same goes for `integer`,
+  for a whole number past 2^53 beside a `float`, and for two variables tied
+  by `=`. Where the rule concludes `?v` into a `natural` field, the field's type
+  still rounds the read, and the join holds.
+- A row is in a join or in its `unless`, not in both.
+- A direct read and a read through a concept answer alike.
+- A formula given such a variable computes in the type of the other read,
+  whichever of the two reads ran first: `2^53`, a whole number under `any` and
+  a `float` beside it, plus `1` is what the `float` alone gives.
+- Still rounded: a read of a claim that declares the type, a type written on
+  the variable, `(natural ?v)`, and a read of `any` whose value is concluded,
+  written or sent into a field of a type. A type written as a premise,
+  `(?p :a/any ?v) (natural ?v)`, rounds too, but not beside a typed read of
+  `?v`: there `4.3` is not the `4`, and `(?p :a/any (natural ?v))` rounds it.
+- `(natural ?v)` as a premise asks which number `?v` is, not how it is held:
+  `4.0` is a natural, an integer and a `natural8`, as `4` is a `float`. It
+  answers the same whichever read bound `?v` first, and in an `induce` as in a
+  `deduce`. `(unless (natural ?v))` no longer keeps a `4.0`.
+
+Why: adding a read to a rule removes rows, and does not change which numbers
+are equal.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins an `any` read with a typed one no longer
+  answers for a number the type cannot hold.
 
 ### An edit after a delete neither fails nor hides a write
 

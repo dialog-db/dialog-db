@@ -21,7 +21,7 @@ use dialog_query::{
 };
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::Branch;
 use crate::helpers::{arrive, test_repo};
@@ -166,12 +166,31 @@ async fn is_transient(branch: &Branch, operator: &Operator, concept: &Entity) ->
     Ok(!held.is_empty())
 }
 
+/// The rules `dialog.rule/invalid` lists on `branch`.
+async fn invalid(branch: &Branch, operator: &Operator) -> Result<BTreeSet<Entity>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+        "reason": { "the": "dialog.rule/invalid", "as": "text:" }
+    }}))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::var("this"));
+    terms.insert("reason".to_string(), Term::<Any>::var("reason"));
+    let rows: Vec<ConceptConclusion> = branch
+        .select(ConceptQuery { predicate, terms })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    rows.iter()
+        .map(|row| Ok(row.get::<Entity>("this")?))
+        .collect()
+}
+
 /// Every rule 0.5.0 stored under a sized float is inert until
-/// `upgrade_rules`, which moves it. Then a rule of `float:64` answers what it
+/// `upgrade_rules` is run after it arrived, which moves it, and
+/// `dialog.rule/invalid` lists it until then. Then a rule of `float:64` answers what it
 /// answered on 0.5.0, and one of `float:32` what 0.5.0 answered with
 /// `float:64` in its place: each number as it is stored, not rounded to the
-/// nearest single, and one past the range of a single too. The facts are as
-/// they were, and a second upgrade finds nothing to do.
+/// nearest single, and one past the range of a single too. The upgrade names
+/// each of `float:32`, and none of `float:64`. The facts are as they were, and a second upgrade finds nothing to do.
 #[dialog_common::test]
 async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()> {
     let fixture = fixture();
@@ -182,6 +201,8 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
+        // The branch is upgraded already when a peer's rule arrives.
+        branch.upgrade_rules().perform(&operator).await?;
         land(&branch, &operator, &case["installed"], Cardinality::Many).await?;
         land(&branch, &operator, &case["facts"], Cardinality::One).await?;
         let asked = case["ask"].as_array().expect("queries");
@@ -189,6 +210,11 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
             let rows = answers(&branch, &operator, concept).await?;
             assert_eq!(rows, BTreeSet::new(), "{name}: inert before the upgrade");
         }
+        assert_eq!(
+            Some(invalid(&branch, &operator).await?.len() as u64),
+            case["rules"].as_u64(),
+            "{name}: each is reported"
+        );
 
         let upgraded = branch.upgrade_rules().perform(&operator).await?;
         branch.refresh(&operator).await?;
@@ -197,10 +223,21 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
             case["rules"].as_u64(),
             "{name}: {upgraded:?}"
         );
+        let moved: BTreeSet<&Entity> = upgraded.reinstalled.iter().map(|(was, _)| was).collect();
+        let named: BTreeSet<&Entity> = upgraded.sized_floats.iter().collect();
+        match name.starts_with("sized-32") {
+            true => assert_eq!(named, moved, "{name}: each may answer other rows"),
+            false => assert!(named.is_empty(), "{name}: {upgraded:?}"),
+        }
         assert!(upgraded.undecodable.is_empty(), "{name}: {upgraded:?}");
         assert!(upgraded.unmapped.is_empty(), "{name}: {upgraded:?}");
         assert!(upgraded.set_aside.is_empty(), "{name}: {upgraded:?}");
 
+        assert_eq!(
+            invalid(&branch, &operator).await?,
+            BTreeSet::new(),
+            "{name}"
+        );
         for (at, concept) in asked.iter().enumerate() {
             assert_eq!(
                 answers(&branch, &operator, concept).await?,
@@ -218,6 +255,7 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
 
         let again = branch.upgrade_rules().perform(&operator).await?;
         assert!(again.reinstalled.is_empty(), "{name}: {again:?}");
+        assert!(again.sized_floats.is_empty(), "{name}: {again:?}");
     }
     Ok(())
 }

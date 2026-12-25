@@ -338,6 +338,31 @@ impl SizedFloats {
     }
 }
 
+/// Whether the rule body `body` reads or concludes an attribute under
+/// `float:32`, at any depth. This release reads the numbers of such a rule as
+/// they are stored, where 0.3.0 to 0.5.0 rounded each to the nearest single,
+/// so the rule may answer other rows. `false` where the bytes are no dag-cbor.
+pub fn holds_single_float(body: &[u8]) -> bool {
+    fn single(kind: &Ipld) -> bool {
+        match kind {
+            Ipld::String(kind) => SizedFloat::named(kind) == Some(SizedFloat::Single),
+            Ipld::List(kinds) => kinds.iter().any(single),
+            _ => false,
+        }
+    }
+    fn holds(node: &Ipld) -> bool {
+        match node {
+            Ipld::Map(map) => {
+                map.contains_key("the") && map.get("as").is_some_and(single)
+                    || map.values().any(holds)
+            }
+            Ipld::List(parts) => parts.iter().any(holds),
+            _ => false,
+        }
+    }
+    serde_ipld_dagcbor::from_slice(body).is_ok_and(|body| holds(&body))
+}
+
 /// Generation 1 of `concept`'s reference: what 0.3.0, 0.4.0 and 0.5.0
 /// gave it.
 ///

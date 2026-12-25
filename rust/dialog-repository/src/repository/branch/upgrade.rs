@@ -188,7 +188,8 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobS
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of,
+    holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
@@ -287,6 +288,15 @@ pub struct RulesUpgraded {
     /// bound such as `cm:` that names neither; both match differently
     /// now, and both read exactly as a rule written on this release.
     pub ordered_layers: Vec<(Entity, Vec<OrderedLayer>)>,
+    /// Rule entities whose body, as 0.3.0 to 0.5.0 stored it, reads or
+    /// concludes an attribute under `float:32`. Each is moved as any other,
+    /// and reads that attribute under `float:`, so it may match differently:
+    /// those releases gave each number rounded to the nearest single, and
+    /// this one gives the number stored
+    /// ([`dialog_query::migration`]). A rule under `float:64` answers as it
+    /// did, and is not listed. Each is listed by the run that moves it only,
+    /// which withdraws the body that says so.
+    pub sized_floats: Vec<Entity>,
     /// Each `dialog.rule/name` a moved rule was stored with that is no
     /// name now, by the entity the rule was stored under: no symbol, or one
     /// no keyword spells, such as `a/b/c`. No release and no build of this
@@ -707,6 +717,9 @@ impl UpgradeRules<'_> {
             }
             if renamed && !upgraded.renamed.contains(&stored.of) {
                 upgraded.renamed.push(stored.of.clone());
+            }
+            if holds_single_float(bytes) && !upgraded.sized_floats.contains(&stored.of) {
+                upgraded.sized_floats.push(stored.of.clone());
             }
             decoded.push((stored, rule));
         }
