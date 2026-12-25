@@ -230,3 +230,22 @@ wrong answer, but for a computed constant:
   `(?z collection/member ?one)`, which names the constant and not the run `?x`.
 
 Not run: the branch's own suites and wasm.
+
+## Layers named, at `6f31140ac`
+
+The 1,975 rules answer as at `d11b68aca` in both evaluators, the ways to forge
+an approval in `probes/approvals.rs` still fail, and the branch's 162 `syntax_`
+tests pass here, natively. Y1 is fixed where the test names the computed
+variable. Left:
+
+- **Z1** (ran, on `5mnftx` at `deb5b71fd`): a run told empty, `(?xs = [])` over
+  `[... ?xs]`, `#{... ?xs}` or `... ?xs`, works when written and is refused when
+  stored. The stored rule writes `` `[] ``, and `empty` in `lower/tested.rs`
+  looks for a bare `[]`.
+- Small (ran): `computed` does not follow an equality, so
+  `({:of 1 :with 1} math/sum ?w) (?z = ?w) (unless (?x = ?z))` holds of
+  `(app/a 2)`.
+
+The handover's note that a rule's entity must not depend on how it is lowered is
+right, and it has to be settled before an approval is stored: this change moved
+every entity, and an approval made before it is lost with nothing said.

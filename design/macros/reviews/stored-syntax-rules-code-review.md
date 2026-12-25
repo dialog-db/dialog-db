@@ -202,3 +202,9 @@ write it "with no quasiquote". `(?x = name)` is then refused by both. The
 advice should say that a comparison with a name is not stored yet.
 
 Not run: the branch's own suites, wasm, and the filesystem store.
+
+## At `deb5b71fd`
+
+The same 402 rules: 95 kept by both and answering the same, 106 refused only
+where they are stored. The six new ones are Z1 in
+`integration-merge-review.md`. The message for `` (?x = `name) `` is right.

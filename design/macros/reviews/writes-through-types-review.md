@@ -93,3 +93,19 @@ W2 is fixed, from reading: a write stays where the later type cannot see the
 earlier number, and the branch's test now runs over cells of two claims. That
 test was not run here, nor were wasm, the filesystem store, or round trips on
 a cold replica.
+
+## Joined with integration, at `1586552b3`
+
+The probes hold as at `c3ef7e714`. The round trips the branch's test states were
+compared with integration at `040416ba0`, by running that test there with its
+assertion replaced by a print: one and 40 writes, one and three layers, by a
+commit and by an effect, in four orders of arrival.
+
+| write over a held 4.3 | integration | the branch's test |
+| --- | --- | --- |
+| a 5, which replaces it | 3, 4, 6, 8 by a commit; 4, 7, 7, 12 by an effect | the same |
+| a 4, which it reads as already | 3, 4, 6, 7–8 by a commit; 4, 6–7, 7, 11 by an effect | 2, 2, 2, 2; 3, 5, 4, 7 |
+
+(In the order: 1 write in 1 layer, 40 in 1, 1 in 3, 40 in 3.) No case takes
+more. The branch's own numbers are those its test asserts; that test was not run
+here.
