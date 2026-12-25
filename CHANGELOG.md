@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### Two rules about syntax are approved together by a fact
+
+[#1691](https://github.com/dialog-db/dialog-db/issues/1691) (the maintainer,
+2026-12-25: "Approve by pair").
+
+A member who means two rules to expand one form says so once,
+`(assert (rule:A :syntax/approved-with* rule:B))`, and no form warns of the
+two again, whichever of them the fact names first. Both rules take part
+approved or not. The warning gives the form to write.
+
+What this changes for you:
+
+- `:syntax/approved-with*` is known to every document without a claim, kept
+  under `dialog.syntax/approved-with`, which an application may write: a
+  commit of that attribute was refused as reserved.
+- No rule may conclude or write it. `check` refuses one
+  (`Error::Approves`), the commit does (`RuleError::Reserved`,
+  `DialogCorpusError::ReservedRelation`), and what a peer's rule would write
+  is set aside. A rule about syntax may not name it, and a form it makes that
+  approves two rules is refused unless the author wrote the approval.
+- New: `syntax_rules::Approvals` and `Rules::expand_approved`, which take the
+  branch the approvals are read from. They are read only once two rules
+  disagree about a form. `syntax_rules::check` counts the approvals of its
+  own text.
+- An edited rule is another rule, so its pairs warn again; a renamed one is
+  not.
+
+Why: a warning that cannot be answered is soon ignored. The answer is a fact
+that syncs, so two replicas that each added a rule are told of the pair
+nobody approved.
+
 ### Every expansion of a form is kept, and two rules that differ are a warning
 
 [#1692](https://github.com/dialog-db/dialog-db/issues/1692) (the maintainer,

@@ -99,6 +99,10 @@
 //! Which pairs there are is said by rules of Dialog's own over the
 //! origin (`apart`).
 //!
+//! A member who means both says so once for the two rules,
+//! `(assert (rule:A :syntax/approved-with* rule:B))`, and no form warns of
+//! that pair again ([`Approvals`]). Approved or not, both rules take part.
+//!
 //! A rule leaves a shape to another by reading the form under `unless`,
 //! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
 //! the pattern. The pattern is lowered to a rule of its own, which
@@ -190,6 +194,8 @@ pub(crate) use origin::Origins;
 pub use origin::{ORIGIN_ATTRIBUTE, Origin};
 
 #[cfg(feature = "repository")]
+mod approval;
+#[cfg(feature = "repository")]
 mod checked;
 #[cfg(feature = "repository")]
 mod engine;
@@ -203,5 +209,7 @@ mod spelling;
 #[doc(hidden)]
 pub use checked::check;
 
+#[cfg(feature = "repository")]
+pub use approval::Approvals;
 #[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};

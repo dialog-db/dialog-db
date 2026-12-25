@@ -4,12 +4,16 @@
 
 use std::collections::BTreeSet;
 
+use dialog_corpus::tree::APPROVED_WITH;
+
+use super::approval::Approvals;
 use super::engine::Rules;
 use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
 use crate::live::Reader;
 use crate::phase;
+use crate::phase::claim::APPROVED;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Severity, Syntax, Written, check_trees,
     parse_document,
@@ -57,6 +61,12 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// A form that names a relation the driver keeps for itself
 /// ([`lower::OWNED`]) is refused where it is written, a rule or any
 /// other form, with [`Error::Reserved`].
+///
+/// Two rules that conclude different forms of one form are not warned of
+/// where the text approves them together, `(assert (rule:A
+/// :syntax/approved-with* rule:B))`. A form a rule makes that approves two
+/// is refused, [`Error::Approves`], unless the author wrote the approval in
+/// the form the rule takes.
 ///
 /// The error is of the rules themselves, one of them refused, or of the
 /// engine, a query that failed. A text that does not parse, and one
@@ -193,7 +203,19 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
         error => error,
     })?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let (expanded, rows) = rules.expand_gathered(&forms, env).await?;
+    let approvals = Approvals::default().beside(&trees, &kept);
+    let (expanded, rows) = rules.expand_gathered(&forms, &approvals, env).await?;
+    // Every name an approval of two rules can be written by.
+    let approve: BTreeSet<String> = analyzer
+        .relations()
+        .kept_under(APPROVED_WITH)
+        .into_iter()
+        .map(|claim| claim.name.as_str())
+        .chain(kept.named(APPROVED_WITH))
+        .chain([APPROVED, APPROVED_WITH])
+        .map(str::to_string)
+        .collect();
+    let approves = |form: &Syntax| approve.iter().any(|name| lower::mentions(form, name));
 
     // What each form came to, with the form it came of and whether it
     // stands as written.
@@ -203,6 +225,15 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
     for (at, expanded) in others.iter().zip(expanded) {
         let place = || vec![Segment::Item(*at)];
         match expanded {
+            // A member approves two rules in their own words: a rule that
+            // wrote it for them would approve what they have not seen.
+            Ok(expanded) if !approves(&trees[*at]) && expanded.forms.iter().any(&approves) => {
+                said.push(Diagnostic::refused(
+                    Some(trees[*at].clone()),
+                    place(),
+                    Error::Approves,
+                ));
+            }
             Ok(expanded) => {
                 for warning in expanded.warnings {
                     said.push(Diagnostic::warned(

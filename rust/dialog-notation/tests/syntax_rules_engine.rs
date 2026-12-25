@@ -3259,12 +3259,16 @@ async fn a_form_that_says_something_of_itself_is_expanded_without_it() -> Result
     Ok(())
 }
 
+/// A rule, a form and what the form comes to: the text of its forms in
+/// order, or a part of its refusal.
+type Case<'a> = (&'a str, &'a str, Result<&'a [&'a str], &'a str>);
+
 /// Both ways of evaluating rules about syntax.
 const BOTH: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// What each of `cases`, a rule and a form, comes to by each of
 /// `ways` of evaluating rules: the text of its forms, or a part of its refusal.
-async fn comes_to(ways: &[Eval], cases: &[(&str, &str, Result<&[&str], &str>)]) -> Result<()> {
+async fn comes_to(ways: &[Eval], cases: &[Case<'_>]) -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     for (rules, form, expected) in cases {
         for eval in ways.iter().copied() {
@@ -3425,7 +3429,7 @@ async fn a_form_that_nests_too_deep_is_refused_alone() -> Result<()> {
     for eval in [Eval::Inverted, Eval::Engine] {
         let rules = Rules::read_by(rules, eval)?;
         let mut refusals = 0;
-        for deep in 55..=62 {
+        for deep in 55..=63 {
             let forms = [nested(3)?, nested(deep)?, nested(4)?];
             let made = rules.expand(&forms, &operator).await?;
             assert!(made[0].is_ok() && made[2].is_ok(), "{eval:?} {deep}");

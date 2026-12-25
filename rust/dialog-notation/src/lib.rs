@@ -413,6 +413,7 @@ impl Error {
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::Approves => Error::Approves,
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
                 write: say(&derived.write),
                 ..*derived
@@ -1044,6 +1045,15 @@ pub enum Error {
     /// taken.
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
+    /// A rule that names the approval of two rules about syntax,
+    /// `:syntax/approved-with*`, where it would give it: in what it
+    /// concludes or writes, or, for a rule about syntax, anywhere. A
+    /// member approves two rules, with an `assert` written out.
+    #[error(
+        "`:syntax/approved-with*` says that a member approved two rules together, and no rule \
+         says it: write it yourself, `(assert (rule:… :syntax/approved-with* rule:…))`"
+    )]
+    Approves,
     /// A write of a relation a concept derives, `(assert (todo:1
     /// :todo/home {:name "Away"}))`: a concept is read, never written,
     /// as a relation a Datalog rule derives or a SQL view that is not

@@ -363,9 +363,9 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
 /// The claims of the rules the refusals below are written with, and
 /// `text` after them, checked.
 fn checked(text: &str) -> Result<dialog_notation::Checked> {
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     Ok(check(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "(claim (:order/effects any) :app.order/effects)\n\
              (claim (:order/steps any) :app.order/steps)\n\

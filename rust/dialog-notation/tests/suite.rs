@@ -308,6 +308,8 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
 #[path = "syntax_differential.rs"]
 mod syntax_differential;
 #[path = "syntax_identity.rs"]
