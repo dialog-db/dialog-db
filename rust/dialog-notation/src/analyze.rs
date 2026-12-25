@@ -1433,6 +1433,8 @@ impl Analyzer {
         // pass, where not all are.
         let mut names: Option<Names> = None;
         let mut touched: Option<BTreeSet<usize>> = None;
+        // Whether the names are those the forms expand to now.
+        let mut expanded = false;
         loop {
             crate::pattern::next_pass();
             // A pass over what a refusal touches alone, beside the forms that
@@ -1454,6 +1456,7 @@ impl Analyzer {
                 if !refused.is_empty() {
                     touched = names.touched(&refused);
                     keep(refused, &diagnostics, &mut skipping, &mut said);
+                    expanded = touched.is_some();
                     continue;
                 }
                 crate::pattern::next_pass();
@@ -1484,9 +1487,15 @@ impl Analyzer {
                     diagnostics,
                 };
             }
-            touched = names
-                .get_or_insert_with(|| Names::of(trees))
-                .touched(&refused);
+            // The forms expand to other names once a rule about syntax is
+            // refused, which `touched` says by giving none.
+            let known = names
+                .take()
+                .filter(|_| expanded)
+                .unwrap_or_else(|| Names::of(trees, &self.state.agreed));
+            touched = known.touched(&refused);
+            expanded = touched.is_some();
+            names = Some(known);
             keep(refused, &diagnostics, &mut skipping, &mut said);
         }
     }
