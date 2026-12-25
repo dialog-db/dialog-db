@@ -145,3 +145,39 @@ mistake when only one rule is there.
   `SYNTAX_EVAL=inverted` and again under `engine`.
 
 Not run: the full suites, clippy, wasm, callgrind.
+
+## Later: `1255f45f8` and `9c6e35e4a`
+
+Ran `probes/together-and-concepts.rs` at `9c6e35e4a`, both evaluators. Not
+run: the branch's own tests.
+
+**L1. A `deduce` over data with a backtick in it disappears.** Ran, through
+`syntax_rules::check`:
+
+```
+(claim (:todo/form* any) :demo.todo/form)
+(claim (:todo/done boolean) :demo.todo/done)
+(deduce (?t :todo/form* `(a ?d)) (?t :todo/done ?d))
+```
+
+No diagnostic, and no step: the rule is taken for one about syntax because
+it holds a backtick, and nothing reads what it concludes. Written as a
+`concept` it is refused, "`(a ?d) is not a term". `9c6e35e4a` made that
+exception for `concept` only. The author of the `deduce` is told nothing.
+
+**L2. `Error::Together` names rules that are no part of the cause.** Ran.
+Its comment says "Without any one of them the others can be". With
+`a unless b`, `b unless a` and a third rule `a` from `a`, all three are
+named, and without the third the first two still cannot be. The same holds
+for a third rule `a` from `b`, plainly read. A caller that sets aside what
+is named, as the stored rules will, may turn off a rule that is fine. Two
+separate cycles are reported one at a time, so a caller has to ask again.
+Either name a smallest set or say in the comment what is named.
+
+Smaller: rules with no name that conclude one relation are named alike,
+"`app/a*` and `app/a*`"; and a `concept` given `:name` is refused with the
+text of the prelude's own rule, "says the key name twice".
+
+No fault found: a `concept` and its `deduce` are one rule and expand once
+when both are written; a loop with no `unless` and no fold is taken; a rule
+that denies its own conclusion and a loop through a fold are refused.
