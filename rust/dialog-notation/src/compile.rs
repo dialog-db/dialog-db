@@ -95,14 +95,13 @@ pub enum Step {
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
     /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// :name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, whose body calls it `name`, or every one
-    /// firing on it where `name` is `None`, `:name _`. Each is retracted
-    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
-    /// the document is applied, by the `dialog.rule/trigger` index, and
-    /// told by the name the body holds, never by a `dialog.rule/name`
-    /// fact: a peer may have written one the body does not hold. None is
-    /// no error.
+    /// @name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, that is called `name`, or every one firing
+    /// on it where `name` is `None`, `@name _`. Each is retracted as
+    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
+    /// document is applied, by the `dialog.rule/trigger` index, and told
+    /// by the `dialog.meta/name` facts beside them: an effect of several
+    /// names is taken whole by any of them. None is no error.
     Revoke {
         /// The attribute the effects fire on.
         trigger: String,
@@ -1200,7 +1199,7 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// A value, as the tree that says it. A tuple is said as `[a b]` and a
 /// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
@@ -1238,6 +1237,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
+        // Parentheses are not data without a quote, and a quoted form is
+        // the map of the form, so a list has no written form. It stays the
+        // value it is, and is shown as what has none (see
+        // `Syntax::printed`): a tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -1602,7 +1606,7 @@ fn compiled_under(
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
                 "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`"
+                 :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
     }
@@ -2054,6 +2058,21 @@ fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
 }
 
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }
@@ -2114,7 +2133,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// The pattern a struct or a tuple, written `[a b]`, is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2156,8 +2175,8 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The tuple `items` are, and `... ?run` after them for the ones after
+    /// them, as a tuple.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2183,15 +2202,15 @@ fn shape(
             }
             None => None,
         };
-        let list = ListPattern::new(
+        let tuple = ListPattern::tuple(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+            Some(run) => tuple.with_run(run),
+            None => tuple,
         }
         .into())
     }
@@ -2251,8 +2270,7 @@ fn shape(
                 }
                 .into()
             }
-            // `[a b]` is the list of what it holds: the data model has no
-            // tuple, so a tuple where a value stands is a list.
+            // `[a b]` is the tuple of what it holds.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
@@ -2392,10 +2410,13 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            // Parentheses are not data without a quote, so no list is
+            // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
-                     is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: parentheses are not data without a \
+                     quote. A value of several items is `[1 2 3]`, and a form as data is \
+                     quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -2792,14 +2813,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =

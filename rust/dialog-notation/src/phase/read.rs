@@ -6,7 +6,7 @@
 //!
 //! ```clj
 //! (effect (_ :grocery/toggle! {:item ?item})
-//!   :name :grocery/flip
+//!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
 //!   (?done boolean/not ?flipped)
@@ -194,6 +194,10 @@ pub fn read(text: &str) -> Result<Vec<Syntax>, Error> {
 
 /// `tree` with `said` as its `:description`, where it has none.
 pub(crate) fn described(mut tree: Syntax, said: String) -> Syntax {
+    // What is said of a form is around it.
+    if let Syntax::Said(form, relations) = tree {
+        return Syntax::Said(Box::new(described(*form, said)), relations);
+    }
     let text = Syntax::Constant(Value::String(said));
     let core = matches!(tree.applies(), Some("induce" | "deduce"));
     let fact = is_fact(&tree);
@@ -219,13 +223,7 @@ pub(crate) fn described(mut tree: Syntax, said: String) -> Syntax {
     if says || operand.items.is_empty() || fact {
         return tree;
     }
-    // An effect's `:name` follows its head (`prelude.clj`, `:effect`),
-    // so the description goes after the name.
-    let at = match operand.items.get(1).and_then(Syntax::as_label) {
-        Some("name") if operand.items.len() > 2 => 3,
-        _ => 1,
-    };
-    operand.items.insert(at, keyword("description"));
-    operand.items.insert(at + 1, text);
+    operand.items.insert(1, keyword("description"));
+    operand.items.insert(2, text);
     tree
 }

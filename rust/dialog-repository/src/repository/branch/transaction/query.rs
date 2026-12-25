@@ -68,7 +68,8 @@ use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
 use crate::repository::branch::session::{
-    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, shared_metadata,
+    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, refuse_laid, refused_laid,
+    shared_metadata,
 };
 use crate::repository::source::View;
 use crate::{Answered, Ephemeral, RemoteSite, Report, Staged};
@@ -354,6 +355,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 // shared rather than rebuilt, beside the transaction's
                 // staged layers.
                 let metadata = shared_metadata(from_ref(&view), &operator);
+                let laid = !rules.is_empty();
                 // The rules laid over this query join the metadata in the
                 // query's own overlay, as a branch query's do: read beside
                 // the transaction's layers, never staged in them.
@@ -364,6 +366,11 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                     metadata.export().assert(&mut overlay);
                     Ephemeral::holding(overlay)
                 };
+
+                if laid && let Some(refused) = refused_laid(&overlay, Some(view.rule_cache())) {
+                    let line = vec![view.to_source()];
+                    Err(Box::pin(refuse_laid(refused, overlay.clone(), line, env)).await)?;
+                }
 
                 // A transaction query is just a single-line `QueryEnv`.
                 // Constructing the *same* env type the branch-session path

@@ -110,7 +110,7 @@ use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
-use super::session::{Composite, QueryEnv, QueryLayer};
+use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
 use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
@@ -667,6 +667,9 @@ impl<Q: Application> Subscription<Q> {
     /// answer the change between the two: what the statement adds and
     /// takes away. What is laid is part of the subscription's
     /// [`identity`](Self::identity).
+    ///
+    /// A rule a commit would refuse for what it concludes fails the next
+    /// poll, as it fails a select [`QueryLayer::with`] lays it over.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         statement.assert(&mut Overlaid(&mut self.laid));
         if self.initialized {
@@ -1106,6 +1109,15 @@ where
             + ConditionalSync
             + 'static,
     {
+        // What is laid over the query is judged before anything is read,
+        // at the first poll it is laid for.
+        if !self.laid.is_empty() && (!self.initialized || self.relaid) {
+            let laid = Ephemeral::holding(self.laid.clone());
+            if let Some(refused) = refused_laid(&laid, Some(self.branch.rule_cache())) {
+                let line = Source::from(Arc::clone(&self.branch));
+                return Err(Box::pin(refuse_laid(refused, laid, vec![line], env)).await);
+            }
+        }
         // What each layer name stands for, resolved where `current` and
         // the primary's session store stand: a resolution that changed
         // re-evaluates, whatever else moved. When the head moved while it
