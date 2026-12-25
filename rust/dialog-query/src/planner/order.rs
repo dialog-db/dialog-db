@@ -1,0 +1,653 @@
+//! The order a plan takes its premises in: the cheapest that can run, again
+//! and again, and of several that cost the same the one after which the rest
+//! costs least.
+//!
+//! Never the one listed first. The order premises are listed in is the
+//! order they were written in or, in a rule read back from storage, that of
+//! their relations' names, and neither says what a plan costs.
+
+use std::cell::{Cell, OnceCell};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use super::feasibility::Needs;
+use super::{Planner, RelativeBound};
+use super::{enabled_filters, narrowed_cost, ranging_cost, relative_cost};
+use crate::error::TypeError;
+use crate::rule::canonical;
+use crate::{Environment, Premise, Proposition, Term, Value};
+use dialog_corpus::Relation;
+
+/// How many premises a tie looks at, at most, in going on from each of
+/// those tied: enough to plan a body of a dozen to its end from every one,
+/// and a step from each of a body of a hundred.
+const AHEAD: usize = 4096;
+
+/// How many the ties of one plan look at together. A page plans while it
+/// draws, so a body of hundreds that is one tie after another goes on
+/// after the first of them, and takes the later ones by what they are.
+const ALTOGETHER: usize = 4 * AHEAD;
+
+/// How many premises may tie before they are told apart by structure, to
+/// go on from one of each that are alike and not from every one.
+const FEW: usize = 4;
+
+/// What a premise that can run costs is read from.
+pub(super) struct Costs<'a> {
+    pub planner: &'a Planner,
+    pub premises: &'a [Premise],
+    pub proved: Option<&'a Environment>,
+    pub relative: Option<&'a [RelativeBound]>,
+}
+
+impl Costs<'_> {
+    /// What the premise at `index`, which needs `needs`, costs where
+    /// `bound` is bound, and what it then binds.
+    fn of(&self, index: usize, needs: &Needs, bound: &Environment) -> Offer {
+        let premise = &self.premises[index];
+        let Ok(binds) = needs.feasible(bound) else {
+            return Offer::Waiting;
+        };
+        if matches!(premise, Premise::Unless(_)) {
+            let cost = premise.estimate(bound).unwrap_or(usize::MAX);
+            return Offer::Costs(cost, binds);
+        }
+        let narrowed = narrowed_cost(premise, bound, self.proved);
+        // A read that a constant also narrows keeps that cost where it is
+        // lower: the run-time range only adds to it.
+        let cost = match (relative_cost(premise, bound, self.relative), narrowed) {
+            (Some(relative), Some(narrowed)) => Some(relative.min(narrowed)),
+            (relative, _) => relative,
+        };
+        let cost = cost
+            .or_else(|| self.planner.ranged_cost(premise, bound))
+            .or(narrowed)
+            .or_else(|| premise.estimate(bound))
+            .unwrap_or(usize::MAX);
+        let cost = ranging_cost(cost, premise, &binds, bound, self.premises, self.relative);
+        Offer::Costs(cost, binds)
+    }
+}
+
+/// A premise a plan takes: its place among the body's, what it costs there,
+/// the variables bound before it and those it binds.
+pub(super) struct Taken {
+    pub index: usize,
+    pub cost: usize,
+    pub scope: Environment,
+    pub binds: Environment,
+}
+
+/// What is known of a premise at one point of a plan.
+#[derive(Clone)]
+enum Offer {
+    /// It was planned.
+    Taken,
+    /// It needs a variable nothing binds yet.
+    Waiting,
+    /// It can run, at this cost, and binds these variables.
+    Costs(usize, Environment),
+}
+
+/// A plan under way: what each premise costs now, and what is bound.
+#[derive(Clone)]
+struct Way {
+    offers: Vec<Offer>,
+    bound: Environment,
+}
+
+impl Way {
+    /// The least any premise costs, the first listed that costs it, and
+    /// whether others do.
+    fn least(&self) -> Option<(usize, usize, bool)> {
+        let mut found: Option<(usize, usize, bool)> = None;
+        for (at, offer) in self.offers.iter().enumerate() {
+            let Offer::Costs(cost, _) = offer else {
+                continue;
+            };
+            match &mut found {
+                Some((least, _, tie)) if cost == least => *tie = true,
+                Some((least, _, _)) if cost > least => {}
+                _ => found = Some((*cost, at, false)),
+            }
+        }
+        found
+    }
+
+    /// The premises that cost `least`.
+    fn tied(&self, least: usize) -> Vec<usize> {
+        let ties = |offer: &Offer| matches!(offer, Offer::Costs(cost, _) if *cost == least);
+        let offers = self.offers.iter().enumerate();
+        offers
+            .filter(|(_, offer)| ties(offer))
+            .map(|(at, _)| at)
+            .collect()
+    }
+}
+
+/// Where a premise sorts among those of its shape.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    /// The place of its structure ([`canonical::structure`]) among all.
+    structure: usize,
+    /// Its own.
+    own: usize,
+}
+
+/// The ordering of a body's premises into a plan.
+pub(super) struct Order<'a> {
+    costs: Costs<'a>,
+    needs: Vec<Needs>,
+    /// Each premise's shape ([`canonical::shape`]) and, of premises of one
+    /// shape, their places ([`Place`]), read where a tie asks, so a plan
+    /// with none pays for none.
+    shapes: OnceCell<Vec<OnceCell<Vec<u8>>>>,
+    places: OnceCell<Vec<Place>>,
+    /// The variables more than one premise holds, read where a tie asks.
+    shared: OnceCell<HashSet<String>>,
+    /// How many premises the ties may still look at ([`ALTOGETHER`]).
+    left: Cell<usize>,
+    /// Go on from every premise tied and to the end of the body, with
+    /// nothing left out: what the shortcuts are held against.
+    #[cfg(test)]
+    exhaustive: bool,
+}
+
+impl<'a> Order<'a> {
+    /// The ordering of `costs`' premises.
+    pub fn new(costs: Costs<'a>) -> Self {
+        Order {
+            needs: costs.premises.iter().map(Needs::of).collect(),
+            costs,
+            shapes: OnceCell::new(),
+            places: OnceCell::new(),
+            shared: OnceCell::new(),
+            left: Cell::new(ALTOGETHER),
+            #[cfg(test)]
+            exhaustive: exhaustive::on(),
+        }
+    }
+
+    /// Every premise, in the order the plan takes them where `scope` is
+    /// bound, and what is bound after them; the error a body fails with
+    /// where some can never run.
+    pub fn of(self, scope: &Environment) -> Result<(Vec<Taken>, Environment), TypeError> {
+        let offers = self.needs.iter().enumerate();
+        let mut way = Way {
+            offers: offers
+                .map(|(at, needs)| self.costs.of(at, needs, scope))
+                .collect(),
+            bound: scope.clone(),
+        };
+        let mut order = Vec::with_capacity(self.needs.len());
+        while let Some((index, cost)) = self.next(&way) {
+            let scope = way.bound.clone();
+            let binds = self.plan(&mut way, index);
+            order.push(Taken {
+                index,
+                cost,
+                scope,
+                binds,
+            });
+        }
+        if order.len() == self.needs.len() {
+            return Ok((order, way.bound));
+        }
+        let remaining: Vec<Premise> = self
+            .costs
+            .premises
+            .iter()
+            .zip(&way.offers)
+            .filter(|(_, offer)| !matches!(offer, Offer::Taken))
+            .map(|(premise, _)| premise.clone())
+            .collect();
+        Err(Planner::unplannable(&remaining, &way.bound))
+    }
+
+    /// The premise to take next and what it costs: the one that costs least
+    /// and, of several, the first of
+    ///
+    /// 1. the one whose bindings let more of the remaining filters run,
+    ///    which then cut the rows the others are read for;
+    /// 2. the one after which the rest of the body costs least, as far as
+    ///    [`AHEAD`] lets it be followed;
+    /// 3. the one that sorts first by what it is, its variables told apart
+    ///    by where they occur and not by name ([`compare`](Self::compare)).
+    fn next(&self, way: &Way) -> Option<(usize, usize)> {
+        let (cost, only, tie) = way.least()?;
+        if !tie {
+            return Some((only, cost));
+        }
+        let mut tied = way.tied(cost);
+        if !self.idle(way, &tied) {
+            keep_least(&mut tied, |at| {
+                usize::MAX
+                    - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
+            });
+            if self.exhaustive() {
+                keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
+            } else if self.afford(tied.len()) {
+                self.represent(way, &mut tied);
+                if tied.len() > FEW {
+                    tied.sort_by(|one, other| self.compare(*one, *other));
+                    // Of premises alike, one tells what the rest costs
+                    // after any.
+                    tied.dedup_by(|one, other| self.alike(*one, *other));
+                }
+                let steps = AHEAD / (tied.len() * self.needs.len());
+                let steps = steps.clamp(1, self.needs.len());
+                if tied.len() > 1 && self.afford(tied.len() * steps) {
+                    keep_least(&mut tied, |at| self.rest(way, at, steps));
+                }
+            }
+        }
+        let first = tied
+            .into_iter()
+            .min_by(|one, other| self.compare(*one, *other))?;
+        Some((first, cost))
+    }
+
+    /// Whether the ties of this plan may look `times` more at every premise
+    /// of the body ([`ALTOGETHER`]), which is then taken as done.
+    fn afford(&self, times: usize) -> bool {
+        let looks = times.saturating_mul(self.needs.len());
+        let left = self.left.get().checked_sub(looks);
+        self.left.set(left.unwrap_or(self.left.get()));
+        left.is_some()
+    }
+
+    /// What the `steps` premises planned after the one at `index` cost, each
+    /// the cheapest of its turn.
+    fn rest(&self, way: &Way, index: usize, steps: usize) -> u128 {
+        let mut way = way.clone();
+        self.plan(&mut way, index);
+        let mut rest: u128 = 0;
+        for _ in 0..steps {
+            let Some((cost, mut index, tie)) = way.least() else {
+                break;
+            };
+            if tie {
+                let tied = way.tied(cost);
+                if !self.idle(&way, &tied) {
+                    let first = tied
+                        .into_iter()
+                        .min_by(|one, other| self.compare(*one, *other));
+                    index = first.unwrap_or(index);
+                }
+            }
+            rest = rest.saturating_add(cost as u128);
+            self.plan(&mut way, index);
+        }
+        rest
+    }
+
+    /// Of `tied`, keep one of those that bind the same for the others.
+    ///
+    /// What the rest costs after either of two such premises differs in one
+    /// thing: the other of them is still to run. A variable only one premise
+    /// holds moves the cost of no other, so each of the two costs, from then
+    /// on, what it costs with the shared ones bound, whenever it runs. The
+    /// rest thus costs least after the one that would cost most later. A
+    /// concept of many fields is a tie of all of them, and is settled so
+    /// without going on from each.
+    ///
+    /// Where a range between two variables moves the costs of premises that
+    /// hold neither, all are kept.
+    fn represent(&self, way: &Way, tied: &mut Vec<usize>) {
+        if self.costs.relative.is_some() {
+            return;
+        }
+        // What each group binds for the others, and of the group the one
+        // kept, with what it would cost later.
+        let mut groups: Vec<(Environment, usize, usize)> = Vec::new();
+        for at in tied.iter().copied() {
+            let mut shared = Environment::new();
+            for name in self.binds(way, at).iter() {
+                if self.shared().contains(name) {
+                    shared.add(name);
+                }
+            }
+            let mut bound = way.bound.clone();
+            bound.absorb(&shared);
+            let Offer::Costs(later, _) = self.costs.of(at, &self.needs[at], &bound) else {
+                return;
+            };
+            match groups.iter_mut().find(|(binds, _, _)| *binds == shared) {
+                Some((_, kept, most)) => {
+                    let first = later.cmp(most).then_with(|| self.compare(*kept, at));
+                    if first == Ordering::Greater {
+                        (*kept, *most) = (at, later);
+                    }
+                }
+                None => groups.push((shared, at, later)),
+            }
+        }
+        *tied = groups.into_iter().map(|(_, kept, _)| kept).collect();
+    }
+
+    /// The variables more than one premise holds.
+    fn shared(&self) -> &HashSet<String> {
+        self.shared.get_or_init(|| {
+            let mut once: HashMap<String, usize> = HashMap::new();
+            let mut shared = HashSet::new();
+            for (at, needs) in self.needs.iter().enumerate() {
+                needs.any(|name| {
+                    match once.get(name) {
+                        Some(holder) if *holder != at => {
+                            shared.insert(name.to_string());
+                        }
+                        Some(_) => {}
+                        None => {
+                            once.insert(name.to_string(), at);
+                        }
+                    }
+                    false
+                });
+            }
+            shared
+        })
+    }
+
+    fn exhaustive(&self) -> bool {
+        #[cfg(test)]
+        return self.exhaustive;
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Whether none of `tied` binds a variable another premise holds, so
+    /// that the rest costs the same after any of them.
+    fn idle(&self, way: &Way, tied: &[usize]) -> bool {
+        let reach = self.costs.relative.is_some() || self.exhaustive();
+        tied.iter().all(|at| match &way.offers[*at] {
+            Offer::Costs(_, binds) if reach => binds.is_empty(),
+            Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
+            Offer::Taken | Offer::Waiting => true,
+        })
+    }
+
+    /// The variables the premise at `index` binds where `way` has come to.
+    fn binds(&self, way: &Way, index: usize) -> Environment {
+        match &way.offers[index] {
+            Offer::Costs(_, binds) => binds.clone(),
+            Offer::Taken | Offer::Waiting => Environment::new(),
+        }
+    }
+
+    /// Which of two premises sorts first: by what it is called, by its
+    /// shape, then by where else the variables it holds occur. Two still
+    /// tied are alike in all but the names of their variables, as far as
+    /// [`canonical::structure`] tells, so the plans that go on from each
+    /// differ in those names alone. The names then decide, so that a body
+    /// has one plan however it is listed.
+    fn compare(&self, one: usize, other: usize) -> Ordering {
+        self.called(one)
+            .cmp(&self.called(other))
+            .then_with(|| self.shape(one).cmp(self.shape(other)))
+            .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
+    }
+
+    /// Whether two premises are alike in all but the names of their
+    /// variables.
+    fn alike(&self, one: usize, other: usize) -> bool {
+        self.called(one) == self.called(other)
+            && self.shape(one) == self.shape(other)
+            && self.places()[one].structure == self.places()[other].structure
+    }
+
+    /// What a premise is called: a read by the relation it names, one of a
+    /// concept by its first field, a comparison by its own name. It tells
+    /// most premises apart without encoding them.
+    fn called(&self, index: usize) -> (Option<&Relation>, Option<&str>) {
+        let Premise::Assert(proposition) = &self.costs.premises[index] else {
+            return (None, None);
+        };
+        let the = match proposition {
+            Proposition::Attribute(query) => query.the(),
+            Proposition::OptionalAttribute(query) => query.query().the(),
+            Proposition::Concept(query) => {
+                let field = query.predicate.with().iter().next();
+                return (None, field.map(|(name, _)| name));
+            }
+            Proposition::Constraint(constraint) => return (None, Some(constraint.name())),
+            _ => return (None, None),
+        };
+        match the {
+            Term::Constant(Value::Symbol(relation)) => (Some(relation), None),
+            _ => (None, None),
+        }
+    }
+
+    fn shape(&self, index: usize) -> &[u8] {
+        let shapes = self
+            .shapes
+            .get_or_init(|| vec![OnceCell::new(); self.needs.len()]);
+        shapes[index].get_or_init(|| canonical::shape(&self.costs.premises[index]))
+    }
+
+    /// The [`Place`] of each premise.
+    fn places(&self) -> &[Place] {
+        self.places.get_or_init(|| {
+            let premises = self.costs.premises;
+            let shapes = (0..premises.len())
+                .map(|at| self.shape(at).to_vec())
+                .collect();
+            let mut sorted: Vec<_> = canonical::structure(premises, shapes)
+                .into_iter()
+                .zip(premises.iter().map(canonical::held))
+                .enumerate()
+                .map(|(at, (structure, held))| (structure, held, at))
+                .collect();
+            sorted.sort();
+            let mut places = vec![Place::default(); premises.len()];
+            let mut structure = 0;
+            for (own, (kind, _, at)) in sorted.iter().enumerate() {
+                if own > 0 && sorted[own - 1].0 != *kind {
+                    structure += 1;
+                }
+                places[*at] = Place { structure, own };
+            }
+            places
+        })
+    }
+
+    /// Plan the premise at `index` on `way`, and give the variables it
+    /// binds. What the premises that hold one of them cost is asked again:
+    /// the others cost what they did, or still cannot run.
+    fn plan(&self, way: &mut Way, index: usize) -> Environment {
+        let binds = self.binds(way, index);
+        way.offers[index] = Offer::Taken;
+        if binds.is_empty() {
+            return binds;
+        }
+        way.bound.absorb(&binds);
+        // A range between two variables moves the cost of premises that hold
+        // neither, so with one every premise is asked again.
+        let ranging = self.costs.relative.is_some();
+        for (at, offer) in way.offers.iter_mut().enumerate() {
+            let needs = &self.needs[at];
+            if !matches!(offer, Offer::Taken) && (ranging || needs.holds(&binds)) {
+                *offer = self.costs.of(at, needs, &way.bound);
+            }
+        }
+        binds
+    }
+}
+
+/// Keep of `tied` those `cost` gives the least.
+fn keep_least<Cost: Ord + Copy>(tied: &mut Vec<usize>, cost: impl Fn(usize) -> Cost) {
+    let costs: Vec<Cost> = tied.iter().map(|at| cost(*at)).collect();
+    let least = costs.iter().min().copied();
+    let mut costs = costs.into_iter();
+    tied.retain(|_| costs.next() == least);
+}
+
+/// Planning with nothing left out, in this thread.
+#[cfg(test)]
+pub(super) mod exhaustive {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn on() -> bool {
+        ON.with(Cell::get)
+    }
+
+    /// What `plan` plans, going on from every premise tied.
+    pub fn planning<Plan>(plan: impl FnOnce() -> Plan) -> Plan {
+        ON.with(|on| on.set(true));
+        let planned = plan();
+        ON.with(|on| on.set(false));
+        planned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::super::Conjunction;
+    use super::super::Planner;
+    use super::exhaustive;
+    use crate::rule::DeduceDescriptor;
+    use crate::{DeductiveRule, Environment};
+    use anyhow::Result;
+    use serde_json::{Value as Json, json};
+
+    /// A stream of numbers that is the same each run.
+    struct Draw(u64);
+
+    impl Draw {
+        /// A number below `below`.
+        fn below(&mut self, below: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut mixed = self.0;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((mixed ^ (mixed >> 31)) % below as u64) as usize
+        }
+    }
+
+    fn var(name: &str) -> Json {
+        json!({ "?": { "name": name } })
+    }
+
+    /// A read of a field: `kind` 0 for one value, 1 for many, 2 for one that
+    /// may be missing and 3 for one that is with a value of its own then.
+    fn field(kind: usize, relation: usize, of: &str, is: &str) -> Vec<Json> {
+        let the = format!("test.order/r{relation}");
+        let read = |cardinality: &str, optional: bool, is: Json| {
+            json!({
+                "assert": {
+                    "the": { "symbol:": the }, "cardinality": cardinality, "optional": optional
+                },
+                "where": { "of": var(of), "is": is }
+            })
+        };
+        match kind {
+            0 => vec![read("one", false, var(is))],
+            1 => vec![read("many", false, var(is))],
+            2 => vec![read("one", true, var(is))],
+            _ => {
+                let held = format!("{is}-held");
+                vec![
+                    read("one", true, var(&held)),
+                    json!({
+                        "assert": "coalesce",
+                        "where": { "source": var(&held), "fallback": var(of), "is": var(is) }
+                    }),
+                ]
+            }
+        }
+    }
+
+    /// The plans of the body `when` with nothing bound and with its subject
+    /// bound, as the shortcuts leave them and as going on from every premise
+    /// tied does. `None` for a body that is no rule.
+    fn planned(when: &[Json], unless: &[Json]) -> Option<Vec<(Conjunction, Conjunction)>> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "test.order/out" }, "of": var("this"), "is": var("out")
+            }],
+            "when": when,
+            "unless": unless
+        }))
+        .expect("a rule reads");
+        let rule: DeductiveRule = rule.compile().ok()?;
+        let analysis = rule.analysis();
+        let planner = || Planner::with_types(analysis.premises.clone(), analysis.types.clone());
+        let mut plans = Vec::new();
+        for bound in [&[][..], &["this"]] {
+            let mut scope = Environment::new();
+            for name in bound {
+                scope.add(*name);
+            }
+            plans.push((
+                planner().plan(&scope).ok()?,
+                exhaustive::planning(|| planner().plan(&scope)).ok()?,
+            ));
+        }
+        Some(plans)
+    }
+
+    /// A concept of many fields, each required, optional, with a default or
+    /// of many values, is planned as it is when the rest is planned after
+    /// each of the fields tied.
+    #[dialog_common::test]
+    fn it_plans_a_concept_of_many_fields_as_following_each_does() -> Result<()> {
+        let mut draw = Draw(1);
+        let mut compared = 0;
+        for _ in 0..300 {
+            let mut when = field(draw.below(2), 0, "this", "out");
+            for at in 1..2 + draw.below(9) {
+                when.extend(field(draw.below(4), at, "this", &format!("v{at}")));
+            }
+            let Some(plans) = planned(&when, &[]) else {
+                continue;
+            };
+            for (shortcut, followed) in plans {
+                assert_eq!(shortcut, followed, "{when:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "{compared} compared");
+        Ok(())
+    }
+
+    /// So is a body whose premises share variables any way.
+    #[dialog_common::test]
+    fn it_plans_a_random_body_as_following_each_does() -> Result<()> {
+        let mut draw = Draw(2);
+        let names = ["this", "out", "a", "b", "c", "d"];
+        let mut compared = 0;
+        for _ in 0..1500 {
+            let mut when = field(draw.below(2), 0, "this", "out");
+            for at in 1..2 + draw.below(6) {
+                let of = names[draw.below(names.len())];
+                let is = match draw.below(3) {
+                    0 => format!("v{at}"),
+                    _ => names[draw.below(names.len())].to_string(),
+                };
+                when.extend(field(draw.below(4), draw.below(5), of, &is));
+            }
+            let mut unless = Vec::new();
+            if draw.below(3) == 0 {
+                let of = names[draw.below(names.len())];
+                let is = names[draw.below(names.len())];
+                unless = field(0, draw.below(5), of, is);
+            }
+            let Some(plans) = planned(&when, &unless) else {
+                continue;
+            };
+            for (shortcut, followed) in plans {
+                assert_eq!(shortcut, followed, "{when:?} unless {unless:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 1000, "{compared} compared");
+        Ok(())
+    }
+}
