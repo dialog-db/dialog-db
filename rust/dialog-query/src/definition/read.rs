@@ -75,16 +75,6 @@ impl Definition {
     /// anyone. What is read has `value` as its [`Definition::write`]: a value
     /// that says the same in another way is refused.
     pub fn read(value: &Value) -> Result<Definition, ReadError> {
-        let definition = Self::said(value)?;
-        match definition.write() {
-            Ok(written) if written == *value => Ok(definition),
-            Ok(written) => Err(super::error::differing(value, &written)),
-            Err(_) => expected(Part::Definition, value),
-        }
-    }
-
-    /// The definition `value` says, in whatever way.
-    fn said(value: &Value) -> Result<Definition, ReadError> {
         let parts = list(value);
         let Some([opens, body]) = parts.as_deref() else {
             return expected(Part::Definition, value);
@@ -182,6 +172,14 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }
             if !word::is_formula(name) {
                 return expected(Part::Premise, value);
+            }
+            if spelled != name
+                && name
+                    .split('/')
+                    .next()
+                    .is_some_and(|domain| domain != name && !domain.is_empty())
+            {
+                return Err(ReadError::spelling(value, "its name has no `/` before it"));
             }
             Ok(Premise::Formula(Formula {
                 input: shape(left)?,
@@ -315,26 +313,35 @@ fn is_position(entity: &Entity) -> bool {
 }
 
 /// What `value` says of the term after it: a type by its word, or the cases.
-fn kind(value: &Value) -> Option<Kind> {
+fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
     let Value::Composite(composite) = value else {
-        return word(value).and_then(word::TypeWord::read).map(Kind::Type);
+        return Ok(word(value).and_then(word::TypeWord::read).map(Kind::Type));
     };
     if !composite.is_tuple() {
-        return None;
+        return Ok(None);
     }
-    let cases = composite.items().map(|case| match case {
-        Value::Entity(case) => Some(case),
-        _ => None,
-    });
-    let cases: BTreeSet<Entity> = cases.collect::<Option<_>>()?;
-    (!cases.is_empty()).then_some(Kind::Cases(cases))
+    let mut cases = BTreeSet::new();
+    let mut ordered = true;
+    for case in composite.items() {
+        let Value::Entity(case) = case else {
+            return Ok(None);
+        };
+        ordered &= cases.last().is_none_or(|last| *last < case);
+        cases.insert(case);
+    }
+    match (cases.is_empty(), ordered) {
+        (true, _) => Ok(None),
+        (_, true) => Ok(Some(Kind::Cases(cases))),
+        (_, false) => Err(ReadError::spelling(value, "its cases in order, each once")),
+    }
 }
 
 /// The term `(type ?0)` or `(type _)` is. `None` where `value` is no list
 /// that opens with a type.
 fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
     let parts = list(value).unwrap_or_default();
-    let Some(kind) = parts.first().and_then(kind) else {
+    let kind = parts.first().map(kind).transpose()?.flatten();
+    let Some(kind) = kind else {
         return Ok(None);
     };
     match parts.get(1).filter(|_| parts.len() == 2).and_then(word) {
@@ -354,6 +361,12 @@ fn term(value: &Value) -> Result<Term, ReadError> {
         }
         return match list(value).as_deref() {
             Some([opens, held]) if word(opens) == Some(word::QUOTE) => {
+                if super::write::bare(held) {
+                    return Err(ReadError::spelling(
+                        value,
+                        "with no quote, which says no more",
+                    ));
+                }
                 Ok(Term::Constant(held.clone()))
             }
             _ => expected(Part::Term, value),
@@ -384,7 +397,15 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
     if let Some([opens, held]) = list(value).as_deref() {
         match word(opens) {
             Some(word::OPTION) => return shape(held).map(|held| Shape::Optional(Box::new(held))),
-            Some(word::QUASIQUOTE) => return quoted(held),
+            Some(word::QUASIQUOTE) => {
+                return match quoted(held)? {
+                    held @ Shape::List(_) => Ok(held),
+                    _ => Err(ReadError::spelling(
+                        value,
+                        "with no quasiquote, which only a list stands under",
+                    )),
+                };
+            }
             _ => {}
         }
     }
@@ -393,11 +414,23 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
 
 fn quoted(value: &Value) -> Result<Shape, ReadError> {
     let Some(items) = list(value) else {
+        if word(value) == Some(word::UNQUOTE) {
+            return Err(ReadError::spelling(value, "`(unquote unquote)`"));
+        }
         return parts(value, Mode::Quoted);
     };
     if items.first().and_then(word) == Some(word::UNQUOTE) {
         return match items.as_slice() {
-            [_, held] => shape(held),
+            [_, held] => {
+                let held = shape(held)?;
+                match super::write::stands_quoted(&held) {
+                    false => Ok(held),
+                    true => Err(ReadError::spelling(
+                        value,
+                        "with no unquote, which it needs not under a quasiquote",
+                    )),
+                }
+            }
             _ => expected(Part::Shape, value),
         };
     }
