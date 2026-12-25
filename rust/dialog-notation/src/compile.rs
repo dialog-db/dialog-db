@@ -2053,6 +2053,21 @@ fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
 }
 
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }
@@ -2791,14 +2806,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =
