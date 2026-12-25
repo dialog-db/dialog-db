@@ -49,8 +49,8 @@ use crate::rules::error::{
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
 use crate::stack::durable::{
-    Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
-    point, read_failure,
+    Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
+    merge_claims, point, read_failure,
 };
 use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
@@ -83,7 +83,7 @@ use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
 use std::collections::BTreeSet;
 use std::iter::once;
 use std::iter::repeat_n;
@@ -2581,6 +2581,18 @@ pub(super) type Link = (
     Vec<Written>,
 );
 
+/// How many durable layers one link mints at once.
+const LAYERS_TOGETHER: usize = 16;
+
+/// What the writes of one link into a durable layer come to.
+struct Landed {
+    /// Where the layer stands.
+    stood: Stood,
+    /// The claims the layer's pointer retracts, when the pointer is to be
+    /// written: `None` for a layer that stands where it stood.
+    retract: Option<Vec<Pointed>>,
+}
+
 /// Take the writes into `durables` out of `ticks` and mint each
 /// layer's, every tick of them together, as the layer's next tree: on
 /// the tree an earlier link of the chain minted for it (`staged`), or on
@@ -2659,44 +2671,71 @@ where
         merge_shares(&mut writes, into);
     }
     ticks.retain(|tick| !tick.is_empty());
-    for (layer, share) in writes {
+    // No layer's mint reads what another's writes, so the layers are read
+    // together. What each comes to is taken in the order of the writes, the
+    // first refusal included.
+    let finds: Vec<Finds<'_>> = writes.iter().map(|_| Finds::over(state)).collect();
+    let mut minting = Vec::with_capacity(writes.len());
+    for ((layer, share), finds) in writes.into_iter().zip(&finds) {
         let Some(durable) = durables.iter().find(|durable| durable.layer == layer) else {
             continue;
         };
         let at = staged.iter().position(|stood| stood.layer == layer);
         let earlier = at.map(|at| staged.remove(at));
-        // A write that cannot read through the tree it would build on
-        // takes that tree out of the layer and is made again: at most
-        // once a claim, and once more for a read that answered when
-        // asked of the local archive.
-        let mut again = durable.contested.len() + durable.unread.len() + 3;
-        let mut answered = false;
-        let mut told = Vec::new();
-        let stood = loop {
-            told.clear();
-            let minting = mint_durable(
-                state,
-                durable,
-                &share,
-                earlier.clone(),
-                pointers,
-                operator,
-                asked.is_some().then_some(&mut told),
-                &mut answered,
-                env,
-            );
-            match Box::pin(minting).await? {
-                Ok(stood) => break stood,
-                Err(error) if again == 0 => return Err(error),
-                Err(_) => again -= 1,
+        let pointed = writes_pointer(pointers, &layer);
+        let tells = asked.is_some();
+        minting.push(Box::pin(async move {
+            // A write that cannot read through the tree it would build on
+            // takes that tree out of the layer and is made again: at most
+            // once a claim, and once more for a read that answered when
+            // asked of the local archive.
+            let mut again = durable.contested.len() + durable.unread.len() + 3;
+            let mut answered = false;
+            let mut told = Vec::new();
+            loop {
+                told.clear();
+                let minting = mint_durable(
+                    finds,
+                    durable,
+                    &share,
+                    earlier.clone(),
+                    pointed,
+                    operator,
+                    tells.then_some(&mut told),
+                    &mut answered,
+                    env,
+                );
+                let minted = match Box::pin(minting).await {
+                    Ok(Ok(landed)) => Ok((durable, landed, told)),
+                    Ok(Err(_)) if again > 0 => {
+                        again -= 1;
+                        continue;
+                    }
+                    Ok(Err(error)) | Err(error) => Err(error),
+                };
+                return (finds, minted);
             }
-        };
+        }));
+    }
+    let mut minting = stream::iter(minting).buffered(LAYERS_TOGETHER);
+    while let Some((finds, minted)) = minting.next().await {
+        // Of the trees that do not read through, the stack learns what the
+        // writes up to the first refusal found, as if made one by one.
+        finds.settle();
+        let (durable, landed, told) = minted?;
         if let Some(asked) = &mut asked {
             for (fact, held) in told {
                 asked.found(&durable.layer, fact, held);
             }
         }
-        staged.extend(stood);
+        let Some(Landed { stood, retract }) = landed else {
+            continue;
+        };
+        if let (Some(retract), Some(revision)) = (retract, &stood.revision) {
+            let apart = stood.apart.is_some();
+            point(pointers, &stood.layer, revision, &retract, apart);
+        }
+        staged.push(stood);
     }
     Ok(staged)
 }
@@ -2704,14 +2743,14 @@ where
 /// Mint `share`, the writes of one link into the durable layer
 /// `durable`, as the layer's next tree, on the tree `earlier`, an
 /// earlier link of the chain, left it at, or on what the claims of its
-/// pointer name, and write its pointer facts into `pointers`
-/// ([`mint_durables`]). `None` when the writes leave a layer that stands
-/// nowhere as it was.
+/// pointer name ([`mint_durables`], which writes the layer's pointer).
+/// `pointed` says that the link names the layer's pointer already. `None`
+/// when the writes leave a layer that stands nowhere as it was.
 ///
 /// `Err` of the failure, inside `Ok`, when the write could not read
 /// through the tree it builds on and that tree is now held as one that
 /// does not read through
-/// ([`Durables::fault`](crate::stack::durable::Durables::fault)), or the
+/// ([`Finds::fault`]), or the
 /// read answered when asked of the local archive alone: the caller mints
 /// again. Made again, the write finds the layer's newest claim among the
 /// claims naming that tree, and is refused with
@@ -2734,16 +2773,16 @@ where
 /// beside another holds no retraction of what that one holds.
 #[allow(clippy::too_many_arguments)]
 async fn mint_durable<Env>(
-    state: &Durables,
+    state: &Finds<'_>,
     durable: &DurableLayer,
     share: &Changes,
     earlier: Option<Stood>,
-    pointers: &mut Changes,
+    pointed: bool,
     operator: &Capability<Operator>,
     told: Option<&mut Vec<(Fact, bool)>>,
     answered: &mut bool,
     env: &Env,
-) -> Result<Result<Option<Stood>, CommitError>, CommitError>
+) -> Result<Result<Option<Landed>, CommitError>, CommitError>
 where
     Env: Provider<BlobSize>
         + Provider<BlobImport>
@@ -2839,7 +2878,7 @@ where
         None if (!durable.contested.is_empty()
             || !durable.unread.is_empty()
             || standing.is_some())
-            && !writes_pointer(pointers, &layer) =>
+            && !pointed =>
         {
             let claims: Vec<Pointed> = durable
                 .contested
@@ -2966,24 +3005,22 @@ where
     };
     let revision = match minted {
         Some(minted) => {
-            point(pointers, &layer, &minted, &retract, apart.is_some());
+            moved = true;
             minted
         }
         None => match base {
-            Some(base) => {
-                if moved {
-                    point(pointers, &layer, &base, &retract, apart.is_some());
-                }
-                base
-            }
+            Some(base) => base,
             None => return Ok(Ok(None)),
         },
     };
-    Ok(Ok(Some(Stood {
-        layer,
-        revision: Some(revision),
-        apart,
-        left: Left::Written { beside, unread },
+    Ok(Ok(Some(Landed {
+        stood: Stood {
+            layer,
+            revision: Some(revision),
+            apart,
+            left: Left::Written { beside, unread },
+        },
+        retract: moved.then_some(retract),
     })))
 }
 
@@ -3006,7 +3043,7 @@ where
 /// through. A claim whose revision this replica never read is not among
 /// them: the layer never stood at what it holds.
 async fn retracts_beside(
-    state: &Durables,
+    state: &Finds<'_>,
     layer: &Entity,
     share: &Changes,
     base: Option<&Revision>,

@@ -96,7 +96,8 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::mem::take;
+use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
 
 use base58::{FromBase58 as _, ToBase58 as _};
@@ -1039,6 +1040,64 @@ pub(crate) struct Durables {
     faults: RwLock<HashMap<TreeReference, Unread>>,
 }
 
+/// The trees one write into a layer finds not to read through, kept beside
+/// what the stack knows until the write is settled.
+///
+/// The writes of a link run together, and are settled in their order: once
+/// one is refused, what the ones behind it found is dropped with them. A
+/// tree they could not read is one this replica may hold a moment later,
+/// and no commit was refused for it, so the layer goes on being read.
+pub(crate) struct Finds<'a> {
+    durables: &'a Durables,
+    found: RwLock<Vec<(TreeReference, Unread)>>,
+}
+
+impl<'a> Finds<'a> {
+    /// Nothing found yet, over what `durables` know.
+    pub(crate) fn over(durables: &'a Durables) -> Self {
+        Self {
+            durables,
+            found: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Hold `tree` as one that does not read through, for `why`, for this
+    /// write alone until it is [settled](Self::settle).
+    pub(crate) fn fault(&self, tree: &TreeReference, why: Unread) {
+        self.found.write().push((tree.clone(), why));
+    }
+
+    /// Why `tree` is held as one that does not read through, by this write
+    /// or by the stack.
+    pub(crate) fn faulted(&self, tree: &TreeReference) -> Option<Unread> {
+        let found = self.found.read();
+        let own = found.iter().rev().find(|(held, _)| held == tree);
+        own.map(|(_, why)| why.clone())
+            .or_else(|| self.durables.faulted(tree))
+    }
+
+    /// Whether `tree` is held as one that does not read through, without
+    /// copying why.
+    pub(crate) fn is_faulted(&self, tree: &TreeReference) -> bool {
+        self.found.read().iter().any(|(held, _)| held == tree) || self.durables.is_faulted(tree)
+    }
+
+    /// Tell the stack what this write found ([`Durables::fault`]).
+    pub(crate) fn settle(&self) {
+        for (tree, why) in take(&mut *self.found.write()) {
+            self.durables.fault(&tree, why);
+        }
+    }
+}
+
+impl Deref for Finds<'_> {
+    type Target = Durables;
+
+    fn deref(&self) -> &Durables {
+        self.durables
+    }
+}
+
 impl Durables {
     /// The durable `layers` of a stack on `primary`, by `profile`.
     pub(crate) fn new(primary: &Branch, layers: Vec<Entity>, profile: &Did) -> Self {
@@ -1890,7 +1949,15 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     env: &Env,
 ) -> Result<Changes, CommitError> {
     let mut changes = Changes::new();
-    let merged = Box::pin(merge_claims(durables, layer, claims, unread, ours, env)).await?;
+    let merged = Box::pin(merge_claims(
+        &Finds::over(durables),
+        layer,
+        claims,
+        unread,
+        ours,
+        env,
+    ))
+    .await?;
     match (&merged.revision, ours) {
         (Some(revision), _) if merged.moved => point(
             &mut changes,
@@ -2018,7 +2085,7 @@ pub(crate) async fn context_of(
 /// merge either, and is among the claims answered as unread. A sync
 /// never fails for a block missing from a tree a peer wrote.
 pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
-    durables: &Durables,
+    durables: &Finds<'_>,
     layer: &Entity,
     claims: &[Pointed],
     unread: &[Pointed],
