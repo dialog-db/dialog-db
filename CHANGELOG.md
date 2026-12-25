@@ -375,6 +375,34 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A composite costs what its bytes do, however deep it nests
+
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
+
 ### A premise that reads a member of a record holds only where the record has it
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
@@ -1020,6 +1048,28 @@ change an answer.
 #### Compatibility and migration
 
 - Nothing a replica stores changes, and nothing is rewritten.
+
+### A composite reads a scalar once, however often it names it
+
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
 
 ### A batch on a branch reads the branch's metadata
 
@@ -2321,6 +2371,27 @@ anything it reads changed wrote at times its author did not name.
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
 
+### A sized number type is held to its size wherever a rule writes it
+
+[#1749](https://github.com/dialog-db/dialog-db/pull/1749), for [#1689](https://github.com/dialog-db/dialog-db/issues/1689).
+
+`(natural8 ?v)` beside a read, and `(option (natural8 ?v))` for a member of a
+record, were compiled to `natural`, without the size. A fact's own value and a
+member that has to be there kept it.
+
+What this changes for you:
+
+- `{:m (option ?v)}` under a claim of `{:m (option natural8)}` leaves out a
+  record whose `:m` is 300, as it leaves out one whose `:m` is a text. It gave
+  300. Under `float32` it gives the nearest `float32`, as the plain member does.
+- `(natural8 ?v)` alone does not hold of 300, and `(unless (natural8 ?v))`
+  keeps 300.
+- Both now read 2.5 as 2, as `{:m ?v}` under `{:m natural8}` does. They gave
+  no row for it, and the unsized `(natural ?v)` still gives none.
+- A rule with a sized type shows with it when it is read back.
+
+Why: a type means the same wherever it is written.
+
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
@@ -3207,6 +3278,51 @@ writing it out and reading it back may not change it.
   identity of the rule with its need; a build before this one renamed it to
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
+
+### Retracting one value leaves the other values its commit wrote
+
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- Replacing a value is not covered. When one commit wrote two values of a cell
+  that both stand and a cardinality one write then replaces one of them, a
+  merge can still take out both. The record of a replacement does not say
+  which value it replaced.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for hundreds: they are settled together, up
+  to 256 at once.
+- `BufferedBatch::amend_reusing` and `BufferedBatch::apply_telling` take what
+  the batches that wrote the version replaced, from
+  `BufferedBatch::take_replaced`. Pass `Replaced::default()` for a batch that
+  amends nothing. A transaction does this for its `amend()`.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form: the
+  retraction a commit now adds is one like any other, which older releases
+  read. The retractions already stored are read the new way too.
+- A commit of an older release that replaced a value and took the new one out
+  again has no such retraction. When one earlier commit had written both values,
+  the replaced one can come back: retract it again.
+- A value already lost does not come back: assert it again.
+- A replica on an older release still loses the other value, and passes the
+  loss on. A group is safe once every replica in it is upgraded.
 
 ### `(retract (s :a _))` retracts every fact it matches
 
@@ -5347,9 +5463,10 @@ What this changes for you:
   changes.
 - One way to lose a fact is left,
   [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
-  commit writes two values of one attribute of an entity and one of them is
-  retracted, a merge can take the other away too. Written in two commits,
-  both are safe.
+  commit writes two values of one attribute of an entity and a cardinality
+  one write replaces one of them, or a commit retracts one and writes it
+  again, a merge can take the other away too. Written in two commits, both
+  are safe.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.
@@ -15135,6 +15252,11 @@ and names the rule.
   An entity an older release wrote through a parse whose rendering does
   not read back was already refused by its reads and stays so: this
   release refuses the parse instead. Nothing for an embedder to run.
+- A rule with a type of numbers of a size alone, or in a member that may be
+  missing, has another identity when it is written again. One stored by an
+  earlier build of 0.6 keeps its body, and answers without the size until it is
+  retracted. 0.5.0 stored none: its engine had no record patterns, and no
+  notation.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
