@@ -4032,10 +4032,13 @@ What this changes for you:
 
 - No rule and no query makes a composite, or a text by `text/concatenate`,
   `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
-  not. Outside a cycle the row that would hold it is left out, as one that would
-  nest too deep is, and that is not reported yet
-  ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). What is written
-  or read is not made, and may be larger.
+  not. What is written or read is not made, and may be larger.
+- If a rule of yours outside any cycle makes such a value, or a query does, the
+  row that would hold it is missing from the answer: there is no error, and
+  `dialog.rule/error` does not name the rule yet
+  ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). The rule's other
+  rows answer. A photo that a rule puts into a map counts, so store what is that
+  large as a fact and join it where it is read.
 - A long count that used to answer may now be left out: about
   1,000 things to more than 251 each, or about one thing to more than 999 by a
   rule that joins every two of its counts. `dialog.rule/error` names the limits.

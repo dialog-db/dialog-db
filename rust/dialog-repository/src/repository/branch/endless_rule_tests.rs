@@ -1148,9 +1148,8 @@ fn whole_from(count: &str, from: &str, when: Vec<Json>) -> Result<DeductiveRule>
         more("m", "count"),
     ];
     premises.extend(when);
-    let rule: DeduceDescriptor =
-        serde_json::from_value(json!({ "deduce": whole(count), "when": premises }))?;
-    Ok(rule.compile()?)
+    let rule = json!({ "deduce": whole(count), "when": premises });
+    Ok(serde_json::from_value(rule)?)
 }
 
 /// The rows of the concept: its thing, its mark and its count.
