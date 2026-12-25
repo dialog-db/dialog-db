@@ -191,12 +191,14 @@ fn cost(
 /// ask no more than the ranges hold. A read one scan drives probes the note
 /// of each row, and keeps the row where its layer holds none.
 ///
-/// One test, since the requests are counted for the whole process.
+/// The requests are counted for the whole process, so it takes its turn with
+/// the other tests that count them.
 ///
 /// Before #1331 the same reads, at the same cost, gave the half of the rows
 /// whose layer holds a note, and failed over one layer.
 #[test]
 fn it_reads_an_optional_field_in_a_bound_layer_for_the_cost_of_its_ranges() -> Result<()> {
+    let _counting = crate::COUNTING.blocking_lock();
     // Of 1,000 documents: the layers, whether each document is shared with
     // every one, whether one scan drives the read, whether the reader fetches
     // ahead, and the round trips and requests it takes. A smaller tree
