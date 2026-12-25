@@ -1126,6 +1126,121 @@ async fn wrapped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// The fields of a concept of several: the count holds one value or many.
+fn whole(count: &str) -> Json {
+    json!({ "with": {
+        "mark": { "the": "w/mark", "cardinality": "many" },
+        "name": { "the": "w/name", "cardinality": "one" },
+        "count": { "the": "w/count", "cardinality": count }
+    } })
+}
+
+/// A rule concluding the concept of `count` whole, from what it holds of
+/// `from` with a count one lower.
+fn whole_from(count: &str, from: &str, when: Vec<Json>) -> Result<DeductiveRule> {
+    let mut premises = vec![
+        json!({
+            "assert": whole(count),
+            "where": {
+                "this": var(from), "mark": var("mark"), "name": var("name"), "count": var("m")
+            }
+        }),
+        more("m", "count"),
+    ];
+    premises.extend(when);
+    let rule: DeduceDescriptor =
+        serde_json::from_value(json!({ "deduce": whole(count), "when": premises }))?;
+    Ok(rule.compile()?)
+}
+
+/// The rows of the concept: its thing, its mark and its count.
+async fn wholes<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    query: ConceptQuery,
+) -> Result<BTreeSet<(String, String, String)>> {
+    let found = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(found.iter().map(whole_row).collect())
+}
+
+fn whole_row(row: &ConceptConclusion) -> (String, String, String) {
+    let held = |name: &str| format!("{:?}", row.source().value_of(name));
+    (row.entity().to_string(), held("mark"), held("count"))
+}
+
+/// A rule that concludes a concept of several fields whole from itself, one
+/// higher each time, is left out and reported, whether the count holds one
+/// value or many. One that ends, along links, answers a row for each mark of
+/// each thing with the count its links give.
+async fn whole_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for count in ["one", "many"] {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let other = repo.branch("other").open().perform(session).await?;
+        let mut facts = Changes::new();
+        for mark in 1..=3 {
+            number(&mut facts, "w/mark", "t:0", mark)?;
+        }
+        number(&mut facts, "w/name", "t:0", 9)?;
+        number(&mut facts, "w/count", "t:0", 0)?;
+        for at in 1..=50 {
+            facts.associate(
+                "w/next".parse()?,
+                format!("t:{at}").parse()?,
+                Value::Entity(format!("t:{}", at - 1).parse()?),
+                Cardinality::Many,
+            );
+        }
+        let along = whole_from(count, "from", vec![read("w/next", "this", "from")])?;
+        along.assert(&mut facts);
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+
+        let mut terms = Parameters::new();
+        for name in ["this", "mark", "name", "count"] {
+            terms.insert(name.into(), Term::var(name));
+        }
+        let query = ConceptQuery {
+            predicate: serde_json::from_value(whole(count))?,
+            terms,
+        };
+        let expected: BTreeSet<_> = (0..=50u128)
+            .flat_map(|at| (1..=3u128).map(move |mark| (at, mark)))
+            .map(|(at, mark)| {
+                let held = |number| format!("{:?}", Some(&Value::UnsignedInt(number)));
+                (format!("t:{at}"), held(mark), held(at))
+            })
+            .collect();
+        let mut subscription = main.subscribe(query.clone());
+        let first = subscription.poll(session).await?.expect("an answer");
+        let live: BTreeSet<_> = first.asserted.iter().map(whole_row).collect();
+        assert_eq!(live, expected, "{count}");
+        assert_eq!(wholes(&main, session, query.clone()).await?, expected);
+        assert_left_out(&main, session, &[]).await?;
+
+        let endless = whole_from(count, "this", vec![])?;
+        arrive(&other, session, installing(&endless)).await?;
+        main.pull(Download::MinimalRanges)
+            .from(&other)
+            .perform(session)
+            .await?;
+        assert_eq!(wholes(&main, session, query).await?, expected, "{count}");
+        if let Some(next) = subscription.poll(session).await? {
+            assert!(
+                next.asserted.is_empty() && next.retracted.is_empty(),
+                "{count}"
+            );
+        }
+        assert_left_out(&main, session, &[endless.this()]).await?;
+    }
+    Ok(())
+}
+
 /// Rules that read no relation of their own, each doubling what the one before
 /// it concludes, end no read either: a value is made up to the limit of one
 /// and no further, and every other relation answers.
@@ -1246,6 +1361,13 @@ async fn it_leaves_out_a_rule_whose_values_hold_each_other_within_the_limits_of_
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     Box::pin(wrapped_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_a_rule_that_counts_in_a_whole_concept() -> Result<()> {
+    let _limits = small();
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(whole_scenario(&session, &peer)).await
 }
 
 #[dialog_common::test]
