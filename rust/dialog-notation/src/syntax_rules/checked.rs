@@ -10,7 +10,7 @@ use dialog_query::definition::syntax::SyntaxRule;
 use dialog_repository::Branch;
 
 use super::approval::{Approvals, unwritten};
-use super::engine::{Expanded, Rules};
+use super::engine::{EITHER_PREMISE, Either, Expanded, Rules};
 use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
@@ -19,8 +19,9 @@ use crate::check::check_made;
 use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::APPROVED;
+use crate::view::shape::ShapeError;
 use crate::{
-    Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Severity, Step, Syntax, Written,
+    Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
     check_trees, parse_document,
 };
 
@@ -461,6 +462,8 @@ fn compiled(
     // stands as written.
     let mut made = Vec::new();
     let mut origin: Vec<(usize, bool)> = Vec::new();
+    // Which of `made` are one form, by their places there.
+    let mut either: Vec<Either> = Vec::new();
     for (at, expanded) in others.iter().zip(expanded) {
         let place = || vec![Segment::Item(*at)];
         match expanded {
@@ -484,6 +487,11 @@ fn compiled(
                     ));
                 }
                 let as_written = expanded.forms.as_slice() == std::slice::from_ref(&trees[*at]);
+                let from = made.len();
+                either.extend(expanded.either.into_iter().map(|one| Either {
+                    places: one.places.iter().map(|at| from + at).collect(),
+                    ..one
+                }));
                 for form in expanded.forms {
                     origin.push((*at, as_written));
                     made.push(form);
@@ -499,11 +507,26 @@ fn compiled(
     let refused = said
         .iter()
         .any(|diagnostic| diagnostic.severity() == Severity::Error);
+    let selects = |one: &Either| one.read.applies() == Some("select");
+    let (selects, parted): (Vec<Either>, Vec<Either>) = either.into_iter().partition(selects);
     let mut checked = match refused {
         // A refusal refuses the text whole: nothing of it is compiled.
         true => check_trees(analyzer, Vec::new()),
-        false => check_made(analyzer, made, written.of_made(&origin)),
+        false => {
+            let several = as_one_rule(analyzer, &made, &parted);
+            let mut checked = check_made(analyzer, made, written.of_made(&origin));
+            one_shape(&mut checked, &parted);
+            // A form is refused once, by what is said of it as it stands.
+            let new = |said: &Diagnostic| !checked.refusals().any(|held| held.path == said.path);
+            let several: Vec<Diagnostic> = several.into_iter().filter(new).collect();
+            if !several.is_empty() {
+                checked.diagnostics.extend(several);
+                nothing(&mut checked);
+            }
+            checked
+        }
     };
+    joined(&mut checked, selects);
 
     // What the compiler said of a form the rules made is said of the
     // form it was made of: a way into a form that stands as written is
@@ -532,9 +555,194 @@ fn compiled(
             }
         }
     }
-    said.append(&mut checked.diagnostics);
+    // Several forms may be made of one, and what is said alike of two is
+    // said once.
+    for diagnostic in std::mem::take(&mut checked.diagnostics) {
+        let alike = |held: &Diagnostic| {
+            held.path == diagnostic.path
+                && held.message == diagnostic.message
+                && held.severity() == diagnostic.severity()
+        };
+        if !said.iter().any(alike) {
+            said.push(diagnostic);
+        }
+    }
     checked.diagnostics = said;
     checked
+}
+
+/// Make one query of the selects each of `either` is, by their places among
+/// the forms `checked` was compiled from ([`Query::either`]).
+///
+/// A select written again is compiled once and repeats the first, so one of
+/// a group may stand for a select outside it, and the other way round: each
+/// is given a step of its own where the two no longer answer alike.
+fn joined(checked: &mut Checked, either: Vec<Either>) {
+    if either.is_empty() || checked.refusals().next().is_some() {
+        return;
+    }
+    let mut asked: BTreeMap<usize, Query> = BTreeMap::new();
+    for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
+        if let Step::Query(query) = step {
+            asked.insert(*at, (**query).clone());
+        }
+    }
+    let first: BTreeMap<usize, usize> = checked.repeats.iter().copied().collect();
+    let query = |at: usize| asked.get(first.get(&at).unwrap_or(&at)).cloned();
+    let grouped: BTreeSet<usize> = either
+        .iter()
+        .flat_map(|one| one.places.iter().copied())
+        .collect();
+
+    let mut steps: Vec<(usize, Step)> = Vec::new();
+    let mut repeats: Vec<(usize, usize)> = Vec::new();
+    for (step, at) in std::mem::take(&mut checked.steps)
+        .into_iter()
+        .zip(std::mem::take(&mut checked.step_forms))
+    {
+        if !(grouped.contains(&at) && matches!(step, Step::Query(_))) {
+            steps.push((at, step));
+        }
+    }
+    // A select on its own that repeats one of a group: the first of them
+    // asks, and the others repeat it.
+    let mut alone: BTreeMap<usize, usize> = BTreeMap::new();
+    for (again, first) in std::mem::take(&mut checked.repeats) {
+        match (grouped.contains(&again), grouped.contains(&first)) {
+            (true, _) => {}
+            (false, false) => repeats.push((again, first)),
+            (false, true) => match (alone.get(&first), query(first)) {
+                (Some(held), _) => repeats.push((again, *held)),
+                (None, Some(query)) => {
+                    alone.insert(first, again);
+                    steps.push((again, Step::Query(Box::new(query))));
+                }
+                (None, None) => repeats.push((again, first)),
+            },
+        }
+    }
+    let mut held: BTreeMap<Option<(String, String)>, usize> = BTreeMap::new();
+    for Either { places: group, .. } in either {
+        let Some(at) = group.first().copied() else {
+            continue;
+        };
+        let queries: Option<Vec<Query>> = group.iter().map(|at| query(*at)).collect();
+        let one = queries
+            .ok_or_else(|| {
+                Error::Unsupported(
+                    "a select has a premise that means either of several forms, and with one \
+                     of them it is no query of facts"
+                        .into(),
+                )
+            })
+            .and_then(Query::either);
+        match one {
+            Ok(one) => match held.get(&one.derives) {
+                Some(first) => repeats.push((at, *first)),
+                None => {
+                    held.insert(one.derives.clone(), at);
+                    steps.push((at, Step::Query(Box::new(one))));
+                }
+            },
+            Err(error) => {
+                let path = vec![Segment::Item(at)];
+                let said = Diagnostic::refused(None, path, error);
+                checked.diagnostics.push(said);
+            }
+        }
+    }
+    // The steps of a text are in the order of its forms.
+    steps.sort_by_key(|(at, _)| *at);
+    (checked.step_forms, checked.steps) = steps.into_iter().unzip();
+    checked.repeats = repeats;
+    if checked.refusals().next().is_some() {
+        nothing(checked);
+    }
+}
+
+/// Leave nothing of `checked` to apply: a refusal refuses the text whole.
+fn nothing(checked: &mut Checked) {
+    checked.steps.clear();
+    checked.step_forms.clear();
+    checked.analyzed.clear();
+    checked.analyzed_forms.clear();
+    checked.repeats.clear();
+    checked.landing = Default::default();
+}
+
+/// What is refused of a rule with a premise that means either of several
+/// forms, and of none of the rules it is `parted` into: that it gives a
+/// relation of one value several for one subject, each from an expansion
+/// that gives one.
+///
+/// It is what the notation says of the rule as its author wrote it, with
+/// such a premise a read of a relation of many values. `made` are the forms
+/// of the text, so the rule is read beside every claim of it.
+fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<Diagnostic> {
+    // Only a rule that deduces has such a check.
+    let deduces = |one: &&Either| {
+        let word = one.read.applies();
+        !matches!(word, Some("induce" | phase::document::EFFECT))
+    };
+    let asked: Vec<&Either> = parted.iter().filter(deduces).collect();
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    // Each is one rule here, after the other forms of the text.
+    let gone: BTreeSet<usize> = asked.iter().flat_map(|one| one.places.clone()).collect();
+    let others = made.iter().enumerate().filter(|(at, _)| !gone.contains(at));
+    let mut trees: Vec<Syntax> = others.map(|(_, form)| form.clone()).collect();
+    let from = trees.len();
+    trees.extend(asked.iter().map(|one| one.read.clone()));
+    let claim = format!("(claim (:{EITHER_PREMISE}* any) :syntax.{EITHER_PREMISE})");
+    trees.extend(crate::parse(&claim).into_iter().flatten());
+    let read = check_trees(analyzer, trees);
+    let several = |said: &Diagnostic| {
+        matches!(
+            said.refusal,
+            Some(Error::Shape(ShapeError::Undetermined(_)))
+        )
+    };
+    asked
+        .iter()
+        .enumerate()
+        .filter_map(|(count, one)| {
+            let at = one.places.first()?;
+            let here = |said: &&Diagnostic| said.path.first() == Some(&Segment::Item(from + count));
+            let said = read.refusals().filter(|said| several(said)).find(here)?;
+            let path = vec![Segment::Item(*at)];
+            Some(Diagnostic::refused(None, path, said.refusal.clone()?))
+        })
+        .collect()
+}
+
+/// Say of a view with a premise that means either of several forms what its
+/// author can act on. It is `parted` into a rule for each, and a view is
+/// kept by one rule, which the check says as if two had been written.
+fn one_shape(checked: &mut Checked, parted: &[Either]) {
+    for said in &mut checked.diagnostics {
+        let Some(Error::Shape(ShapeError::Redefined { .. })) = &said.refusal else {
+            continue;
+        };
+        let Some(Segment::Item(at)) = said.path.first() else {
+            continue;
+        };
+        let Some(one) = parted.iter().find(|one| one.places.contains(at)) else {
+            continue;
+        };
+        let Some((premise, rules)) = one.premises.first() else {
+            continue;
+        };
+        let error = Error::Several(
+            premise.clone(),
+            rules.clone(),
+            "it is a premise of a rule whose value is kept as a shape, a view's markup or a \
+             repeat, which one rule gives and not one for each expansion: hold the premise in a \
+             concept, and read the concept here"
+                .into(),
+        );
+        *said = Diagnostic::refused(said.form.clone(), said.path.clone(), error);
+    }
 }
 
 /// Say where in the text each diagnostic of `checked` is, by `written`,

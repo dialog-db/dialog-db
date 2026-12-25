@@ -51,6 +51,9 @@ const ADVICE: &str = "retract one of the rules, rename the operator one of them 
 /// of several forms: two such premises of two expansions each make four.
 const EITHER: usize = 64;
 
+/// The form that asks.
+const SELECT: &str = "select";
+
 /// What a form is given as its one part to find where it comes to stand
 /// ([`Rules::premise`]).
 const MARKED: &str = "\0here";
@@ -825,7 +828,27 @@ pub struct Expanded {
     /// What rules said about it, or about a form on the way, without
     /// refusing it.
     pub warnings: Vec<String>,
+    /// Which of `forms` are one form with a premise that means either of
+    /// several, written once for each. A select so written answers what any
+    /// of its forms does, each row once.
+    pub either: Vec<Either>,
 }
+
+/// One form with premises that mean either of several.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Either {
+    /// The places among [`Expanded::forms`] of the forms it is.
+    pub places: Vec<usize>,
+    /// The form with each such premise read of [`EITHER_PREMISE`], as a
+    /// relation that every expansion concludes would be: what the notation
+    /// asks of a rule as a whole is asked of this.
+    pub read: Syntax,
+    /// Each such premise, with the rules that expand it.
+    pub premises: Vec<(String, Vec<String>)>,
+}
+
+/// The relation, of many values, that an [`Either`]'s premises are read of.
+pub(super) const EITHER_PREMISE: &str = "either-premise/holds";
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("{what}: {error}"))
@@ -2266,6 +2289,8 @@ impl Rules {
                 made: 0,
                 forms: Vec::new(),
                 places: Vec::new(),
+                roots: Vec::new(),
+                either: Vec::new(),
                 sites: Vec::new(),
                 reference: None,
             })
@@ -2288,10 +2313,13 @@ impl Rules {
                 }
                 match walk.whole.is_empty() && walk.sites.is_empty() {
                     true => {
+                        let (forms, either) =
+                            in_place(walk.forms, walk.places, walk.roots, walk.either);
                         done[walk.slot] = Some(Ok(Expanded {
-                            forms: in_place(walk.forms, walk.places),
+                            forms,
                             through: walk.through,
                             warnings: walk.warnings,
+                            either,
                         }));
                     }
                     false => asking.push(walk),
@@ -2540,6 +2568,22 @@ impl Rules {
                 )));
             }
             walk.several = true;
+            let rules = quoted(
+                expansions
+                    .iter()
+                    .map(|(_, rule)| self.said_as(*rule))
+                    .collect(),
+            );
+            let root = walk.roots[site.within];
+            if !denied
+                && !walk
+                    .either
+                    .iter()
+                    .any(|(of, at, ..)| (*of, at) == (root, &site.path))
+            {
+                let premise = (root, site.path.clone(), node.clone(), rules);
+                walk.either.push(premise);
+            }
             for other in 1..=more {
                 let place = format!("{}+{other}", site.place);
                 stands.push(match denied {
@@ -2619,7 +2663,34 @@ impl Rules {
     /// the premises, and of two rules each would count its own. A premise
     /// that gathers, `(?t :todo/tag* (count ?n))`, is over its relation
     /// alone, whatever rule reads it.
+    ///
+    /// Of a `select` it is told by where it is written: after the pattern,
+    /// or in an `unless` there.
     fn premise(&self, form: &Syntax, path: &[Segment]) -> Result<bool, String> {
+        if form.applies() == Some(SELECT) {
+            let around = path
+                .split_last()
+                .and_then(|(_, around)| phase::node_at(form, around));
+            return match path {
+                [Segment::Item(0), ..] => Err(
+                    "it is the pattern the select answers by, or a part of it, where one form \
+                     stands"
+                        .into(),
+                ),
+                [Segment::Item(_)] if phase::fold::folds_rows(form) => Err(
+                    "the select around it gathers its rows in its pattern, which would be over \
+                     the rows of each expansion apart"
+                        .into(),
+                ),
+                [Segment::Item(_)] => Ok(false),
+                [Segment::Item(_), Segment::Item(_)]
+                    if around.and_then(Syntax::applies) == Some("unless") =>
+                {
+                    Ok(true)
+                }
+                _ => Err("one form stands in its place, which is no premise of a select".into()),
+            };
+        }
         let mut marked = form.clone();
         let node = part_mut(&mut marked, path).expect("a site is a part of its form");
         let word = node.applies().unwrap_or_default().to_string();
@@ -2666,7 +2737,7 @@ impl Rules {
     /// form inside one of them that a rule takes, and that stands in
     /// the core forms it is, is a place to ask about.
     ///
-    /// Only a core form is looked into, a rule or a write: a form of the
+    /// Only a core form or a `select` is looked into: a form of the
     /// notation's own spelling, `(deduce head premise…)`, is brought to
     /// its core forms by the notation's own rules to see what stands in
     /// them, and stays as it is spelled, so that the compiler reads
@@ -2688,7 +2759,9 @@ impl Rules {
             }
             let mut found = Vec::new();
             self.sites(&form, &mut Vec::new(), &mut found);
-            if !found.is_empty() {
+            // A select is no core form. What it reads is written in it as
+            // it stands, its pattern and its premises.
+            if !found.is_empty() && form.applies() != Some(SELECT) {
                 let standing = self.standing(&form);
                 found.retain(|path| {
                     phase::node_at(&form, path).is_some_and(|node| standing.contains(node))
@@ -2698,6 +2771,7 @@ impl Rules {
             let found = placed(&form, 0, &within.to_string(), found)?;
             walk.forms.push(form);
             walk.places.push(stands);
+            walk.roots.push(within);
             walk.sites
                 .extend(found.into_iter().map(|(path, place)| Site {
                     within,
@@ -3217,19 +3291,114 @@ struct Chain {
 
 /// `forms` in the order of `places`, a form that stands twice kept where
 /// it stands first.
-fn in_place(forms: Vec<Syntax>, places: Vec<Vec<usize>>) -> Vec<Syntax> {
+///
+/// Those of one root, `roots`, are one form whose premises, `either`, mean
+/// either of several, and are told as such by their places among the forms
+/// given. A select stands for itself only among those of its own root, or
+/// it would answer for another; a rule is given once.
+fn in_place(
+    forms: Vec<Syntax>,
+    places: Vec<Vec<usize>>,
+    roots: Vec<usize>,
+    either: Vec<(usize, Path, Syntax, Vec<String>)>,
+) -> (Vec<Syntax>, Vec<Either>) {
     if forms.len() < 2 {
-        return forms;
+        return (forms, Vec::new());
     }
-    let mut placed: Vec<(Vec<usize>, Syntax)> = places.into_iter().zip(forms).collect();
+    let mut placed: Vec<_> = places
+        .into_iter()
+        .zip(roots.into_iter().zip(forms))
+        .collect();
     placed.sort_by(|(one, _), (other, _)| one.cmp(other));
-    let mut kept: Vec<Syntax> = Vec::with_capacity(placed.len());
-    for (_, form) in placed {
-        if !kept.contains(&form) {
-            kept.push(form);
+    let mut groups: Vec<(usize, Vec<Syntax>)> = Vec::new();
+    for (_, (root, form)) in placed {
+        match groups.iter_mut().find(|(of, _)| *of == root) {
+            Some((_, held)) if held.contains(&form) => {}
+            Some((_, held)) => held.push(form),
+            None => groups.push((root, vec![form])),
         }
     }
-    kept
+    let mut given: Vec<Syntax> = Vec::new();
+    let mut told: Vec<Either> = Vec::new();
+    // The places of each select, those of one root together.
+    let mut asked: Vec<Vec<usize>> = Vec::new();
+    for (root, group) in groups {
+        let selects = group.iter().all(|form| form.applies() == Some(SELECT));
+        let again = |held: &Vec<usize>| {
+            held.len() == group.len() && held.iter().all(|at| group.contains(&given[*at]))
+        };
+        if selects && asked.iter().any(again) {
+            continue;
+        }
+        let first = group.first().cloned();
+        let mut stands = Vec::new();
+        for form in group {
+            let held = given.iter().position(|held| *held == form);
+            stands.push(match held.filter(|_| !selects) {
+                Some(held) => held,
+                None => {
+                    given.push(form);
+                    given.len() - 1
+                }
+            });
+        }
+        let mut premises: Vec<_> = either.iter().filter(|(of, ..)| *of == root).collect();
+        if let Some(read) = first.filter(|_| stands.len() > 1 && !premises.is_empty()) {
+            // A premise inside another's expansion goes with that one.
+            premises.sort_by_key(|(_, path, ..)| path.len());
+            let mut read = read;
+            let mut taken: Vec<&Path> = Vec::new();
+            for (_, path, premise, _) in &premises {
+                if taken.iter().any(|around| path.starts_with(around)) {
+                    continue;
+                }
+                taken.push(path);
+                if let Some(node) = part_mut(&mut read, path) {
+                    *node = read_of(premise, taken.len());
+                }
+            }
+            told.push(Either {
+                places: stands.clone(),
+                read,
+                premises: premises
+                    .iter()
+                    .map(|(_, _, premise, rules)| (premise.to_string(), rules.clone()))
+                    .collect(),
+            });
+        }
+        if selects {
+            asked.push(stands);
+        }
+    }
+    (given, told)
+}
+
+/// `premise`, the `count`th of its form, as a read of [`EITHER_PREMISE`]: of
+/// an entity of its own, one of many values, which says each variable that
+/// the premise names.
+fn read_of(premise: &Syntax, count: usize) -> Syntax {
+    let mut named = Vec::new();
+    premise.variables(&mut named);
+    let mut said: Vec<String> = Vec::new();
+    for name in named {
+        if !said.contains(&name) {
+            said.push(name);
+        }
+    }
+    let value = match said.is_empty() {
+        true => Syntax::Blank,
+        false => Syntax::Tuple(said.into_iter().map(Syntax::Variable).collect()),
+    };
+    let text = format!("(?premise :{EITHER_PREMISE}* _)");
+    let mut read = crate::parse(&text)
+        .ok()
+        .and_then(|trees| trees.into_iter().next())
+        .expect("a read of a relation is a form");
+    if let Syntax::Application(of, operand) = &mut read {
+        **of = Syntax::Variable(format!("either-premise-{count}"));
+        operand.items[1] = value;
+    }
+    read
 }
 
 /// What the rules concluded of one form, `rows`, where two of them or
@@ -3281,6 +3450,13 @@ struct Walk {
     /// Where each of `forms` stands among them: the place of its chain
     /// and its own there.
     places: Vec<Vec<usize>>,
+    /// The place in `forms` of the form each one was parted from by a premise
+    /// that means either of several, or its own.
+    roots: Vec<usize>,
+    /// Each premise that means either of several forms: the root of the form
+    /// it stands in, the way to it there, the premise, and the rules that
+    /// expand it.
+    either: Vec<(usize, Path, Syntax, Vec<String>)>,
     /// The forms inside them still to ask about.
     sites: Vec<Site>,
     /// The reference of the form as written, in base 58, once a
@@ -3344,6 +3520,7 @@ impl Walk {
         let mut stands = self.places[site.within].clone();
         stands.push(other);
         self.places.push(stands);
+        self.roots.push(self.roots[site.within]);
         let here = |other: &&Site| other.within == site.within;
         let again = |other: &Site| Site {
             within,

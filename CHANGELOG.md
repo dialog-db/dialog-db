@@ -159,8 +159,20 @@ What this changes for you:
   warning is given as at any form, unless the two rules are approved.
 - Still refused, `Error::Several` naming the rules and the reason: several
   expansions of a form inside another that is no premise (a value, a head, an
-  effect), and of a premise of a rule that gathers in what it concludes, whose
-  count would be over the rows of each expansion apart.
+  effect); of a premise of a rule that gathers in what it concludes, whose
+  count would be over the rows of each expansion apart; and of a premise of a
+  view, which one rule keeps. A concept holds the premise, and the view reads
+  the concept.
+- A rule whose premise means either gives a relation of one value no more than
+  one: `(deduce (?t :todo/rank ?v) (app/value ?t ?v))`, with `?v` from another
+  relation in each expansion, is refused as over a relation of many values.
+- A form in a `(select …)`, its pattern or a premise, is expanded, where it was
+  refused as a form nothing says. A premise with several expansions means
+  either: the select gives one answer, each row once. Its pattern takes one,
+  and so does a premise whose rows the pattern gathers, `(max ?v)`.
+- `syntax_rules::Expanded` has a new field, `either`: which of its forms are one
+  form with such a premise. A host that compiles the forms itself has to join
+  those of a select, as `check` does.
 - One written form comes to 64 rules at the most by such premises, and to no
   more syntax nodes than it may grow to. Past either it is refused at the form
   (`Error::Several`, saying the limit).

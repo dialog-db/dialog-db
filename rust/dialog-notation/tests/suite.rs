@@ -326,6 +326,8 @@ mod syntax_rule_told;
 mod syntax_rules_engine;
 #[path = "syntax_rules_synced.rs"]
 mod syntax_rules_synced;
+#[path = "syntax_select.rs"]
+mod syntax_select;
 #[path = "syntax_set_meaning.rs"]
 mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
