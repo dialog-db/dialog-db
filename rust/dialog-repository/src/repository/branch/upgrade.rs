@@ -896,11 +896,13 @@ impl UpgradeRules<'_> {
         upgraded.revision = Some(transaction.commit().publish().once(env).await?);
         if !withdrawn.is_empty() {
             upgraded.revision = Some(
-                branch
-                    .commit(stream::iter(withdrawn))
-                    .machinery()
-                    .perform(env)
-                    .await?,
+                Box::pin(
+                    branch
+                        .commit(stream::iter(withdrawn))
+                        .machinery()
+                        .perform(env),
+                )
+                .await?,
             );
         }
         Ok(upgraded)

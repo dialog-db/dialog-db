@@ -953,6 +953,7 @@ macro_rules! assert_exact_count {
         let head = $branch.revision().expect("the branch has a head");
         let walked = context_of(&head.version(), &$branch.history($env))
             .await
+            .and_then(|walked| walked.whole())
             .map_err(|error| anyhow::anyhow!("{}: walking the ancestry: {error}", $what))?;
         assert_eq!(
             head.own_watermark().as_ref(),
@@ -1310,6 +1311,7 @@ async fn it_signs_walked_counts_under_random_interleavings() -> Result<()> {
         let head = line.revision().expect("the branch has a head");
         context_of(&head.version(), &line.history(env))
             .await
+            .and_then(|walked| walked.whole())
             .map_err(|error| anyhow::anyhow!("{what}: the history is whole: {error}"))?;
         Ok(())
     }
