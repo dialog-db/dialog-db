@@ -14,35 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a `deduce` is written with a map, and `concept` is the short way to derive a relation
-
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
-[#1625](https://github.com/dialog-db/dialog-db/issues/1625).
-
-`(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are gone. A `deduce`
-takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`, and `concept` is
-how a rule that derives one relation of a subject is written short.
-
-What this changes for you:
-
-- A `deduce` or `deduce*` that is no map is refused, and the error shows the form
-  that says the same: `(deduce (?x :a/b ?y) (?x :a/c ?y))` is
-  `(concept (?x :a/b ?y) (?x :a/c ?y))`.
-- A concept's relation is only read. A rule for a relation that a text also
-  asserts or retracts is written with the map, as are one of several facts and
-  one of a fact with no subject.
-- A `concept` takes what a short `deduce` took: an entry of a keyed relation,
-  `(concept (?l :list/item* {?title ?t}) …)`, and a value or a record whose type
-  is not word for word that of its claim. Where its name has one claim, what it
-  concludes is checked against that claim, and a refusal says which value does
-  not fit. A record with a member its claim does not have, or without one it
-  always has, is refused as before.
-- A number tied to the variable a `concept` concludes is concluded as written:
-  `(?v = 1)` and `(?v = 1.0)` are two rules, where the short `deduce` made one.
-  The map still makes one.
-
-Why: the two forms said one thing, and which to use was the author's to guess.
-
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -898,6 +869,42 @@ What this changes for you:
 
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
+
+### Breaking: a `deduce` is written with a map, and `concept` is the short way to derive a relation
+
+[#1722](https://github.com/dialog-db/dialog-db/pull/1722), for
+[#1625](https://github.com/dialog-db/dialog-db/issues/1625).
+
+`(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are gone. A `deduce`
+takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`, and `concept` is
+how a rule that derives one relation of a subject is written short.
+
+What this changes for you:
+
+- A `deduce` or `deduce*` that is no map is refused, and the error shows the form
+  that says the same: `(deduce (?x :a/b ?y) (?x :a/c ?y))` is
+  `(concept (?x :a/b ?y) (?x :a/c ?y))`.
+- A concept's relation is only read. A rule for a relation that a text also
+  asserts or retracts is written with the map, as are one of several facts and
+  one of a fact with no subject.
+- A `concept` takes what a short `deduce` took: an entry of a keyed relation,
+  `(concept (?l :list/item* {?title ?t}) …)`, and a value or a record whose type
+  is not word for word that of its claim. Where its name has one claim, what it
+  concludes is checked against that claim, and a refusal says which value does
+  not fit. A record with a member its claim does not have, or without one it
+  always has, is refused as before.
+- A number tied to the variable a `concept` concludes is concluded as written:
+  `(?v = 1)` and `(?v = 1.0)` are two rules, where the short `deduce` made one.
+  The map still makes one.
+
+Why: the two forms said one thing, and which to use was the author's to guess.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. A rule stored
+  from a short `deduce` answers as before. The `concept` or the map that replaces
+  its text is the same rule, but for the number case above, where a `concept` is
+  another: write the map there, or retract the old rule.
 
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
