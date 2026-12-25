@@ -63,7 +63,9 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     format!("(deduce (?t :out/rule* true) {read})"),
                     format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"),
                     format!("(effect {read} (assert (?t :out/head* true)))"),
-                    format!("(effect (?t :c/go ?g) {read} (assert (?t :out/effect* true)))"),
+                    format!(
+                        "(effect (?t :c/go ?g) {read} (assert (?t :out/effect* true)))"
+                    ),
                     format!(
                         "(induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce* true)}}}})"
                     ),
