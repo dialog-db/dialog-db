@@ -109,6 +109,11 @@ extra round trip.
   passes and its final head's full check suite is green. Pull requests
   that do not conflict merge one after another, each on its own green head;
   the integration head's CI catches what they break together.
+- Until the changelog is sorted for the release (#1259), put your section
+  directly above the one at place N under `## Unreleased`, where N is the
+  last two digits of the pull request's number, not on the first line. Two
+  pull requests on the first line conflict, and the second pays for a whole
+  test run again.
 - After the merge, close the task issue yourself (`Fixes #N` closes it
   only on `main`). Then read every other open issue the pull request
   mentions: run what each one asks for on integration, and close it if it
