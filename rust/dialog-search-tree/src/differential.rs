@@ -51,7 +51,7 @@ use crate::{
 
 /// How many frontier blocks a comparison pass fetches concurrently in the
 /// loading sweep (see `compute_scoped`).
-const LOAD_CONCURRENCY: usize = 16;
+const LOAD_CONCURRENCY: usize = 64;
 
 /// How many unread nodes of one side the loading sweep reads although a
 /// single unread node of the other side covers them all (see
@@ -59,6 +59,10 @@ const LOAD_CONCURRENCY: usize = 16;
 /// and reading them beside it saves a round trip; the children of the node
 /// itself are as many as its fan-out.
 const COVERED_READS: usize = 4;
+
+/// How many leaves a tree may have to be read whole beside those that differ
+/// (see [`SparseTree::in_one_sweep`]).
+const WHOLE_READS: usize = 32;
 
 /// How many entries the nodes under a root hold on average, at most, where
 /// they are taken for leaves (see [`SparseTree::in_one_sweep`]).
@@ -791,13 +795,13 @@ where
     /// nodes are read beside the ones that differ.
     ///
     /// Whether they are leaves is a guess from the sizes links carry. Wrong,
-    /// it costs that round trip, or the read of [`LOAD_CONCURRENCY`] nodes.
+    /// it costs that round trip, or the read of [`WHOLE_READS`] nodes.
     fn in_one_sweep(&self) -> Vec<Blake3Hash> {
         let links: Vec<&Link> = self.nodes.iter().filter_map(|node| node.unread()).collect();
         let size = links.iter().fold(0u64, |size, link| {
             size.saturating_add(link.scale.estimate())
         });
-        if links.len() > LOAD_CONCURRENCY || size > links.len() as u64 * LEAF_ENTRIES {
+        if links.len() > WHOLE_READS || size > links.len() as u64 * LEAF_ENTRIES {
             return Vec::new();
         }
         links.iter().map(|link| link.node.clone()).collect()
