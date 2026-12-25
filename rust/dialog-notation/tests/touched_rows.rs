@@ -111,7 +111,7 @@ impl Kept {
             .submit(r#"(assert (w:1 :w/lo 10)) (assert (w:1 :w/hi 16)) (assert (w:1 :w/pre "p"))"#)
             .await?;
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+        let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{refused:?}");
         let query = checked
