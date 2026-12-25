@@ -384,14 +384,24 @@ impl TypeEnv {
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
-        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
-        Self::settle_equalities(
-            &mut ctx,
-            &equalities,
-            &schemes,
-            &mut current,
-            &mut narrowings,
-        )?;
+        let mut settle = |ctx: &mut Context, waiting: &[(VarId, VarId)]| {
+            Self::settle_schemes(ctx, &schemes, waiting, &mut current, &mut narrowings);
+            Self::settle_equalities(
+                ctx,
+                &equalities,
+                &schemes,
+                waiting,
+                &mut current,
+                &mut narrowings,
+            )
+        };
+        // What a formula makes of a variable read as a float has the size of
+        // that variable, which another formula or an `=` may give it, so
+        // these are settled first.
+        if !equalities.read.is_empty() {
+            settle(&mut ctx, &equalities.read)?;
+        }
+        settle(&mut ctx, &[])?;
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -460,11 +470,12 @@ impl TypeEnv {
             });
             current.insert(field.clone(), narrowed);
         }
-        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
+        Self::settle_schemes(&mut ctx, &schemes, &[], &mut current, &mut narrowings);
         Self::settle_equalities(
             &mut ctx,
             &equalities,
             &schemes,
+            &[],
             &mut current,
             &mut narrowings,
         )?;
@@ -477,6 +488,7 @@ impl TypeEnv {
                 &mut ctx,
                 &equalities,
                 &schemes,
+                &[],
                 &mut current,
                 &mut narrowings,
             )?;
@@ -669,9 +681,13 @@ impl TypeEnv {
     /// Each round works out what every scheme says from the same types and
     /// applies all of it at once, so what is found does not follow the
     /// order of the premises.
+    ///
+    /// A scheme with an operand that `waiting` ties to a variable of no
+    /// number type so far, or of one it does not have yet, says nothing yet.
     fn settle_schemes(
         ctx: &mut Context,
         schemes: &[Scheme],
+        waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
@@ -685,7 +701,19 @@ impl TypeEnv {
         names.sort_by(|(a, _), (b, _)| a.cmp(b));
         loop {
             let mut found: HashMap<VarId, (Kind, &str)> = HashMap::new();
+            let open: HashSet<VarId> = waiting
+                .iter()
+                .filter(|(value, read)| {
+                    let (value, read) = (Self::held(ctx, *value), Self::held(ctx, *read));
+                    Self::number(&value).is_none()
+                        || Self::shared(&value, &read).is_some_and(|shared| shared != read)
+                })
+                .map(|(_, read)| *read)
+                .collect();
             for scheme in schemes {
+                if scheme.operands.iter().any(|var| open.contains(var)) {
+                    continue;
+                }
                 for (var, kind) in Self::proposed(ctx, scheme) {
                     let met = match found.get(&var) {
                         // Two that hold nothing in common are refused by
@@ -1007,6 +1035,7 @@ impl TypeEnv {
         ctx: &mut Context,
         equalities: &Ties,
         schemes: &[Scheme],
+        waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) -> Result<(), InferenceError> {
@@ -1079,7 +1108,7 @@ impl TypeEnv {
             if !changed {
                 break;
             }
-            Self::settle_schemes(ctx, schemes, current, narrowings);
+            Self::settle_schemes(ctx, schemes, waiting, current, narrowings);
         }
         Ok(())
     }

@@ -319,25 +319,30 @@ async fn it_divides_what_a_premise_types() -> Result<()> {
     Ok(())
 }
 
-/// The quotient of a `float32` is a `float32`, in a rule as in a select, in
-/// every order of its premises: `1 / 10` is the nearest to `0.1`.
+/// The quotient of a `float32` is a `float32`, in every order of the premises:
+/// `1 / 10` is the nearest to `0.1`. So it is where the operand is another's
+/// quotient, where an `=` passes it on, and where a fact holds the quotient.
 #[dialog_common::test]
 async fn it_gives_a_quotient_the_size_of_what_it_divides() -> Result<()> {
-    let premises = [
-        "(?p :c/x ?x)",
-        "(?p :c/y ?y)",
-        "({:of ?x :by ?y} math/quotient ?out)",
-        "(?p :c/t ?out)",
-    ];
-    for tied in [false, true] {
-        let held = &premises[..if tied { 4 } else { 3 }];
-        for turn in 0..held.len() {
-            let mut body = held.to_vec();
+    let (x, y) = ("(?p :c/x ?x)", "(?p :c/y ?y)");
+    let quotient = "({:of ?x :by ?y} math/quotient ?out)";
+    for premises in [
+        vec![x, y, quotient],
+        vec![x, y, quotient, "(?p :c/t ?out)"],
+        vec![x, y, "(?x = ?z)", "({:of ?z :by ?y} math/quotient ?out)"],
+        vec![
+            x,
+            y,
+            "({:of ?x :by ?x} math/quotient ?one)",
+            "({:of ?one :by ?y} math/quotient ?out)",
+        ],
+    ] {
+        for turn in 0..premises.len() {
+            let mut body = premises.clone();
             body.rotate_left(turn);
-            for body in [body.join(" "), {
-                body.reverse();
-                body.join(" ")
-            }] {
+            let forward = body.join(" ");
+            body.reverse();
+            for body in [forward, body.join(" ")] {
                 let mut notebook = holding("any", "1").await?;
                 notebook
                     .submit(
