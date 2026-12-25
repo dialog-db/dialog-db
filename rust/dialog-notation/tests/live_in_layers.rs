@@ -16,7 +16,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Query, Step, check, stage};
+use dialog_notation::{Analyzer, Query, Step, answer, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -295,6 +295,44 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
         r#"(retract (w:1 :w/pre "dark" :in session:b))"#,
     ];
     space.agrees(SELECT, &writes.map(String::from)).await
+}
+
+/// A derived row is in no layer, so a read `:in` one the select names and
+/// a read in the same one a fact gives find the same: nothing. What the
+/// rule's `unless` reads is the primary, whichever layer is asked.
+#[dialog_common::test]
+async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
+    for (primary, beside, plain) in [("dark", "dim", 0), ("dim", "dark", 1)] {
+        let mut space = space().await?;
+        space
+            .submit(
+                r#"(claim (:w/at entity) :app.window/at)
+                   (deduce (?i :o/shown ?b)
+                       (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark")))"#,
+            )
+            .await?;
+        space
+            .submit(&format!(
+                r#"(assert (i:1 :i/body "body")) (assert (w:1 :w/pre "{primary}"))
+                   (assert (w:1 :w/pre "{beside}" :in session:a)) (assert (w:1 :w/at session:a))"#
+            ))
+            .await?;
+        for (read, rows) in [
+            ("(select (i:1 :o/shown ?b))", plain),
+            ("(select (i:1 :o/shown ?b :in session:a))", 0),
+            ("(select (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))", 0),
+        ] {
+            let checked = check(&space.analyzer, read);
+            assert_eq!(checked.refusals().next(), None, "{read}");
+            let answers = answer(&space.stack, &checked, &space.env).await;
+            let mut found = 0;
+            for form in answers.forms {
+                found += form.answered?.len();
+            }
+            assert_eq!(found, rows, "{primary} in the primary: {read}");
+        }
+    }
+    Ok(())
 }
 
 const GRAPH: &str = r#"

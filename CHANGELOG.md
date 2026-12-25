@@ -4068,6 +4068,61 @@ relation form, any other at most a prelude macro.
   older pipeline made of a send in a rule), refused as an unbound head
   variable.
 
+### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
+
+[#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
+
+A premise of a `concept`, a view or a `deduce` that names no layer reads the
+primary, `:memory`, as a read anywhere else does, and one whose relation ends
+in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
+in a fold, under `unless`, for an optional premise and on a cycle of rules. It
+read every layer, or the layer the definition was read in.
+
+What a definition derives is stored in no layer. A read finds it that names no
+layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
+facts only. A variable tied to the primary is the primary, so
+`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
+`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
+only where that layer is `:memory` too.
+
+With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
+`"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
+
+| | before | now |
+|---|---|---|
+| read naming no layer, or `:in :memory` | mem1, mem2 | mem1, mem2 |
+| read `:in _` | ses1, mem2, ses3 | mem1, mem2 |
+| a definition counting the tags of `t:1`, one in the primary and three in all | 3 | 1 |
+| its premise written `:in _`, any of the three reads | ses1, mem2, ses3 | ses1, mem2, ses3 |
+
+What this changes for you:
+
+- A definition that has to see the session, a durable layer or every layer
+  says so on its premises, `:in :session` or `:in _`. Writing it on the read of
+  the definition does not do it.
+- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
+  is refused at the check with `Error::InNoLayer` where the relation is
+  only ever a definition's. Where a `claim` lets it hold stored facts, the read
+  finds those.
+- A recursive definition follows the primary's facts alone unless its premises
+  name another layer. It followed every layer's.
+- A rule built in Rust whose premise names no layer reads every layer, as it
+  did: `Term::blank()` is that layer. The notation writes the primary into the
+  premise.
+
+Why: one rule says which layer a read reads, and it does not depend on who asks.
+
+#### Compatibility and migration
+
+- A definition written in the notation is stored with `:memory` on each premise
+  that names no layer, so its rule has another identity. No release has the
+  notation. A document stored by an unreleased build answers by its old rules
+  until they are retracted and the document is submitted again.
+- A rule release 0.5.0 stored keeps its identity and its answers: its premises
+  name no layer in what is stored, and read every one. Nothing is rewritten,
+  and there is nothing to run. Release 0.5.0 does not read a definition with an
+  attribute premise written now, and sets it aside.
+
 ### A session layer answers what was written last, and a write there replaces a value of its own type alone
 
 [#1381](https://github.com/dialog-db/dialog-db/pull/1381), for [#1321](https://github.com/dialog-db/dialog-db/issues/1321) and [#1291](https://github.com/dialog-db/dialog-db/issues/1291).
@@ -4466,61 +4521,6 @@ What this changes for you:
 Why: the notation writes a chat's log as an attribute premise, so the
 page still read its channel's whole log at every scroll, which milestone
 3 rules out.
-
-### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
-
-[#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
-
-A premise of a `concept`, a view or a `deduce` that names no layer reads the
-primary, `:memory`, as a read anywhere else does, and one whose relation ends
-in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
-in a fold, under `unless`, for an optional premise and on a cycle of rules. It
-read every layer, or the layer the definition was read in.
-
-What a definition derives is stored in no layer. A read finds it that names no
-layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only. A variable tied to the primary is the primary, so
-`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
-`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
-only where that layer is `:memory` too.
-
-With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
-`"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
-
-| | before | now |
-|---|---|---|
-| read naming no layer, or `:in :memory` | mem1, mem2 | mem1, mem2 |
-| read `:in _` | ses1, mem2, ses3 | mem1, mem2 |
-| a definition counting the tags of `t:1`, one in the primary and three in all | 3 | 1 |
-| its premise written `:in _`, any of the three reads | ses1, mem2, ses3 | ses1, mem2, ses3 |
-
-What this changes for you:
-
-- A definition that has to see the session, a durable layer or every layer
-  says so on its premises, `:in :session` or `:in _`. Writing it on the read of
-  the definition does not do it.
-- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
-  is refused at the check with `Error::InNoLayer` where the relation is
-  only ever a definition's. Where a `claim` lets it hold stored facts, the read
-  finds those.
-- A recursive definition follows the primary's facts alone unless its premises
-  name another layer. It followed every layer's.
-- A rule built in Rust whose premise names no layer reads every layer, as it
-  did: `Term::blank()` is that layer. The notation writes the primary into the
-  premise.
-
-Why: one rule says which layer a read reads, and it does not depend on who asks.
-
-#### Compatibility and migration
-
-- A definition written in the notation is stored with `:memory` on each premise
-  that names no layer, so its rule has another identity. No release has the
-  notation. A document stored by an unreleased build answers by its old rules
-  until they are retracted and the document is submitted again.
-- A rule release 0.5.0 stored keeps its identity and its answers: its premises
-  name no layer in what is stored, and read every one. Nothing is rewritten,
-  and there is nothing to run. Release 0.5.0 does not read a definition with an
-  attribute premise written now, and sets it aside.
 
 ### A window whose bounds are facts reads a window's worth of its keyed list
 
