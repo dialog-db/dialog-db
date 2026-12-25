@@ -36,6 +36,13 @@ use crate::types::Any;
 /// The variables that are a member, written with no type, of a record some
 /// premise of `premises` reads.
 pub(super) fn read_members(premises: &[Premise]) -> HashSet<String> {
+    let mut places = places(premises);
+    places.settle();
+    places.members()
+}
+
+/// The places of `premises`, with nothing followed yet.
+fn places(premises: &[Premise]) -> Places {
     let mut places = Places::default();
     for premise in premises {
         let Premise::Assert(proposition) = premise else {
@@ -61,8 +68,7 @@ pub(super) fn read_members(premises: &[Premise]) -> HashSet<String> {
             places.give(place);
         }
     }
-    places.settle();
-    places.members()
+    places
 }
 
 /// Where a part stands in a map or a list.
@@ -96,10 +102,10 @@ struct Spread {
 
 /// What is left to look at, where something was learnt.
 enum Work {
-    /// A class, with all its parts.
-    Class(usize),
-    /// One part of a class.
+    /// One part of a class, through every spread the class is in.
     Part(usize, At),
+    /// One part of a class, through one spread.
+    Through(usize, At, usize),
 }
 
 /// The places of a rule's patterns, in classes that stand for one value. A
@@ -126,8 +132,13 @@ struct Places {
     /// Each variable that is a member of a map with no type, with the map
     /// and where it stands there.
     named: Vec<(usize, At, String)>,
-    /// What is left to look at.
+    /// How often the rule names each place.
+    mentions: Vec<usize>,
+    /// What is left to look at, once the whole rule is read.
     pending: Vec<Work>,
+    /// How many times a part was followed through a spread.
+    #[cfg(test)]
+    followed: usize,
 }
 
 impl Places {
@@ -137,6 +148,7 @@ impl Places {
         self.given.push(false);
         self.parts.push(HashMap::new());
         self.touching.push(Vec::new());
+        self.mentions.push(0);
         place
     }
 
@@ -149,26 +161,58 @@ impl Places {
         place
     }
 
+    /// Say that the value of `place` is given, and with it the parts it has
+    /// and what is left of it.
     fn give(&mut self, place: usize) {
-        let class = self.class(place);
-        if !self.given[class] {
+        let mut places = vec![place];
+        while let Some(place) = places.pop() {
+            let class = self.class(place);
+            if self.given[class] {
+                continue;
+            }
             self.given[class] = true;
-            self.pending.push(Work::Class(class));
+            for (at, part) in &mut self.parts[class] {
+                places.push(part.place);
+                if !part.held {
+                    part.held = true;
+                    self.pending.push(Work::Part(class, *at));
+                }
+            }
+            places.extend(self.left(class));
         }
+    }
+
+    /// The remainders of the spreads `class` is the whole of.
+    fn left(&mut self, class: usize) -> Vec<usize> {
+        let mut left = Vec::new();
+        for at in 0..self.touching[class].len() {
+            let Spread {
+                whole, remainder, ..
+            } = self.spreads[self.touching[class][at]];
+            if self.class(whole) == class {
+                left.push(remainder);
+            }
+        }
+        left
     }
 
     /// The place of `term`: one for each variable, and one for each
     /// constant, which is given, and for each blank.
     fn term(&mut self, term: &Term<Any>) -> usize {
         if let Some(name) = term.name() {
-            if let Some(place) = self.variables.get(name) {
-                return *place;
-            }
-            let place = self.fresh();
-            self.variables.insert(name.to_string(), place);
+            let place = match self.variables.get(name) {
+                Some(place) => *place,
+                None => {
+                    let place = self.fresh();
+                    self.variables.insert(name.to_string(), place);
+                    place
+                }
+            };
+            self.mentions[place] += 1;
             return place;
         }
         let place = self.fresh();
+        self.mentions[place] += 1;
         if term.is_constant() {
             self.give(place);
         }
@@ -210,10 +254,6 @@ impl Places {
         }
         if let Some(remainder) = remainder {
             let remainder = self.term(remainder);
-            for place in [whole, remainder] {
-                let class = self.class(place);
-                self.touching[class].push(self.spreads.len());
-            }
             self.spreads.push(Spread {
                 whole,
                 remainder,
@@ -221,18 +261,23 @@ impl Places {
                 skipped: parts.len(),
             });
         }
-        self.pending.push(Work::Class(whole));
         whole
     }
 
     /// Put `one` and `other` into one class, and with them the parts both
-    /// have.
+    /// have. What one of them has is followed through the spreads the other
+    /// is in alone: it was followed through its own already, or is to be.
     fn equal(&mut self, one: usize, other: usize) {
         let mut pairs = vec![(one, other)];
         while let Some((one, other)) = pairs.pop() {
             let (one, other) = (self.class(one), self.class(other));
             if one == other {
                 continue;
+            }
+            if self.given[one] != self.given[other] {
+                // This joins no classes, so both still name theirs.
+                self.give(one);
+                self.give(other);
             }
             // The parts of the smaller go into the larger, so a chain of
             // equalities moves each part few times.
@@ -242,21 +287,42 @@ impl Places {
                 (one, other)
             };
             self.leader[joined] = kept;
-            self.given[kept] |= self.given[joined];
+            let parts = take(&mut self.parts[joined]);
             let touching = take(&mut self.touching[joined]);
+            for at in self.parts[kept].keys() {
+                let through = touching.iter().map(|to| Work::Through(kept, *at, *to));
+                self.pending.extend(through);
+            }
+            for at in parts.keys() {
+                let through = self.touching[kept].iter();
+                let through = through.map(|to| Work::Through(kept, *at, *to));
+                self.pending.extend(through);
+            }
             self.touching[kept].extend(touching);
-            for (at, part) in take(&mut self.parts[joined]) {
-                let facing = self.parts[kept].entry(at).or_insert(part);
-                facing.held |= part.held;
+            for (at, part) in parts {
+                let Some(facing) = self.parts[kept].get_mut(&at) else {
+                    self.parts[kept].insert(at, part);
+                    continue;
+                };
+                if facing.held != part.held {
+                    facing.held = true;
+                    self.pending.push(Work::Part(kept, at));
+                }
                 pairs.push((facing.place, part.place));
             }
-            self.pending.push(Work::Class(kept));
         }
     }
 
     /// Say that the value of `place` has `part` at `at`.
     fn share(&mut self, place: usize, at: At, part: Part) {
         let class = self.class(place);
+        let part = Part {
+            held: part.held || self.given[class],
+            ..part
+        };
+        if self.given[class] {
+            self.give(part.place);
+        }
         let Some(facing) = self.parts[class].get_mut(&at) else {
             self.parts[class].insert(at, part);
             self.pending.push(Work::Part(class, at));
@@ -277,73 +343,85 @@ impl Places {
     /// the number of items the rule names. No item stands further on than
     /// that: it is moved by what each pattern between it and the list skips,
     /// and a list that is reached twice, at two indexes, is no list at all.
+    ///
+    /// Each part is followed through each spread of its class once when the
+    /// two meet, and once more if the part is found to be held.
     fn settle(&mut self) {
+        for spread in 0..self.spreads.len() {
+            let Spread {
+                whole, remainder, ..
+            } = self.spreads[spread];
+            // What nothing else names says nothing of the whole.
+            if self.mentions[remainder] == 1 {
+                continue;
+            }
+            for place in [whole, remainder] {
+                let class = self.class(place);
+                self.touching[class].push(spread);
+            }
+        }
+        for place in 0..self.leader.len() {
+            if self.leader[place] != place {
+                continue;
+            }
+            if take(&mut self.given[place]) {
+                self.give(place);
+            }
+            let parts = self.parts[place].keys();
+            self.pending.extend(parts.map(|at| Work::Part(place, *at)));
+        }
         while let Some(work) = self.pending.pop() {
             match work {
-                Work::Class(place) => {
+                Work::Part(place, at) => {
                     let class = self.class(place);
-                    if self.given[class] {
-                        for spread in self.touching[class].clone() {
-                            let Spread {
-                                whole, remainder, ..
-                            } = self.spreads[spread];
-                            if self.class(whole) == class {
-                                self.give(remainder);
-                            }
-                        }
+                    for spread in self.touching[class].clone() {
+                        self.follow(class, at, spread);
                     }
-                    let parts = self.parts[class].keys();
-                    self.pending.extend(parts.map(|at| Work::Part(class, *at)));
                 }
-                Work::Part(place, at) => self.follow(place, at),
+                Work::Through(place, at, spread) => self.follow(place, at, spread),
             }
         }
     }
 
-    /// Follow the part at `at` of the value of `place`: it is given if the
-    /// whole is, and stands in what is spread into the value, and in what the
-    /// value is spread into.
-    fn follow(&mut self, place: usize, at: At) {
+    /// Follow the part at `at` of the value of `place` through `spread`: it
+    /// stands in what is spread into the value, and in what the value is
+    /// spread into.
+    fn follow(&mut self, place: usize, at: At, spread: usize) {
+        #[cfg(test)]
+        {
+            self.followed += 1;
+        }
         let class = self.class(place);
-        let given = self.given[class];
-        let Some(part) = self.parts[class].get_mut(&at) else {
+        let Some(part) = self.parts[class].get(&at).copied() else {
             return;
         };
-        part.held |= given;
-        let part = *part;
-        if given {
-            self.give(part.place);
+        let Spread {
+            whole,
+            remainder,
+            ref named,
+            skipped,
+        } = self.spreads[spread];
+        let (within, around) = match at {
+            At::Key(_) if named.contains(&at) => (None, None),
+            At::Key(_) => (Some(at), Some(at)),
+            At::Index(index) => (
+                index.checked_sub(skipped).map(At::Index),
+                Some(index + skipped)
+                    .filter(|index| *index < self.items)
+                    .map(At::Index),
+            ),
+        };
+        if let Some(within) = within
+            && self.class(whole) == class
+        {
+            self.share(remainder, within, part);
         }
-        for spread in self.touching[class].clone() {
-            let Spread {
-                whole,
-                remainder,
-                ref named,
-                skipped,
-            } = self.spreads[spread];
-            let (within, around) = match at {
-                At::Key(_) if named.contains(&at) => (None, None),
-                At::Key(_) => (Some(at), Some(at)),
-                At::Index(index) => (
-                    index.checked_sub(skipped).map(At::Index),
-                    Some(index + skipped)
-                        .filter(|index| *index < self.items)
-                        .map(At::Index),
-                ),
-            };
-            // Asked again each time, as sharing a part may join classes.
-            let class = self.class(class);
-            if let Some(within) = within
-                && self.class(whole) == class
-            {
-                self.share(remainder, within, part);
-            }
-            let class = self.class(class);
-            if let Some(around) = around
-                && self.class(remainder) == class
-            {
-                self.share(whole, around, part);
-            }
+        // Asked again, as sharing a part may join classes.
+        let class = self.class(class);
+        if let Some(around) = around
+            && self.class(remainder) == class
+        {
+            self.share(whole, around, part);
         }
     }
 
@@ -550,6 +628,54 @@ mod tests {
                 equal(var("q"), wide),
             ]),
             [""; 0]
+        );
+    }
+
+    /// The bodies a rule's pattern may be written against one variable in:
+    /// each takes keys of its own, and leaves the rest to one nothing else
+    /// names, to one another pattern takes apart, or to the next pattern.
+    fn bodies(patterns: usize) -> [Vec<Premise>; 3] {
+        let taking = |of: &str, at: usize, rest: &str| {
+            let entries = [(key(&format!("k{at}")), var(&format!("v{at}")).into())];
+            let taken = MapPattern::new(entries).expect("no key twice");
+            equal(var(of), taken.with_rest(var(rest)))
+        };
+        let mut alone = vec![gives("q")];
+        let mut parted = vec![gives("q")];
+        let mut chained = vec![gives("r0")];
+        for at in 0..patterns {
+            alone.push(taking("q", at, &format!("r{at}")));
+            parted.push(taking("q", at, &format!("r{at}")));
+            parted.push(taking(&format!("r{at}"), patterns + at, &format!("s{at}")));
+            chained.push(taking(&format!("r{at}"), at, &format!("r{}", at + 1)));
+        }
+        [alone, parted, chained]
+    }
+
+    /// How often a part is followed through a spread grows as the parts the
+    /// body makes do, whatever a peer writes: not at all where nothing names a
+    /// rest, and four times as often for twice the patterns where each rest
+    /// holds the keys of all the others.
+    #[dialog_common::test]
+    fn it_follows_each_part_through_each_spread_a_few_times() {
+        let followed = |patterns| {
+            bodies(patterns).map(|premises| {
+                let mut places = places(&premises);
+                places.settle();
+                let followed = places.followed;
+                assert!(places.members().contains("v0"));
+                followed
+            })
+        };
+        let [alone, parted, chained] = followed(40);
+        let [twice_alone, twice_parted, twice_chained] = followed(80);
+        assert_eq!((alone, twice_alone), (0, 0));
+        assert!(parted <= 20 * 40 * 40, "{parted}");
+        assert!(chained <= 20 * 40 * 40, "{chained}");
+        assert!(twice_parted <= 5 * parted, "{parted}, then {twice_parted}");
+        assert!(
+            twice_chained <= 5 * chained,
+            "{chained}, then {twice_chained}"
         );
     }
 }
