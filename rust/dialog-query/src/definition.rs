@@ -12,13 +12,13 @@
 //! premise    ::= fact | formula | constraint | (type term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
 //! write      ::= (layer pick {:the relation :of term :is shape})
-//!             |  (layer pick {:the relation :of term :is fold})
+//!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
 //! pick       ::= claim/one | claim/many | claim/max | claim/min
 //! relation   ::= :domain/name
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
-//! fold       ::= (count ?0) | (distinct ?0) | (list ?0) | (list ?0 by ?1)
+//! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
 //! formula    ::= (shape name shape)
 //! constraint ::= (shape name shape)          =, <, <=, >, >=, starts-with
 //! shape      ::= term | record | tuple | list | (option shape)
@@ -26,6 +26,7 @@
 //! tuple      ::= [shape ...] | [shape ... `...` term]
 //! list       ::= (quasiquote (item ...))
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant
+//! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
 //! constant   ::= scalar | (quote value)
 //! ```
 //!
@@ -44,23 +45,32 @@
 //! variable and for a constant that needs a quote. There is one level: a
 //! `quote` or a `quasiquote` inside is a symbol like any other.
 //!
+//! A definition is written in one way. `'1` says no more than `1`, nor
+//! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
+//! what it takes is what [`Definition::write`] gives, and a rule cannot stand
+//! under two values by how its parts are quoted.
+//!
 //! # What this does not decide
 //!
 //! A definition read is well formed. Whether its variables are bound, its
 //! types agree and its formulas are known is for what lowers it to the
 //! engine's premises. Which of several spellings of one rule is the canonical
-//! one is not decided here either: the members of a set are held in the order
-//! they are given, and `1` in a tuple of constants is held as written, beside
-//! the quoted tuple of the same items.
+//! one is not decided here either: `[1]` is a tuple with a constant in it and
+//! `'[1]` a constant, two definitions, and so are two that name a variable
+//! differently.
+//!
+//! The members of a set and the entries of a record have no order, though a
+//! `Vec` holds them in one. Two [`Definition`]s are equal where their values
+//! are. Their parts are compared as they are held.
 //!
 //! These parts are not in the guide's grammar and are here since the notation
 //! writes them today: a relation of a keyed collection, `(option …)`, a type
 //! standing alone, a shape on either side of a constraint, and the spelling of
 //! a fold. What a layer of `_` reads is still to be decided.
 
-use crate::Aggregator;
-use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
+use std::collections::BTreeSet;
 
 mod error;
 mod read;
@@ -70,14 +80,31 @@ mod word;
 mod write;
 
 pub use error::{Part, ReadError, WriteError};
+pub use word::TypeWord;
 
-/// A rule in its primitive form. See the [module](self).
-#[derive(Clone, Debug, PartialEq)]
+/// A rule in its primitive form. See the [module](self). Two are equal where
+/// they are written as one value, whatever order their parts are held in.
+#[derive(Clone, Debug)]
 pub enum Definition {
     /// `(deduce {…})`: concludes facts for as long as its premises hold.
     Deduce(Deduce),
     /// `(induce {…})`: writes when its premises come to hold.
     Induce(Induce),
+}
+
+impl PartialEq for Definition {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.write(), other.write()) {
+            (Ok(one), Ok(other)) => one == other,
+            // One that has no value is compared as it is held.
+            (Err(_), Err(_)) => match (self, other) {
+                (Definition::Deduce(one), Definition::Deduce(other)) => one == other,
+                (Definition::Induce(one), Definition::Induce(other)) => one == other,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 }
 
 /// What a deductive rule says.
@@ -168,20 +195,25 @@ pub struct Write {
 pub enum Written {
     /// The value each match gives.
     Each(Shape),
-    /// One value of all the matches that agree on the rest of the write.
+    /// One value of all the matches that agree on the rest of the write. A
+    /// retraction has none.
     Fold(Fold),
 }
 
-/// `(count ?0)`: one value of many.
+/// One value of many. Each term is a [`Term::Variable`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct Fold {
-    /// How: [`Aggregator::Count`], [`Aggregator::Distinct`] or
-    /// [`Aggregator::List`].
-    pub with: Aggregator,
-    /// Of what.
-    pub of: Term,
-    /// The position a list is in the order of.
-    pub by: Option<Term>,
+pub enum Fold {
+    /// `(count ?0)`: how many there are.
+    Count(Term),
+    /// `(distinct ?0)`: the set of them.
+    Distinct(Term),
+    /// `(list ?0 by ?1)`: each, in the order of a position.
+    List {
+        /// Of what.
+        of: Term,
+        /// The position.
+        by: Term,
+    },
 }
 
 /// The layer a fact is in.
@@ -296,6 +328,16 @@ pub struct Items {
     pub rest: Option<Term>,
 }
 
+/// What a variable or a blank is said to be.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// `(text ?0)`: of a type.
+    Type(TypeWord),
+    /// `([:todo :done] ?0)`: one of these, at least one. They are written in
+    /// their own order, each once.
+    Cases(BTreeSet<Entity>),
+}
+
 /// A variable, a blank or a constant.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
@@ -304,12 +346,12 @@ pub enum Term {
         /// Its name with no `?`: its number in a canonical form.
         name: String,
         /// The type it is of, where one is said.
-        kind: Option<ValueType>,
+        kind: Option<Kind>,
     },
     /// `_`, `(text _)`.
     Blank {
         /// The type it is of, where one is said.
-        kind: Option<ValueType>,
+        kind: Option<Kind>,
     },
     /// A value, of any kind.
     Constant(Value),

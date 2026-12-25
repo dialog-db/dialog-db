@@ -4,7 +4,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::corpus::{CompositeError, CompositeKind, Value};
+use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 
 /// A part of the grammar, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,15 +53,16 @@ impl fmt::Display for Part {
             Part::WritePick => "`claim/one` or `claim/many`, the two a write has",
             Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
             Part::Attribute => "the name of a relation, `:domain/name`",
-            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)` or a constant",
+            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)` or a constant, a type being a word such as \
+                 `text` or cases such as `[:done :todo]`",
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
             Part::Key => "a key of a record, a constant that is no composite",
             Part::Rest => "`...` before the last item, with a variable or `_` after it",
             Part::Fold => {
-                "a fold of a variable: `(count ?0)`, `(distinct ?0)`, `(list ?0)` or \
-                 `(list ?0 by ?1)`"
+                "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
+                 in a retraction"
             }
         })
     }
@@ -86,13 +87,22 @@ pub enum ReadError {
         /// The key.
         key: String,
     },
-    /// A struct of the grammar holds a key with two values.
-    #[error("{form} has `:{key}` more than once")]
+    /// A struct of the grammar, or a record, holds a key with two values.
+    #[error("{form} has the key {key} more than once")]
     Twice {
         /// The form whose struct it is.
         form: &'static str,
         /// The key.
-        key: &'static str,
+        key: String,
+    },
+    /// The value says a definition, in another way than the one it is written
+    /// in.
+    #[error("{found} is written {written} in a definition")]
+    Spelling {
+        /// The first part that differs.
+        found: String,
+        /// What stands there in the definition's own value.
+        written: String,
     },
     /// A struct of the grammar lacks a key.
     #[error("{form} has no `:{key}`")]
@@ -120,6 +130,37 @@ impl ReadError {
             expected,
             found: shown(found),
         }
+    }
+}
+
+/// The first part in which `found` differs from `written`: the least one that
+/// holds the whole difference, but for a set, whose members do not answer to
+/// each other.
+pub(super) fn differing(found: &Value, written: &Value) -> ReadError {
+    if let (Value::Composite(one), Value::Composite(other)) = (found, written)
+        && one.kind() == other.kind()
+        && !one.is_set()
+    {
+        let parts = |held: &Composite| -> Vec<(Option<Value>, Value)> {
+            if held.is_map() {
+                let entries = held.entries();
+                entries.map(|(key, value)| (Some(key), value)).collect()
+            } else {
+                held.items().map(|item| (None, item)).collect()
+            }
+        };
+        let (ones, others) = (parts(one), parts(other));
+        let mut differ = ones.iter().zip(&others).filter(|(one, other)| one != other);
+        if ones.len() == others.len()
+            && let (Some((one, other)), None) = (differ.next(), differ.next())
+            && one.0 == other.0
+        {
+            return differing(&one.1, &other.1);
+        }
+    }
+    ReadError::Spelling {
+        found: shown(found),
+        written: shown(written),
     }
 }
 
@@ -198,6 +239,9 @@ pub enum WriteError {
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]
     Name(String),
+    /// A record names a key twice.
+    #[error("a record has the key {0} more than once")]
+    Twice(String),
     /// A rule writes nothing.
     #[error("a rule writes at least one fact")]
     Empty,

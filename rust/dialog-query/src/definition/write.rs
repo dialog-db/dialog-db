@@ -2,10 +2,10 @@
 
 use super::word::{self, keyword, symbol};
 use super::{
-    Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Part, Pick, Premise, Shape,
-    Term, The, Write, WriteError, Written,
+    Constraint, Definition, Fact, Fold, Formula, Items, Kind, Layer, Member, Part, Pick, Premise,
+    Shape, Term, The, Write, WriteError, Written,
 };
-use crate::corpus::{Composite, Type as ValueType, Value};
+use crate::corpus::{Composite, Value};
 
 fn text(name: &str) -> Value {
     Value::String(name.to_string())
@@ -52,7 +52,12 @@ impl Definition {
             if !facts.is_empty() {
                 let facts = facts
                     .iter()
-                    .map(|fact| write(fact, layered))
+                    .map(|fact| match fact.is {
+                        Written::Fold(_) if key == "retract" => {
+                            unwritable(Part::Fold, format!("{:?}", fact.is))
+                        }
+                        _ => write(fact, layered),
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 entries.push((text(key), set(facts)?));
             }
@@ -151,18 +156,20 @@ fn write(write: &Write, layered: bool) -> Result<Value, WriteError> {
 }
 
 fn fold(fold: &Fold) -> Result<Value, WriteError> {
-    let variable = |held: &Term| matches!(held, Term::Variable { .. });
-    let ordered = fold.by.is_none() || fold.with == crate::Aggregator::List;
-    let name = word::fold_name(fold.with)
-        .filter(|_| ordered && variable(&fold.of) && fold.by.as_ref().is_none_or(variable));
-    let Some(name) = name else {
-        return unwritable(Part::Fold, format!("{fold:?}"));
+    let variable = |held: &Term| match held {
+        Term::Variable { .. } => term(held),
+        _ => unwritable(Part::Fold, format!("{fold:?}")),
     };
-    let mut items = vec![words(name)?, term(&fold.of)?];
-    if let Some(by) = &fold.by {
-        items.extend([words(word::BY)?, term(by)?]);
-    }
-    list(items)
+    list(match fold {
+        Fold::Count(of) => vec![words(word::COUNT)?, variable(of)?],
+        Fold::Distinct(of) => vec![words(word::DISTINCT)?, variable(of)?],
+        Fold::List { of, by } => vec![
+            words(word::LIST)?,
+            variable(of)?,
+            words(word::BY)?,
+            variable(by)?,
+        ],
+    })
 }
 
 /// The symbol `name` is, of a domain or of none.
@@ -203,14 +210,19 @@ fn variable(name: &str) -> Result<Value, WriteError> {
     words(&format!("?{name}"))
 }
 
-fn typed(kind: Option<ValueType>, held: Value) -> Result<Value, WriteError> {
-    match kind {
-        None => Ok(held),
-        Some(kind) => match word::kind_name(kind) {
-            Some(name) => list(vec![words(name)?, held]),
-            None => unwritable(Part::Term, format!("a term of the type {kind}")),
-        },
-    }
+fn typed(kind: Option<&Kind>, held: Value) -> Result<Value, WriteError> {
+    let kind = match kind {
+        None => return Ok(held),
+        Some(Kind::Type(kind)) => words(&kind.to_string())?,
+        Some(Kind::Cases(cases)) if cases.is_empty() => {
+            return unwritable(Part::Term, "a term of no case".to_string());
+        }
+        Some(Kind::Cases(cases)) => {
+            let cases = cases.iter().cloned().map(Value::Entity);
+            Value::Composite(Composite::tuple(cases)?)
+        }
+    };
+    list(vec![kind, held])
 }
 
 /// Whether a constant stands for itself, and not under a quote.
@@ -220,8 +232,8 @@ fn bare(value: &Value) -> bool {
 
 fn term(term: &Term) -> Result<Value, WriteError> {
     match term {
-        Term::Variable { name, kind } => typed(*kind, variable(name)?),
-        Term::Blank { kind } => typed(*kind, words(word::BLANK)?),
+        Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
+        Term::Blank { kind } => typed(kind.as_ref(), words(word::BLANK)?),
         Term::Constant(value) if bare(value) => Ok(value.clone()),
         Term::Constant(value) => list(vec![words(word::QUOTE)?, value.clone()]),
     }
@@ -298,5 +310,14 @@ fn record(
     if let Some(taken) = taken {
         written.push((words(word::REST)?, rest(taken, inside)?));
     }
-    map(written)
+    let written = Composite::map(written)?;
+    let mut last = None;
+    for (key, _) in written.entries() {
+        // A map holds a key's values beside each other.
+        if last.as_ref() == Some(&key) {
+            return Err(WriteError::Twice(super::error::shown(&key)));
+        }
+        last = Some(key);
+    }
+    Ok(Value::Composite(written))
 }

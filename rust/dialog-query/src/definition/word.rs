@@ -1,9 +1,9 @@
 //! The words of the primitive forms, and the values they are.
 
 use super::{Comparison, Pick};
-use crate::Aggregator;
 use crate::corpus::{Entity, Type as ValueType, Value};
 use dialog_corpus::Relation;
+use std::fmt;
 
 /// Opens a list that is a value as it stands.
 pub(super) const QUOTE: &str = "quote";
@@ -19,6 +19,12 @@ pub(super) const BLANK: &str = "_";
 pub(super) const OPTION: &str = "option";
 /// Opens a premise that must not hold.
 pub(super) const UNLESS: &str = "unless";
+/// Opens a fold to how many there are.
+pub(super) const COUNT: &str = "count";
+/// Opens a fold to a set.
+pub(super) const DISTINCT: &str = "distinct";
+/// Opens a fold to a sequence.
+pub(super) const LIST: &str = "list";
 /// Stands before the position of a `list` fold.
 pub(super) const BY: &str = "by";
 
@@ -54,8 +60,8 @@ pub(super) fn is_mark(value: &Value) -> bool {
     word(value).is_some_and(|word| word.starts_with('?') || word == BLANK || word == REST)
 }
 
-/// The types a term is said to be of.
-const TYPES: [(&str, ValueType); 21] = [
+/// The types a term is said to be of, but a decimal of so many places.
+const TYPES: [(&str, ValueType); 19] = [
     ("bytes", ValueType::Bytes),
     ("entity", ValueType::Entity),
     ("boolean", ValueType::Boolean),
@@ -75,8 +81,6 @@ const TYPES: [(&str, ValueType); 21] = [
     ("integer32", ValueType::I32),
     ("integer64", ValueType::I64),
     ("integer128", ValueType::I128),
-    ("float32", ValueType::F32),
-    ("float64", ValueType::F64),
 ];
 
 const PICKS: [(&str, Pick); 4] = [
@@ -95,12 +99,6 @@ const COMPARISONS: [(&str, Comparison); 6] = [
     ("starts-with", Comparison::StartsWith),
 ];
 
-const FOLDS: [(&str, Aggregator); 3] = [
-    ("count", Aggregator::Count),
-    ("distinct", Aggregator::Distinct),
-    ("list", Aggregator::List),
-];
-
 /// What `word` names in `table`.
 fn find<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
     table
@@ -115,14 +113,47 @@ fn name<T: Copy + PartialEq>(table: &[(&'static str, T)], what: T) -> Option<&'s
         .find_map(|(name, held)| (*held == what).then_some(*name))
 }
 
-pub(super) fn kind(word: &str) -> Option<ValueType> {
-    find(&TYPES, word)
+/// A type the grammar has a word for: `text`, `natural8`, `decimal` or
+/// `decimal2`, a decimal of two places. It has none for a kind of composite,
+/// a float of so many bits, or a type that is several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeWord(ValueType);
+
+impl TypeWord {
+    /// The word of `kind`. `None` where the grammar has none.
+    pub fn new(kind: ValueType) -> Option<Self> {
+        let said = match kind {
+            ValueType::DecimalPlaces(places) => {
+                u64::from(places) <= dialog_number::MAX_DECIMAL_PLACES
+            }
+            kind => name(&TYPES, kind).is_some(),
+        };
+        said.then_some(TypeWord(kind))
+    }
+
+    /// The type it is.
+    pub fn value_type(self) -> ValueType {
+        self.0
+    }
+
+    /// The type `word` names.
+    pub(super) fn read(word: &str) -> Option<Self> {
+        if let Some(kind) = find(&TYPES, word) {
+            return Some(TypeWord(kind));
+        }
+        let places: u32 = word.strip_prefix("decimal")?.parse().ok()?;
+        // A number is written in one way: `decimal02` is no word.
+        TypeWord::new(ValueType::DecimalPlaces(places)).filter(|kind| kind.to_string() == word)
+    }
 }
 
-/// `None` for a type the grammar has no word for: a kind of composite, a
-/// decimal of so many places, and the types that are several.
-pub(super) fn kind_name(kind: ValueType) -> Option<&'static str> {
-    name(&TYPES, kind)
+impl fmt::Display for TypeWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ValueType::DecimalPlaces(places) => write!(f, "decimal{places}"),
+            kind => f.write_str(name(&TYPES, kind).unwrap_or_default()),
+        }
+    }
 }
 
 /// The pick a symbol names.
@@ -155,15 +186,6 @@ pub(super) fn comparison_name(comparison: Comparison) -> &'static str {
         Comparison::GreaterOrEqual => ">=",
         Comparison::StartsWith => "starts-with",
     }
-}
-
-pub(super) fn fold(word: &str) -> Option<Aggregator> {
-    find(&FOLDS, word)
-}
-
-/// `None` for an aggregate no rule writes by.
-pub(super) fn fold_name(fold: Aggregator) -> Option<&'static str> {
-    name(&FOLDS, fold)
 }
 
 /// Whether `name` can name a formula: no word of the grammar that stands

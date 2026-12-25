@@ -1,5 +1,6 @@
 use super::*;
-use crate::corpus::Composite;
+use crate::corpus::{Composite, Type as ValueType};
+use std::collections::BTreeSet;
 
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
@@ -152,7 +153,10 @@ fn it_reads_the_effect_of_the_guide() {
         pick: Pick::One,
         the: done(),
         of: variable("0", None),
-        is: Shape::Term(variable("1", Some(ValueType::Boolean))),
+        is: Shape::Term(variable(
+            "1",
+            TypeWord::new(ValueType::Boolean).map(Kind::Type)
+        )),
         deduced: None,
     }))));
     assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
@@ -199,12 +203,18 @@ fn it_writes_each_production_as_it_read_it() {
         "(?0 >= ?1)",
         "(?0 starts-with \"a\")",
         "(entity ?0)",
+        "([:done :todo] ?0)",
     ];
     let shapes = [
         "?0",
         "_",
         "(natural8 ?0)",
-        "(float32 _)",
+        "(decimal ?0)",
+        "(decimal0 _)",
+        "(decimal2 ?0)",
+        "(decimal271291 ?0)",
+        "([:done :todo] ?0)",
+        "{:a ([:done] _)}",
         "\"text\"",
         ":done",
         "true",
@@ -233,7 +243,6 @@ fn it_writes_each_production_as_it_read_it() {
     let writes = [
         "(count ?0)",
         "(distinct (text ?0))",
-        "(list ?0)",
         "(list ?0 by ?1)",
         "{:a ?0}",
     ];
@@ -376,6 +385,15 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(quote)", Part::Shape),
         ("(unquote ?1)", Part::Shape),
         ("(text 1)", Part::Term),
+        ("(decimal02 ?1)", Part::Shape),
+        ("(decimal271292 ?1)", Part::Shape),
+        ("(decimal-1 ?1)", Part::Shape),
+        ("(decimal+1 ?1)", Part::Shape),
+        ("(float32 ?1)", Part::Shape),
+        ("([:done] 1)", Part::Term),
+        ("([] ?1)", Part::Shape),
+        ("([1] ?1)", Part::Shape),
+        ("(#{:done} ?1)", Part::Shape),
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
@@ -397,6 +415,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(count ?0 ?1)", Part::Fold),
         ("(count ?0 by ?1)", Part::Fold),
         ("(list ?0 by 1)", Part::Fold),
+        ("(list ?0)", Part::Fold),
         ("(sum ?0)", Part::Shape),
     ] {
         expected(concluding(is), part);
@@ -460,7 +479,7 @@ fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
     let twice = "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is ?1 :is ?2})} :assert #{}})";
     let refused = Definition::read(&value(twice));
     assert!(
-        matches!(refused, Err(ReadError::Twice { key: "is", .. })),
+        matches!(&refused, Err(ReadError::Twice { key, .. }) if key == "\"is\""),
         "{refused:?}"
     );
     for (empty, key) in [
@@ -499,9 +518,13 @@ fn it_writes_nothing_the_grammar_cannot_say() {
             "{refused:?}"
         );
     };
-    let typed = |kind| Term::Blank { kind: Some(kind) };
+    let cases = Kind::Cases(BTreeSet::new());
     unwritable(
-        with(&|fact, _| fact.of = typed(ValueType::Number)),
+        with(&|fact, _| {
+            fact.of = Term::Blank {
+                kind: Some(cases.clone()),
+            }
+        }),
         Part::Term,
     );
     unwritable(
@@ -512,24 +535,18 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         with(&|_, writes| writes[0].pick = Pick::Max),
         Part::WritePick,
     );
-    let fold = |with, by| {
-        Written::Fold(Fold {
-            with,
-            of: Term::Variable {
-                name: "0".into(),
-                kind: None,
-            },
-            by,
-        })
-    };
     unwritable(
-        with(&|_, writes| writes[0].is = fold(Aggregator::Sum, None)),
+        with(&|_, writes| writes[0].is = Written::Fold(Fold::Count(Term::Blank { kind: None }))),
         Part::Fold,
     );
-    unwritable(
-        with(&|_, writes| writes[0].is = fold(Aggregator::Count, Some(Term::Blank { kind: None }))),
-        Part::Fold,
-    );
+    let twice = with(&|fact, _| {
+        let entry = |name: &str| (Value::String("a".into()), variable(name));
+        fact.is = Shape::Record {
+            entries: vec![entry("1"), entry("2")],
+            rest: None,
+        }
+    });
+    assert!(matches!(twice, Err(WriteError::Twice(_))), "{twice:?}");
     unwritable(
         with(&|fact, _| {
             fact.is = Shape::Record {
@@ -556,8 +573,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
 }
 
 /// A value a peer wrote is read or refused, whatever part of a definition it
-/// puts in the place of another, and what is read is written as it was or as a
-/// value that reads as the same.
+/// puts in the place of another, and what is read is written as it was.
 #[dialog_common::test]
 fn it_reads_or_refuses_any_value_put_in_any_place() {
     let whole = value(
@@ -580,9 +596,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
             };
             match Definition::read(&changed) {
                 Ok(definition) => {
-                    let written = definition.write().expect("what is read has a value");
-                    let again = Definition::read(&written).expect("it reads back");
-                    assert_eq!(again.write(), Ok(written), "{changed:?}");
+                    assert_eq!(definition.write().as_ref(), Ok(&changed));
                     read += 1;
                 }
                 Err(_) => refused += 1,
@@ -658,4 +672,139 @@ fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
         .expect_err("no definition")
         .to_string();
     assert!(refused.len() < 1_000, "{} bytes", refused.len());
+}
+
+/// One definition has one value: what says it in another way is refused, and
+/// the refusal says how it is written.
+#[dialog_common::test]
+fn it_refuses_another_way_to_write_a_definition() {
+    for (is, found, written) in [
+        ("'1", "(quote 1)", "1"),
+        ("`1", "(quasiquote 1)", "1"),
+        ("`?1", "(quasiquote ?1)", "?1"),
+        ("`[?1]", "(quasiquote [?1])", "[?1]"),
+        ("`{:a ?1}", "(quasiquote {\"a\" ?1})", "{\"a\" ?1}"),
+        ("`~?1", "(quasiquote (unquote ?1))", "?1"),
+        ("`(~?1)", "(unquote ?1)", "?1"),
+        ("`(~[?1])", "(unquote [?1])", "[?1]"),
+        ("`(~`(?1))", "(unquote (quasiquote (?1)))", "(?1)"),
+        ("([:todo :done] ?1)", ":todo", ":done"),
+        ("([:done :done] ?1)", "[:done :done]", "[:done]"),
+    ] {
+        let refused = Definition::read(&reading(is));
+        let Err(ReadError::Spelling {
+            found: at,
+            written: other,
+        }) = &refused
+        else {
+            panic!("{is}: {refused:?}");
+        };
+        // Where the difference is under a set, the whole set is shown.
+        assert!(
+            at.contains(found) && other.contains(written),
+            "{is}: {refused:?}"
+        );
+    }
+}
+
+/// Definitions are equal where they are one rule's value, whatever order the
+/// parts are held in and however a number is.
+#[dialog_common::test]
+fn it_compares_definitions_by_their_value() {
+    let form = holding("(_ claim/one {:the :a/b :of ?0 :is {:a 1 :b ?1}}) (unless (?0 = 3))");
+    let definition = Definition::read(&form).expect("a definition");
+    let Definition::Deduce(rule) = &definition else {
+        panic!("a deduction");
+    };
+    let mut other = rule.clone();
+    for member in &mut other.when {
+        if let Member::Holds(Premise::Fact(Fact {
+            is: Shape::Record { entries, .. },
+            ..
+        })) = member
+        {
+            entries.reverse();
+            for (_, held) in entries {
+                if let Shape::Term(Term::Constant(one)) = held {
+                    *one = Value::SignedInt(1);
+                }
+            }
+        }
+    }
+    other.when.reverse();
+    other.when.push(other.when[0].clone());
+    assert_ne!(rule, &other);
+    assert_eq!(definition, Definition::Deduce(other.clone()));
+    other.when.clear();
+    assert_ne!(definition, Definition::Deduce(other));
+}
+
+/// A key of a record is named once, whatever it holds.
+#[dialog_common::test]
+fn it_refuses_a_key_of_a_record_said_twice() {
+    let refused = Definition::read(&reading("{:a ?0 :a ?1}"));
+    assert!(
+        matches!(&refused, Err(ReadError::Twice { form: "a record", key }) if key == "\"a\""),
+        "{refused:?}"
+    );
+}
+
+/// A retraction takes each value and folds none.
+#[dialog_common::test]
+fn it_refuses_a_fold_in_a_retraction() {
+    let rule = |key: &str| {
+        value(&format!(
+            "(induce {{:when #{{}} {key} #{{(:memory claim/one {{:the :a/b :of ?0 :is (count ?1)}})}}}})"
+        ))
+    };
+    let refused = Definition::read(&rule(":retract"));
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Fold,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let Ok(Definition::Induce(mut held)) = Definition::read(&rule(":assert")) else {
+        panic!("an effect");
+    };
+    held.retract = std::mem::take(&mut held.assert);
+    let refused = Definition::Induce(held).write();
+    assert!(
+        matches!(
+            &refused,
+            Err(WriteError::Unwritable {
+                expected: Part::Fold,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A type the grammar has no word for cannot be said of a term.
+#[dialog_common::test]
+fn it_holds_a_type_that_has_a_word() {
+    for (kind, word) in [
+        (ValueType::String, "text"),
+        (ValueType::Decimal, "decimal"),
+        (ValueType::DecimalPlaces(2), "decimal2"),
+        (ValueType::DecimalPlaces(271_291), "decimal271291"),
+    ] {
+        let held = TypeWord::new(kind).expect("a word");
+        assert_eq!((held.to_string().as_str(), held.value_type()), (word, kind));
+    }
+    for kind in [
+        ValueType::DecimalPlaces(271_292),
+        ValueType::F32,
+        ValueType::F64,
+        ValueType::Record,
+        ValueType::Number,
+        ValueType::List,
+    ] {
+        assert_eq!(TypeWord::new(kind), None, "{kind}");
+    }
 }

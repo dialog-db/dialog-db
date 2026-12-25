@@ -2,11 +2,12 @@
 
 use super::word::{self, word};
 use super::{
-    Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Layer, Member, Part, Pick,
-    Premise, ReadError, Shape, Term, The, Write, Written,
+    Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer, Member, Part,
+    Pick, Premise, ReadError, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
+use std::collections::BTreeSet;
 
 const DEDUCE: &str = "deduce";
 const INDUCE: &str = "induce";
@@ -54,7 +55,7 @@ fn fields<const N: usize>(
         if held[at].replace(value).is_some() {
             return Err(ReadError::Twice {
                 form,
-                key: keys[at],
+                key: super::error::shown(&key),
             });
         }
     }
@@ -71,8 +72,19 @@ fn present(
 
 impl Definition {
     /// The definition `value` is, or why it is none. `value` may come from
-    /// anyone.
+    /// anyone. What is read has `value` as its [`Definition::write`]: a value
+    /// that says the same in another way is refused.
     pub fn read(value: &Value) -> Result<Definition, ReadError> {
+        let definition = Self::said(value)?;
+        match definition.write() {
+            Ok(written) if written == *value => Ok(definition),
+            Ok(written) => Err(super::error::differing(value, &written)),
+            Err(_) => expected(Part::Definition, value),
+        }
+    }
+
+    /// The definition `value` says, in whatever way.
+    fn said(value: &Value) -> Result<Definition, ReadError> {
         let parts = list(value);
         let Some([opens, body]) = parts.as_deref() else {
             return expected(Part::Definition, value);
@@ -193,7 +205,15 @@ fn writes(
     if held.is_empty() {
         return Err(ReadError::Empty { form, key });
     }
-    held.iter().map(|value| write(value, layered)).collect()
+    held.iter()
+        .map(|value| {
+            let written = write(value, layered)?;
+            match written.is {
+                Written::Fold(_) if key == "retract" => expected(Part::Fold, value),
+                _ => Ok(written),
+            }
+        })
+        .collect()
 }
 
 fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
@@ -221,21 +241,24 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
 
 fn written(value: &Value) -> Result<Written, ReadError> {
     let parts = list(value).unwrap_or_default();
-    let Some(with) = parts.first().and_then(word).and_then(word::fold) else {
+    let fold = parts.first().and_then(word);
+    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
         return shape(value).map(Written::Each);
     };
     let variable = |value: &Value| match term(value)? {
         held @ Term::Variable { .. } => Ok(held),
         _ => expected(Part::Fold, value),
     };
-    let (of, by) = match &parts[1..] {
-        [of] => (variable(of)?, None),
-        [of, by, position] if with == crate::Aggregator::List && word(by) == Some(word::BY) => {
-            (variable(of)?, Some(variable(position)?))
-        }
+    let fold = match (fold, &parts[1..]) {
+        (word::COUNT, [of]) => Fold::Count(variable(of)?),
+        (word::DISTINCT, [of]) => Fold::Distinct(variable(of)?),
+        (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
+            of: variable(of)?,
+            by: variable(position)?,
+        },
         _ => return expected(Part::Fold, value),
     };
-    Ok(Written::Fold(Fold { with, of, by }))
+    Ok(Written::Fold(fold))
 }
 
 fn layer(value: &Value) -> Result<Layer, ReadError> {
@@ -291,11 +314,27 @@ fn is_position(entity: &Entity) -> bool {
     word::named(entity) == Some("position")
 }
 
+/// What `value` says of the term after it: a type by its word, or the cases.
+fn kind(value: &Value) -> Option<Kind> {
+    let Value::Composite(composite) = value else {
+        return word(value).and_then(word::TypeWord::read).map(Kind::Type);
+    };
+    if !composite.is_tuple() {
+        return None;
+    }
+    let cases = composite.items().map(|case| match case {
+        Value::Entity(case) => Some(case),
+        _ => None,
+    });
+    let cases: BTreeSet<Entity> = cases.collect::<Option<_>>()?;
+    (!cases.is_empty()).then_some(Kind::Cases(cases))
+}
+
 /// The term `(type ?0)` or `(type _)` is. `None` where `value` is no list
 /// that opens with a type.
 fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
     let parts = list(value).unwrap_or_default();
-    let Some(kind) = parts.first().and_then(word).and_then(word::kind) else {
+    let Some(kind) = parts.first().and_then(kind) else {
         return Ok(None);
     };
     match parts.get(1).filter(|_| parts.len() == 2).and_then(word) {
@@ -435,6 +474,12 @@ fn record(
             }
         } else if word::is_mark(&key) {
             return expected(Part::Key, &key);
+        } else if entries.last().is_some_and(|(last, _)| *last == key) {
+            // A map holds a key's values beside each other.
+            return Err(ReadError::Twice {
+                form: "a record",
+                key: super::error::shown(&key),
+            });
         } else {
             entries.push((key, part(&item, mode)?));
         }
