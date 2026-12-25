@@ -33,7 +33,18 @@
 //! forms expanded by it, with the name of the test that asked. The
 //! fixture is those lines, each distinct pair once, named by its test
 //! and its place in it; a text of rules that was expanded is left out
-//! where it was only read.
+//! where it was only read. It is made of the file by a test here, run
+//! by name:
+//!
+//! ```text
+//! SYNTAX_RECORDED=/tmp/record.jsonl cargo test -p dialog-notation \
+//!   --test syntax_differential the_fixture_is_made_of_what_the_driver_wrote_down \
+//!   -- --ignored
+//! ```
+//!
+//! The fixture holds what the driver was given and nothing of what it
+//! answered: what each form comes to is worked out both ways each time
+//! the tests here run.
 //!
 //! A case is named `test#n`; one of its parts is `test#n/rules`, whether
 //! the rules are accepted, or `test#n/k`, what form `k` comes to. The
@@ -49,13 +60,13 @@ use anyhow::{Context, Result};
 use dialog_notation::syntax_rules::{Eval, Rules, lower_by};
 use dialog_notation::{Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A text of rules and forms expanded by it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 struct Case {
     name: String,
     rules: String,
@@ -1122,5 +1133,123 @@ async fn the_engine_alone_and_the_inversion_give_the_same() -> Result<()> {
         GAPS.len()
     );
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}
+
+/// One line of what the driver wrote down (`SYNTAX_RECORD`): a text of
+/// rules read, and the forms expanded by it, none where it was only
+/// read, with the test that asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Deserialize)]
+struct Line {
+    test: String,
+    rules: String,
+    forms: Vec<String>,
+}
+
+/// The cases of the fixture made of the lines the driver wrote down:
+/// for each test, each distinct pair of rules and forms once in the
+/// order it was first written, a text of rules left out where it was
+/// only read and some test expanded forms by it, named `test#n` from
+/// one. The tests are in the order of their names.
+#[cfg(not(target_arch = "wasm32"))]
+fn recorded(lines: &str) -> Result<Vec<Case>> {
+    let mut tests: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+    for line in lines.lines().filter(|line| !line.trim().is_empty()) {
+        let line: Line = serde_json::from_str(line)?;
+        let pairs = tests.entry(line.test).or_default();
+        let pair = (line.rules, line.forms);
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    // Every text of rules some test expanded forms by.
+    let expanded: BTreeSet<&str> = tests
+        .values()
+        .flatten()
+        .filter(|(_, forms)| !forms.is_empty())
+        .map(|(rules, _)| rules.as_str())
+        .collect();
+    let mut cases = Vec::new();
+    for (test, pairs) in &tests {
+        let kept = pairs
+            .iter()
+            .filter(|(rules, forms)| !forms.is_empty() || !expanded.contains(rules.as_str()));
+        for (at, (rules, forms)) in kept.enumerate() {
+            cases.push(Case {
+                name: format!("{test}#{}", at + 1),
+                rules: rules.clone(),
+                forms: forms.clone(),
+            });
+        }
+    }
+    Ok(cases)
+}
+
+/// Makes `fixtures/syntax-differential.json` again of the file
+/// `SYNTAX_RECORDED` names, which the driver wrote while the tests of
+/// `tests/syntax_rules_engine.rs` ran with `SYNTAX_RECORD` naming it
+/// (see the [module](self)). It asserts nothing and is run by name when
+/// those tests change.
+///
+/// Native only: it reads and writes files of the repository, which a
+/// test in a browser cannot. Nothing covers it there, and nothing has
+/// to: the fixture it writes is read on both
+/// (`the_engine_alone_and_the_inversion_give_the_same`).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "writes the fixture; run by name with SYNTAX_RECORDED naming what the driver wrote"]
+fn the_fixture_is_made_of_what_the_driver_wrote_down() -> Result<()> {
+    let from = std::env::var_os("SYNTAX_RECORDED")
+        .context("SYNTAX_RECORDED names the file the driver wrote")?;
+    let cases = recorded(&std::fs::read_to_string(&from)?)?;
+    let mut written = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(
+        &mut written,
+        serde_json::ser::PrettyFormatter::with_indent(b" "),
+    );
+    cases.serialize(&mut serializer)?;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/syntax-differential.json");
+    std::fs::write(&fixture, written)?;
+    println!("{} cases written to {}", cases.len(), fixture.display());
+    Ok(())
+}
+
+/// The fixture's cases are made of the driver's lines as the module
+/// says: a pair once, a text only read left out where a test expanded
+/// by it, and each case named by its test and its place.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn what_the_driver_wrote_down_is_made_into_cases() -> Result<()> {
+    let line = |test: &str, rules: &str, forms: &[&str]| {
+        serde_json::json!({ "test": test, "rules": rules, "forms": forms }).to_string()
+    };
+    let lines = [
+        line("later", "(r 1)", &[]),
+        line("earlier", "(r 2)", &[]),
+        line("later", "(r 1)", &["(a)"]),
+        line("later", "(r 1)", &["(a)"]),
+        line("later", "(r 3)", &[]),
+        line("later", "(r 1)", &["(b)", "(c)"]),
+        line("other", "(r 1)", &[]),
+        line("other", "(r 4)", &[]),
+    ]
+    .join("\n");
+    let case = |name: &str, rules: &str, forms: &[&str]| Case {
+        name: name.to_string(),
+        rules: rules.to_string(),
+        forms: forms.iter().map(ToString::to_string).collect(),
+    };
+    assert_eq!(
+        recorded(&lines)?,
+        [
+            case("earlier#1", "(r 2)", &[]),
+            case("later#1", "(r 1)", &["(a)"]),
+            case("later#2", "(r 3)", &[]),
+            case("later#3", "(r 1)", &["(b)", "(c)"]),
+            case("other#1", "(r 4)", &[]),
+        ]
+    );
     Ok(())
 }
