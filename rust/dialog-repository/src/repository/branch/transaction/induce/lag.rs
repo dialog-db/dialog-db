@@ -47,6 +47,9 @@ pub(in crate::repository::branch::transaction) struct Arrivals {
     /// there, was installed before: the layer, the rule, the `on:` entity
     /// it was indexed at, and the standing.
     pub(super) dated: Vec<(Entity, Entity, Entity, Standing)>,
+    /// Whether it was asked if any rule is stored that watches a relation:
+    /// the blocks that answer that are held then.
+    pub(super) asked: bool,
 }
 
 impl Arrivals {
@@ -163,6 +166,7 @@ async fn layers<Env: RuleEnv>(
     if durables.is_empty() {
         return Ok(arrivals);
     }
+    arrivals.asked = true;
     let store = erased(env);
     let local = Local(store);
     let moved = try_join_all(durables.iter().map(async |durable| {

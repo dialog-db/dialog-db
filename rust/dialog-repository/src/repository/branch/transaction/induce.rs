@@ -311,6 +311,7 @@ where
         rows,
         beside,
         dated,
+        asked,
     } = arrivals(view, reads, changes, env).await?;
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
@@ -615,14 +616,12 @@ where
             // enumerates all rules.
             dispatch.filed(Watch::On, &keys, &overlay, env).await
         };
-        // What a pull brought can fire nothing where no effect is held, and
-        // what it brought is much to look up: whether one is, which the
-        // arrivals of a stack asked already, is asked beside it.
-        let woken = round == 1
-            && !arrived.is_empty()
-            && !dispatch.layers.is_empty()
-            && installed.is_empty()
-            && overlay.on.is_empty();
+        // Nothing fires where no effect is held, neither on what a pull
+        // brought, which is much to look up, nor on the pointers a sync
+        // writes after it, whose lookup can be a block of its own to wait
+        // for: whether one is, which the arrivals of a stack asked already,
+        // is asked beside it.
+        let woken = round == 1 && asked && installed.is_empty() && overlay.on.is_empty();
         let mut candidates = match woken {
             true => dispatch.where_watched(looking, env).await?,
             false => looking.await?,
