@@ -73,6 +73,62 @@ pub const MAX_MADE_OF_ONE: usize = 25_000;
 /// 999 by a rule that joins every two of its counts.
 pub const MAX_JOINED: usize = 1_000_000;
 
+/// The three limits, as a test may set them.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// In place of [`MAX_MADE`].
+    pub made: usize,
+    /// In place of [`MAX_MADE_OF_ONE`].
+    pub of_one: usize,
+    /// In place of [`MAX_JOINED`].
+    pub joined: usize,
+}
+
+impl Limits {
+    /// What a read may do in a release.
+    pub const RELEASED: Limits = Limits {
+        made: MAX_MADE,
+        of_one: MAX_MADE_OF_ONE,
+        joined: MAX_JOINED,
+    };
+
+    /// Those in force: the released ones, but in a test that set others.
+    fn in_force() -> Limits {
+        #[cfg(any(test, feature = "set-limits"))]
+        if let Some(limits) = SET.get() {
+            return limits;
+        }
+        Limits::RELEASED
+    }
+
+    /// Puts these in place of the released ones for every read on this
+    /// thread, until what is answered is dropped. For tests: a release has
+    /// one set, so that every replica answers alike.
+    ///
+    /// Behind the `set-limits` feature.
+    #[cfg(any(test, feature = "set-limits"))]
+    pub fn set(self) -> SetLimits {
+        SetLimits(SET.replace(Some(self)))
+    }
+}
+
+#[cfg(any(test, feature = "set-limits"))]
+thread_local! {
+    static SET: std::cell::Cell<Option<Limits>> = const { std::cell::Cell::new(None) };
+}
+
+/// Puts the limits back that [`Limits::set`] replaced once it is dropped.
+#[cfg(any(test, feature = "set-limits"))]
+#[must_use = "the limits are put back once this is dropped"]
+pub struct SetLimits(Option<Limits>);
+
+#[cfg(any(test, feature = "set-limits"))]
+impl Drop for SetLimits {
+    fn drop(&mut self) {
+        SET.set(self.0);
+    }
+}
+
 /// How many rows a recursion may make and join.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Limit {
@@ -82,18 +138,21 @@ pub(super) struct Limit {
 
 impl Limit {
     /// What a read may do.
-    pub(super) const LARGE: Limit = Limit {
-        made: MAX_MADE,
-        joined: MAX_JOINED,
-    };
+    pub(super) fn large() -> Limit {
+        let Limits { made, joined, .. } = Limits::in_force();
+        Limit { made, joined }
+    }
 
     /// What the rules that make values may do together before each is tried
     /// by itself. Where several have no end, each derives every row of the
     /// others again.
-    pub(super) const TOGETHER: Limit = Limit {
-        made: 100_000,
-        joined: 500_000,
-    };
+    pub(super) fn together() -> Limit {
+        let Limits { made, joined, .. } = Limits::in_force();
+        Limit {
+            made: made / 5 * 2,
+            joined: joined / 2,
+        }
+    }
 }
 
 /// A rule of a cycle: what [`growing`] reads of it.
@@ -549,11 +608,13 @@ impl Made {
     pub(super) fn counted_from(reads: usize) -> usize {
         let joined =
             |rows: usize| (0..reads).fold(1usize, |product, _| product.saturating_mul(rows));
+        let Limits { made, of_one, .. } = Limits::in_force();
+        let first = of_one.min(made / 5 * 2);
         match reads {
-            0 | 1 => MAX_MADE_OF_ONE,
-            _ => (1..MAX_MADE_OF_ONE)
-                .find(|rows| joined(rows + 1) > Limit::TOGETHER.joined)
-                .unwrap_or(MAX_MADE_OF_ONE),
+            0 | 1 => first,
+            _ => (1..first)
+                .find(|rows| joined(rows + 1) > Limit::together().joined)
+                .unwrap_or(first),
         }
     }
 
@@ -748,7 +809,7 @@ impl Made {
 
     /// Whether more rows were made, or are to be joined, than `limit`.
     pub(super) fn too_many(&self, limit: Limit) -> bool {
-        self.most > MAX_MADE_OF_ONE || self.all > limit.made || self.joined > limit.joined
+        self.most > Limits::in_force().of_one || self.all > limit.made || self.joined > limit.joined
     }
 }
 
@@ -984,20 +1045,20 @@ mod tests {
         let (mut one, concept) = counted(&["x"]);
         let over = (0..).find(|x| {
             one.holds(&concept, &row(&[("this", 1), ("x", *x)]), false);
-            one.too_many(Limit::LARGE)
+            one.too_many(Limit::large())
         });
         assert_eq!(over, Some(MAX_MADE_OF_ONE as u128));
         let (mut many, _) = counted(&["x"]);
         let over = (0..).find(|x| {
             many.holds(&concept, &row(&[("this", x % 1_000), ("x", *x)]), false);
-            many.too_many(Limit::LARGE)
+            many.too_many(Limit::large())
         });
         assert_eq!(over, Some(1_000 + MAX_MADE as u128));
         let (mut chain, _) = counted(&["x"]);
         for x in 0..3 * MAX_MADE as u128 {
             chain.holds(&concept, &row(&[("this", x), ("x", x)]), false);
         }
-        assert!(!chain.too_many(Limit::LARGE));
+        assert!(!chain.too_many(Limit::large()));
     }
 
     /// The rows to join are counted by what the reads share, beyond one for
@@ -1056,7 +1117,7 @@ mod tests {
         assert_eq!((same.joined, same.all), (0, 0));
         assert_eq!(Made::counted_from(1), MAX_MADE_OF_ONE);
         let from = Made::counted_from(2);
-        let first = Limit::TOGETHER.joined;
+        let first = Limit::together().joined;
         assert!(from * from <= first && (from + 1) * (from + 1) > first);
     }
 }

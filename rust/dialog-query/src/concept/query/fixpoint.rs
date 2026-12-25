@@ -1200,7 +1200,7 @@ where
         &mut Siblings::new(&[]),
         vec![matched],
         scope.clone(),
-        &mut Vec::new(),
+        &mut Stages::default(),
         env,
         descent,
     )
@@ -1232,7 +1232,7 @@ async fn join_rest<'a, Env>(
     held: &mut Siblings<'_>,
     mut partials: Vec<Match>,
     mut scope: Environment,
-    stages: &mut Vec<Stage>,
+    stages: &mut Stages,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Match>, EvaluationError>
@@ -1241,10 +1241,13 @@ where
 {
     // Settled by an earlier row: replay. Every stage was settled then,
     // whatever that row derived, so nothing is left to decide here.
-    if !stages.is_empty() {
-        for stage in stages.iter() {
+    if !stages.settled.is_empty() {
+        for stage in &mut stages.settled {
             partials = match stage {
                 Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
+                Stage::Lookup(plan, of, rows) => {
+                    look_up(plan, of, rows, partials, env, descent).await?
+                }
                 Stage::Sibling(index) => held.join(partials, split, *index),
             };
             if partials.is_empty() {
@@ -1260,11 +1263,31 @@ where
     // not by each plan.
     let types = &split.rule.analysis().types;
     while !base.is_empty() || !siblings.is_empty() {
-        let (ready, later): (Vec<Premise>, Vec<Premise>) = base
+        let (mut ready, later): (Vec<Premise>, Vec<Premise>) = base
             .into_iter()
             .partition(|premise| premise.feasible(&scope).is_ok());
         base = later;
-        if !ready.is_empty() {
+        let kept = ready.iter().enumerate().filter(|_| stages.keeping);
+        let mut kept = kept.filter_map(|(at, premise)| Some((at, looks_up(premise, &scope)?)));
+        if let Some((at, of)) = kept.next() {
+            let premise = ready.remove(at);
+            base.extend(ready);
+            // Planned about the entity alone, as its rows answer for every
+            // other binding.
+            let mut about = Environment::new();
+            of.name().into_iter().for_each(|name| {
+                about.add(name);
+            });
+            let plan = Planner::with_types(vec![premise], types.clone())
+                .plan_about(&about, Given::Fitting, false)
+                .map_err(|error| EvaluationError::Planning {
+                    message: error.to_string(),
+                })?;
+            let mut rows = HashMap::new();
+            partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
+            scope.extend(&plan.binds);
+            stages.settled.push(Stage::Lookup(plan, of, rows));
+        } else if !ready.is_empty() {
             let plan = Planner::with_types(ready, types.clone())
                 .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
@@ -1272,7 +1295,7 @@ where
                 })?;
             partials = evaluate_stage(&plan, partials, env, descent).await?;
             scope.extend(&plan.binds);
-            stages.push(Stage::Plan(plan));
+            stages.settled.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
             let connected = siblings.iter().position(|index| {
                 split.occurrences[*index]
@@ -1284,7 +1307,7 @@ where
             let occurrence = &split.occurrences[index];
             partials = held.join(partials, split, index);
             add_terms(&mut scope, occurrence);
-            stages.push(Stage::Sibling(index));
+            stages.settled.push(Stage::Sibling(index));
         } else {
             return Err(EvaluationError::Planning {
                 message: format!(
@@ -1302,7 +1325,70 @@ where
 /// occurrence's rows (an index into the split's occurrences).
 enum Stage {
     Plan(Conjunction),
+    /// Lookups of what is stored about the entity a variable holds, kept
+    /// with their rows by the entity.
+    Lookup(Conjunction, Term<Entity>, HashMap<Entity, Vec<Match>>),
     Sibling(usize),
+}
+
+/// The stages a rule body is joined by, once its first row settled them.
+#[derive(Default)]
+struct Stages {
+    settled: Vec<Stage>,
+    /// Whether to keep the rows of lookups by an entity: a rule that makes
+    /// values asks for those of the same few again for each it makes.
+    keeping: bool,
+}
+
+/// The variable whose entity `premise` looks up what is stored about, where
+/// `scope` binds that and not what is looked up.
+fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Entity>> {
+    let Premise::Assert(Proposition::Attribute(read)) = premise else {
+        return None;
+    };
+    let of = read.of();
+    let bound = of.name().is_some_and(|name| scope.contains(name));
+    let open = read.is().name().is_none_or(|name| !scope.contains(name));
+    let named = read.the().name().is_none_or(|name| !scope.contains(name));
+    let cited = read.cause().name().is_some_and(|name| scope.contains(name));
+    let layered = read.layer().name().is_some_and(|name| scope.contains(name));
+    (named && bound && open && !cited && !layered).then(|| of.clone())
+}
+
+/// Each of `partials` with every row `plan` yields for the entity it holds
+/// for `of`, those of one asked before out of `held`. The facts are the same
+/// for as long as a recursion is evaluated.
+async fn look_up<'a, Env>(
+    plan: &Conjunction,
+    of: &Term<Entity>,
+    held: &mut HashMap<Entity, Vec<Match>>,
+    partials: Vec<Match>,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let of: Term<Any> = of.clone().into();
+    let mut next = Vec::new();
+    for partial in partials {
+        let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(&of) else {
+            next.extend(evaluate_stage(plan, vec![partial], env, descent).await?);
+            continue;
+        };
+        if !held.contains_key(&entity) {
+            let mut about = Match::eager();
+            about.bind(&of, Value::Entity(entity.clone()))?;
+            let rows = evaluate_stage(plan, vec![about], env, descent).await?;
+            held.insert(entity.clone(), rows);
+        }
+        next.extend(
+            held[&entity]
+                .iter()
+                .filter_map(|row| partial.clone().combine(row)),
+        );
+    }
+    Ok(next)
 }
 
 /// Every row `plan` yields from each of `partials`.
@@ -1556,6 +1642,7 @@ where
     let from = Made::counted_from(reads.max().unwrap_or(0));
     let mut rounds = 0;
     let mut turn = Turn::default();
+    let mut stages: HashMap<(Entity, usize, usize), Stages> = HashMap::new();
     loop {
         let more = table.advance();
         rounds += 1;
@@ -1602,7 +1689,8 @@ where
         }
 
         for member in members.values() {
-            for split in &member.rules {
+            let node = ProgramAnalysis::node(&member.descriptor);
+            for (at, split) in member.rules.iter().enumerate() {
                 if split.occurrences.is_empty() {
                     continue;
                 }
@@ -1645,6 +1733,12 @@ where
                             &totals,
                             linked,
                             &mut steps,
+                            stages
+                                .entry((node.clone(), at, delta_index))
+                                .or_insert_with(|| Stages {
+                                    settled: Vec::new(),
+                                    keeping: making.contains(&split.rule.compiled_identity()),
+                                }),
                             &mut turn,
                             env,
                             descent,
@@ -1708,7 +1802,20 @@ where
             let makes = making.contains(&split.rule.compiled_identity());
             let linked = Some((made, makes));
             fire_occurrence(
-                member, split, 0, &totals[0], &totals, linked, &mut steps, turn, env, descent,
+                member,
+                split,
+                0,
+                &totals[0],
+                &totals,
+                linked,
+                &mut steps,
+                &mut Stages {
+                    settled: Vec::new(),
+                    keeping: makes,
+                },
+                turn,
+                env,
+                descent,
             )
             .await?;
         }
@@ -1728,6 +1835,7 @@ async fn fire_occurrence<'a, Env>(
     totals: &[Vec<&Answer>],
     linked: Option<(&Made, bool)>,
     steps: &mut HashSet<Step>,
+    stages: &mut Stages,
     turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
@@ -1740,7 +1848,6 @@ where
     let mut derived = Vec::with_capacity(delta.len());
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
-    let mut stages: Vec<Stage> = Vec::new();
     let mut held = Siblings::new(totals);
     for row in delta {
         let mut matched = Match::eager();
@@ -1752,7 +1859,7 @@ where
         let siblings: Vec<usize> = (0..split.occurrences.len())
             .filter(|index| *index != delta_index)
             .collect();
-        let base = if stages.is_empty() {
+        let base = if stages.settled.is_empty() {
             split.base.clone()
         } else {
             Vec::new()
@@ -1765,7 +1872,7 @@ where
             &mut held,
             vec![matched],
             scope,
-            &mut stages,
+            stages,
             env,
             descent,
         )
@@ -1866,9 +1973,9 @@ where
 /// left out follow from the rules and the facts alone, and a rule that
 /// answered is not switched off by one installed later.
 ///
-/// All are run together first. Only where they go over [`Limit::TOGETHER`] is
+/// All are run together first. Only where they go over [`Limit::together`] is
 /// each worked into the rows of those kept before it, within
-/// [`Limit::LARGE`]. So a rule that may be kept is, however many before it
+/// [`Limit::large`]. So a rule that may be kept is, however many before it
 /// have no end, and the time this takes grows with the number of those. The
 /// environment may keep what was found ([`Settled`]).
 ///
@@ -1889,7 +1996,7 @@ where
 {
     let (nodes, _, makers) = grown(&members);
     if makers.is_empty() {
-        return delta_rounds(root, &members, table, Limit::LARGE, env, descent).await;
+        return delta_rounds(root, &members, table, Limit::large(), env, descent).await;
     }
     let component: Vec<Entity> = nodes.into_iter().cloned().collect();
     let asked = Settled {
@@ -1906,7 +2013,7 @@ where
                 !rule.is_some_and(|rule| left_out.rules.contains(&rule))
             });
         }
-        delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
+        delta_rounds(root, &members, table, Limit::large(), env, descent).await?;
         table.left_out = left_out;
         let told = Unsettled {
             component,
@@ -1937,8 +2044,8 @@ where
     // every row of the others again, and which is at fault is found one by one.
     let alone = suspects.len() == 1 || unnamed;
     let limit = match alone {
-        true => Limit::LARGE,
-        false => Limit::TOGETHER,
+        true => Limit::large(),
+        false => Limit::together(),
     };
     match delta_rounds(root, &members, table, limit, env, descent).await {
         Err(EvaluationError::FixpointDivergence { .. }) if !unnamed => {}
@@ -1980,15 +2087,23 @@ where
     }
     let tried = mem::replace(table, staged.clone());
     tried.let_go(&mut Turn::default()).await;
-    delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
+    delta_rounds(root, &members, table, Limit::large(), env, descent).await?;
 
     // Each rule in turn beside those kept.
     let mut rules = Vec::new();
     for (rule, (_, held, suspect, concept)) in waiting.iter_mut().zip(suspects) {
         // One alone went over the limit already.
         if !alone
-            && let Some(with) =
-                attempt(root, &mut members, rule, table, Limit::LARGE, env, descent).await?
+            && let Some(with) = attempt(
+                root,
+                &mut members,
+                rule,
+                table,
+                Limit::large(),
+                env,
+                descent,
+            )
+            .await?
         {
             *table = with;
             continue;
@@ -2045,7 +2160,20 @@ where
             .collect();
         let none = &mut HashSet::new();
         let derived = fire_occurrence(
-            member, &split, 0, &totals[0], &totals, None, none, &mut turn, env, descent,
+            member,
+            &split,
+            0,
+            &totals[0],
+            &totals,
+            None,
+            none,
+            &mut Stages {
+                settled: Vec::new(),
+                keeping: true,
+            },
+            &mut turn,
+            env,
+            descent,
         )
         .await?;
         for answer in derived {
@@ -2545,7 +2673,7 @@ where
         }
     }
 
-    delta_rounds(&root_entity, members, table, Limit::LARGE, env, descent).await?;
+    delta_rounds(&root_entity, members, table, Limit::large(), env, descent).await?;
     Ok(Some(table.total(&root_entity)))
 }
 
@@ -2802,7 +2930,7 @@ where
     }
 
     // Phase 3: propagate anything the re-insertions enable.
-    delta_rounds(&root_entity, members, table, Limit::LARGE, env, descent).await?;
+    delta_rounds(&root_entity, members, table, Limit::large(), env, descent).await?;
     Ok(Some(()))
 }
 
@@ -2856,7 +2984,7 @@ where
             &mut Siblings::new(&totals),
             vec![seed],
             seed_scope,
-            &mut Vec::new(),
+            &mut Stages::default(),
             env,
             descent,
         )

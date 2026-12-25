@@ -4614,7 +4614,8 @@ What this changes for you:
   under, never the order of arrival), so one that answered is
   not switched off by one installed after it, and one that ends beside those
   kept before it answers however many have no end.
-- Finding them takes about a second for each rule that has no end. It pauses
+- Finding them takes 1 to 2 seconds natively and 2 to 4 in a browser for each
+  rule that has no end, at the limits. It pauses
   every 8 milliseconds, so other reads on the thread go on, and dropping the
   read or the poll stops it. What a read found is kept in memory for the other
   queries and subscriptions over the branch, until a rule changes or a fact of
@@ -4622,10 +4623,18 @@ What this changes for you:
   not again for a commit or a pull of something else. A read that the recursion
   does not concern pays nothing.
 - While such a rule is there, each edit of a value its recursion reads makes
-  the next read of the recursion take over a second, by a subscription too:
+  the next read of the recursion pay that again, by a subscription too:
   query `dialog.rule/quarantined` for the rule and retract it to end that. A
   subscription follows a fact that is only added in milliseconds, and of
   several edits between two polls it judges the last alone.
+- A rule without end that reads a relation it does not name, or asks a
+  resolver, is judged again after every commit
+  ([#1639](https://github.com/dialog-db/dialog-db/issues/1639)).
+- A count that grows past a limit by one fact is left out whole, with all it
+  derived, and answers again once that fact is taken back.
+- What is stored about a thing is looked up once for all the values a rule
+  makes of it, so a long count that also reads a stored fact is up to four
+  times faster.
 - A rule answers again once a read finds that the recursion ends with it, after
   a link of a cycle is retracted say.
 - A count up from 0 about one thing answers for a bound up to 25,000, and up to

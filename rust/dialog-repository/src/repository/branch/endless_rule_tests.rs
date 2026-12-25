@@ -20,7 +20,7 @@ use dialog_common::time::{Duration, Instant, sleep};
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE};
+use dialog_query::concept::query::growth::{Limits, SetLimits};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Parameters, Term};
@@ -31,6 +31,19 @@ use std::pin::pin;
 use std::task::Poll;
 
 type Rows = BTreeSet<(String, u128)>;
+
+/// A twenty-fifth of what a release allows: what is left out, and when, is the
+/// same but for the numbers, and is found sooner.
+const SMALL: Limits = Limits {
+    made: Limits::RELEASED.made / 25,
+    of_one: Limits::RELEASED.of_one / 25,
+    joined: Limits::RELEASED.joined / 25,
+};
+
+/// Sets [`SMALL`] for the rest of a test.
+fn small() -> SetLimits {
+    SMALL.set()
+}
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -492,7 +505,7 @@ async fn bounded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let mut subscription = main.subscribe(asking("n/count", None)?);
     let first = subscription.poll(session).await?.expect("an answer");
     let mut live = rows(&first.asserted);
-    let limit = MAX_MADE_OF_ONE as u128;
+    let limit = SMALL.of_one as u128;
     let mut bounds = BTreeSet::new();
     for (bound, added) in [
         (20, true),
@@ -717,7 +730,7 @@ fn joining() -> Result<DeductiveRule> {
 /// bound it is left out.
 async fn joining_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let most = (1u128..)
-        .find(|most| (most + 2) * (most + 2) > MAX_JOINED as u128 + 1)
+        .find(|most| (most + 2) * (most + 2) > SMALL.joined as u128 + 1)
         .expect("a limit");
     let bound = |facts: &mut Changes, is| number(facts, "n/bound", "a:1", is);
     let joining = joining()?;
@@ -792,7 +805,7 @@ async fn kept_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     assert_eq!(live, expected(&[("a:1", 0), ("a:1", 1), ("a:1", 2)]));
     assert_left_out(&main, session, &[endless()?.this()]).await?;
     let mut facts = Changes::new();
-    number(&mut facts, "n/bound", "a:1", MAX_MADE_OF_ONE as u128 + 1)?;
+    number(&mut facts, "n/bound", "a:1", SMALL.of_one as u128 + 1)?;
     main.transaction()
         .assert(facts)
         .commit()
@@ -815,17 +828,26 @@ async fn kept_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 /// At the edge of each limit and one past it, a replica that kept a
 /// subscription as the facts arrived and one that took them in another order
 /// and reads anew answer alike and leave out the same rule.
-async fn edge_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+async fn edge_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    limits: Limits,
+    which: &str,
+) -> Result<()> {
     let joined = (1u128..)
-        .find(|most| (most + 2) * (most + 2) > MAX_JOINED as u128 + 1)
+        .find(|most| (most + 2) * (most + 2) > limits.joined as u128 + 1)
         .expect("a limit");
-    let of_one = MAX_MADE_OF_ONE as u128;
+    let of_one = limits.of_one as u128;
+    let things = 100;
     for (limit, rule, things, most) in [
         ("one", bounded()?, 1, of_one),
         // The first count each thing is given is not one made.
-        ("all", bounded()?, 1_000, MAX_MADE as u128 / 1_000 + 1),
+        ("all", bounded()?, things, limits.made as u128 / things + 1),
         ("joined", joining()?, 1, joined),
     ] {
+        if limit != which {
+            continue;
+        }
         let repo = test_repo(session, peer).await;
         let mut starts = Changes::new();
         let mut bounds = Changes::new();
@@ -982,6 +1004,7 @@ async fn it_answers_beside_a_pulled_endless_rule_on_a_volatile_branch() -> Resul
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_answers_beside_a_pulled_endless_rule_on_a_filesystem_branch() -> Result<()> {
+    let _small = small();
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     pulled_scenario(&session, &peer).await
@@ -989,48 +1012,56 @@ async fn it_answers_beside_a_pulled_endless_rule_on_a_filesystem_branch() -> Res
 
 #[dialog_common::test]
 async fn it_leaves_out_the_same_rule_whenever_the_rules_arrived() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     order_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_answers_a_rule_again_once_it_settles() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     settled_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_does_not_blame_the_rule_an_endless_one_starts_from() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     late_start_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_holds_live_what_is_answered_anew() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     live_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_leaves_out_a_long_count_about_one_thing_and_says_so() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     bounded_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_judges_alike_whichever_order_all_arrived_in() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     arrival_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_answers_a_rule_that_ends_among_several_that_do_not() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     several_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_judges_a_rule_installed_after_an_endless_one() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     after_scenario(&session, &peer).await
 }
@@ -1043,26 +1074,52 @@ async fn it_counts_the_weeks_for_a_thousand_things() -> Result<()> {
 
 #[dialog_common::test]
 async fn it_limits_what_a_rule_joining_its_own_relation_joins() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     joining_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_answers_a_rule_again_once_an_added_fact_stops_it() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     paused_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
 async fn it_judges_a_kept_rule_again_once_added_facts_take_it_over() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     kept_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
-async fn it_judges_alike_live_and_anew_at_the_edge_of_each_limit() -> Result<()> {
+async fn it_judges_alike_live_and_anew_at_the_edge_of_what_is_made_of_one_thing() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
-    edge_scenario(&session, &peer).await
+    edge_scenario(&session, &peer, SMALL, "one").await
+}
+
+#[dialog_common::test]
+async fn it_judges_alike_live_and_anew_at_the_edge_of_what_is_made_in_all() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    edge_scenario(&session, &peer, SMALL, "all").await
+}
+
+#[dialog_common::test]
+async fn it_judges_alike_live_and_anew_at_the_edge_of_what_is_joined() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    edge_scenario(&session, &peer, SMALL, "joined").await
+}
+
+/// The limits of a release, which the other tests put smaller ones in place
+/// of: a count about one thing up to them, and one past.
+#[dialog_common::test]
+async fn it_counts_one_thing_to_the_limit_of_a_release() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    edge_scenario(&session, &peer, Limits::RELEASED, "one").await
 }
 
 /// Which rules a recursion does not end with is found once for the same facts:
@@ -1070,6 +1127,7 @@ async fn it_judges_alike_live_and_anew_at_the_edge_of_each_limit() -> Result<()>
 /// each have it found anew.
 #[dialog_common::test]
 async fn it_judges_once_until_what_is_read_changes() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1183,6 +1241,7 @@ async fn it_lets_others_run_while_it_judges_and_stops_when_dropped() -> Result<(
 /// through one between is asked anew when that changes.
 #[dialog_common::test]
 async fn it_judges_no_more_for_a_change_the_recursion_does_not_read() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1266,6 +1325,7 @@ async fn it_judges_no_more_for_a_change_the_recursion_does_not_read() -> Result<
 /// what only the rule left out reads lets it end.
 #[dialog_common::test]
 async fn it_judges_once_for_several_subscriptions() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1311,6 +1371,7 @@ async fn it_judges_once_for_several_subscriptions() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_the_same_of_two_rules_on_replicas_that_pull_in_another_order() -> Result<()>
 {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1385,6 +1446,7 @@ fn waiting_pair(ready: &str) -> Result<[DeductiveRule; 3]> {
 /// is reported by the identity it is stored under.
 #[dialog_common::test]
 async fn it_judges_a_rule_that_waited_from_when_its_need_is_derived() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1411,6 +1473,7 @@ async fn it_judges_a_rule_that_waited_from_when_its_need_is_derived() -> Result<
 /// identity is judged last, whatever the identity it is evaluated under.
 #[dialog_common::test]
 async fn it_judges_the_rules_of_one_commit_by_the_identity_stored() -> Result<()> {
+    let _small = small();
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let repo = test_repo(session, &peer).await;
@@ -1502,7 +1565,8 @@ async fn it_never_holds_the_thread_for_long_while_it_judges() -> Result<()> {
 }
 
 /// Edits made one after another are judged once, at the last, and a poll
-/// dropped for a later edit is not judged to its end.
+/// dropped for a later edit is not judged to its end. To the limits of a
+/// release, as judging has to take longer than the edits.
 #[dialog_common::test]
 async fn it_judges_only_the_last_of_several_edits() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -1554,5 +1618,114 @@ async fn it_judges_only_the_last_of_several_edits() -> Result<()> {
         expected(&[("a:1", 7), ("a:2", 0)])
     );
     assert_eq!(times(), 3);
+    Ok(())
+}
+
+/// What is stored about a thing is looked up once for all the values a rule
+/// makes of it, and every one of them is joined with all of it: several facts,
+/// one replaced by another, and none, beside a rule without end that looks up
+/// the same, and one that names no relation.
+#[dialog_common::test]
+async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let one = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("a"), "is": var(is) }
+        })
+    };
+    let step = json!({
+        "assert": "math/sum",
+        "where": { "of": var("m"), "with": var("by"), "is": var("n") }
+    });
+    let below = json!({ "assert": "<", "where": { "of": var("m"), "with": var("most") } });
+    let bounded = counts(vec![
+        read("n/count", "a", "m"),
+        read("n/by", "a", "by"),
+        one("n/most", "most"),
+        below,
+        step.clone(),
+    ])?;
+    let endless = counts(vec![
+        read("n/count", "a", "m"),
+        read("n/by", "a", "by"),
+        step,
+    ])?;
+    let any = json!({
+        "assert": { "the": var("r"), "cardinality": "many" },
+        "where": { "of": var("a"), "is": var("v") }
+    });
+    let unnamed = counts(vec![read("n/count", "a", "m"), any, more("m", "n")])?;
+
+    let mut held = installing(&starting()?);
+    bounded.assert(&mut held);
+    let steps: [(&str, &[u128]); 4] =
+        [("a:1", &[2, 3]), ("a:2", &[]), ("a:3", &[5]), ("a:4", &[1])];
+    for (thing, by) in steps {
+        number(&mut held, "n/start", thing, 0)?;
+        for by in by {
+            number(&mut held, "n/by", thing, *by)?;
+        }
+    }
+    arrive(&main, session, held).await?;
+    // Of two values written one after the other the later is the one.
+    for most in [40, 7] {
+        let mut facts = Changes::new();
+        for thing in ["a:1", "a:2", "a:3"] {
+            facts.associate(
+                "n/most".parse()?,
+                thing.parse()?,
+                Value::UnsignedInt(most),
+                Cardinality::One,
+            );
+        }
+        arrive(&main, session, facts).await?;
+    }
+    let mut answer = Rows::new();
+    for (thing, by) in steps {
+        let most = if thing == "a:4" { 0 } else { 7 };
+        let mut ahead = vec![0];
+        while let Some(count) = ahead.pop() {
+            if answer.insert((thing.to_string(), count)) && count < most {
+                ahead.extend(by.iter().map(|by| count + by));
+            }
+        }
+    }
+    let mut subscription = main.subscribe(asking("n/count", None)?);
+    let mut left_out = Vec::new();
+    for rule in [None, Some(endless), Some(unnamed)] {
+        if let Some(rule) = rule {
+            arrive(&main, session, installing(&rule)).await?;
+            left_out.push(rule.this());
+            left_out.sort();
+        }
+        assert_eq!(counted(&main, session).await?, answer);
+        assert_left_out(&main, session, &left_out).await?;
+    }
+    main.refresh(session).await?;
+    let live = subscription.poll(session).await?.expect("an answer");
+    assert_eq!(rows(&live.asserted), answer);
+
+    // A step more is followed from every count there is.
+    let mut facts = Changes::new();
+    number(&mut facts, "n/by", "a:3", 1)?;
+    main.transaction()
+        .assert(facts)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let next = subscription.poll(session).await?.expect("an answer");
+    let mut live = rows(&live.asserted);
+    live.extend(rows(&next.asserted));
+    assert!(next.retracted.is_empty());
+    assert_eq!(live, counted(&main, session).await?);
+    let of_three = live.iter().filter(|(thing, _)| thing == "a:3");
+    let of_three: Vec<u128> = of_three.map(|(_, count)| *count).collect();
+    assert_eq!(of_three, (0..=11).collect::<Vec<_>>());
     Ok(())
 }
