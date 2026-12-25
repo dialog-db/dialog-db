@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a document is checked by the rules about syntax its branch stores
+
+For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.
+
+What a form means may be said by a rule about syntax that the branch stores
+(the entry below), so there is no longer a check that does not say which branch
+it is for. `check`, `check_trees` and `check_forms` take the branch and the
+environment, and are waited on.
+
+What this changes for you:
+
+- `check(&analyzer, text)` is `check(&analyzer, &branch, text, &env).await?`,
+  and so are `check_trees` and `check_forms`. The error is a read that failed or
+  the engine's. What is wrong with the document is still among the diagnostics.
+- A caller with no branch, a formatter say, passes `StoredRules::None`. A form
+  that only a stored rule takes is then refused as one nothing says the meaning
+  of.
+- A document with no operator but Dialog's own reads nothing, so a page's send
+  is as fast as it was. One with an author's operator looks it up, which on a
+  replica that holds none of the tree takes at most twice the levels of the tree
+  less one round trips.
+- The three need the `repository` feature. Without it the crate reads, analyzes
+  and compiles.
+- `syntax_rules::check`, which used the rules of the text alone, is
+  `syntax_rules::check_written`.
+- A rule about syntax is evaluated on the engine wherever it is checked, so two
+  things differ from the old expander: a macro written again in a later document
+  stands beside the one stored before, until that is retracted, and two macros
+  that take one form both apply, with a warning.
+
+Why: a macro another replica wrote has to mean the same in every document, and a
+check that knew of none refused, or misread, what the branch defines.
+
+#### Compatibility and migration
+
+- Nothing that is stored or synced changes.
+
 ### A rule about syntax is stored on a branch, syncs, and is found by its operator
 
 For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.
@@ -26,12 +63,9 @@ and no others.
 
 What this changes for you:
 
-- `dialog_notation::syntax_rules::check_on(&analyzer, &branch, text, &env)`
-  checks a document that is to be applied to a branch. The rules about syntax
-  it defines are steps of what it compiles to (`Step::Syntax`), so `apply` stores
-  them, and its forms are expanded by the rules the branch stores as well as its
-  own. A document with no operator but Dialog's own looks nothing up. `check` is
-  unchanged and knows of no stored rule.
+- The rules about syntax a document defines are steps of what it compiles to
+  (`Step::Syntax`), so `apply` stores them, and its forms are expanded by the
+  rules the branch stores as well as its own.
 - `Step` and `apply::Installation` have a new variant, `Syntax`, so a match on
   either that names each needs it.
 - A stored rule that cannot be used takes no part, and each form that leads to it
@@ -58,10 +92,15 @@ What this changes for you:
   reason.
 - `RuleError` has new variants, so a match on it that names each needs them.
 - `Definition` reads and writes sets and runs under a quasiquote.
-- A claim of a type other than `any`, a variable key in a map's pattern and a
-  layer in a premise have no stored form yet, and `stored` refuses them, and so
-  a test of what kind of node a part is, `(list ?x)` or `(keyword ?x)`, and a
-  premise that gathers, `(?f :app.do/assert* (distinct ?all))`.
+- Beside facts and formulas a stored rule says an entry of any key,
+  `{?key ?value}`, what kind of node a part is, `(keyword ?x)` or `(list ?x)`, a
+  premise that gathers, `(?f :app.do/assert* (distinct ?all))`, an expansion that
+  is one fact of several relations, and a refusal with a code of its author's,
+  `(refusal ?part "why" :app/code)`, which is `Error::Coded` wherever the rule is
+  used.
+- A claim of a type other than `any`, a layer in a premise and a tree after `'`
+  have no stored form yet, and `stored` refuses them. That a rule is of a newer
+  release is said of its version alone.
 
 Why: a macro an author writes has to reach the replicas that use its forms, and
 one a peer writes must not stop them.

@@ -12,7 +12,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_notation::{Analyzer, Checked, Declaration, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Declaration};
 
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
@@ -181,7 +182,8 @@ fn it_keeps_a_concepts_identity_whatever_its_description_says() {
 /// the call's index and, for documents read from text, its original spelling.
 #[dialog_common::test]
 fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
-    use dialog_notation::{check_forms, check_trees, parse};
+    use dialog_notation::compiler::{check_forms, check_trees};
+    use dialog_notation::parse;
     let forms = [
         "(deduce {:when #{(?f :syntax/form `(app/declare-text ?r ?a))} :assert #{(?f :syntax/expansion* `(claim (?r text) ?a))} :name :declare-text})",
         "(deduce {:when #{(?f :syntax/form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax/expansion* `(claim (?r entity) :app.test/id)) (?f :syntax/expansion* `(claim (?s text) :app.test/title))} :name :declare-pair})",

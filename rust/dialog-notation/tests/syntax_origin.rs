@@ -17,8 +17,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Entity, Value};
+use dialog_notation::compiler::check;
 use dialog_notation::syntax_rules::{Conclusion, Eval, ORIGIN_ATTRIBUTE, Origin, Rules};
-use dialog_notation::{Analyzer, Error, Syntax, check, read};
+use dialog_notation::{Analyzer, Error, Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::query::PremiseQuery;
 use dialog_query::{AttributeQuery, Cardinality, Term};
@@ -702,7 +703,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         ),
     ] {
         let mut analyzer = Analyzer::new()?;
-        let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+        let checked =
+            dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
         analyzer.applied(&checked);
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
@@ -870,7 +872,7 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     let text = format!("{claims}\n{OVERDUE}\n(app/overdue todo:1)");
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     assert_eq!(
         shown(checked.origin()),
@@ -893,7 +895,7 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     );
     let told = Rules::read(both)?.told().to_vec();
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     let [warning] = checked.diagnostics() else {
         bail!("one warning and no refusal: {:?}", checked.diagnostics());
@@ -923,7 +925,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     // A text with no rule about syntax has no row.
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, claims, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&analyzer, claims, &operator).await?;
     analyzer.applied(&checked);
     assert!(checked.origin().is_empty());
     Ok(())
@@ -1253,7 +1256,8 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
   (?f :syntax/form `(app/overdue ?t))
   (?f :app/b* ?made))
 (app/overdue todo:1)"#;
-    let checked = dialog_notation::syntax_rules::check(&Analyzer::new()?, text, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&Analyzer::new()?, text, &operator).await?;
     let said: Vec<&str> = checked
         .diagnostics()
         .iter()

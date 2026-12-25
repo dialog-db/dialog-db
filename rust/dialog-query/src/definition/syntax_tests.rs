@@ -166,6 +166,23 @@ fn it_refuses_a_premise_that_asks_or_gathers_what_nothing_does() {
     }
 }
 
+/// The set that a fact of several relations is, concluded as it stands.
+#[dialog_common::test]
+fn it_reads_and_writes_an_expansion_that_is_a_set_of_facts() {
+    for facts in [
+        "`#{(?t :todo/done true) (?t :todo/rank 1)}",
+        "`#{(todo:1 :todo/done true) (todo:1 :todo/rank 1)}",
+    ] {
+        let written = rule("`(app/one ?t)", facts);
+        assert_eq!(read(&written).write().as_ref(), Ok(&written), "{facts}");
+        let canonical = read(&written).canonical().expect("a canonical value");
+        assert_eq!(read(&canonical).canonical().as_ref(), Ok(&canonical));
+        let other = rule("`(app/one ?who)", &facts.replace("?t", "?who"));
+        assert_eq!(read(&other).canonical().as_ref(), Ok(&canonical));
+        assert_eq!(stored(&written).entity(), stored(&other).entity());
+    }
+}
+
 /// `...` with nothing after it, or another `...`, is nothing. A set stands
 /// under a quasiquote alone.
 #[dialog_common::test]
@@ -184,7 +201,7 @@ fn it_refuses_a_spread_of_nothing_and_a_set_outside_a_quote() {
     }
     assert!(matches!(
         Definition::read(&rule("#{?a}", "true")),
-        Err(ReadError::Newer {
+        Err(ReadError::Unsaid {
             what: "a pattern of a set",
             ..
         })

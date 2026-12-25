@@ -366,9 +366,10 @@ fn it_holds_data_under_a_backtick_bare() {
     }
 }
 
-/// What the grammar is to have is refused as newer, and not as malformed.
+/// What a pattern may be written with and a stored rule cannot say is refused
+/// as that, and not as malformed.
 #[dialog_common::test]
-fn it_says_that_a_part_is_newer() {
+fn it_says_that_a_part_cannot_be_said() {
     for (is, has) in [
         ("[?1 ... ?2 ?3]", "items after the rest"),
         ("[?1 ... _ 3]", "items after the rest"),
@@ -376,11 +377,10 @@ fn it_says_that_a_part_is_newer() {
         ("[?1 ... {}]", "a pattern after `...`"),
         ("[?1 ... 2]", "a pattern after `...`"),
         ("#{... ?1}", "a pattern of a set"),
-        ("`#{:a ... (f ?1)}", "a pattern of a set"),
     ] {
         let refused = Definition::read(&reading(is));
         assert!(
-            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
             "{is}: {refused:?}"
         );
     }
@@ -483,7 +483,6 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
-        ("`#{1}", Part::Shape),
         ("`(1 ?)", Part::Term),
     ] {
         expected(reading(is), part);

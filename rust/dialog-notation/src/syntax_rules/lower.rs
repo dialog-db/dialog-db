@@ -567,6 +567,75 @@ fn refusal(conclusion: &Syntax) -> Error {
     ))
 }
 
+/// The relation a refusal of a part is written by beside the fact it is.
+const REFUSAL: &str = "refusal";
+
+/// `(refusal ?part "why" :code)` as the fact it is,
+/// `(?f :syntax/error* {:at ?part :reason "why" :code :code})`, of the form
+/// `subject` that the rule reads.
+fn refusal_fact(conclusion: &Syntax, subject: Option<&Syntax>) -> Result<Syntax, Error> {
+    let parts = conclusion.operand().filter(|parts| parts.terms.is_empty());
+    let (part, why, code) = match parts.map(|parts| parts.items.as_slice()) {
+        Some([part, why @ Syntax::Constant(Value::String(_))]) => (part, why, None),
+        Some([part, why @ Syntax::Constant(Value::String(_)), code]) => (part, why, Some(code)),
+        _ => return Err(refusal(conclusion)),
+    };
+    let Some(subject) = subject else {
+        return Err(Error::Refused(format!(
+            "{conclusion}: a refusal is of the one form its rule reads, and this rule reads none \
+             or several: write `(?f :{} {{:at ?part :reason \"why\"}})`",
+            Conclusion::Error.written()
+        )));
+    };
+    // The part is written as syntax, `(effect ?head)`, as in a template.
+    let part = match part {
+        Syntax::Application(..) if part.applies() != Some(QUASIQUOTE) => {
+            phase::apply(QUASIQUOTE, vec![part.clone()])
+        }
+        part => part.clone(),
+    };
+    let mut said = vec![(label("at")?, part), (label("reason")?, why.clone())];
+    if let Some(code) = code {
+        said.push((label("code")?, code.clone()));
+    }
+    Ok(Syntax::Application(
+        Box::new(subject.clone()),
+        Parameters {
+            items: vec![label(Conclusion::Error.written())?, Syntax::Map(said)],
+            terms: Default::default(),
+        },
+    ))
+}
+
+fn label(name: &str) -> Result<Syntax, Error> {
+    let entity = format!("{name}:").parse();
+    let entity = entity.map_err(|error| Error::Refused(format!("{name}: {error}")))?;
+    Ok(Syntax::Constant(Value::Entity(entity)))
+}
+
+/// Refuses the error `conclusion` where the code it says is none an author may
+/// choose: a caller tells one refusal from another by it, so it is written
+/// out, with a namespace that is not the notation's.
+fn coded(conclusion: &Syntax) -> Result<(), Error> {
+    let Some((_, relation, Syntax::Map(said))) = phase::fact_parts(conclusion) else {
+        return Ok(());
+    };
+    if relation.as_label() != Some(Conclusion::Error.written()) {
+        return Ok(());
+    }
+    let code = said.iter().find(|(key, _)| key.as_label() == Some("code"));
+    match code {
+        Some((_, code)) if !code.as_label().is_some_and(|code| code.contains('/')) => {
+            Err(Error::Refused(format!(
+                "{conclusion} refuses with the code {code}, and a refusal's code is a namespaced \
+                 keyword its author chooses, `:svg/unknown-element`: a code without a namespace \
+                 is the notation's"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The refusal of `fact`, which names the relation of an expansion with
 /// no star.
 fn starless(fact: &Syntax) -> Error {
@@ -1005,11 +1074,6 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         // Written with its head first, it is the core form the
         // prelude's rule for `deduce` or `concept` makes of it.
         None if written_as_rule(form) => {
-            if let Some(head) = form.operand().and_then(|operand| operand.items.first())
-                && head.applies() == Some("refusal")
-            {
-                return Err(refusal(head));
-            }
             let steps = prelude.steps(form).map_err(|(_, error)| error)?;
             let made = steps.last().map(|step| &step.form).unwrap_or(form);
             Core::read(made)
@@ -1018,6 +1082,19 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         }
         None => return Err(Error::Refused(format!("{written} is no rule about syntax"))),
     };
+    let mut subjects = (core.when.iter())
+        .filter_map(|member| form_premise(&member.form))
+        .map(|(subject, _)| subject);
+    let subject = subjects
+        .next()
+        .filter(|first| subjects.all(|subject| subject == *first))
+        .cloned();
+    for member in &mut core.assert {
+        if member.form.applies() == Some(REFUSAL) {
+            member.form = refusal_fact(&member.form, subject.as_ref())?;
+        }
+        coded(&member.form)?;
+    }
     for member in core
         .when
         .iter_mut()

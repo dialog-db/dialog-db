@@ -11,8 +11,9 @@
 //! is submitted beside a write, and neither is on the branch afterwards.
 
 use anyhow::{Result, anyhow};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;

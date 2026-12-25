@@ -1,8 +1,9 @@
 //! A text that both defines rules about syntax, as the engine evaluates
-//! them, and uses them, checked as [`crate::check`] checks a text of
+//! them, and uses them, checked as [`compiler::check`] checks a text of
 //! core forms. See [`check_written`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::Entity;
 use dialog_corpus::tree::APPROVED_WITH;
@@ -14,7 +15,7 @@ use super::engine::{Expanded, Gathered, Rules};
 use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, stored};
+use super::stored::{applied, evaluate, form, stored};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
@@ -37,7 +38,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 
 /// Parse and check `text`, which may define rules about syntax as the
 /// engine evaluates them and use them, with the definitions `analyzer`
-/// has been given. It gives what [`crate::check`] gives for the text
+/// has been given. It gives what [`compiler::check`] gives for the text
 /// with every form a rule takes written out as the core forms it stands
 /// for.
 ///
@@ -53,7 +54,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 ///    and compiled by the compiler as it is ([`check_trees`]).
 ///
 /// A form the rules refuse is a refusal of the text, said at the form:
-/// as for [`crate::check`], a text with a refusal in it compiles to
+/// as for [`compiler::check`], a text with a refusal in it compiles to
 /// nothing and `analyzer` keeps none of its definitions. What a rule
 /// warns of a form is a warning said at the form. What the compiler says
 /// of a form the rules made is said at the form it was made of.
@@ -76,7 +77,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 ///
 /// The error is of the rules themselves, one of them refused, or of the
 /// engine, a query that failed. A text that does not parse, and one
-/// that defines no rule about syntax, is given to [`crate::check`] as
+/// that defines no rule about syntax, is given to [`compiler::check`] as
 /// it is.
 pub async fn check_written<E: Reader>(
     analyzer: &Analyzer,
@@ -186,8 +187,9 @@ impl<'a> StoredRules<'a> {
 /// - A form is expanded by the rules of its operator on the branch, found by
 ///   the operator and fetched where this replica does not hold them, and by
 ///   those of the text. The operators of the text are looked up together, and
-///   a text with none but Dialog's own looks up nothing. A form of the text's own rules is no different: the
-///   branch does not hold them yet, or holds them already.
+///   a text with none but Dialog's own looks up nothing. A form of the
+///   text's own rules is no different: the branch does not hold them yet, or
+///   holds them already.
 /// - A rule of the branch that cannot be used takes no part. Each form whose
 ///   operator leads to it is warned of it, since what the form comes to may
 ///   lack what the rule says.
@@ -438,7 +440,7 @@ struct Expansion {
     /// What each form comes to.
     forms: Vec<Result<Expanded, Error>>,
     /// The rules, and what they concluded.
-    by: (Rules, Gathered),
+    by: (Arc<Rules>, Gathered),
     /// What is said of the rules that take no part: a refusal of one the text
     /// defines, and a warning of each form that leads to a stored one.
     said: Vec<Diagnostic>,
@@ -473,7 +475,7 @@ impl Expansion {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),
                     vec![Segment::Item(*at)],
-                    Error::Refused(why),
+                    Error::Refused(as_stored(rule, why)),
                 ));
             }
         }
@@ -501,6 +503,21 @@ impl Expansion {
             by: evaluated.by,
             said,
         })
+    }
+}
+
+/// `why` the rule `rule` of a text takes no part beside the stored ones, which
+/// is said of it as it is stored. There its variables are numbered, so where
+/// one is named the rule is quoted as it stands there: it is not what its
+/// author wrote.
+fn as_stored(rule: &SyntaxRule, why: String) -> String {
+    let numbered = why
+        .split('?')
+        .skip(1)
+        .any(|name| name.starts_with(|first: char| first.is_ascii_digit()));
+    match form(rule).ok().filter(|_| numbered) {
+        Some(form) => format!("stored, this rule is {form}, and of that: {why}"),
+        None => why,
     }
 }
 

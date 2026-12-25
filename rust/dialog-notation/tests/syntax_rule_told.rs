@@ -15,8 +15,9 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Entity;
+use dialog_notation::compiler::check;
 use dialog_notation::syntax_rules::{Eval, Expanded, Rules, stored};
-use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
+use dialog_notation::{Analyzer, Error, Step, Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
 
 #[cfg(target_arch = "wasm32")]
@@ -619,7 +620,8 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
 (concept (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
 (app/overdue todo:1)"
     );
-    let checked = dialog_notation::syntax_rules::check(&Analyzer::new()?, &text, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&Analyzer::new()?, &text, &operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -663,7 +665,7 @@ async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<(
 (deduce (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
     let alone = check(&Analyzer::new()?, data);
     let rule = "(deduce (?f :syntax/warning* \"W\") (?f :syntax/form `(a/b ?t)))";
-    let beside = dialog_notation::syntax_rules::check(
+    let beside = dialog_notation::syntax_rules::check_written(
         &Analyzer::new()?,
         &format!("{data}\n{rule}"),
         &operator,

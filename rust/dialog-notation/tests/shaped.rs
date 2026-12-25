@@ -3,8 +3,9 @@
 //! (`design/views/differential-subscriptions.md`, stage 2).
 
 use anyhow::{Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]

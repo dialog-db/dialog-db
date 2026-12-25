@@ -103,10 +103,11 @@ pub enum ReadError {
         /// How it is written.
         instead: &'static str,
     },
-    /// A part the grammar is to have and this release does not read: one a
-    /// newer release wrote. The rule is not malformed.
-    #[error("{found} has {what}, which a newer release writes and this one does not read")]
-    Newer {
+    /// A part that a pattern may be written with and the grammar has no words
+    /// for. That it is of a newer release is said of its version alone
+    /// ([`NamedError::Newer`](super::NamedError::Newer)).
+    #[error("{found} has {what}, which a stored rule cannot say")]
+    Unsaid {
         /// The part, cut short where it is long.
         found: String,
         /// What it has.
@@ -140,8 +141,8 @@ impl ReadError {
         }
     }
 
-    pub(super) fn newer(found: &Value, what: &'static str) -> Self {
-        ReadError::Newer {
+    pub(super) fn unsaid(found: &Value, what: &'static str) -> Self {
+        ReadError::Unsaid {
             found: shown(found),
             what,
         }

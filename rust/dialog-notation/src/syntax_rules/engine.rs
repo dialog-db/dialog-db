@@ -745,6 +745,8 @@ impl Origin {
 pub(super) enum Said {
     /// What an error or a warning says.
     Text(String),
+    /// What an error says, with the code its author chose for it.
+    Coded(String, String),
     /// A form.
     Form(Syntax),
 }
@@ -1715,7 +1717,7 @@ impl Rules {
             for (kind, value, rule) in said {
                 // A conclusion that cannot be read back is no row.
                 let concluded = match self.said_of(form, (*first, held), *kind, value) {
-                    Ok(Said::Text(text)) => Value::String(text),
+                    Ok(Said::Text(text) | Said::Coded(_, text)) => Value::String(text),
                     Ok(Said::Form(made)) => match made.value() {
                         Ok(value) => value,
                         Err(_) => continue,
@@ -2014,7 +2016,9 @@ impl Rules {
                     Ok(Said::Text(String::new())),
                 ) {
                     Ok(Said::Form(made)) => made,
-                    Ok(Said::Text(text)) => Syntax::Constant(Value::String(text)),
+                    Ok(Said::Text(text) | Said::Coded(_, text)) => {
+                        Syntax::Constant(Value::String(text))
+                    }
                     Err(_) => Syntax::Blank,
                 };
                 let outcome = match settled {
@@ -2053,7 +2057,8 @@ impl Rules {
             return self.made(form, held, concluded).map(Said::Form);
         }
         Ok(match self.text(concluded) {
-            Some(text) => Said::Text(text),
+            Some((text, None)) => Said::Text(text),
+            Some((text, Some(code))) => Said::Coded(code, text),
             None => match self.made(form, held, concluded) {
                 Ok(form) => Said::Form(form),
                 Err(_) => Said::Text(format!("{concluded:?}")),
@@ -2072,7 +2077,9 @@ impl Rules {
         for (form, row) in gathered {
             let concluded = match &row.said {
                 Ok(Said::Form(form)) => form.clone(),
-                Ok(Said::Text(text)) => Syntax::Constant(Value::String(text.clone())),
+                Ok(Said::Text(text) | Said::Coded(_, text)) => {
+                    Syntax::Constant(Value::String(text.clone()))
+                }
                 Err(_) => continue,
             };
             let rule = told[row.rule].clone();
@@ -2688,7 +2695,7 @@ impl Rules {
                 .iter()
                 .filter(|row| row.kind == conclusion)
                 .filter_map(|row| match &row.said {
-                    Ok(Said::Text(text)) => Some(text.clone()),
+                    Ok(Said::Text(text) | Said::Coded(_, text)) => Some(text.clone()),
                     Ok(Said::Form(form)) => Some(form.to_string()),
                     Err(_) => None,
                 })
@@ -2700,10 +2707,21 @@ impl Rules {
         let warnings = texts(Conclusion::Warning);
         let errors = texts(Conclusion::Error);
         if !errors.is_empty() {
-            return (
-                Settled::Refused(Error::Refused(format!("{form}: {}", errors.join("; ")))),
-                warnings,
-            );
+            let why = format!("{form}: {}", errors.join("; "));
+            // A caller tells a refusal by its code, so it is the form's where
+            // every error of the form says it, and no error's where they differ.
+            let codes: BTreeSet<Option<&str>> = (rows.iter())
+                .filter(|row| row.kind == Conclusion::Error)
+                .map(|row| match &row.said {
+                    Ok(Said::Coded(code, _)) => Some(code.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let error = match codes.into_iter().collect::<Vec<_>>().as_slice() {
+                [Some(code)] => Error::Coded(code.to_string(), why),
+                _ => Error::Refused(why),
+            };
+            return (Settled::Refused(error), warnings);
         }
         // The value of the form of the row at a place, or why it has none:
         // it nests too deep, say.
@@ -2719,7 +2737,7 @@ impl Rules {
         let form_at = |at: usize| -> Result<&Syntax, Error> {
             match &rows[at].said {
                 Ok(Said::Form(made)) => Ok(made),
-                Ok(Said::Text(text)) => Err(Error::Read(format!(
+                Ok(Said::Text(text) | Said::Coded(_, text)) => Err(Error::Read(format!(
                     "a rule concluded the text {text:?} where it concludes a form"
                 ))),
                 Err(error) => Err(error.clone()),
@@ -2793,8 +2811,8 @@ impl Rules {
     }
 
     /// The text a rule concluded, where what it concluded is a text: what
-    /// an error or a warning says.
-    fn text(&self, concluded: &Value) -> Option<String> {
+    /// an error or a warning says, with the code an error gives itself.
+    fn text(&self, concluded: &Value) -> Option<(String, Option<String>)> {
         let said = match self.eval {
             Eval::Engine => Some(concluded.clone()),
             Eval::Inverted => data::entries(concluded)
@@ -2803,8 +2821,9 @@ impl Rules {
                 .and_then(|record| record.get("is").cloned()),
         };
         match said {
-            Some(Value::String(text)) => Some(text),
-            // `{:at ?part :reason "…"}`: the reason, said of the part.
+            Some(Value::String(text)) => Some((text, None)),
+            // `{:at ?part :reason "…" :code :app/code}`: the reason, said of
+            // the part, and the code beside it.
             Some(said) => {
                 let record = data::entries(&said).ok().flatten()?;
                 let Some(Value::String(reason)) = record.get("reason") else {
@@ -2815,10 +2834,13 @@ impl Rules {
                 let part = record.get("at").filter(
                     |at| !matches!(at, Value::Entity(at) if at.to_string().starts_with("form:")),
                 );
-                Some(match part.and_then(|part| tree(part).ok()) {
+                let code = record.get("code").and_then(|code| tree(code).ok());
+                let code = code.and_then(|code| code.as_label().map(str::to_string));
+                let text = match part.and_then(|part| tree(part).ok()) {
                     Some(part) => format!("{part}: {reason}"),
                     None => reason.clone(),
-                })
+                };
+                Some((text, code))
             }
             None => None,
         }

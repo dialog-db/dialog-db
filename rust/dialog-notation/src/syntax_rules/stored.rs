@@ -164,7 +164,7 @@ pub struct Compiled {
 /// `approvals` has them, by the entities they are stored under.
 /// An approval that a rule makes, and that the author of the form did not write,
 /// is among what the form comes to: a caller has to refuse it, as
-/// [`check_on`](super::check_on) does.
+/// [`check`](super::check()) does.
 pub async fn expand_stored<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
@@ -347,7 +347,7 @@ pub(super) fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
 
 /// The rule as the driver reads it, which is refused where it does not say
 /// the same rule: a value may hold what no text says.
-fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
+pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
     let Definition::Deduce(body) = rule.definition() else {
         return Err(Error::Refused(format!(
             "{} concludes nothing",

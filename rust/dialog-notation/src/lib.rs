@@ -30,8 +30,10 @@
 //! [`check`](check()) reads a document and says everything wrong with
 //! it, each [`Diagnostic`] with where it is; a document with a refusal
 //! in it is refused whole ([`check_forms`] refuses form by form).
-//! With the `repository` feature, [`apply`](apply()) runs what `check`
-//! gave on a branch:
+//! It takes the branch the document is for, since what a form means may be
+//! said by a rule about syntax that the branch stores; a caller with no
+//! branch says so ([`StoredRules::None`]). [`apply`](apply()) runs what
+//! `check` gave on the branch. All of them take the `repository` feature:
 //!
 //! ```
 //! # use dialog_notation::{Analyzer, apply, check};
@@ -44,6 +46,7 @@
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
 //!     &analyzer,
+//!     &branch,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -52,7 +55,9 @@
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
 //!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
-//! );
+//!     &operator,
+//! )
+//! .await?;
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! // From here on, documents may use what this one defines.
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
@@ -175,7 +180,7 @@
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
 //! # let mut analyzer = Analyzer::new()?;
-//! # let checked = check(&analyzer, document);
+//! # let checked = check(&analyzer, &branch, document, &operator).await?;
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();

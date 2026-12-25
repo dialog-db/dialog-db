@@ -276,9 +276,9 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
         Shape::Record { each: Some(_), .. } => unwritable(Part::Key, format!("{held:?}")),
         Shape::Record { entries, rest, .. } => record(entries, None, rest.as_deref(), shape),
         Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, shape)?)),
-        Shape::List(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
+        Shape::List(_) | Shape::Set(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
         Shape::Optional(held) => list(vec![words(word::OPTION)?, shape(held)?]),
-        Shape::Set(_) | Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
+        Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
     }
 }
 

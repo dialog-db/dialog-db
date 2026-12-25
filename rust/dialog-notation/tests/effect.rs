@@ -26,7 +26,8 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Statement as _, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::apply::{Installation, Stray};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
 use dialog_repository::Branch;
@@ -1539,7 +1540,7 @@ async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result
 fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
     let warned = |text: &str| -> Result<Vec<String>> {
         let mut all = Vec::new();
-        for check in [check, dialog_notation::check_forms] {
+        for check in [check, dialog_notation::compiler::check_forms] {
             let mut analyzer = analyzer()?;
             analyzer.applied(&check(&analyzer, CLAIMS));
             let checked = check(&analyzer, text);

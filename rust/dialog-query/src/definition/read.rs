@@ -436,10 +436,14 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
             Some(word::QUASIQUOTE) => {
                 return match (list(held), held) {
                     (Some(items), _) => sequence(held, items, Mode::Quoted).map(Shape::List),
-                    (None, Value::Composite(set)) if set.is_set() => parts(held, Mode::Plain),
+                    // A set of forms, as a fact of several relations is.
+                    (None, Value::Composite(set)) if set.is_set() => {
+                        let members = set.items().map(|item| member_of_set(&item));
+                        Ok(Shape::Set(members.collect::<Result<_, _>>()?))
+                    }
                     _ => Err(ReadError::spelling(
                         value,
-                        "with no quasiquote, which only a list stands under",
+                        "with no quasiquote, which only a list and a set stand under",
                     )),
                 };
             }
@@ -490,7 +494,7 @@ fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
                 let members = composite.items().map(|item| member_of_set(&item));
                 Ok(Shape::Set(members.collect::<Result<_, _>>()?))
             }
-            (true, Mode::Plain) => Err(ReadError::newer(value, "a pattern of a set")),
+            (true, Mode::Plain) => Err(ReadError::unsaid(value, "a pattern of a set")),
             (false, Mode::Quoted) => Ok(Shape::Term(Term::Constant(value.clone()))),
             // Outside a quasiquote a constant set is under a quote.
             (false, Mode::Plain) => expected(Part::Shape, value),
@@ -581,10 +585,10 @@ fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, R
             };
             let taken = rest(taken, mode)?;
             if taken.is_none() {
-                return Err(ReadError::newer(value, "a pattern after `...`"));
+                return Err(ReadError::unsaid(value, "a pattern after `...`"));
             }
             if after.len() > 2 {
-                return Err(ReadError::newer(value, "items after the rest"));
+                return Err(ReadError::unsaid(value, "items after the rest"));
             }
             taken
         }

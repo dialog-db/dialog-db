@@ -11,8 +11,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
-use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -1546,7 +1547,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         );
         assert!(relations.claims(short).is_empty(), "{text}");
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let each = dialog_notation::check_forms(&analyzer, &text);
+        let each = dialog_notation::compiler::check_forms(&analyzer, &text);
         analyzer.applied(&each);
         assert!(
             each.refusals()
@@ -1731,7 +1732,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let checked = dialog_notation::check_forms(
+    let checked = dialog_notation::compiler::check_forms(
         &analyzer,
         &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );

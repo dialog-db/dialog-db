@@ -74,7 +74,7 @@ pub enum Step {
     /// A rule to install, writing when its premises come to hold.
     Induce(Box<InductiveRule>),
     /// A rule about syntax to store, for the forms its operator is applied
-    /// in: what [`check_on`](crate::syntax_rules::check_on) makes of one.
+    /// in: what [`check`](crate::check()) makes of one.
     Syntax(Box<SyntaxRule>),
     /// A concept whose facts hold one round: what a rule issues as a
     /// command. The branch is told so beside the rule that issues it.
