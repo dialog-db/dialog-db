@@ -486,7 +486,8 @@ fn copied(to: &str, from: &str, as_: Option<&str>) -> Result<DeductiveRule> {
 /// retracts it. A rule a commit retracts itself wakes nothing, so neither
 /// fires what the newest derives, then or once the layer reads: this replica
 /// wrote it before the rest arrived. What is written later fires where the
-/// newest answers.
+/// newest answers. Where a peer then retracts the one this replica wrote
+/// again, the newest answers what stood, and that fires.
 async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let closing = copied("x/v", "x/v", None)?;
@@ -534,12 +535,19 @@ async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         Ok(changes.into_layer(OTHER.parse()?))
     };
 
+    // A peer retracts the one between, after all of it.
+    let mut rows = Changes::new();
+    closing.clone().retract(&mut rows);
+    let without = mint_apart(&repo, &operator, "rules", rows).await?;
+
     let mut held = HashSet::new();
-    for (name, retracted) in [
-        ("plain-again", false),
-        ("main-again", false),
-        ("plain", true),
-        ("main", true),
+    for (name, retracted, by_a_peer) in [
+        ("plain-again", false, false),
+        ("main-again", false, false),
+        ("plain-again-then-gone", false, true),
+        ("main-again-then-gone", false, true),
+        ("plain", true, false),
+        ("main", true, false),
     ] {
         let reads = name.starts_with("plain");
         let branch = repo.branch(name).open().perform(&operator).await?;
@@ -555,6 +563,9 @@ async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         let failing = Failing::new(operator.clone());
         if reads {
             stacked!(branch, &operator, note("doc:9")?);
+            // A block a cache holds is not asked for, and which leaf holds
+            // what differs from run to run: the write asks for all it needs.
+            HeldCaches::of(&operator).clear();
         } else {
             let blocks = [Blake3Hash::from(*later.tree.hash())];
             let blocks = reachable_blocks(&operator, branch.of(), blocks).await?;
@@ -568,6 +579,15 @@ async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         held = failing.asked();
         assert_eq!(failing.failed() > 0, !reads, "{name}");
         assert_eq!(fired(&branch, &operator).await?, NONE, "{name}");
+        if by_a_peer {
+            point_at(&branch, &operator, OTHER, &without).await?;
+            stacked!(branch, &operator, note("doc:10")?);
+            let fires = [row("doc:1", "a")];
+            assert_eq!(fired(&branch, &operator).await?, fires, "{name}");
+            stacked!(branch, &operator, note("doc:11")?);
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+            continue;
+        }
         stacked!(branch, &operator, note("doc:10")?);
         assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: later");
         stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:2", "a")?);

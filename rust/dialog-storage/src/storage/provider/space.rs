@@ -65,6 +65,7 @@ pub trait SpaceProvider:
     + Provider<memory::Retract>
     + Provider<memory::List>
     + Provider<credential::Load<Credential>>
+    + Provider<credential::Create<Credential>>
     + Provider<credential::Save<Credential>>
     + Provider<credential::Retract<Credential>>
     + Provider<credential::Load<Secret>>
@@ -86,6 +87,7 @@ impl<T> SpaceProvider for T where
         + Provider<memory::Retract>
         + Provider<memory::List>
         + Provider<credential::Load<Credential>>
+        + Provider<credential::Create<Credential>>
         + Provider<credential::Save<Credential>>
         + Provider<credential::Retract<Credential>>
         + Provider<credential::Load<Secret>>
@@ -112,6 +114,7 @@ pub struct Space<A, M, C, D, B> {
     /// Credential provider.
     #[provide(
         credential::Load<Credential>,
+        credential::Create<Credential>,
         credential::Save<Credential>,
         credential::Retract<Credential>,
         credential::Load<Secret>,
