@@ -1700,7 +1700,10 @@ pub fn selector_range(
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
 /// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
 /// are reports the engine
-/// answers or writes of the rules a branch holds.
+/// answers or writes of the rules a branch holds. `dialog.rule/name` is
+/// where the name of an effect was kept while it was part of the rule: no
+/// rule is stored with one now ([`META_NAME`]), and it is among these so
+/// that one stored so is withdrawn whole.
 pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
@@ -1784,6 +1787,11 @@ pub fn is_attribute_storage(the: &str) -> bool {
 /// transaction or rule names one; a peer's arrives already written, and
 /// a reader trusts none of them for what a rule is.
 pub const META: &str = "dialog.meta/";
+
+/// The attribute of what a definition is called, `@name` written on its
+/// form ([`META`]): a symbol. A definition may hold several, and one name
+/// may be several definitions'.
+pub const META_NAME: &str = "dialog.meta/name";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
@@ -2380,10 +2388,9 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
-                // A reader of the value's type is asked of the elected claim
-                // alone: an integer 4 asserted over an elected 4.3 is what
-                // the cell already reads as, and a 4.3 standing beside an
-                // elected 4 says nothing of either.
+                // The elected claim alone is asked, and whether it is the same
+                // number, in whatever type: the integer 4 asserted over an
+                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
                 if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }

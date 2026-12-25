@@ -304,6 +304,25 @@ impl Select<'_> {
         tree.estimate(store, self.selector).await
     }
 
+    /// Whether this replica holds the edge paths of this selector's range,
+    /// which [`estimate`](Self::estimate) reads. Nothing is fetched.
+    pub(crate) async fn at_hand<S>(self, store: S) -> bool
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return true;
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash)).locally();
+        // A node the replica lacks is an error to a local read, and one it
+        // cannot read is no more at hand.
+        tree.estimate(store, self.selector).await.is_ok()
+    }
+
     /// Read the nodes that this select and one of `other` both begin with,
     /// so that the two can then run at once and find them in the node cache
     /// (see [`CorpusExt::read_shared_route`]).

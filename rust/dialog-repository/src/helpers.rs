@@ -8,19 +8,27 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
+use std::future::{Future, poll_fn, ready};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
+#[cfg(target_arch = "wasm32")]
+use std::time::Duration;
 
-use dialog_capability::{Command, Provider, Resume, Subject};
+use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
+#[cfg(target_arch = "wasm32")]
+use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
 use dialog_search_tree::{NodeBody, PersistentNode};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, HashSet};
+
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
 
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
@@ -283,6 +291,7 @@ use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -314,26 +323,13 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
-    /// The bytes `Hydrate` answered with.
-    fetched: Arc<AtomicU64>,
-    /// The rounds `Hydrate` is answered in, where it is
-    /// ([`Counting::in_rounds`]).
-    rounds: Option<Arc<Mutex<Rounds>>>,
-    /// The blocks `Hydrate` fetched, each fetch counted once.
-    blocks: Arc<Mutex<Blocks>>,
+    gate: Arc<Gate>,
+    fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    rounds: Arc<Mutex<Rounds>>,
     /// Whether hints of what to fetch ahead are taken by nobody
     /// ([`Counting::on_demand`]).
     on_demand: bool,
     loads: Loads<P>,
-}
-
-/// See [`Counting::fetched_blocks`].
-#[derive(Default)]
-struct Blocks {
-    /// The blocks a fetch is out for.
-    open: HashSet<Blake3Hash>,
-    fetched: u64,
-    bytes: u64,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Counting<P> {
@@ -465,41 +461,186 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
 }
 
-/// Fetches answered in rounds: those begun before any of a round is
-/// answered are of it, and are answered once each of them can be.
+/// The round trips of a [`Counting`] that answers its remote fetches a
+/// round at a time ([`Counting::in_rounds`]).
 #[derive(Debug, Default)]
 struct Rounds {
-    /// The rounds begun.
-    begun: u64,
-    /// The fetches of the last one still to be answered.
-    open: usize,
+    /// Whether fetches wait for their round.
+    held: bool,
+    /// The rounds answered.
+    answered: u64,
+    /// The fetches of the round not answered yet.
+    open: Vec<Arc<InTransit>>,
+    /// The blocks asked for in the round not answered yet. One can be in
+    /// the local store before the round is answered: whoever reads it there
+    /// waits for the round with the reader that fetched it, or what a read
+    /// finds would depend on how soon a block came.
+    wanted: Vec<Blake3Hash>,
+    /// The blocks of the rounds answered. A reader that missed one in the
+    /// local store just before it was written there still asks to hydrate
+    /// it, and is answered by the store: that is no fetch, and opens no
+    /// round.
+    arrived: HashSet<Blake3Hash>,
 }
 
-/// How often a fetch yields before it is made, for work that does not wait
-/// for it to begin its own fetches in the same round.
-const GATHER: usize = 256;
+impl Rounds {
+    /// Whether the block of every fetch of the round is here.
+    fn full(&self) -> bool {
+        self.open.iter().all(|fetch| fetch.here())
+    }
 
-/// One fetch of a round, which waits for it no more when dropped.
-struct InRound(Arc<Mutex<Rounds>>);
-
-impl InRound {
-    fn begin(rounds: Arc<Mutex<Rounds>>) -> (Self, u64) {
-        let mut now = rounds.lock();
-        if now.open == 0 {
-            now.begun += 1;
-        }
-        now.open += 1;
-        let round = now.begun;
-        drop(now);
-        (Self(rounds), round)
+    /// End the round: what was asked for in it has arrived.
+    fn answer(&mut self) {
+        self.answered += 1;
+        self.open.clear();
+        self.arrived.extend(self.wanted.drain(..));
     }
 }
 
-impl Drop for InRound {
+/// One fetch of a round, and what is known of its block.
+#[derive(Debug, Default)]
+struct InTransit {
+    /// The reader took the block and waits for the round.
+    taken: AtomicBool,
+    /// Something arrived for the fetch since it was last looked into. The
+    /// stream that started a fetch may leave it for a while to read
+    /// elsewhere first, and the block does not wait for that.
+    woken: AtomicBool,
+}
+
+impl InTransit {
+    fn here(&self) -> bool {
+        self.taken.load(Ordering::SeqCst) || self.woken.load(Ordering::SeqCst)
+    }
+}
+
+/// Wakes whoever polls a fetch, and notes that it was woken.
+struct Arrival {
+    fetch: Arc<InTransit>,
+    reader: Waker,
+}
+
+impl Wake for Arrival {
+    fn wake(self: Arc<Self>) {
+        self.fetch.woken.store(true, Ordering::SeqCst);
+        self.reader.wake_by_ref();
+    }
+}
+
+/// How often a full round is looked at again before it is answered: a
+/// fetch the work beside it issues meanwhile belongs to it. Polls, so
+/// what a slow machine does between two of them does not count.
+#[cfg(not(target_arch = "wasm32"))]
+const SETTLED: usize = 64;
+/// How often a full round is looked at again before it is answered. Each
+/// look waits for a turn of the browser's event loop, some milliseconds, so
+/// fewer of them give the work beside the round its time.
+#[cfg(target_arch = "wasm32")]
+const SETTLED: usize = 8;
+
+/// Let everything else run once before the round is looked at again.
+///
+/// In a browser a block arrives on the event loop, which does not turn
+/// while a task only yields: a round that did would wait for ever for the
+/// fetches beside it.
+async fn look_away() {
+    #[cfg(not(target_arch = "wasm32"))]
+    yield_once().await;
+    #[cfg(target_arch = "wasm32")]
+    sleep(Duration::ZERO).await;
+}
+
+/// One fetch of a round, taken out of it when it is dropped unanswered.
+struct InRound<'a> {
+    rounds: &'a Mutex<Rounds>,
+    round: u64,
+    fetch: Arc<InTransit>,
+}
+
+impl<'a> InRound<'a> {
+    /// Join the round with a fetch of `digest`: none where rounds are not
+    /// held, or the block came with an earlier one.
+    fn fetching(rounds: &'a Mutex<Rounds>, digest: &Blake3Hash) -> Option<Self> {
+        let mut state = rounds.lock();
+        if !state.held || state.arrived.contains(digest) {
+            return None;
+        }
+        state.wanted.push(digest.clone());
+        Some(Self::join(rounds, state))
+    }
+
+    /// Join the round with a read of `digest` from the local store, where
+    /// the block is one the round brings.
+    fn reading(rounds: &'a Mutex<Rounds>, digest: &Blake3Hash) -> Option<Self> {
+        let state = rounds.lock();
+        (state.held && state.wanted.contains(digest)).then(|| Self::join(rounds, state))
+    }
+
+    fn join(rounds: &'a Mutex<Rounds>, mut state: MutexGuard<'a, Rounds>) -> Self {
+        let fetch = Arc::new(InTransit::default());
+        state.open.push(fetch.clone());
+        let round = state.answered;
+        drop(state);
+        Self {
+            rounds,
+            round,
+            fetch,
+        }
+    }
+
+    /// Run the fetch, and give its answer once every fetch of the round
+    /// has arrived and no other joins it.
+    async fn answered<T>(self, answer: impl Future<Output = T>) -> T {
+        let mut answer = pin!(answer);
+        let output = poll_fn(|context| {
+            self.fetch.woken.store(false, Ordering::SeqCst);
+            let arrival = Waker::from(Arc::new(Arrival {
+                fetch: self.fetch.clone(),
+                reader: context.waker().clone(),
+            }));
+            answer.as_mut().poll(&mut Context::from_waker(&arrival))
+        })
+        .await;
+        self.fetch.taken.store(true, Ordering::SeqCst);
+        self.closed().await;
+        output
+    }
+
+    async fn closed(&self) {
+        let (mut settled, mut joined) = (0, 0);
+        loop {
+            {
+                let mut state = self.rounds.lock();
+                if state.answered != self.round {
+                    return;
+                }
+                if state.full() && state.open.len() == joined {
+                    settled += 1;
+                } else {
+                    (settled, joined) = (0, state.open.len());
+                }
+                if settled == SETTLED {
+                    state.answer();
+                    return;
+                }
+            }
+            look_away().await;
+        }
+    }
+}
+
+impl Drop for InRound<'_> {
     fn drop(&mut self) {
-        self.0.lock().open -= 1;
+        let mut state = self.rounds.lock();
+        if state.answered == self.round {
+            state.open.retain(|fetch| !Arc::ptr_eq(fetch, &self.fetch));
+        }
     }
 }
 
@@ -527,9 +668,9 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
-            fetched: Arc::new(AtomicU64::new(0)),
-            rounds: None,
-            blocks: Arc::default(),
+            gate: Arc::default(),
+            fetched: Arc::new(Mutex::new(Vec::new())),
+            rounds: Arc::new(Mutex::new(Rounds::default())),
             on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
@@ -584,23 +725,26 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
-    /// Answer `Hydrate` in rounds, as a remote does whose answers all take
-    /// as long: a fetch begun while others are out is answered with them,
-    /// and one that had to wait for an answer is of a later round.
-    /// [`round_trips`](Self::round_trips) counts them, whatever the store
-    /// or the machine takes.
-    pub fn in_rounds(mut self) -> Self {
-        self.rounds = Some(Arc::default());
-        self
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn fetch_chain(&self) -> u64 {
+        self.forks.lock().longest_chain
     }
 
-    /// The blocks fetched from a remote so far, and their bytes. A block
-    /// asked for while a fetch of it is out is answered by that fetch, as
-    /// an operator answers it ([`Hydrate`](crate::Hydrate)), and counts
-    /// once here; [`count`](Self::count) tallies each request.
-    pub fn fetched_blocks(&self) -> (u64, u64) {
-        let blocks = self.blocks.lock();
-        (blocks.fetched, blocks.bytes)
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is answered, in
+    /// `order`. Returns how many blocks each round fetched, one asked for
+    /// twice counted once.
+    ///
+    /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
+    /// reads as two because chance answered one of them first. What a
+    /// program asks for may still depend on the order of the answers, so a
+    /// test asks in each ([`Order::ALL`]).
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
     }
 
     /// Take no hint of what to fetch ahead: what is fetched is what is
@@ -608,13 +752,6 @@ impl<P> Counting<P> {
     pub fn on_demand(mut self) -> Self {
         self.on_demand = true;
         self
-    }
-
-    /// The round trips fetches took so far, each waiting for an answer of
-    /// the one before, where they are answered
-    /// [in rounds](Self::in_rounds).
-    pub fn round_trips(&self) -> u64 {
-        self.rounds.as_ref().map_or(0, |rounds| rounds.lock().begun)
     }
 
     /// Total executions of effects whose type name contains `needle`
@@ -633,22 +770,50 @@ impl<P> Counting<P> {
         self.count("archive::Get")
     }
 
-    /// Clear the tally and the observed concurrency.
+    /// The blocks fetched from a remote, each once, in the order they
+    /// arrived: tree nodes and spilled values alike, so a test can say what
+    /// was fetched and not only how much. Several reads that asked for one
+    /// block while it was on its way were answered by one fetch, and a
+    /// block is here once however many asked.
+    pub fn fetched(&self) -> Vec<Arc<Vec<u8>>> {
+        self.fetched.lock().clone()
+    }
+
+    /// How many blocks were [`fetched`](Self::fetched), and their bytes.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let fetched = self.fetched.lock();
+        let bytes: usize = fetched.iter().map(|block| block.len()).sum();
+        (fetched.len() as u64, bytes as u64)
+    }
+
+    /// Answer remote fetches a round at a time from now: a fetch waits
+    /// until every one in flight with it has arrived and the work beside
+    /// them issues no more, as over a link on which every request takes
+    /// equally long. [`round_trips`](Self::round_trips) then counts the
+    /// round trips something waits for, whatever the machine is doing.
+    pub fn in_rounds(self) -> Self {
+        self.rounds.lock().held = true;
+        self
+    }
+
+    /// The rounds of remote fetches answered, for an env made
+    /// [`in_rounds`](Self::in_rounds).
+    pub fn round_trips(&self) -> u64 {
+        self.rounds.lock().answered
+    }
+
+    /// Clear the tally, the observed concurrency, the fetched blocks and
+    /// the rounds. No fetch may be in flight.
     pub fn reset(&self) {
+        {
+            let mut rounds = self.rounds.lock();
+            rounds.answer();
+            rounds.answered = 0;
+        }
+        self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
-        self.fetched.store(0, Ordering::Relaxed);
-        *self.blocks.lock() = Blocks::default();
-        if let Some(rounds) = &self.rounds {
-            rounds.lock().begun = 0;
-        }
-    }
-
-    /// The bytes of the blocks fetched from a remote so far: those each
-    /// `Hydrate` answered with.
-    pub fn fetched_bytes(&self) -> u64 {
-        self.fetched.load(Ordering::Relaxed)
     }
 
     /// The full tally, keyed by effect type name.
@@ -712,17 +877,14 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
-        let block = (&input as &dyn Any)
-            .downcast_ref::<<crate::Hydrate as Command>::Input>()
-            .map(|request| request.digest.clone());
-        let leads = block
-            .as_ref()
-            .is_some_and(|block| self.blocks.lock().open.insert(block.clone()));
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone());
 
         // What costs a round trip, and what does not.
         //
@@ -741,11 +903,14 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -756,47 +921,55 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
-        let rounds = self.rounds.clone();
-        let rounds = rounds.filter(|_| name.contains("hydrate::Hydrate"));
-        let output = match rounds {
-            None => self.inner.execute(input).await,
-            Some(rounds) => {
-                let (fetch, round) = InRound::begin(rounds.clone());
-                for _ in 0..GATHER {
-                    yield_once().await;
+        let running = self.gate.begin(fetched).await;
+        let requested = &input as &dyn Any;
+        let read = requested
+            .downcast_ref::<Capability<Get>>()
+            .map(|request| Get::of(request).digest.clone());
+        let round = requested
+            .downcast_ref::<crate::HydrationRequest>()
+            .and_then(|request| InRound::fetching(&self.rounds, &request.digest));
+        // A block is noted as it arrives, not as its reader goes on after
+        // the round: the reader may be gone by then, and the block has been
+        // fetched and may have been read all the same.
+        let answer = async {
+            let output = self.inner.execute(input).await;
+            if name == type_name::<crate::Hydrate>()
+                && let Some(Ok(Some(block))) =
+                    (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+            {
+                let mut fetched = self.fetched.lock();
+                if !fetched.iter().any(|held| held == block) {
+                    fetched.push(block.clone());
                 }
-                let output = self.inner.execute(input).await;
-                drop(fetch);
-                while matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
-                    yield_once().await;
-                }
-                output
             }
+            output
         };
-        gauge.lock().current -= 1;
-        if let Some(block) = block.filter(|_| leads) {
-            self.blocks.lock().open.remove(&block);
-        }
-        // What a `Hydrate` answers with is the block it fetched.
-        if name.contains("hydrate::Hydrate")
-            && let Some(Ok(Some(block))) =
-                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        let output = match round {
+            Some(round) => round.answered(answer).await,
+            None => answer.await,
+        };
+        drop(running);
+        let found = matches!(
+            (&output as &dyn Any).downcast_ref::<<Get as Command>::Output>(),
+            Some(Ok(Some(_)))
+        );
+        if found
+            && let Some(round) = read.and_then(|digest| InRound::reading(&self.rounds, &digest))
         {
-            self.fetched
-                .fetch_add(block.len() as u64, Ordering::Relaxed);
-            if leads {
-                let mut blocks = self.blocks.lock();
-                blocks.fetched += 1;
-                blocks.bytes += block.len() as u64;
-            }
+            round.answered(ready(())).await;
         }
-
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
         output
     }
 }

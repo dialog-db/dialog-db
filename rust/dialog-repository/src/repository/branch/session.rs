@@ -13,9 +13,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
-    Speculation, Statement, sort_key,
+    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
+    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -29,12 +29,13 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
+use dialog_query::selection::Match;
 use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::{join, join_all, try_join, try_join_all};
@@ -44,7 +45,7 @@ use std::marker::PhantomData;
 use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 use std::task::Poll;
 use tokio::sync::OnceCell;
@@ -62,7 +63,7 @@ use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::need_unread;
-use crate::rules::error::{Hydrated, RuleError, judge, laid, stored_as};
+use crate::rules::error::{Hydrated, RuleError, judge, laid, source as rule_source, stored_as};
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
 };
@@ -294,7 +295,11 @@ impl<'a> QueryLayer<'a> {
     ///
     /// A deductive rule is a `Statement` too, so `.with(rule)` folds it
     /// into the overlay — the query resolves it as a transient rule
-    /// without persisting it.
+    /// without persisting it. One that a commit would refuse for what it
+    /// concludes (into a channel, into another layer, or an attribute
+    /// Dialog-DB keeps) fails every select of this layer with
+    /// [`EvaluationError::RefusedRule`], whether or not the select reads
+    /// what the rule concludes.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
@@ -514,6 +519,82 @@ impl<'a> QueryLayer<'a> {
     }
 }
 
+/// A rule laid over a read that the store would refuse at a commit for what
+/// it concludes ([`refused_laid`]): its entity, its body and why.
+pub(crate) type RefusedLaid = (Entity, Vec<u8>, RuleError);
+
+/// The first rule `laid` holds, by its entity, that the store would refuse
+/// at a commit for what it concludes: into a channel, into another layer, or
+/// an attribute Dialog-DB keeps. `laid` holds what the caller of a read laid
+/// over it, and `cache` remembers what each body is.
+///
+/// Asked once, before the read reads anything, and of the rule's own body
+/// alone. Were it asked where the read reaches the rule, a rule a peer
+/// synced could lead a read there that answered until then, and the read
+/// would fail for what its caller cannot change.
+///
+/// Every read with a rule laid over it asks, so a sound rule is judged where
+/// it is held.
+pub(crate) fn refused_laid(
+    laid: &Ephemeral,
+    cache: Option<SharedRuleCache>,
+) -> Option<RefusedLaid> {
+    let refused = laid.each_of(rule_source(), |fact| {
+        let Value::Bytes(body) = &fact.is else {
+            return None;
+        };
+        let judged = match &cache {
+            Some(cache) => cache.judged(&fact.of, body),
+            None => judge(&fact.of, body),
+        };
+        match judged {
+            Err(
+                reason @ (RuleError::ChannelConclusion { .. }
+                | RuleError::Placed { .. }
+                | RuleError::Reserved { .. }),
+            ) => Some((fact.of.clone(), body.clone(), reason)),
+            _ => None,
+        }
+    });
+    refused
+        .into_iter()
+        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.cmp(y)))
+}
+
+/// The error of a read of `lines` over which `laid` lays the rule `refused`.
+///
+/// It says a variable as the caller wrote it, by the map laid with the rule.
+/// Only where none is laid are the maps the lines hold read.
+pub(crate) async fn refuse_laid(
+    (rule, body, reason): RefusedLaid,
+    laid: Ephemeral,
+    lines: Vec<Source>,
+    env: &Erased,
+) -> EvaluationError {
+    let map = reason.stored_variable().and_then(|name| {
+        let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
+        source::pick(maps, &body_variables(&body)?, name)
+    });
+    let reason = match map {
+        Some(map) => reason.written(&map),
+        None => {
+            let composite = Composite {
+                sources: lines,
+                ..Composite::default()
+            };
+            let env = QueryEnv::over(composite, laid, env);
+            match env.said_boxed(&rule, reason).await {
+                Ok(said) => said,
+                Err(error) => return error,
+            }
+        }
+    };
+    EvaluationError::RefusedRule {
+        rule: rule.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
 /// [`QueryLayer::metadata`] held as a line, shared with every other
 /// query over the same branch, profile, operator and revision.
 pub(crate) fn shared_metadata(views: &[View<'_>], operator: &Capability<Operator>) -> Ephemeral {
@@ -715,6 +796,13 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
+                if !layer.changes.is_empty()
+                    && let Some(refused) =
+                        refused_laid(&overlay, views.first().map(View::rule_cache))
+                {
+                    let lines = views.iter().map(View::to_source).collect();
+                    Err(Box::pin(refuse_laid(refused, overlay.clone(), lines, env)).await)?;
+                }
                 // Only a read through a stack resolves its layers, boxed
                 // so a read through none carries no state for it.
                 let composite = if layer.layout().is_some() {
@@ -731,7 +819,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
                 let queue = Provider::<Speculation>::execute(env, ()).await;
-                let driven = Driven::new(results, sources, env, queue);
+                let driven = Driven::new(results, sources, env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
@@ -847,11 +935,8 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
-    /// Whether any line can fetch what it lacks (see
-    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
-    /// refused when none can. Asked of the env's routes on the first hint,
-    /// and shared by clones.
-    fetches: Arc<OnceLock<bool>>,
+    /// What the query asks for ahead of reading it, shared by clones.
+    ahead: Arc<Ahead>,
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
@@ -860,6 +945,40 @@ pub(crate) struct QueryEnv<'a> {
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
     env: &'a Erased,
+}
+
+/// What a query asks for ahead of reading it.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    /// Whether any line can fetch what it lacks (see
+    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
+    /// refused when none can. Asked of the env's routes on the first hint.
+    fetches: OnceLock<bool>,
+    /// The env's own queue, once the query's rows are driven: nothing is
+    /// taken before, as nobody would fetch it.
+    ambient: OnceLock<Arc<PreloadQueue>>,
+    /// How many blocks the env had fetched when the query began.
+    began: OnceLock<u64>,
+    /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
+    /// are the query's own: no other evaluation drives them, and they end
+    /// with it. Made for the first of them, as most queries hold none.
+    needed: OnceLock<Box<PreloadQueue>>,
+    /// How many rows the query's premises hold ahead between them.
+    held: AtomicUsize,
+}
+
+impl Ahead {
+    /// Say that the query's rows are driven, beside the hints of `ambient`.
+    pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
+        self.began.get_or_init(|| ambient.fetched());
+        let _ = self.ambient.set(ambient);
+    }
+
+    /// The next lookup of a row the query holds.
+    pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
+        let (selector, _) = self.needed.get()?.next(true, false)?;
+        Some(selector)
+    }
 }
 
 /// What evaluation keeps between queries, the outputs of cached formulas
@@ -989,7 +1108,7 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
-            fetches: Arc::default(),
+            ahead: Arc::default(),
             memo: Memo::default(),
             verdict: None,
             env,
@@ -1047,6 +1166,45 @@ impl<'a> QueryEnv<'a> {
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
+    }
+
+    /// Whether any line can fetch what it lacks.
+    fn fetches(&self) -> bool {
+        *self.ahead.fetches.get_or_init(|| {
+            let routes = crate::Routes::of(self.env);
+            self.sources
+                .iter()
+                .any(|source| routes.fetches(source.as_view().subject().did()))
+        })
+    }
+
+    /// Every row of `rows`, an evaluation over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks.
+    pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
+    where
+        S: Selection,
+    {
+        let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
+        let Some(ambient) = ambient.cloned() else {
+            return rows.try_collect().await;
+        };
+        let sources = self.sources.clone();
+        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
+            .try_collect()
+            .await
+    }
+
+    /// This environment, whose rows are driven beside the hints of
+    /// `ambient`, the env's own queue: see [`collect`](Self::collect).
+    pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
+        self.ahead.drive(ambient);
+        self
+    }
+
+    /// What the query asks for ahead of reading it.
+    pub(crate) fn ahead(&self) -> Arc<Ahead> {
+        self.ahead.clone()
     }
 
     /// The memory layers read beside the lines, live, each by its name.
@@ -1247,7 +1405,7 @@ impl<'a> QueryEnv<'a> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
-            fetches: self.fetches.clone(),
+            ahead: self.ahead.clone(),
             memo: Memo::default(),
             verdict: None,
             env: self.env,
@@ -1750,7 +1908,7 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
-            fetches: self.fetches.clone(),
+            ahead: self.ahead.clone(),
             memo: Memo::default(),
             env: self.env,
         }
@@ -2528,6 +2686,23 @@ impl Provider<Estimate> for QueryEnv<'_> {
     }
 }
 
+#[dialog_capability::provider]
+impl Provider<AtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Selector<Constrained>) -> bool {
+        // Where nothing can be fetched, there is nothing to spare.
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let select = crate::Select::from_view(source.as_view(), input.clone());
+            if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 // A `Preload` hint forwards to the underlying env's ambient queue —
 // the enqueue half of speculative replication; whichever driven
 // evaluation stream polls next does the fetching (see
@@ -2547,16 +2722,49 @@ impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
-        let fetches = *self.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
-            self.sources
-                .iter()
-                .any(|source| routes.fetches(source.as_view().subject().did()))
-        });
-        if !fetches {
+        if !self.fetches() {
             return false;
         }
+        // A lookup of a row this query holds is this query's own: taken
+        // where its rows are driven, and by nobody else's queue.
+        if input.likelihood == Likelihood::Needed {
+            return self.ahead.ambient.get().is_some()
+                && self
+                    .ahead
+                    .needed
+                    .get_or_init(Box::default)
+                    .preload(PreloadRequest {
+                        likelihood: Likelihood::Likely,
+                        ..input
+                    });
+        }
         Provider::<Preload>::execute(self.env, input).await
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Lookahead> for QueryEnv<'_> {
+    async fn execute(&self, holding: Holding) -> Outlook {
+        let ahead = &self.ahead;
+        let held = &ahead.held;
+        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
+        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let mut outlook = Outlook {
+            held: before - holding.before,
+            ..Outlook::default()
+        };
+        let Some(ambient) = ahead.ambient.get() else {
+            return outlook;
+        };
+        let began = ahead.began.get().copied().unwrap_or_default();
+        // Whether any line can fetch what it lacks is left to the first
+        // hint, which is refused where none can: a read of one row gives no
+        // hint, and asking the routes costs more than the rest of this.
+        outlook.likelihood = match ambient.listening() {
+            true => Some(Likelihood::Likely),
+            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+        };
+        outlook
     }
 }
 
@@ -4982,31 +5190,13 @@ impl<'a> QueryEnv<'a> {
             held.retain(|rule| !self.withdraws(rule, &|layer| layer.layer() == Some(name)));
             rules.extend(held);
         }
-        // A rule the caller laid over this query is the caller's: one the
-        // store would refuse at a commit is refused here, where the
-        // caller can act, never set aside as a peer's is. Only for what it
-        // concludes: a peer's rule can lead a read that stands to a rule
-        // laid, so one refused for the program it is in, or for what it
-        // needs, is left out and reported, and the rest answers.
-        for laid in self.overlay_rules(&self.overlay, index, key, manifest)? {
-            if let Err((rule, reason)) = &laid
-                && matches!(
-                    reason,
-                    RuleError::ChannelConclusion { .. }
-                        | RuleError::Placed { .. }
-                        | RuleError::Reserved { .. }
-                )
-            {
-                // Said as the caller wrote it: the rule's map is laid
-                // into the overlay with it.
-                let reason = self.said_boxed(rule, reason.clone()).await?;
-                return Err(EvaluationError::RefusedRule {
-                    rule: rule.to_string(),
-                    reason: reason.to_string(),
-                });
-            }
-            rules.push(laid);
-        }
+        // The rules the caller laid over this query. One the store would
+        // refuse for what it concludes never comes here: the query was
+        // refused before it read ([`refused_laid`]). One refused for the
+        // program it is in, or for what it needs, is left out and
+        // reported, and the rest answers: a peer's rule can bring that
+        // about.
+        rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
         for layer in self.rule_layers() {
             let mut staged = self.staged_rules(layer, index, key, manifest);
             staged.retain(|rule| self.admits(rule));
