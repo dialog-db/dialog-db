@@ -2278,6 +2278,34 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### A signing key on disk is readable by its owner only
+
+[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
+
+On Linux and macOS a signing key and a site secret were written with the
+permissions the process's umask leaves, which with the usual one lets every
+user of the machine read them. They are now made for their owner alone, and
+one that everyone may read is narrowed when it is opened.
+
+What this changes for you:
+
+- Another user can no longer read a key or a site secret, unless the directory
+  it lies in is writable by a group they are in: a directory shared on purpose
+  keeps working.
+- A program that reads these files as another user needs to be in that group,
+  or to be given the right by hand. A file that everyone may not read keeps the
+  permissions it has.
+- Whoever could read a key before may have it still. On a machine others use,
+  consider making a new one.
+
+Why: a key is who its holder is, and nobody chose to share it.
+
+#### Compatibility and migration
+
+- What the files hold is unchanged, and an earlier release opens them as the
+  same user. A key it left readable by everyone is narrowed the first time its
+  owner opens it with this one; there is nothing to run.
+
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 
 [#1150](https://github.com/dialog-db/dialog-db/pull/1150) (milestone 1.2,
