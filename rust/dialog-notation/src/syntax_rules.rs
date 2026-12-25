@@ -144,7 +144,6 @@
 //! form of Dialog's own spelling, which the compiler takes as it does a
 //! form a document writes.
 
-#[cfg(feature = "repository")]
 mod apart;
 pub mod lower;
 mod origin;
@@ -193,23 +192,15 @@ pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
 pub(crate) use origin::Origins;
 pub use origin::{ORIGIN_ATTRIBUTE, Origin};
 
-#[cfg(feature = "repository")]
 mod approval;
-#[cfg(feature = "repository")]
 mod checked;
-#[cfg(feature = "repository")]
 mod engine;
-#[cfg(feature = "repository")]
 mod fit;
-#[cfg(feature = "repository")]
 mod record;
 mod spelling;
 
-#[cfg(feature = "repository")]
 #[doc(hidden)]
 pub use checked::check;
 
-#[cfg(feature = "repository")]
 pub use approval::Approvals;
-#[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};

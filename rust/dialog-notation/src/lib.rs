@@ -223,6 +223,7 @@ pub mod store;
 pub mod supplied;
 mod syntax;
 #[doc(hidden)]
+#[cfg(feature = "repository")]
 pub mod syntax_rules;
 pub mod view;
 mod written;
