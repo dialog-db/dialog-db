@@ -2257,6 +2257,85 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### Breaking: the rows of a view are what they show, whatever leads to them
+
+[#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
+[#1362](https://github.com/dialog-db/dialog-db/issues/1362) and
+[#1393](https://github.com/dialog-db/dialog-db/issues/1393).
+
+A spread's rows are told apart by what the row shows: its entities, and for
+a text or a number the entity that holds it. The premises that lead there
+only find the rows. Each spread reads the premises on its own ways, so
+neither the order they are written in, nor what a spread beside it reads,
+changes what it holds. Before, a variable that no row shows went to the row
+it was fewest premises from, and that decided which rows there were. The rule
+is in `design/views/differential-subscriptions.md`, §2.
+
+What this changes for you:
+
+- `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
+  ?x)` is accepted. It was refused with a message that said `?k` is not the
+  key of an entry, which it is.
+- **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
+  :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
+  item, whatever the entity held.
+- **Results differ: a set or a keyed spread inside a row** that shows its
+  entity is drawn in that row, which is drawn once, and with nothing inside
+  too. The row was drawn once for each thing inside, and left out where
+  there was none.
+- **Results differ: a set draws each item once**, however many ways lead to
+  it: an author of three messages stands once in `... #{[:li ?a]}` over
+  `(?p :p/has* ?m) (?m :m/by ?a)`, and counts once in `(count ?a)`. To
+  have a row for each message, show the message in it: `[:li {:data-m ?m}
+  ?a]`. A text that several entities hold is still drawn for each of them,
+  and what a formula or `=` gives for each holder of what it is given.
+- Things can be grouped under a text they share: `... #{[:li ?t [:ul ...
+  #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
+  tag. It was refused.
+- Two repeats beside each other range over their own rows alone. A premise
+  that only one of them needs no longer leaves rows out of the other, and
+  one that ties a repeat to what the page determines holds for it whatever
+  stands beside it.
+- A row stands once for each thing that a list inside it hangs on and that
+  no row shows: an author with the tags of a message once for each message,
+  and not once more for what else that message shares with the author.
+- A row gives up to a list inside it what that list shows or needs, where all
+  that the row shows still hangs together without it, and with the row it
+  stands in, or the page where it stands in none. So the row stands with an
+  empty list too, and a list inside can change which rows there are: an
+  author who has to have written a message and pinned one, `(?p :p/has* ?m)
+  (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)`, stands for the pin alone once
+  the messages are listed inside. With a list of the pins too, the row could
+  give up either way but not both, so it gives up neither. A list inside that
+  list comes after it, and takes no row away.
+  It is the same for the page, and where there is one of a thing and not many:
+  a page that shows its name, `(?p :p/name ?n) (?p :p/by ?a) (?a :a/name ?n)`,
+  stands with a list of the author's tags inside, empty where the author has
+  another name.
+- A list keeps every row above that its ways lead to, whatever stands beside
+  it. In the row of a room `?r` over `(?p :p/block* ?r) (?p :p/has* ?m) (?m
+  :m/to* ?t) (?t :t/by ?r) (?m :m/name ?x)`, the names are of the room's own
+  messages, also beside a list of the topics `?t`, and with one inside.
+- A row stands once where a list inside it leads back to it, a room with the
+  messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
+  (?m :m/by ?o) (?m :m/text ?x)`.
+- **Results differ: a condition on the page that no list needs**, `(?v
+  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
+  could be drawn with an empty list.
+- A set may show the key of an entry and spread what the entry holds, `#{[:li
+  ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
+  which was `ShapeError::Ordered`. A table whose row names the key its cells
+  are under is accepted, which was `ShapeError::Unread`.
+- `(concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/req {:x ?x :y ?y}))`,
+  where one read binds what the row shows and what it gathers, is accepted.
+  Showing the key of a read whose values are gathered beside it is refused
+  as `ShapeError::Undetermined`, which was `ShapeError::Unbound`.
+- Nothing stored changes, and there is nothing to run: no rule is stored for
+  a view, and a rule that repeats nothing keeps its identity.
+
+Why: whether a view was right depended on what its rows happened to show and
+on the order of its premises, and one that was wrong was accepted.
+
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 
 [#1150](https://github.com/dialog-db/dialog-db/pull/1150) (milestone 1.2,
@@ -3483,85 +3562,6 @@ What this changes for you:
 
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
-
-### Breaking: the rows of a view are what they show, whatever leads to them
-
-[#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
-[#1362](https://github.com/dialog-db/dialog-db/issues/1362) and
-[#1393](https://github.com/dialog-db/dialog-db/issues/1393).
-
-A spread's rows are told apart by what the row shows: its entities, and for
-a text or a number the entity that holds it. The premises that lead there
-only find the rows. Each spread reads the premises on its own ways, so
-neither the order they are written in, nor what a spread beside it reads,
-changes what it holds. Before, a variable that no row shows went to the row
-it was fewest premises from, and that decided which rows there were. The rule
-is in `design/views/differential-subscriptions.md`, §2.
-
-What this changes for you:
-
-- `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
-  ?x)` is accepted. It was refused with a message that said `?k` is not the
-  key of an entry, which it is.
-- **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
-  :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
-  item, whatever the entity held.
-- **Results differ: a set or a keyed spread inside a row** that shows its
-  entity is drawn in that row, which is drawn once, and with nothing inside
-  too. The row was drawn once for each thing inside, and left out where
-  there was none.
-- **Results differ: a set draws each item once**, however many ways lead to
-  it: an author of three messages stands once in `... #{[:li ?a]}` over
-  `(?p :p/has* ?m) (?m :m/by ?a)`, and counts once in `(count ?a)`. To
-  have a row for each message, show the message in it: `[:li {:data-m ?m}
-  ?a]`. A text that several entities hold is still drawn for each of them,
-  and what a formula or `=` gives for each holder of what it is given.
-- Things can be grouped under a text they share: `... #{[:li ?t [:ul ...
-  #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
-  tag. It was refused.
-- Two repeats beside each other range over their own rows alone. A premise
-  that only one of them needs no longer leaves rows out of the other, and
-  one that ties a repeat to what the page determines holds for it whatever
-  stands beside it.
-- A row stands once for each thing that a list inside it hangs on and that
-  no row shows: an author with the tags of a message once for each message,
-  and not once more for what else that message shares with the author.
-- A row gives up to a list inside it what that list shows or needs, where all
-  that the row shows still hangs together without it, and with the row it
-  stands in, or the page where it stands in none. So the row stands with an
-  empty list too, and a list inside can change which rows there are: an
-  author who has to have written a message and pinned one, `(?p :p/has* ?m)
-  (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)`, stands for the pin alone once
-  the messages are listed inside. With a list of the pins too, the row could
-  give up either way but not both, so it gives up neither. A list inside that
-  list comes after it, and takes no row away.
-  It is the same for the page, and where there is one of a thing and not many:
-  a page that shows its name, `(?p :p/name ?n) (?p :p/by ?a) (?a :a/name ?n)`,
-  stands with a list of the author's tags inside, empty where the author has
-  another name.
-- A list keeps every row above that its ways lead to, whatever stands beside
-  it. In the row of a room `?r` over `(?p :p/block* ?r) (?p :p/has* ?m) (?m
-  :m/to* ?t) (?t :t/by ?r) (?m :m/name ?x)`, the names are of the room's own
-  messages, also beside a list of the topics `?t`, and with one inside.
-- A row stands once where a list inside it leads back to it, a room with the
-  messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
-  (?m :m/by ?o) (?m :m/text ?x)`.
-- **Results differ: a condition on the page that no list needs**, `(?v
-  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
-  could be drawn with an empty list.
-- A set may show the key of an entry and spread what the entry holds, `#{[:li
-  ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
-  which was `ShapeError::Ordered`. A table whose row names the key its cells
-  are under is accepted, which was `ShapeError::Unread`.
-- `(concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/req {:x ?x :y ?y}))`,
-  where one read binds what the row shows and what it gathers, is accepted.
-  Showing the key of a read whose values are gathered beside it is refused
-  as `ShapeError::Undetermined`, which was `ShapeError::Unbound`.
-- Nothing stored changes, and there is nothing to run: no rule is stored for
-  a view, and a rule that repeats nothing keeps its identity.
-
-Why: whether a view was right depended on what its rows happened to show and
-on the order of its premises, and one that was wrong was accepted.
 
 ### Breaking: an attribute on a form that nothing reads is refused
 
