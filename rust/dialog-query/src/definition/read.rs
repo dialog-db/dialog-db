@@ -436,12 +436,11 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
             Some(word::QUASIQUOTE) => {
                 return match (list(held), held) {
                     (Some(items), _) => sequence(held, items, Mode::Quoted).map(Shape::List),
-                    // A set of forms, as a fact of several relations is. One of
-                    // data is under a quote, and not under this.
-                    (None, Value::Composite(set)) if set.is_set() => match word::holds_mark(held) {
-                        true => parts(held, Mode::Quoted),
-                        false => expected(Part::Shape, held),
-                    },
+                    // A set of forms, as a fact of several relations is.
+                    (None, Value::Composite(set)) if set.is_set() => {
+                        let members = set.items().map(|item| member_of_set(&item));
+                        Ok(Shape::Set(members.collect::<Result<_, _>>()?))
+                    }
                     _ => Err(ReadError::spelling(
                         value,
                         "with no quasiquote, which only a list and a set stand under",

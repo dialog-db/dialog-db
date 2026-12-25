@@ -409,7 +409,6 @@ fn it_says_that_a_part_cannot_be_said() {
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
         ("`#{:a ... (f ?1)}", Part::Term),
-        ("`#{:a}", Part::Shape),
         ("[?1 ... ... ?2]", Part::Term),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
