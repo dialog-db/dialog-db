@@ -334,7 +334,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    super::resolve_readable(&branch.revision, env).await?;
+                    branch.catch_up(env).await?;
                 }
                 done => return done,
             }
@@ -390,7 +390,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                super::resolve_readable(&branch.revision, env).await?;
+                branch.catch_up(env).await?;
             }
         }
 
