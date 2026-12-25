@@ -406,13 +406,13 @@ async fn cost_after(
 }
 
 /// The names of a document are looked up beside what its evaluation reads
-/// first, so most documents wait no more round trips than with an analyzer
-/// told the names. Three kinds wait for one more on a replica that holds
-/// nothing yet, since what they read next is known by the name alone: every
-/// fact of a relation, by the relation; where a rule is stored, by what the
-/// rule says; and what a write of a relation a rule reads fires. With the
-/// claims written in the document none does
-/// ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
+/// first, and what is read by the relations they came to is then asked for
+/// together, so most documents wait no more round trips than with an analyzer
+/// told the names. One that makes a rule of a name waits for one more on a
+/// replica that holds nothing yet: the rule is stored under what it says, the
+/// relation included, and the commit waits for what the effects watch and
+/// read, asked for beside it. With the claims written in the document none
+/// does ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
 #[tokio::test(start_paused = true)]
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -420,13 +420,7 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
         dearer(Before::Nothing).await?,
         [1, 3]
             .map(|layers| {
-                [
-                    "every fact of one name",
-                    "every fact of 16 names",
-                    "a rule that reads a name",
-                    "rule and effect",
-                ]
-                .map(|name| (layers, name, 1))
+                ["a rule that reads a name", "rule and effect"].map(|name| (layers, name, 1))
             })
             .concat()
     );
@@ -500,8 +494,9 @@ const RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
                     (deduce (?t :k400/loud ?x) (?t :k500/v ?x))";
 
 /// The documents that write claims, each with the round trips it waits for,
-/// and those it waited for before claims were stored (commit `6432a28da`,
-/// over the same database): over one layer and over three, each for a replica
+/// and those it waited for before claims were stored (commit `5a2ca088f`,
+/// over a database made by the same documents, with the names of "the names
+/// held" read as entities): over one layer and over three, each for a replica
 /// that holds nothing, one that holds the names, a new replica of a space the
 /// document was evaluated in, and one that evaluated it itself.
 type Waits = [[u128; 4]; 2];
@@ -512,62 +507,76 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "a new claim",
             new(""),
-            [[4, 3, 2, 0], [8, 3, 6, 0]],
-            [[1, 0, 1, 0], [5, 0, 5, 0]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
+        ),
+        (
+            "16 new claims",
+            (500..516)
+                .map(|at| format!("(claim (:k{at}/v text) :app.k{at}/v)\n"))
+                .collect(),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
+        ),
+        (
+            "16 stored claims, 16 selects",
+            claiming().swap_remove(2).1,
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
+            [[19, 18, 19, 0], [22, 18, 22, 0]],
         ),
         (
             "a stored claim",
             was(""),
-            [[2, 1, 2, 0], [6, 1, 6, 0]],
-            [[1, 0, 1, 0], [5, 0, 5, 0]],
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
         ),
         (
             "a new claim, described",
             new(SAYS),
-            [[4, 3, 3, 0], [8, 3, 7, 0]],
-            [[5, 3, 5, 1], [9, 3, 9, 1]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a stored claim, now described",
             was(SAYS),
-            [[4, 3, 3, 0], [8, 3, 7, 0]],
-            [[5, 3, 5, 1], [9, 3, 9, 1]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a new claim, named and described",
             new(&format!("@name :other/v {SAYS}")),
-            [[4, 3, 3, 0], [8, 3, 7, 0]],
-            [[5, 3, 5, 1], [9, 3, 9, 1]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "a described claim, a write",
             new(SAYS) + "(assert (new:7 :k500/v \"new\"))",
-            [[4, 3, 3, 0], [8, 3, 7, 0]],
-            [[6, 4, 6, 1], [10, 4, 10, 1]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[7, 6, 7, 0], [9, 5, 9, 0]],
         ),
         (
             "a described claim, a select",
             new(SAYS) + &all_of(500),
-            [[4, 3, 3, 0], [8, 3, 7, 0]],
-            [[7, 5, 7, 1], [11, 5, 11, 1]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[8, 7, 8, 0], [10, 6, 10, 0]],
         ),
         (
             "described claims, a rule",
             new(SAYS) + &was(SAYS) + RULE,
-            [[4, 3, 4, 0], [8, 3, 8, 0]],
-            [[5, 4, 5, 0], [9, 4, 9, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "claims, a rule",
             new("") + &was("") + RULE,
-            [[4, 3, 4, 0], [8, 3, 8, 0]],
-            [[5, 4, 4, 0], [9, 4, 8, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[6, 5, 5, 0], [8, 4, 7, 0]],
         ),
         (
             "one fact",
             "(assert (new:7 :k7/v \"new\"))".to_string(),
-            [[6, 4, 5, 0], [10, 4, 9, 0]],
-            [[6, 4, 5, 0], [10, 4, 9, 0]],
+            [[6, 4, 5, 0], [9, 4, 8, 0]],
+            [[7, 5, 5, 0], [9, 4, 8, 0]],
         ),
     ]
 }
@@ -584,7 +593,7 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
     let table = storing();
     let fact = table.last().context("a fact")?.2;
     for (name, text, waits, waited) in &table {
-        let claims = matches!(*name, "a new claim" | "a stored claim");
+        let claims = matches!(*name, "a new claim" | "16 new claims" | "a stored claim");
         for (at, layers) in [1, 3].into_iter().enumerate() {
             for (of, before) in [
                 Before::Nothing,

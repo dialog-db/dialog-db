@@ -16,7 +16,7 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
-pub(crate) use induce::{induction_ignores, probe_lines};
+pub(crate) use induce::{ahead, induction_ignores, probe_lines};
 mod query;
 mod retractions;
 mod succession;
@@ -36,6 +36,7 @@ use crate::Moment;
 use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
+use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
@@ -52,13 +53,14 @@ use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Changes, Entity, Statement};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
-use dialog_effects::authority::{Attest, Identify};
+use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{self, Edition, Publish, Resolve};
 use dialog_search_tree::nodes;
+use futures_util::future::join;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -424,6 +426,48 @@ impl Transaction<&Branch> {
         };
         let layers = self.layers_over(&mut composite);
         TransactionQuery::new(self.view(), layers).over(composite)
+    }
+
+    /// Read ahead what the commit of this transaction reads whatever it
+    /// writes: which relations the stored rules watch and read, in the
+    /// primary and in each durable layer, and, atop a head another branch or
+    /// another issuer minted, what that head counts of this one's own. The
+    /// commit does not wait for it again, and where an earlier commit left it
+    /// for this head nothing is read. A failure is left for the commit to say.
+    pub async fn read_ahead<Env>(&self, env: &Env)
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let composite = self.stack.as_ref().map(|stack| &stack.composite);
+        let count = async {
+            let Some(head) = self.pinned.as_ref().map(|edition| &edition.content) else {
+                return;
+            };
+            let Ok(operator) = Identify.perform(env).await else {
+                return;
+            };
+            let (_, origin) = self
+                .line
+                .commit_identity(operator.profile(), &operator.did());
+            let (contexts, subject) = (self.line.contexts(), self.line.subject());
+            begin_successor(head, &origin, &contexts, &subject, &crate::erased(env)).await;
+        };
+        join(ahead(self.view(), composite, env), count).await;
     }
 
     /// The branch at the revision this transaction pinned.

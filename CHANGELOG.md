@@ -2962,17 +2962,23 @@ What this changes for you:
   branch is `:session` to the branch, and to a stack over it, whose session layer
   is its own, a part of `:memory`, as it is for every fact.
 - A claim is stored under its short name, so one read of the name gives it. An
-  app that writes its claims in the document waits no longer than before, and for
-  nothing when it evaluates it again. Only a document of claims with nothing said
-  of them and nothing else waits where it did not: it stores them, as long as it
-  takes to write one fact. A name that is not
-  claimed is looked up, and the first time a replica uses it that can take one
-  round trip more: for a document that only reads every fact of a relation,
-  `(select (?t :todo/title ?x))`, or that makes a rule or an effect of the name.
-  Once the replica holds the name, no document measured waits more.
+  app that writes its claims beside a rule, a write or a read, or describes them,
+  waits no longer than before, and for nothing when it evaluates the document
+  again. A document of claims with nothing said of them and nothing else waits
+  longer than it did, whether the claims are stored already or not: it asks
+  whether they are, and stores them, in fewer round trips than it takes to
+  write one fact. A name that is not claimed is looked up. The first time a
+  replica uses one, a document that makes a rule or an effect of it waits for one
+  round trip more than with the name known, and still for fewer than the same
+  document waited for with its claims. Others wait no more.
 - A document that writes its claims reads the first facts of its selects while it
   asks whether the claims are stored, so on such a replica 16 claims and 16
   selects wait for 2 round trips and not 17.
+- Opening a stack reads where the primary points its layers beside which layers
+  it declares, not after, which is one round trip less on a replica that holds
+  neither where the two lie in different blocks. `Transaction::read_ahead` and
+  `StackTransaction::read_ahead` are new: they read what the commit reads
+  whatever it writes, and nothing where an earlier commit left it.
 - `(retract claim:…)` takes a claim back, under every name it has.
 - A claim that is stored is not written again, nor is what is said of it, `@name`,
   `@my/tag` or the comment above it, so a document of claims and reads makes no

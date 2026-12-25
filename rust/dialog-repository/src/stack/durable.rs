@@ -125,7 +125,7 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -290,8 +290,14 @@ pub(crate) async fn pointed(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Pointed>, DialogCorpusError> {
-    let revisions = cell(archive, root, &branch_revision_attr(), layer, store).await?;
-    let trees = cell(archive, root, &branch_tree_attr(), layer, store).await?;
+    // Neither depends on the other, and what else the tree holds may put
+    // them in different blocks, so they are asked for together.
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let (revisions, trees) = try_join(
+        cell(archive, root, &the_revision, layer, store),
+        cell(archive, root, &the_tree, layer, store),
+    )
+    .await?;
     let mut pointed = Vec::new();
     for (value, versions) in revisions {
         let Value::Entity(revision) = value else {
@@ -313,6 +319,32 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// Read the first of the pointers `root` holds, of whatever layer, so that
+/// the block they lie in is held when [`pointed`] asks for a layer's. For a
+/// read that has to learn the layers from the same tree first: what else
+/// the tree holds may put the two in different blocks, and one would then
+/// wait for the other. A failure is left for [`pointed`] to say.
+pub(crate) async fn begin_pointed(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let tree = Index::at(
+        Subject::from(archive.subject().clone()),
+        NodeHash::from(*root.hash()),
+    );
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let first = |the| {
+        let (tree, store) = (&tree, &store);
+        async move {
+            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            futures_util::pin_mut!(entries);
+            let _ = entries.next().await;
+        }
+    };
+    join(first(&the_revision), first(&the_tree)).await;
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of

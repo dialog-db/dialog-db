@@ -16,17 +16,24 @@
 //! runs the stack's providers over them. A branch transaction's publish
 //! answers the [`Revision`] alone.
 
-use dialog_capability::Provider;
-use dialog_common::ConditionalSync;
+use dialog_capability::{Fork, Provider};
+use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::Version;
+use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Changes, Entity, Statement};
+use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::archive::{Get, Put};
+use dialog_effects::authority::Identify;
+use dialog_effects::blob::Load as BlobLoad;
+use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::query::Application;
+use dialog_search_tree::nodes;
 
 use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, Report, Retractions, Revision, SelectQuery,
+    Branch, CommitError, Line, QueryLayer, RemoteSite, Report, Retractions, Revision, SelectQuery,
     SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
     TransactionQuery,
 };
@@ -195,6 +202,30 @@ impl StackTransaction<&Branch> {
     /// [`Transaction::<&Branch>::query`].
     pub fn query(&self) -> TransactionQuery<'_> {
         self.transaction.query()
+    }
+
+    /// Read ahead what the commit reads whatever it writes. See
+    /// [`Transaction::<&Branch>::read_ahead`].
+    pub async fn read_ahead<Env>(&self, env: &Env)
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        self.transaction.read_ahead(env).await;
     }
 }
 

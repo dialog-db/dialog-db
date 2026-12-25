@@ -37,7 +37,7 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, reads_attr};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
 use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
 
 use crate::analyze::Analyzer;
@@ -318,7 +318,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
-    if claims.is_empty() {
+    // A document that says all it means, and claims nothing, asks nothing
+    // here. One whose names were looked up asks what is read by the relations
+    // they came to, which nothing could ask before: together, so that the
+    // lookup is paid for.
+    if claims.is_empty() && checked.taken.is_empty() {
         return Standing::default();
     }
     let Some(primary) = primary() else {
@@ -376,10 +380,6 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             })
             .then(|| said.clone())
     }));
-    let on = claims
-        .iter()
-        .take(AHEAD)
-        .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?));
     let written = checked
         .steps()
         .iter()
@@ -395,22 +395,34 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         Step::Query(query) => Some(query.scans()),
         _ => None,
     });
-    let asked = join_all(
-        asked
-            .flatten()
-            .take(AHEAD)
-            .map(|query| store.begin(query, env)),
-    );
+    let asked: Vec<AttributeQueryAll> = asked.flatten().take(AHEAD).collect();
+    // The rules of each relation the document claims or, where it claims
+    // nothing, reads.
+    let mut on: BTreeSet<Entity> = claims
+        .iter()
+        .take(AHEAD)
+        .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?))
+        .collect();
+    if claims.is_empty() {
+        on.extend(asked.iter().filter_map(|query| match query.the() {
+            Term::Constant(Value::Symbol(the)) => on_entity(the),
+            _ => None,
+        }));
+    }
+    let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
     let ahead = join(warm(on, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a
     // document that says nothing new does not wait for it.
-    let commit = pin!(effects(store, env));
+    let writes = checked.steps().iter().any(writes);
+    let commit = match writes || !claims.is_empty() {
+        true => store.begin_commit(env),
+        false => Box::pin(async {}),
+    };
     let answered = pin!(join3(held, said, ahead));
     let (claims, said) = match select(answered, commit).await {
         Either::Left(((claims, said, _), commit)) => {
-            let stands = claims.iter().all(Option::is_some)
-                && said.iter().all(Option::is_some)
-                && !checked.steps().iter().any(writes);
+            let stands =
+                claims.iter().all(Option::is_some) && said.iter().all(Option::is_some) && !writes;
             if !stands {
                 commit.await;
             }
@@ -434,23 +446,6 @@ fn writes(step: &Step) -> bool {
         step,
         Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
     )
-}
-
-/// Read which relations the effects of `store` watch and read, as a commit
-/// does before anything else. What it answers is dropped, as is a failure.
-async fn effects<S: Read<E>, E: Reader>(store: &S, env: &E) {
-    let reads = [on_attr(), reads_attr()].map(|index| {
-        AttributeQueryAll::new(
-            Term::from(dialog_query::Relation::from(index)),
-            Term::var("of"),
-            Term::var("is"),
-            Term::var("cause"),
-        )
-    });
-    join_all(reads.map(|query| async move {
-        let _ = store.read(query, &[], env).await;
-    }))
-    .await;
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

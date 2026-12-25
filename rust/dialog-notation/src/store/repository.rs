@@ -99,6 +99,10 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
             let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
     }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
+    }
 }
 
 /// A transaction through a stack, read with what it stages.
@@ -127,6 +131,10 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
         Box::pin(async move {
             let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
     }
 }
 

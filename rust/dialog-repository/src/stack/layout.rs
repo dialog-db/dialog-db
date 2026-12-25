@@ -61,13 +61,14 @@ use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 
-use super::durable::{Durables, Pinned, Pointed, claims, standing};
+use super::durable::{Durables, Pinned, Pointed, begin_pointed, claims, standing};
 use super::registry::Registry;
 use crate::placement::{
     Declarations, Declared, LayerType, Layers, LegacyLayer, SetAsideLayer, buildable, declarations,
     declared, layer_type_attr, memory_layer,
 };
 use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeReference};
+use futures_util::future::join;
 
 /// What the stack resolved, and where it read it.
 #[derive(Default)]
@@ -302,10 +303,19 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<Declarations, CommitError> {
-        match head {
-            Some(head) => committed(&self.durables(), &head.tree, store).await,
-            None => Ok(Declarations::default()),
-        }
+        let Some(head) = head else {
+            return Ok(Declarations::default());
+        };
+        // Where the primary points the layers is read next, once they are
+        // known: its block is fetched beside this one, not after it.
+        let durables = self.durables();
+        let archive = durables.archive();
+        let (committed, ()) = join(
+            committed(&durables, &head.tree, store),
+            begin_pointed(&archive, &head.tree, store),
+        )
+        .await;
+        committed
     }
 
     /// Resolve again where `head`, a head of the primary, and its session

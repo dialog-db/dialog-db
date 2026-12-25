@@ -216,8 +216,13 @@ async fn site(layers: usize, pages: usize) -> Result<Site> {
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
 
+    // The author knows the claims, and the document does not store them: the
+    // limits of `most` are those of the trees this content splits into, and
+    // other content splits elsewhere and takes a trip more or less.
     let mut author = Analyzer::new()?;
-    let mut document = CLAIMS.to_string() + &rules();
+    let told = check(&author, CLAIMS);
+    author.applied(&told);
+    let mut document = rules();
     for log in 0..LOGS {
         document.push_str(&format!(
             "(assert (log:{log} :l/name \"log {log}\"))
@@ -406,6 +411,7 @@ fn most(name: &str, layers: usize) -> (u64, u64) {
 /// are written, whatever names the list and in either order.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
+    let _alone = crate::claimed_names_cost::REMOTE.lock().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
         let (few, many) = (site(layers, 0).await?, site(layers, ENTRIES).await?);
