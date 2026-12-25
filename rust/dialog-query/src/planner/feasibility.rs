@@ -1,5 +1,6 @@
 use crate::error::Infeasible;
 use crate::pattern::Pattern;
+use crate::rule::deductive::within::LAYER;
 use crate::schema::Requirement;
 use crate::types::Any;
 use crate::{Environment, Parameters, Premise, Schema, Term};
@@ -169,6 +170,23 @@ impl Needs {
     /// Whether the premise holds a variable `environment` binds.
     pub(crate) fn holds(&self, environment: &Environment) -> bool {
         self.any(|name| environment.contains(name))
+    }
+
+    /// The variables the premise reads or binds.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.iter().filter_map(|(_, term)| term.name())
+    }
+
+    /// The variables a premise beside this one can join it on: all but the one
+    /// for the layer it reads. That is the same variable in every premise
+    /// where a rule is asked of one layer ([`LAYER`]), which ties none of them
+    /// to another.
+    pub(crate) fn joins(&self) -> impl Iterator<Item = &str> {
+        self.parameters
+            .iter()
+            .filter(|(name, _)| *name != "in")
+            .filter_map(|(_, term)| term.name())
+            .filter(|name| *name != LAYER)
     }
 
     /// The premise's [`feasible`](Premise::feasible).

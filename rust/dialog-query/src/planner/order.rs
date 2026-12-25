@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::feasibility::Needs;
 use super::{Planner, RelativeBound};
-use super::{enabled_filters, narrowed_cost, ranging_cost, relative_cost};
+use super::{Waits, enabled_filters, keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
 use crate::{Environment, Premise, Proposition, Term, Value};
@@ -53,9 +53,27 @@ struct Price {
 }
 
 impl Costs<'_> {
+    /// Whether a range moves the cost of premises that hold none of its
+    /// variables ([`Waits`]), at any point of the plan.
+    fn range(&self) -> bool {
+        let nothing = Environment::new();
+        self.relative.is_some()
+            || self.proved.is_some_and(|proved| {
+                self.premises.iter().any(|premise| match premise {
+                    Premise::Assert(Proposition::Attribute(query)) => {
+                        query.takes_key_range(&nothing)
+                    }
+                    Premise::Assert(Proposition::Concept(query)) => {
+                        query.takes_key_range(&nothing, proved)
+                    }
+                    _ => false,
+                })
+            })
+    }
+
     /// What the premise at `index`, which needs `needs`, costs where
-    /// `bound` is bound, and what it then binds.
-    fn of(&self, index: usize, needs: &Needs, bound: &Environment) -> Offer {
+    /// `bound` is bound, moved for what `waits`, and what it then binds.
+    fn of(&self, index: usize, needs: &Needs, bound: &Environment, waits: Option<&Waits>) -> Offer {
         let premise = &self.premises[index];
         let Ok(binds) = needs.feasible(bound) else {
             return Offer::Waiting;
@@ -64,7 +82,8 @@ impl Costs<'_> {
             let cost = premise.estimate(bound).unwrap_or(usize::MAX);
             return Offer::Costs(Price { waits: false, cost }, binds);
         }
-        let narrowed = narrowed_cost(premise, bound, self.proved);
+        let narrowed = narrowed_cost(premise, bound, self.proved)
+            .or_else(|| self.proved.and_then(|_| keyed_cost(premise, bound)));
         // A read that a constant also narrows keeps that cost where it is
         // lower: the run-time range only adds to it.
         let cost = match (relative_cost(premise, bound, self.relative), narrowed) {
@@ -76,7 +95,7 @@ impl Costs<'_> {
             .or(narrowed)
             .or_else(|| premise.estimate(bound))
             .unwrap_or(usize::MAX);
-        let cost = ranging_cost(cost, premise, &binds, bound, self.premises, self.relative);
+        let cost = waits.map_or(cost, |waits| waits.cost(index, cost));
         let awaited = self.awaited.get(index).copied().flatten();
         let waits = awaited.is_some_and(|layer| !bound.contains(layer));
         Offer::Costs(Price { waits, cost }, binds)
@@ -154,6 +173,9 @@ pub(super) struct Order<'a> {
     /// What is bound before the first of them.
     scope: &'a Environment,
     needs: Vec<Needs>,
+    /// Whether what is bound may move the cost of any premise, one that holds
+    /// nothing of it too ([`Costs::range`]).
+    ranging: bool,
     /// Each premise's shape ([`canonical::shape`]) and, of premises of one
     /// shape, their places ([`Place`]), read where a tie asks, so a plan
     /// with none pays for none.
@@ -174,6 +196,7 @@ impl<'a> Order<'a> {
     pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
         Order {
             needs: costs.premises.iter().map(Needs::of).collect(),
+            ranging: costs.range(),
             costs,
             scope,
             shapes: OnceCell::new(),
@@ -188,13 +211,11 @@ impl<'a> Order<'a> {
     /// Every premise, in the order the plan takes them, and what is bound
     /// after them; the error a body fails with where some can never run.
     pub fn plan(self) -> Result<(Vec<Taken>, Environment), TypeError> {
-        let offers = self.needs.iter().enumerate();
         let mut way = Way {
-            offers: offers
-                .map(|(at, needs)| self.costs.of(at, needs, self.scope))
-                .collect(),
+            offers: vec![Offer::Waiting; self.needs.len()],
             bound: self.scope.clone(),
         };
+        self.ask(&mut way, |_| true);
         let mut order = Vec::with_capacity(self.needs.len());
         while let Some((index, price)) = self.next(&way) {
             let scope = way.bound.clone();
@@ -307,10 +328,10 @@ impl<'a> Order<'a> {
     /// concept of many fields is a tie of all of them, and is settled so
     /// without going on from each.
     ///
-    /// Where a range between two variables moves the costs of premises that
+    /// Where a range moves the costs of premises that
     /// hold neither, all are kept.
     fn represent(&self, way: &Way, tied: &mut Vec<usize>) {
-        if self.costs.relative.is_some() {
+        if self.ranging {
             return;
         }
         // What each group binds for the others, and of the group the one
@@ -325,7 +346,7 @@ impl<'a> Order<'a> {
             }
             let mut bound = way.bound.clone();
             bound.absorb(&shared);
-            let Offer::Costs(later, _) = self.costs.of(at, &self.needs[at], &bound) else {
+            let Offer::Costs(later, _) = self.costs.of(at, &self.needs[at], &bound, None) else {
                 return;
             };
             match groups.iter_mut().find(|(binds, _, _)| *binds == shared) {
@@ -374,7 +395,7 @@ impl<'a> Order<'a> {
     /// Whether none of `tied` binds a variable another premise holds, so
     /// that the rest costs the same after any of them.
     fn idle(&self, way: &Way, tied: &[usize]) -> bool {
-        let reach = self.costs.relative.is_some() || self.exhaustive();
+        let reach = self.ranging || self.exhaustive();
         tied.iter().all(|at| match &way.offers[*at] {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
             Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
@@ -490,16 +511,33 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
-        // A range between two variables moves the cost of premises that hold
-        // neither, so with one every premise is asked again.
-        let ranging = self.costs.relative.is_some();
-        for (at, offer) in way.offers.iter_mut().enumerate() {
-            let needs = &self.needs[at];
-            if !matches!(offer, Offer::Taken) && (ranging || needs.holds(&binds)) {
-                *offer = self.costs.of(at, needs, &way.bound);
-            }
-        }
+        self.ask(way, |needs| self.ranging || needs.holds(&binds));
         binds
+    }
+
+    /// Ask again what each premise still to plan that `moved` says costs
+    /// where `way` has come to.
+    fn ask(&self, way: &mut Way, moved: impl Fn(&Needs) -> bool) {
+        let open = way.offers.iter().enumerate();
+        let open =
+            open.filter(|(at, offer)| !matches!(offer, Offer::Taken) && moved(&self.needs[*at]));
+        let open: Vec<usize> = open.map(|(at, _)| at).collect();
+        let Costs {
+            premises,
+            proved,
+            relative,
+            ..
+        } = self.costs;
+        // Where a range is, every premise still to plan is asked.
+        let waits = self
+            .ranging
+            .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
+            .flatten();
+        for at in open {
+            way.offers[at] = self
+                .costs
+                .of(at, &self.needs[at], &way.bound, waits.as_ref());
+        }
     }
 }
 
