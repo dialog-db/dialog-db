@@ -96,14 +96,15 @@ impl Connection {
             .await
             .map_err(|e| IndexedDbError::Database(e.to_string()))?;
 
-        let version = db.version();
-        let stores = db.store_names().into_iter().collect();
+        Ok(Self::over(db))
+    }
 
-        Ok(Self {
-            version,
-            stores,
+    fn over(db: Database) -> Self {
+        Self {
+            version: db.version(),
+            stores: db.store_names().into_iter().collect(),
             db: Rc::new(db),
-        })
+        }
     }
 
     /// Returns a clone of the database handle.
@@ -209,27 +210,36 @@ impl IndexedDb {
     }
 
     /// Add a store while the caller holds the schema lock.
+    ///
+    /// The lock is this context's. Another tab or worker may add a store at
+    /// the same time, which leaves the version read here behind: the browser
+    /// then refuses the upgrade, or opens the version the other made, without
+    /// this store. Either way the schema is read again and the store added
+    /// to that. Each turn follows a store someone added, so the turns end.
     async fn ensure_store_locked(&self, name: &str) -> Result<(), IndexedDbError> {
-        if self.connection.current.borrow().stores.contains(name) {
-            return Ok(());
+        loop {
+            let (version, mut stores) = {
+                let conn = self.connection.current.borrow();
+                if conn.stores.contains(name) {
+                    return Ok(());
+                }
+                (conn.version, conn.stores.clone())
+            };
+            stores.insert(name.to_string());
+
+            let stores: Vec<&str> = stores.iter().map(String::as_str).collect();
+            let upgraded = match Database::open(&self.name, Some(version + 1), &stores).await {
+                Ok(db) => Connection::over(db),
+                Err(error) => {
+                    let current = Connection::open(&self.name).await?;
+                    if current.version <= version {
+                        return Err(IndexedDbError::Database(error.to_string()));
+                    }
+                    current
+                }
+            };
+            *self.connection.current.borrow_mut() = upgraded;
         }
-
-        let (version, mut new_stores) = {
-            let conn = self.connection.current.borrow();
-            (conn.version, conn.stores.clone())
-        };
-        new_stores.insert(name.to_string());
-
-        let stores: Vec<&str> = new_stores.iter().map(String::as_str).collect();
-        let db = Database::open(&self.name, Some(version + 1), &stores)
-            .await
-            .map_err(|error| IndexedDbError::Database(error.to_string()))?;
-
-        let mut conn = self.connection.current.borrow_mut();
-        conn.version = db.version();
-        conn.stores = db.store_names().into_iter().collect();
-        conn.db = Rc::new(db);
-        Ok(())
     }
 
     fn current_transaction(
@@ -430,6 +440,7 @@ mod tests {
     use super::*;
     use crate::helpers::unique_name;
     use dialog_common::Buffer;
+    use std::iter;
     use wasm_bindgen::JsValue;
 
     #[dialog_common::test]
@@ -511,6 +522,43 @@ mod tests {
             conn.stores
         );
 
+        Ok(())
+    }
+
+    /// Another tab may add stores between this one's look at the schema and
+    /// its own upgrade. Its stores and this one's are both there afterwards,
+    /// whether the version this one asks for is one the other made, or lies
+    /// before it.
+    #[dialog_common::test]
+    async fn it_adds_a_store_beside_those_another_context_adds() -> anyhow::Result<()> {
+        for ahead in 1..=3 {
+            let db = IndexedDb::connect(unique_name("stale-schema")).await?;
+            db.store("first").await?;
+            let version = db.connection.current.borrow().version;
+            for at in 1..=ahead {
+                let names: Vec<String> = (1..=at).map(|at| format!("theirs-{at}")).collect();
+                let names: Vec<&str> = iter::once("first")
+                    .chain(names.iter().map(String::as_str))
+                    .collect();
+                drop(
+                    Database::open(&db.name, Some(version + at), &names)
+                        .await
+                        .expect("the other upgrade succeeds"),
+                );
+            }
+
+            db.store("ours").await?;
+
+            let mut stores: Vec<_> = Connection::open(&db.name)
+                .await?
+                .stores
+                .into_iter()
+                .collect();
+            stores.sort();
+            let mut expected = vec!["first".to_string(), "ours".to_string()];
+            expected.extend((1..=ahead).map(|at| format!("theirs-{at}")));
+            assert_eq!(stores, expected);
+        }
         Ok(())
     }
 

@@ -14,6 +14,64 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule has one verdict in every order of its premises
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
+
+What types a formula's operands is the reads of them, wherever they are
+written. The premises were typed one after another, and a formula's operands
+met a read by a stricter rule than two reads meet, so the order decided
+whether a rule was accepted. A stored rule keeps its premises in an order of
+its own, so one that was accepted could be committed and then set aside as it
+was read back.
+
+What this changes for you:
+
+- `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
+  `TypeError::TypeInference`, and the reason names the number, its types and
+  the type the operand is read as. With the arithmetic written first it was
+  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
+  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+- Operands read as a whole number and as a float, `(natural ?n)` plus
+  `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
+  They were accepted in some. Read both as floats, or make the float whole
+  with `math/floor`, `math/round` or `math/truncate`. A formula's result may
+  still be read as another number type: the two are compared, not computed.
+- `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
+  formula whose result is read as another number type than its operands, and
+  one of a natural and an integer. Each was accepted in some orders, and
+  answered rightly there. In notation, over declared relations, a mix of
+  number types is refused as before (`Error::Unsupported`).
+- A difference of naturals read as a natural is accepted by the engine, and
+  answers the differences that are naturals. It was refused in every order.
+- Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
+  is refused, where it was accepted and answered nothing.
+- A result a row already holds, read as another type, no longer decides the
+  type a written number takes, which made such a row no match.
+
+- Of 4,275 random rules that were accepted in every order, one is
+  refused now, and it answered 3 rows or 5 by its order: `1 + 0 = ?c`, with
+  `?c` read as a float, times `1.5`.
+
+Why: a rule says the same in whatever order it is written, and a rule that is
+accepted has to be one that is read back.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity changes, and there is
+  nothing to run. An older release sets aside a rule accepted here whose
+  formula reads a result as another number type than its operands, or
+  computes a natural with an integer; it reads every other.
+- A stored rule that was set aside only for the order of its premises, such
+  as the length of a text read as an integer, answers once this release opens
+  the branch.
+- A stored rule that is refused in every order now is set aside and listed
+  under `dialog.rule/invalid`. Of what an earlier build of 0.6 stored, that is
+  a rule that computes a natural or an integer with a float. Of what 0.5.0
+  stored it is a rule that answered nothing, such as `1 + 2` times `1.5`. 0.5.0
+  also stores a body reads first, and typed it so before it took a rule, so no
+  store of 0.5.0 holds one it could not read back.
+
 ### A window over a keyed list reads the entries of the window, however it is written
 
 [#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
@@ -374,6 +432,34 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
+
+### A composite costs what its bytes do, however deep it nests
+
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1129,6 +1215,28 @@ change an answer.
 
 - Nothing a replica stores changes, and nothing is rewritten.
 
+### A composite reads a scalar once, however often it names it
+
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
+
 ### A batch on a branch reads the branch's metadata
 
 [#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
@@ -1151,6 +1259,60 @@ What this changes for you:
 
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
+
+### Breaking: two first starts at once end with one key and one home
+
+[#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
+
+Two processes, or two tabs, that opened an app for the first time at the same
+moment each made a key under one name, and the later one replaced the
+earlier. The home space was made the same way, so it could end up belonging
+to the key that was lost, and the app never opened again. A create now looks
+and saves in one step that fails where something is kept: a hard link on the
+filesystem, one transaction in IndexedDB, one lock in memory. The start that
+comes second goes on with the key and the space of the first.
+
+In a browser, one of two tabs that opened an app for the first time together
+could also fail to open, with "VersionError: The requested version (2) is less
+than the existing version (3)", until it was loaded again. Both open now.
+
+What this changes for you:
+
+- `OpenCredential::open`, a peer's first start and `Repository::open` that run
+  in several processes or tabs at once never make two identities. An open of
+  a repository can still be refused, as before, while another process writes
+  the same branch; opening it again works.
+- A `create` of a key or a space answers `AlreadyExists` where another
+  process was quicker. `storage::Create` also answers it for a space on disk
+  that this process had not loaded; before, it silently replaced the space's
+  identity. Where that identity cannot be read, the error says why.
+- There is a new effect, `credential::Create<Credential>`, and a new
+  `CredentialError::AlreadyExists`. A storage provider of your own has to
+  implement the effect to serve as a space.
+- A `match` on `CredentialError` that names every variant no longer compiles.
+  One that asks whether a credential is missing, as `credential_is_missing` in
+  tonk does, needs `CredentialError::AlreadyExists(_) => false,`.
+- A file that is being written has a random name beside its target until it is
+  whole, `<name>.<16 hex digits>.tmp`, where it was named by process id. On a
+  filesystem without hard links a directory of keys also holds an empty
+  `.create.lock`, which may stay.
+
+Why: a load followed by a save that replaces leaves a gap between the two,
+and a first start is when two processes most easily meet in it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes its shape, and there is nothing to run.
+  Both releases read what the other writes.
+- A tab of 0.5 and a tab of this release can be open on one app together,
+  whichever opened first: both are one peer and read what the other writes.
+- Only a first start of 0.5 at the same moment as a first start of this
+  release can still replace the key this one made, since 0.5 saves as it
+  always did. An app that was opened before is not at risk.
+- An app that already fails to open with "is …, not the home …" is not
+  repaired: the key its home belongs to is gone, and what only that home
+  holds can no longer be written to as its peer. Move the directory aside, or
+  delete its databases in a browser, and start anew.
 
 ### Breaking: a member taken out of a value of `any` is narrowed to where it is written
 
@@ -1417,6 +1579,32 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+
+### Taking a composite apart costs no copy for each name of a scalar
+
+[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+
+To bind the rest of a map or a list (`...?rest`), to build a value around one,
+to hash a composite, to compare two and to derive its reference each took the
+whole of a scalar at every name of it. They look at it once now and go by its
+place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
+each 1,000 names of a long text, takes memory in proportion to its bytes.
+
+What this changes for you:
+
+- New on `Composite`: `after(count)` (a tuple or a list without its first
+  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
+  `key_types()`. None decodes the parts it keeps. Use them where you would
+  collect `items()` or `entries()` into another composite.
+- References, equality and the order of composites are as before. What `Hash`
+  writes is not, and nothing stores it.
+
+Why: a query that met such a value paid for it at each row, and an ordinary
+pattern could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and every reference is as it was.
 
 ### A concept that gathers the keys of a collection has each of them
 
@@ -2375,6 +2563,27 @@ anything it reads changed wrote at times its author did not name.
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
 
+### A sized number type is held to its size wherever a rule writes it
+
+[#1749](https://github.com/dialog-db/dialog-db/pull/1749), for [#1689](https://github.com/dialog-db/dialog-db/issues/1689).
+
+`(natural8 ?v)` beside a read, and `(option (natural8 ?v))` for a member of a
+record, were compiled to `natural`, without the size. A fact's own value and a
+member that has to be there kept it.
+
+What this changes for you:
+
+- `{:m (option ?v)}` under a claim of `{:m (option natural8)}` leaves out a
+  record whose `:m` is 300, as it leaves out one whose `:m` is a text. It gave
+  300. Under `float32` it gives the nearest `float32`, as the plain member does.
+- `(natural8 ?v)` alone does not hold of 300, and `(unless (natural8 ?v))`
+  keeps 300.
+- Both now read 2.5 as 2, as `{:m ?v}` under `{:m natural8}` does. They gave
+  no row for it, and the unsized `(natural ?v)` still gives none.
+- A rule with a sized type shows with it when it is read back.
+
+Why: a type means the same wherever it is written.
+
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
@@ -3230,6 +3439,51 @@ writing it out and reading it back may not change it.
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
 
+### Retracting one value leaves the other values its commit wrote
+
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- Replacing a value is not covered. When one commit wrote two values of a cell
+  that both stand and a cardinality one write then replaces one of them, a
+  merge can still take out both. The record of a replacement does not say
+  which value it replaced.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for hundreds: they are settled together, up
+  to 256 at once.
+- `BufferedBatch::amend_reusing` and `BufferedBatch::apply_telling` take what
+  the batches that wrote the version replaced, from
+  `BufferedBatch::take_replaced`. Pass `Replaced::default()` for a batch that
+  amends nothing. A transaction does this for its `amend()`.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form: the
+  retraction a commit now adds is one like any other, which older releases
+  read. The retractions already stored are read the new way too.
+- A commit of an older release that replaced a value and took the new one out
+  again has no such retraction. When one earlier commit had written both values,
+  the replaced one can come back: retract it again.
+- A value already lost does not come back: assert it again.
+- A replica on an older release still loses the other value, and passes the
+  loss on. A group is safe once every replica in it is upgraded.
+
 ### `(retract (s :a _))` retracts every fact it matches
 
 [#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
@@ -3418,6 +3672,31 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
+
+### A cold read waits for fewer round trips: its scans set out at once
+
+[#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
+
+A read of a relation waited to learn whether a rule derives it before it read
+the facts stored for it, which it reads whatever the answer. The scan now sets
+out while that question is on its way. And the size of a range, which the plan
+goes by, is read along both its ends together.
+
+What this changes for you:
+
+- A read on a replica that has yet to fetch what it asks for waits for one or
+  two round trips fewer: 5 where it waited for 6 over three relations and one
+  layer, 2 where it waited for 3 when it reads ahead, and 3 where it waited
+  for 5 for the one entity with two values over three layers. It answers the
+  same.
+- Where no rule derives a relation it reads, it fetches the same blocks. Where
+  one does, the scan that set out may have asked for a few blocks the read
+  does not need: in 8 of 396 reads drawn at random.
+- A read that its reader lets go of no longer keeps the other reads of its
+  query from looking ahead: they held 16 rows ahead where they may hold 256.
+
+Why: the answer decides how the read goes on, and never whether the stored
+facts are read.
 
 ### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
 
@@ -5344,9 +5623,10 @@ What this changes for you:
   changes.
 - One way to lose a fact is left,
   [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
-  commit writes two values of one attribute of an entity and one of them is
-  retracted, a merge can take the other away too. Written in two commits,
-  both are safe.
+  commit writes two values of one attribute of an entity and a cardinality
+  one write replaces one of them, or a commit retracts one and writes it
+  again, a merge can take the other away too. Written in two commits, both
+  are safe.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.
@@ -15132,6 +15412,11 @@ and names the rule.
   An entity an older release wrote through a parse whose rendering does
   not read back was already refused by its reads and stays so: this
   release refuses the parse instead. Nothing for an embedder to run.
+- A rule with a type of numbers of a size alone, or in a member that may be
+  missing, has another identity when it is written again. One stored by an
+  earlier build of 0.6 keeps its body, and answers without the size until it is
+  retracted. 0.5.0 stored none: its engine had no record patterns, and no
+  notation.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
