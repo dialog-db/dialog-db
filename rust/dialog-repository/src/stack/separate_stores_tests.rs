@@ -97,6 +97,7 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod layer_rules_trips;
 mod rewritten_fact_tests;
 
 /// One replica: a peer with a store of its own, its repository, and the

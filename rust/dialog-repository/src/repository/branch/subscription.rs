@@ -20,7 +20,12 @@
 //!   durable layer read through a stack) → the rule set or the tree a
 //!   layer is read at may have changed, which can affect any row: the
 //!   moved pointers are read again, then a full re-evaluation, cover
-//!   re-recorded.
+//!   re-recorded;
+//! - a durable layer the evaluation read no fact in moved → a rule derives
+//!   what it concludes from any layer that holds it, so the layer's trees
+//!   are compared over the ranges of what decided the read, beside the
+//!   diff above, and a rule that came or went there is a full
+//!   re-evaluation too ([`Subscription::rules_moved`]).
 //!
 //! The cover is the *demanded* range, not the touched data: a scan
 //! that came back empty still recorded its range, so absence reads
@@ -77,7 +82,7 @@ use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::RangeInclusive;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -106,7 +111,8 @@ use dialog_query::source::SelectRules;
 use dialog_query::{ConceptDescriptor, ConceptQuery, Conclusion, Parameters, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
-use futures_util::stream;
+use futures_util::future::{Either, select};
+use futures_util::stream::{self, FuturesUnordered};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
@@ -152,14 +158,6 @@ pub struct Demand {
     /// is checked against these first; one that misses them and lands in
     /// [`all`](Self::all) is a fact change.
     decided: Arc<Mutex<Arc<Ranges>>>,
-    /// The pointer of every durable layer of a stack, whichever the
-    /// evaluation read facts in: a rule derives what it concludes from any
-    /// layer that holds it, one declared later included. Apart from
-    /// [`decided`](Self::decided), since a pointer moves with every write
-    /// into its layer: a poll that finds one moved compares the layer's
-    /// rules, and evaluates again only where they changed
-    /// ([`Subscription::rules_moved`]).
-    placed: Arc<Mutex<Arc<Ranges>>>,
     /// The durable layers whose pointer this cover holds, by the index of
     /// the line the evaluation read each at, as bits: a read of a layer
     /// already recorded checks one bit and records nothing.
@@ -460,17 +458,6 @@ impl Demand {
             record_range(&self.all, range.clone());
             record_range(&self.decided, range);
         }
-    }
-
-    /// Record that the evaluation reads the rules of every durable layer
-    /// its stack holds, now or later: the range of their pointers joins
-    /// what a poll looks at. Nothing where the evaluation recorded nothing.
-    fn record_placed(&self) {
-        let Some(manifest) = self.manifest() else {
-            return;
-        };
-        let selector = Selector::new().the(branch_tree_attr());
-        record_range(&self.placed, selector_range(&selector, &manifest));
     }
 
     /// Note the format a range is recorded under. One evaluation reads
@@ -921,6 +908,17 @@ enum Placed {
     Unread,
 }
 
+/// What a comparison of the durable layers' rules found.
+enum Rules {
+    /// A rule fact the retained results depend on came or went, or a layer
+    /// could not be compared. Where the layers stand is not kept: the
+    /// evaluation that follows may fail, and the next poll has to find the
+    /// same.
+    Moved,
+    /// None did, with the layers where they are given.
+    Stand(Vec<(Entity, Placed)>),
+}
+
 /// What the in-cover changes between two roots touched.
 enum Touched {
     /// Nothing inside the cover changed (or the changes cannot
@@ -1214,13 +1212,10 @@ where
             if !(head_moved && self.demand.depends_on_head()) {
                 let mut touched = Touched::Nothing;
                 if head_moved {
-                    let (facts, placed) = self.touched(env, &current).await?;
+                    let (facts, placed) = self.touched_with_rules(env, &current).await?;
                     touched = touched.merge(facts);
-                    if placed
-                        && !matches!(touched, Touched::Decided)
-                        && self.rules_moved(env, current.as_ref()).await?
-                    {
-                        touched = Touched::Decided;
+                    if let Some(placed) = placed {
+                        self.placed = placed;
                     }
                 }
                 if overlay_moved && !matches!(touched, Touched::Decided) {
@@ -1273,9 +1268,6 @@ where
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
-        if self.stack.is_some() {
-            demand.record_placed();
-        }
         self.demand = demand;
         self.placed = placed;
         self.revision = current;
@@ -1386,6 +1378,42 @@ where
             .collect()
     }
 
+    /// What the changes up to `current` touched ([`touched`](Self::touched)),
+    /// with the rules of the durable layers compared beside it
+    /// ([`rules_moved`](Self::rules_moved)), so that a poll waits for the
+    /// longer of the two and not for one after the other. Answers where the
+    /// layers stand too, where they were compared and no rule moved.
+    async fn touched_with_rules<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        current: &'a Option<Revision>,
+    ) -> Result<(Touched, Option<Vec<(Entity, Placed)>>), EvaluationError>
+    where
+        Env: crate::OpenStackEnv + Provider<BlobRead> + 'static,
+    {
+        // An evaluation that recorded nothing looked for no rule either.
+        if self.stack.is_none() || self.demand.manifest().is_none() {
+            return Ok((self.touched(env, current).await?, None));
+        }
+        let touched = pin!(self.touched(env, current));
+        let rules = pin!(self.rules_moved(env, current.as_ref()));
+        // What one alone says ends the other: a rule that moved decides the
+        // poll, and so does a change among what decided the read.
+        match select(touched, rules).await {
+            Either::Left((touched, rules)) => match touched? {
+                Touched::Decided => Ok((Touched::Decided, None)),
+                touched => match rules.await? {
+                    Rules::Moved => Ok((Touched::Decided, None)),
+                    Rules::Stand(placed) => Ok((touched, Some(placed))),
+                },
+            },
+            Either::Right((rules, touched)) => match rules? {
+                Rules::Moved => Ok((Touched::Decided, None)),
+                Rules::Stand(placed) => Ok((touched.await?, Some(placed))),
+            },
+        }
+    }
+
     /// Whether a durable layer whose pointer moved, up to `head`, gained or
     /// lost a rule fact the retained results depend on: the layer's trees,
     /// before and now, are compared over the ranges of what decided the
@@ -1396,11 +1424,14 @@ where
     /// claim this replica cannot read, before or now, whose tree misses a
     /// block, or which another release keyed otherwise than the primary.
     /// The query is then evaluated, and says what is wrong if anything is.
+    ///
+    /// The layers are compared together: how many were written into does not
+    /// add to the round trips.
     async fn rules_moved<Env>(
-        &mut self,
+        &self,
         env: &Env,
         head: Option<&Revision>,
-    ) -> Result<bool, EvaluationError>
+    ) -> Result<Rules, EvaluationError>
     where
         Env: crate::OpenStackEnv,
     {
@@ -1408,7 +1439,7 @@ where
         let now = self.placed_now();
         let before = &self.placed;
         let Some(manifest) = self.demand.manifest() else {
-            return Ok(true);
+            return Ok(Rules::Moved);
         };
         let (_, decided) = self.demand.snapshot();
         let cover = [&*decided];
@@ -1427,30 +1458,30 @@ where
             .filter(|(layer, _)| now.iter().all(|(held, _)| held != layer))
             .map(|(_, placed)| (*placed, Placed::At(None)));
         let moves = (now.iter()).map(|(layer, placed)| (stood(layer), *placed));
-        for (from, to) in moves.chain(gone) {
-            if from == to {
-                continue;
-            }
+        let moved = moves.chain(gone).filter(|(from, to)| from != to);
+        let compared = moved.map(async |(from, to)| {
             let (Placed::At(from), Placed::At(to)) = (from, to) else {
-                return Ok(true);
+                return false;
             };
             let (previous, next) = (index_at(from), index_at(to));
             for (root, tree) in [(from, &previous), (to, &next)] {
                 if root.is_some()
                     && !matches!(tree.manifest(&storage).await, Ok(keyed) if keyed == manifest)
                 {
-                    return Ok(true);
+                    return false;
                 }
             }
             let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
-            if !matches!(Box::pin(changes).try_next().await, Ok(None)) {
-                return Ok(true);
+            matches!(Box::pin(changes).try_next().await, Ok(None))
+        });
+        let mut compared: FuturesUnordered<_> = compared.collect();
+        while let Some(stands) = compared.next().await {
+            if !stands {
+                return Ok(Rules::Moved);
             }
         }
-        // Kept only now: where a rule moved, the evaluation that follows may
-        // fail, and the next poll has to find the same.
-        self.placed = now;
-        Ok(false)
+        drop(compared);
+        Ok(Rules::Stand(now))
     }
 
     /// The revision the primary points each of the stack's durable
@@ -1575,7 +1606,7 @@ where
         &'a self,
         env: &'a Env,
         current: &'a Option<Revision>,
-    ) -> Result<(Touched, bool), EvaluationError>
+    ) -> Result<Touched, EvaluationError>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -1598,18 +1629,16 @@ where
         let pinned = tree_hash(&self.revision);
         let target = tree_hash(current);
         if pinned == target {
-            return Ok((Touched::Nothing, false));
+            return Ok(Touched::Nothing);
         }
         // The cover as it stands, shared: the diff borrows its sets, so
         // a poll builds, walks with and drops a scope of any size at the
         // cost of a search per test against it.
         let (all, decided) = self.demand.snapshot();
         if all.is_empty() {
-            return Ok((Touched::Nothing, false));
+            return Ok(Touched::Nothing);
         }
-        let pointers = self.demand.placed.lock().expect("demand lock").clone();
-        let cover = [&*all, &*pointers];
-        let mut placed = false;
+        let cover = [&*all];
 
         // Read exactly as a select does: a pull replicates tree nodes
         // along changed paths but never spilled value blocks, so the first
@@ -1650,13 +1679,7 @@ where
                 Change::Remove(entry) => entry,
             };
             if decided.contains(entry.key.as_ref()) {
-                return Ok((Touched::Decided, placed));
-            }
-            if pointers.contains(entry.key.as_ref()) {
-                placed = true;
-                if !all.contains(entry.key.as_ref()) {
-                    continue;
-                }
+                return Ok(Touched::Decided);
             }
             // An entry arriving with a datum became readable; an
             // entry leaving with a datum stopped being readable.
@@ -1709,14 +1732,13 @@ where
         }
 
         if subjects.is_empty() {
-            Ok((Touched::Nothing, placed))
+            Ok(Touched::Nothing)
         } else {
-            let facts = Touched::Facts {
+            Ok(Touched::Facts {
                 subjects,
                 asserted,
                 retracted,
-            };
-            Ok((facts, placed))
+            })
         }
     }
 
