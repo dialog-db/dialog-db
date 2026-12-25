@@ -26,7 +26,7 @@
 //! tuple      ::= [shape ...] | [shape ... `...` term]
 //! list       ::= (quasiquote (item ...)) | (quasiquote (item ... `...` item))
 //! item       ::= ?0 | _ | scalar | (item ...) | [item ...] | {key item ...}
-//! term       ::= ?0 | _ | (type ?0) | (type _) | constant
+//! term       ::= ?0 | _ | (type ?0) | (type _) | constant | (type number)
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
 //! constant   ::= scalar | (quote value)
 //! ```
@@ -56,6 +56,13 @@
 //! pattern for each item left, `[... [?0 ?1]]`, and patterns of a set. A value
 //! with one of them is refused as [`ReadError::Newer`].
 //!
+//! A number says the type it is seen through, `(integer 4)`, where one is
+//! known: a rule holds a relation and not the type its author claimed it by,
+//! and with the type the number answers as a variable of that type does. The
+//! author writes `4`. No other constant takes a type, and none stands under a
+//! backtick, where `(integer 4)` is a list. Whether the type has the number,
+//! as `natural` has no `-4`, is for what lowers it.
+//!
 //! # What this does not decide
 //!
 //! A definition read is well formed. Whether its variables are bound, its
@@ -84,6 +91,7 @@ mod read;
 mod settle;
 #[cfg(test)]
 mod tests;
+mod tie;
 mod word;
 mod write;
 
@@ -222,6 +230,16 @@ pub enum Fold {
         /// The position.
         by: Term,
     },
+}
+
+impl Fold {
+    /// The variables it is of.
+    fn terms(&self) -> Vec<&Term> {
+        match self {
+            Fold::Count(of) | Fold::Distinct(of) => vec![of],
+            Fold::List { of, by } => vec![of, by],
+        }
+    }
 }
 
 /// The layer a fact is in.
@@ -363,4 +381,13 @@ pub enum Term {
     },
     /// A value, of any kind.
     Constant(Value),
+    /// `(integer 4)`: a number seen through a type of numbers. A read finds
+    /// what the type reads as this number, so `(integer 4)` finds a stored
+    /// `4.3` and `4` does not. A write writes it through the type.
+    Number {
+        /// The type it is seen through.
+        kind: TypeWord,
+        /// The number.
+        value: Value,
+    },
 }

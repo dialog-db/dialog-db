@@ -3,6 +3,7 @@
 //! author chose.
 
 use super::canonical::blanked;
+use super::tie::untied;
 use super::write::{member, shape};
 use super::{
     Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Pick, Premise,
@@ -22,6 +23,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
+    untied(when, &mut writes)?;
     let mut written = BTreeSet::new();
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         if let Written::Each(is) = &mut write.is {
@@ -82,13 +84,13 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     }
 }
 
-fn premise_of(member: &mut Member) -> &mut Premise {
+pub(super) fn premise_of(member: &mut Member) -> &mut Premise {
     let (Member::Holds(premise) | Member::Unless(premise)) = member;
     premise
 }
 
 /// `each` of the terms of `premise`.
-fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
+pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
     match premise {
         Premise::Fact(Fact {
             the,
@@ -116,7 +118,7 @@ fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
     }
 }
 
-fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
+pub(super) fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
     let rest = match shape {
         Shape::Term(term) => return each(term),
         Shape::Optional(held) => return terms_of(held, each),
@@ -204,7 +206,8 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
         Comparison::GreaterOrEqual => Comparison::LessOrEqual,
         Comparison::StartsWith => return Ok(()),
     };
-    let constant = |side: &Shape| matches!(side, Shape::Term(Term::Constant(_)));
+    let constant =
+        |side: &Shape| matches!(side, Shape::Term(Term::Constant(_) | Term::Number { .. }));
     let (left, right) = (constant(&constraint.left), constant(&constraint.right));
     let turns = match constraint.is {
         _ if left != right => left,

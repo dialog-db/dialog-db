@@ -178,7 +178,7 @@ Beside the form, resolving keeps a list of **uses**: for each short name, the cl
 
 ## Compiling
 
-Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the claim says `integer`. What is left is the rule's **canonical form**.
+Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the claim says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the claims. A number that `=` ties to a variable is put in the variable's place. What is left is the rule's **canonical form**.
 
 **Out:**
 
@@ -257,6 +257,7 @@ record     ::= { key value … } | { key value … ... term }
 list       ::= ( value … ) | ( value … ... term )
 tuple      ::= [ value … ] | [ value … ... term ]
 term       ::= ?0 | _ | (type ?0) | (type _) | constant
+            |  (type number)               ; (integer 4)
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]

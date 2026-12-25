@@ -53,8 +53,8 @@ impl fmt::Display for Part {
             Part::WritePick => "`claim/one` or `claim/many`, the two a write has",
             Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
             Part::Attribute => "the name of a relation, `:domain/name`",
-            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)` or a constant, a type being a word such as \
-                 `text` or cases such as `[:done :todo]`",
+            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)`, `(integer 4)` or a constant, a type being a word such as \
+                 `text` or cases such as `[:done :todo]`, and a constant with a type a number",
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
@@ -231,7 +231,7 @@ pub enum WriteError {
     /// any other part is data.
     #[error(
         "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, and no part is \
-         optional"
+         optional or a number with a type"
     )]
     Quoted(String),
     /// A list with a variable in it holds one with a type, which is data under
