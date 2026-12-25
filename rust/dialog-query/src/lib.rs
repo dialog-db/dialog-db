@@ -153,6 +153,10 @@ mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// One verdict and one set of answers in every order of a rule's
+/// premises, pinned as tests.
+#[cfg(test)]
+mod premise_order_tests;
 /// A pattern in a rule's cell, and a read of a collection by key, pinned
 /// as tests.
 #[cfg(test)]
