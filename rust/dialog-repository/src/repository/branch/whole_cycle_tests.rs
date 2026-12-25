@@ -362,16 +362,93 @@ async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     Ok(())
 }
 
+/// A field that picks folds its relation, which a cycle through that
+/// relation cannot: the rule that concludes the concept from itself is set
+/// aside and reported, and the concept answers one row, the claim picked of
+/// those stored and derived, as it does with no such rule.
+async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    use Write::Assert;
+    for (pick, picked) in [("max", 9), ("min", 3)] {
+        let value = json!({ "the": "cell/value", "cardinality": "many", "pick": pick });
+        let pair = concept(json!({ "mark": field("mark/value", "many"), "value": value }));
+        let next = json!({ "the": "next/value", "as": "entity:", "cardinality": "many" });
+        let rule = DeductiveRule::new(
+            pair.clone(),
+            vec![
+                read(
+                    concept(json!({ "value": next })),
+                    &[("this", "this"), ("value", "next")],
+                ),
+                read(
+                    pair.clone(),
+                    &[("this", "next"), ("mark", "mark"), ("value", "value")],
+                ),
+            ],
+        )?;
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        for rule in [copying("copied/value", "cell/value")?, rule] {
+            branch
+                .transaction()
+                .assert(&rule)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+        }
+        let next = Value::Entity(entity("a:1"));
+        let writes = vec![
+            Assert(the!("mark/value"), "a:1", text("mark")),
+            Assert(the!("cell/value"), "a:1", number(3)),
+            Assert(the!("copied/value"), "a:1", number(9)),
+            Assert(the!("next/value"), "a:2", next),
+        ];
+        commit(&branch, session, writes).await?;
+        let query = PremiseQuery::new(
+            vec![read(
+                pair,
+                &[("this", "this"), ("mark", "mark"), ("value", "value")],
+            )],
+            ["this", "mark", "value"],
+        )?;
+        let fields = [Some(text("mark")), Some(number(picked)), None];
+        assert_eq!(
+            answers(&branch, session, query).await?,
+            [format!(
+                "{:?} {fields:?}",
+                Some(Value::Entity(entity("a:1")))
+            )],
+            "{pick}"
+        );
+        let aside =
+            json!({ "the": "dialog.rule/quarantined", "as": "entity:", "cardinality": "many" });
+        let query = PremiseQuery::new(
+            vec![read(
+                concept(json!({ "value": aside })),
+                &[("this", "this"), ("value", "value")],
+            )],
+            ["this", "value"],
+        )?;
+        let reported = answers(&branch, session, query).await?;
+        assert!(
+            reported.iter().any(|row| row.contains("on:cell/value")),
+            "{pick}: {reported:?}"
+        );
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_answers_the_value_each_field_does_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     standing_scenario(&session, &peer).await?;
-    pull_scenario(&session, &peer).await
+    pull_scenario(&session, &peer).await?;
+    pick_scenario(&session, &peer).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser a
 /// branch is kept in IndexedDB, and the web run of
-/// `it_answers_the_value_each_field_does_on_a_volatile_branch` pins both
+/// `it_answers_the_value_each_field_does_on_a_volatile_branch` pins the
 /// scenarios there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
@@ -379,5 +456,6 @@ async fn it_answers_the_value_each_field_does_on_a_filesystem_branch() -> Result
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     standing_scenario(&session, &peer).await?;
-    pull_scenario(&session, &peer).await
+    pull_scenario(&session, &peer).await?;
+    pick_scenario(&session, &peer).await
 }
