@@ -253,14 +253,11 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
 }
 
 /// H1 (d342eaa7c and 253e225f4). A `float` sum and its `unless` split
-/// the rows exactly, whatever the order of rows whose values a `float`
-/// view cannot pin (a stored float past `float`'s range, an infinity)
-/// and rows it can: an unpinned row first, then pinned ones (the order
-/// d342eaa7c caches by), and pinned, unpinned, pinned (the order
-/// 253e225f4 overwrites by).
+/// the rows exactly, whatever the order of rows of ordinary numbers and of
+/// ones that are not: a great one or an infinity first, or between them.
 #[dialog_common::test]
 async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> {
-    let tell = |a: f64, b: f64| f64::from(a as f32 + b as f32);
+    let tell = |a: f64, b: f64| a + b;
     let rows =
         |order: &[(&'static str, f64, f64, f64)]| -> Vec<(&'static str, &'static str, Value)> {
             let mut facts = Vec::new();
@@ -334,19 +331,14 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
                         .iter()
                         .filter(|s| !held.contains(*s) && !failed.contains(*s))
                         .collect();
-                    let pinned: Vec<&str> = order
-                        .iter()
-                        .filter(|(_, a, _, r)| a.abs() < 1.0 && (*r - tell(0.1, 0.2)).abs() < 1.0)
-                        .map(|(of, ..)| *of)
-                        .collect();
                     let missing: Vec<_> = order
                         .iter()
-                        .filter(|(_, a, b, r)| a.abs() < 1e30 && *r == tell(*a, *b))
+                        .filter(|(_, a, b, r)| a.is_finite() && *r == tell(*a, *b))
                         .filter(|(of, ..)| !held.contains(*of))
                         .collect();
                     if !both.is_empty() || !neither.is_empty() || !missing.is_empty() {
                         wrong.push(format!(
-                            "{order:?} {holds}: both {both:?}, neither {neither:?}, missing {missing:?} ({pinned:?})"
+                            "{order:?} {holds}: both {both:?}, neither {neither:?}, missing {missing:?}"
                         ));
                     }
                 }
@@ -359,7 +351,7 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
 }
 
 /// Every spelling of joining an undeclared relation holding `0.1` and `0.5`
-/// with a `float` relation holding `0.1` and `0.5` — any first, f32 first,
+/// with a `float` relation holding `0.1` and `0.5` — any first, float first,
 /// same subject, and `?v = ?w` — answers both `0.1` and `0.5` in every
 /// premise order, through `select` and through a concept.
 #[dialog_common::test]

@@ -188,7 +188,7 @@ fn it_refuses_a_result_concluded_into_another_number_type() {
         ("(?p :r/f ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
         (
             "(?p :r/f2 ?r)",
-            "(?p :a/f ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :a/i ?x) ({:of ?x :times 2} math/product ?r)",
         ),
     ] {
         for kind in ["deduce", "assert"] {
@@ -395,10 +395,9 @@ async fn it_computes_on_an_integer_difference_of_naturals() -> Result<()> {
     Ok(())
 }
 
-/// The first `(a, c)` among a few, `a` a float stored under a `float`
-/// claim and `c` a whole number, whose `float` result of `op` differs
-/// from the `float` result of `op` on the stored `a` rounded to
-/// `float`: where reading `a` as `float` first matters.
+/// An operand `a` stored as a float, and a whole number `c`, of which `op`
+/// in single floats, each operand rounded first, makes another number than
+/// `op64` does: that number too, where an answer in singles would be told.
 fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64) -> (f64, f64, f32) {
     for k in 1..20_000u32 {
         let a = f64::from(k) / 1000.0 + 0.0001;
@@ -413,7 +412,7 @@ fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64) -> (f64, f64, f32
     panic!("no telling operand found");
 }
 
-/// An infix operator, its engine name, and it on `float` and `float`.
+/// An infix operator, its engine name, and it on single and double floats.
 type Op = (
     &'static str,
     &'static str,
@@ -421,13 +420,12 @@ type Op = (
     fn(f64, f64) -> f64,
 );
 
-/// C1. `float` arithmetic computes on each operand read as `float`
-/// and answers exactly, a quotient as a sum or a product: the result is
-/// the `float` of the `float` operands, by name, infix, and under
-/// `unless` its complement, though the operand is stored as a wider
-/// float, as a peer's value arrives.
+/// C1. `float` arithmetic computes on each operand as it is stored, in
+/// doubles, and answers exactly, a quotient as a sum or a product: by name,
+/// infix, and under `unless` its complement. What the same arithmetic makes
+/// in single floats is another number and is not met.
 #[dialog_common::test]
-async fn it_computes_float_arithmetic_on_operands_read_as_float32() -> Result<()> {
+async fn it_computes_float_arithmetic_on_operands_as_stored() -> Result<()> {
     let mut wrong = Vec::new();
     let ops: [Op; 3] = [
         ("/", "math/quotient", |a, b| a / b, |a, b| a / b),
@@ -443,9 +441,9 @@ async fn it_computes_float_arithmetic_on_operands_read_as_float32() -> Result<()
         };
         let mut notebook = notebook(&[
             ("xyz.a/f2", "x:1", Value::Float(a)),
-            ("xyz.r/f2", "x:1", Value::Float(f64::from(narrow))),
+            ("xyz.r/f2", "x:1", Value::Float(op64(a, c))),
             ("xyz.a/f2", "x:2", Value::Float(a)),
-            ("xyz.r/f2", "x:2", Value::Float(op64(a, c))),
+            ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
         ])
         .await?;
         let c = c as u64;
@@ -458,14 +456,7 @@ async fn it_computes_float_arithmetic_on_operands_read_as_float32() -> Result<()
             ),
         ] {
             let read = format!("(select {premises} {formula})");
-            // x:2's stored float rounds to x:1's float or not: only
-            // where they differ is x:2 told apart.
-            let stored = (op64(a, c as f64) as f32) == narrow;
-            let expected: BTreeSet<String> = match (stored, formula.starts_with("(unless")) {
-                (true, false) => set(&["x:1", "x:2"]),
-                (true, true) => set(&[]),
-                (false, _) => set(&expected),
-            };
+            let expected = set(&expected);
             match answer(&mut notebook, &read).await {
                 Ok(found) if found == expected => {}
                 other => wrong.push(format!(

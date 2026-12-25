@@ -115,15 +115,18 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
 /// A number written out reaching a `float` field through a variable,
 /// `(?k = 9007199254740993)` sent into the head of a `deduce` or an
 /// inductive rule, is kept as the nearest float, as when the number is
-/// written in the head, so a pattern of the number finds it.
+/// written in the head, and a pattern of the number finds what the `deduce`
+/// concludes. What the inductive rule writes is the number as written, which
+/// a variable reads as the nearest float and no literal finds (#1281).
 #[dialog_common::test]
 async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_nearest() -> Result<()>
 {
-    for (rule, literal, kept) in [
+    for (rule, literal, kept, found) in [
         (
             "(deduce (?p :dst/f2 ?k) (?p :app/title ?t) (?k = 0.1))",
             "0.1",
             ":dst/f2 0.1)",
+            1,
         ),
         (
             "(induce {:when   #{(?p :app/title ?t)
@@ -131,11 +134,13 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
                       :assert #{(?p :dst/f2 ?k)}})",
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
+            0,
         ),
         (
             "(deduce (?p :dst/f2 ?j) (?p :app/title ?t) (?k = 9007199254740993) (?j = ?k))",
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
+            1,
         ),
     ] {
         let mut notebook = notebook(&[rule, "(assert (x:1 :app/title \"a\"))"]).await?;
@@ -147,7 +152,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
         let read = format!("(select (?p :dst/f2 {literal}))");
         let (rows, _) = notebook.submit(&read).await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.ends_with(kept)),
+            rows.len() == found && rows.iter().all(|row| row.ends_with(kept)),
             "{rule} {read}: {rows:?}"
         );
     }

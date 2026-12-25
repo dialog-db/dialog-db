@@ -199,35 +199,35 @@ async fn it_narrows_only_undeclared_fields_and_keeps_text_and_bounds_apart() -> 
 
 /// A declared whole-number field joined with a `float` read keeps its
 /// own number in both premise orders when `float` cannot hold it:
-/// `16777217` and `2^53 + 1` read through `float` are `16777216` and
-/// `2^53`, which the natural and the integer fields do not hold, so
-/// neither order answers them. A `3` both hold answers in both orders.
+/// `2^53 + 1` read through `float` is `2^53`, which the natural and the
+/// integer fields do not hold, so neither order answers it. A `3` and
+/// `2^24 + 1`, which both hold, answer in both orders.
 ///
 /// This pins the float branch of `can_round_declared`: skipping the
 /// exactness check for a whole-number field read by a caller whose kind
-/// holds a float answers the rounded `float` rows when it runs first.
+/// holds a float answers the rounded `float` row when it runs first.
 #[dialog_common::test]
 async fn it_keeps_a_whole_number_float_cannot_hold_out_of_the_join() -> Result<()> {
-    const PAST_FLOAT32: u64 = (1 << 24) + 1;
-    const PAST_FLOAT64: u64 = (1 << 53) + 1;
+    const PAST_SINGLE: u64 = (1 << 24) + 1;
+    const PAST_FLOAT: u64 = (1 << 53) + 1;
     let mut notebook = notebook(&[
         ("xyz.a/n", "n:1", Value::UnsignedInt(3)),
-        ("xyz.a/n", "n:2", Value::UnsignedInt(PAST_FLOAT32.into())),
-        ("xyz.a/n", "n:3", Value::UnsignedInt(PAST_FLOAT64.into())),
+        ("xyz.a/n", "n:2", Value::UnsignedInt(PAST_SINGLE.into())),
+        ("xyz.a/n", "n:3", Value::UnsignedInt(PAST_FLOAT.into())),
         ("xyz.a/i", "i:1", Value::SignedInt(3)),
-        ("xyz.a/i", "i:2", Value::SignedInt(PAST_FLOAT32.into())),
-        ("xyz.a/i", "i:3", Value::SignedInt(PAST_FLOAT64.into())),
+        ("xyz.a/i", "i:2", Value::SignedInt(PAST_SINGLE.into())),
+        ("xyz.a/i", "i:3", Value::SignedInt(PAST_FLOAT.into())),
         ("xyz.r/f2", "y:1", Value::UnsignedInt(3)),
-        ("xyz.r/f2", "y:2", Value::UnsignedInt(PAST_FLOAT32.into())),
-        ("xyz.r/f2", "y:3", Value::UnsignedInt(PAST_FLOAT64.into())),
+        ("xyz.r/f2", "y:2", Value::UnsignedInt(PAST_SINGLE.into())),
+        ("xyz.r/f2", "y:3", Value::UnsignedInt(PAST_FLOAT.into())),
     ])
     .await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(select (?q :r/f2 ?v) (?p :a/n ?v))", vec!["y:1"]),
-        ("(select (?p :a/n ?v) (?q :r/f2 ?v))", vec!["n:1"]),
-        ("(select (?q :r/f2 ?v) (?p :a/i ?v))", vec!["y:1"]),
-        ("(select (?p :a/i ?v) (?q :r/f2 ?v))", vec!["i:1"]),
+        ("(select (?q :r/f2 ?v) (?p :a/n ?v))", vec!["y:1", "y:2"]),
+        ("(select (?p :a/n ?v) (?q :r/f2 ?v))", vec!["n:1", "n:2"]),
+        ("(select (?q :r/f2 ?v) (?p :a/i ?v))", vec!["y:1", "y:2"]),
+        ("(select (?p :a/i ?v) (?q :r/f2 ?v))", vec!["i:1", "i:2"]),
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == set(&expected) => {}

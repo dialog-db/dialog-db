@@ -1052,6 +1052,63 @@ mod tests {
         Ok(())
     }
 
+    /// Generation 1 of a concept that read a sized float reproduces what
+    /// 0.5.0 computed, once told which relations it read so: a definition of
+    /// this release says `float` for each. The literals are `this` of each
+    /// concept on `v0.5.0` itself, from a checkout of the tag.
+    #[dialog_common::test]
+    fn it_reproduces_generation_1_of_a_concept_of_sized_floats() -> anyhow::Result<()> {
+        let price = json!({ "the": "product/price", "as": "float:" });
+        let label = json!({ "the": "product/label", "as": "text:" });
+        let tag = json!({ "the": "product/tag", "as": "float:", "optional": true });
+        let alone: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price } }))?;
+        let labelled: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price, "label": label } }))?;
+        let tagged: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price, "tag": tag } }))?;
+        let plain = SizedFloats::default();
+        let single = plain.clone().with("product/price", SizedFloat::Single);
+        let double = plain.clone().with("product/price", SizedFloat::Double);
+        for (floats, expected) in [
+            (
+                plain,
+                [
+                    "concept:qTnzCvCmRQj1EiHBxfc9EtnRFeFj69TYmyY6rh61tm8",
+                    "concept:6fDnSUVPAZ1VmdeevZ5jRQhpS6Um3an7YE6qnSh3bSdG",
+                    "concept:9akqCyk9qoFa7Kz4V2HTUsRGiVgLowYbjsAEv2ccRnLG",
+                ],
+            ),
+            (
+                single,
+                [
+                    "concept:9wfqojbf9cUsNe3mvWuwUZ1kpRpgKVt8Mr96jTujtm6S",
+                    "concept:A3yqcgCQnPb3czTBmTqarpJbM9vU47M4ofAEoPufgbpz",
+                    "concept:HA9U5ASqdgCiKTuamPS6MWcQmURq2uTaYJhTAbEtPEE7",
+                ],
+            ),
+            (
+                double,
+                [
+                    "concept:C2Hvr1HoFZ83Xs7HWnNe1wYfYSeKr4d3F7sVpL4oPffB",
+                    "concept:GKKBaPcn4SoURGGQ3LUCxtFhYGz2rzr8vYdQ8TGHuq33",
+                    "concept:85STzbKnFsimwxyQ54g2v2RUe6yoDCQarWcybNXorojC",
+                ],
+            ),
+        ] {
+            let tags = floats.clone().with("product/tag", SizedFloat::Single);
+            assert_eq!(
+                [
+                    concept_identity_v1_of(&alone, &floats).to_string(),
+                    concept_identity_v1_of(&labelled, &floats).to_string(),
+                    concept_identity_v1_of(&tagged, &tags).to_string(),
+                ],
+                expected
+            );
+        }
+        Ok(())
+    }
+
     /// A stored body is never trusted to be well formed: an attribute
     /// whose `the` lists no relation is left as it is, for the
     /// descriptor to refuse by name, where indexing the list would

@@ -42,8 +42,8 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         ),
         (
             "concept",
-            format!("(concept (?p :hit/of {{:x ?x}}) {premises})"),
-            "(select (?p :hit/of {:x ?x}))".to_string(),
+            format!("(concept (?p :hit/one {{:x ?x}}) {premises})"),
+            "(select (?p :hit/one {:x ?x}))".to_string(),
         ),
     ] {
         let mut notebook = Notebook::open().await?;

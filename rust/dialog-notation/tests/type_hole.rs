@@ -4,10 +4,12 @@
 //! whose claim declares a type adds that type; a read of one claimed as
 //! `any` adds nothing. So `(?p :a/any ?v) (?q :r/f2 ?v)` reads `?v` as
 //! `float` in both reads, whatever order the premises are written in,
-//! and arithmetic of such a variable is computed in that type. Two
-//! declared number types on one variable, or a number written out that
-//! the type does not hold, are still refused at the check. A variable
-//! nothing narrows reads values as stored.
+//! as a join of the two compares the numbers they hold. Arithmetic of such
+//! a variable, and a number written out tied to it, are refused, and taken
+//! where the read says its type, `(?p :a/any (float ?v))`. Two declared
+//! number types on one variable in arithmetic, or a number written out that
+//! the type does not hold, are refused at the check too. A variable nothing
+//! narrows reads values as stored.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -29,7 +31,6 @@ const CLAIMS: &str = r#"
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/n natural) :xyz.a/n)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f3 float) :xyz.a/f3)
 (claim (:a/t text) :xyz.a/t)
 (claim (:r/f2 float) :xyz.r/f2)
 (claim (:r/i integer) :xyz.r/i)
@@ -175,7 +176,7 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float_alike() -> Result
             concluded.sort();
             // Each value read through `float`, the same rows in every
             // spelling and order.
-            if concluded != ["(x:2 :dst/any 0.10000000149011612)", "(x:4 :dst/any 0.5)"] {
+            if concluded != ["(x:2 :dst/any 0.1)", "(x:4 :dst/any 0.5)"] {
                 wrong.push(format!("{deduce}: {concluded:?}"));
             }
             let first = order
@@ -209,7 +210,7 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float_alike() -> Result
 /// A view drawing the joined value draws both values, each read through
 /// `float`: a subscription to its markup answers as the rule does.
 #[dialog_common::test]
-async fn it_subscribes_to_a_hole_joined_with_float32() -> Result<()> {
+async fn it_subscribes_to_a_hole_joined_with_float() -> Result<()> {
     for body in [
         "(?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w)",
         "(?q :r/f2 ?w) (?w = ?v) (?p :a/any ?v)",
@@ -231,16 +232,17 @@ async fn it_subscribes_to_a_hole_joined_with_float32() -> Result<()> {
 }
 
 /// A number written out meets a stored value alike: `0.1` tied to a
-/// variable a `float` read narrows is the `float` nearest it, whether
-/// the variable is read only as `float` or also from a relation of no
-/// declared type, and in a concept's field as in the select.
+/// variable read as `float`, from a relation of that type and also from one
+/// of no declared type that the read says `float` of, in every order, and in
+/// a concept's field as in the select. Without that word, the second is
+/// refused, `Unsupported`.
 #[dialog_common::test]
 async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     let mut notebook = floats().await?;
     for select in [
         "(select (?p :a/f2 ?v) (?v = 0.1))",
-        "(select (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))",
-        "(select (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))",
+        "(select (?p :a/any (float ?v)) (?p :a/f2 ?v) (?v = 0.1))",
+        "(select (?p :a/f2 ?v) (?p :a/any (float ?v)) (?v = 0.1))",
     ] {
         assert!(
             refusals(select).is_empty(),
@@ -252,11 +254,22 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     }
     // In a rule, in every order, the number first included.
     for body in [
-        "(?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1)",
-        "(?v = 0.1) (?p :a/any ?v) (?p :a/f2 ?v)",
-        "(?p :a/f2 ?v) (?v = 0.1) (?p :a/any ?v)",
-        "(?p :a/any ?v) (?p :a/f2 ?w) (?w = ?v) (?v = 0.1)",
+        "(?p :a/any (float ?v)) (?p :a/f2 ?v) (?v = 0.1)",
+        "(?v = 0.1) (?p :a/any (float ?v)) (?p :a/f2 ?v)",
+        "(?p :a/f2 ?v) (?v = 0.1) (?p :a/any (float ?v))",
+        "(?p :a/any (float ?v)) (?p :a/f2 ?w) (?w = ?v) (?v = 0.1)",
     ] {
+        let bare = body.replace("(float ?v)", "?v");
+        for document in [
+            format!("(select {bare})"),
+            format!("(deduce (?p :dst/any ?v) {bare})"),
+        ] {
+            let refused = refusals(&document);
+            assert!(
+                matches!(refused.as_slice(), [Error::Unsupported(_)]),
+                "{document}: {refused:?}"
+            );
+        }
         let mut notebook = floats().await?;
         answered(&mut notebook, &format!("(deduce (?p :dst/any ?v) {body})")).await?;
         let found = named(&answered(&mut notebook, "(select (?p :dst/any ?v))").await?);
@@ -275,7 +288,7 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
         answered(&mut notebook, concept).await?;
         for read in [
             format!("(select (?p {name} {{:x (float ?x)}}) (?x = 0.1))"),
-            format!("(select (?p {name} {{:x (float 0.1)}}))"),
+            format!("(select (?p {name} {{:x 0.1}}))"),
         ] {
             let document = format!("{concept} {read}");
             assert!(
@@ -290,11 +303,13 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     Ok(())
 }
 
-/// Arithmetic of a variable read from a relation of no declared type and
-/// from a `float` one is computed in `float`, in a select and in a
-/// rule, in every order: `0.5 + 1` is `1.5`.
+/// Arithmetic of a variable read from a relation of no declared type, where
+/// the read says `float`, and from a `float` one is computed in `float`, in a
+/// select and in a rule, in every order: `0.5 + 1` is `1.5`. (Without the
+/// word it is refused:
+/// [`it_refuses_arithmetic_of_a_hole_a_number_type_narrows`].)
 #[dialog_common::test]
-async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Result<()> {
+async fn it_computes_arithmetic_of_a_hole_read_as_float() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/any", "x:1", Value::Float(0.5)),
         ("xyz.a/f2", "x:1", Value::Float(0.5)),
@@ -305,9 +320,9 @@ async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Res
     ])
     .await?;
     for body in [
-        "(?p :a/any ?x) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r)",
-        "(?p :a/f2 ?x) (?p :a/any ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r)",
-        "(?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
+        "(?p :a/any (float ?x)) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/f2 ?x) (?p :a/any (float ?x)) (?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :r/f2 ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/any (float ?x)) (?p :a/f2 ?x)",
     ] {
         let select = format!("(select {body})");
         assert!(
@@ -319,15 +334,15 @@ async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Res
         assert_eq!(found, set(&["x:1"]), "{select}");
     }
     for order in [
-        "({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
-        "(?p :a/f2 ?x) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x)",
+        "({:of ?x :with 1} math/sum ?r) (?p :a/any (float ?x)) (?p :a/f2 ?x)",
+        "(?p :a/f2 ?x) ({:of ?x :with 1} math/sum ?r) (?p :a/any (float ?x))",
     ] {
         let mut notebook = notebook_with(&format!("(deduce (?p :dst/any ?r) {order})")).await?;
         let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
         assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{order}: {rows:?}");
     }
     let mut notebook = notebook_with(
-        "(deduce (?p :dst/any ?r) (?p :a/any ?x) (?p :a/f2 ?x) ({:of ?x :with 1} math/sum ?r))",
+        "(deduce (?p :dst/any ?r) (?p :a/any (float ?x)) (?p :a/f2 ?x) ({:of ?x :with 1} math/sum ?r))",
     )
     .await?;
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
@@ -352,32 +367,26 @@ type Expected = dyn Fn(&Error) -> bool;
 
 /// What still contradicts is refused at the check, and a rule so refused
 /// is not installed: arithmetic of a variable two declared number types
-/// read, also beside a read of no declared type, as `Mistyped`, as
-/// before; the same through a `=`, as `Unsupported` in a select and as
-/// the joined body in a deduce, which is closed over it; a fraction added to
-/// a variable an integer read narrows, as `Mistyped`; and a `float`
-/// sum read as an integer, as `Unsupported`.
+/// read, also beside a read of no declared type and through a `=`, as
+/// `Unsupported`; a fraction added to a variable an integer read narrows, as
+/// `Mistyped`; and a `float` sum read as an integer, as `Unsupported`.
 #[dialog_common::test]
 async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     let mistyped = |error: &Error| matches!(error, Error::Mistyped(_));
     let unsupported = |error: &Error| matches!(error, Error::Unsupported(_));
-    // A deduce is closed over its `=` as a rule is (#1078), so the tied
-    // body is the joined one there and refused as it is, `Mistyped`; a
-    // select, which is not closed, refuses the tie as `Unsupported`.
-    let tied = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Mistyped(_));
     let mut wrong = Vec::new();
     let cases: [(&str, &Expected); 5] = [
         (
             "(?p :a/f2 ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?r)",
-            &mistyped,
+            &unsupported,
         ),
         (
             "(?p :a/any ?x) (?p :a/f2 ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?r)",
-            &mistyped,
+            &unsupported,
         ),
         (
             "(?p :a/any ?x) (?p :a/f2 ?y) (?p :a/i ?x) (?x = ?y) ({:of ?x :with 1} math/sum ?r)",
-            &tied,
+            &unsupported,
         ),
         (
             "(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 0.5} math/sum ?r)",
@@ -418,7 +427,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
                 .as_ref()
                 .err()
                 .and_then(|error| error.downcast_ref::<Error>()),
-            Some(Error::Mistyped(_))
+            Some(Error::Unsupported(_))
         ),
         "{:?}",
         submitted.map(|(rows, _)| rows)
@@ -578,18 +587,19 @@ async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
 }
 
 /// A hole tied to two typed variables takes both their types whatever
-/// order the ties are written in: concluded into a `float` or an
-/// `integer` field it is `Mistyped` in every order, and into an `any`
-/// field it is treated alike in every order. Before the fix the last tie
-/// written won, so one order was refused and another accepted. (A
-/// `float` read tied to an `integer` one is accepted with or without
-/// the hole, as before this change, and its rule and select disagree on
-/// a stored fraction: filed apart, not pinned here.)
+/// order the ties are written in: a number that is an `integer` and a
+/// `float` is concluded into either, and into an `any` field, in every
+/// order, and where the two hold different numbers nothing is. Concluded
+/// into a `text` field it is `Mistyped` in every order.
 #[dialog_common::test]
-fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() {
+async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Result<()> {
     let mut wrong = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for head in [":r/f2", ":r/i", ":dst/any"] {
+    for (head, row) in [
+        (":r/f2", "(x:1 :r/f2 2.0)"),
+        (":r/i", "(x:1 :r/i 2)"),
+        (":dst/any", "(x:1 :dst/any 2)"),
+        (":a/t", ""),
+    ] {
         for ties in [
             "(?v = ?w) (?v = ?u)",
             "(?v = ?u) (?v = ?w)",
@@ -598,18 +608,34 @@ fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() {
             let rule =
                 format!("(deduce (?p {head} ?v) (?p :a/any ?v) (?p :a/f2 ?w) (?p :a/i ?u) {ties})");
             let refused = refusals(&rule);
-            if head != ":dst/any" && !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
-                wrong.push(format!("{rule}: {refused:?}"));
+            if row.is_empty() {
+                if !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
+                    wrong.push(format!("{rule}: {refused:?}"));
+                }
+                continue;
             }
-            if head == ":dst/any" {
-                seen.push(format!("{refused:?}"));
+            if !refused.is_empty() {
+                wrong.push(format!("{rule}: {refused:?}"));
+                continue;
+            }
+            let mut notebook = notebook(&[
+                ("xyz.a/any", "x:1", Value::UnsignedInt(2)),
+                ("xyz.a/f2", "x:1", Value::Float(2.0)),
+                ("xyz.a/i", "x:1", Value::SignedInt(2)),
+                ("xyz.a/any", "x:2", Value::Float(2.5)),
+                ("xyz.a/f2", "x:2", Value::Float(2.5)),
+                ("xyz.a/i", "x:2", Value::SignedInt(2)),
+            ])
+            .await?;
+            answered(&mut notebook, &rule).await?;
+            let rows = answered(&mut notebook, &format!("(select (?p {head} ?v))")).await?;
+            if rows != [row] {
+                wrong.push(format!("{rule}: {rows:?}"));
             }
         }
     }
-    if seen.iter().any(|said| *said != seen[0]) {
-        wrong.push(format!(":dst/any: {seen:?}"));
-    }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
 }
 
 /// A number tied to a hole the check cannot read it through is refused
@@ -733,12 +759,11 @@ fn it_refuses_a_narrowed_hole_concluded_into_another_type_in_both_spellings() {
     }
 }
 
-/// As a peer: the rule a number tied to a narrowed hole compiles to, its
-/// `any` read written through `float`, landed as a peer's rule arrives,
-/// answers as the local rule does.
+/// As a peer: the rule a number tied to a hole read as `float` compiles to,
+/// landed as a peer's rule arrives, answers as the local rule does.
 #[dialog_common::test]
 async fn it_answers_a_peers_rule_of_a_hole_tied_to_a_number() -> Result<()> {
-    let local = "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))";
+    let local = "(deduce (?p :dst/any ?v) (?p :a/any (float ?v)) (?p :a/f2 ?v) (?v = 0.1))";
     let stored = stored_as_a_peer(local, &[])?;
     let mut notebook = floats().await?;
     let mut changes = dialog_corpus::Changes::new();
@@ -803,28 +828,27 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// Through `float`, a sized float, a number tied to a hole answers the
-/// same in a `deduce` and a concept, as `1` and `1.0` and as
-/// the range spelling: a stored `1.5` never meets `1`. Through an unsized
-/// `float` it is refused as before, `Unsupported`: a rule and a concept
-/// would compare the number exactly with the hole and meet `1.5`.
+/// A number tied to a hole read as `float` answers the same in a `deduce`
+/// and a concept, as `1` and `1.0` and as the range spelling, which needs no
+/// such word: a stored `1.5` never meets `1`. Tied to one no read says the
+/// type of it is refused, `Unsupported`.
 #[dialog_common::test]
-async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Result<()> {
+async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<()> {
     let facts = [
         ("xyz.a/any", "x:1", Value::UnsignedInt(1)),
-        ("xyz.a/f3", "x:1", Value::Float(1.0)),
+        ("xyz.a/f", "x:1", Value::Float(1.0)),
         ("xyz.a/any", "x:2", Value::Float(1.0)),
-        ("xyz.a/f3", "x:2", Value::Float(1.0)),
+        ("xyz.a/f", "x:2", Value::Float(1.0)),
         ("xyz.a/any", "x:5", Value::Float(1.5)),
-        ("xyz.a/f3", "x:5", Value::Float(1.5)),
+        ("xyz.a/f", "x:5", Value::Float(1.5)),
     ];
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/f3 ?x) (?p :a/any ?x) (?x = 1)",
-        "(?p :a/any ?x) (?p :a/f3 ?x) (?x = 1.0)",
-        "(?x = 1) (?p :a/any ?x) (?p :a/f3 ?x)",
-        "(?p :a/any ?x) (?p :a/f3 ?y) (?y = ?x) (?x = 1)",
-        "(?p :a/any ?x) (?p :a/f3 ?x) (?x >= 1) (?x <= 1)",
+        "(?p :a/f ?x) (?p :a/any (float ?x)) (?x = 1)",
+        "(?p :a/any (float ?x)) (?p :a/f ?x) (?x = 1.0)",
+        "(?x = 1) (?p :a/any (float ?x)) (?p :a/f ?x)",
+        "(?p :a/any (float ?x)) (?p :a/f ?y) (?y = ?x) (?x = 1)",
+        "(?p :a/any ?x) (?p :a/f ?x) (?x >= 1) (?x <= 1)",
     ] {
         for form in ["deduce"] {
             let mut notebook = notebook(&facts).await?;
@@ -874,7 +898,7 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
         "{sum}: {refused:?}"
     );
-    for (relation, number) in [("a/i", "1"), ("a/f", "1.0"), ("a/f2", "0.1")] {
+    for (relation, number) in [("a/i", "1"), ("a/f", "1.0"), ("a/f", "0.1")] {
         let document = format!(
             "(concept (?p :c/k {{:x ?x}}) (?p :a/any ?x) (?p :{relation} ?x))
              (select (?p :c/k {{:x {number}}}))"
@@ -887,10 +911,10 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
 /// Entities x:1 to x:4 holding, in a relation of no declared type and in
 /// two `float` ones, `0.1` and `0.1f32` widened to 64 bits in every mix
 /// (x:1 both `0.1`, x:2 both widened, x:3 `0.1` then widened, x:4 widened
-/// then `0.1`), as a peer's facts arrive: through the `float` lens all
-/// four hold `0.1`. With `balanced`, 40 more entities hold `0.1` in the
-/// `float` relation alone and 40 the widened number in the other alone,
-/// so the engine weighs the two reads alike and joins them by a merge.
+/// then `0.1`), as a peer's facts arrive. With `balanced`, 40 more entities
+/// hold `0.1` in the `float` relation alone and 40 the widened number in the
+/// other alone, so the engine weighs the two reads alike and joins them by a
+/// merge.
 async fn mixed_floats(balanced: bool) -> Result<Notebook> {
     let w = f64::from(0.1f32);
     let mut facts: Vec<(&str, String, Value)> = Vec::new();
@@ -917,28 +941,27 @@ async fn mixed_floats(balanced: bool) -> Result<Notebook> {
     notebook(&facts).await
 }
 
-/// A number written out tied to a hole a `float` read narrows meets
-/// every stored number `float` reads as it, in a select, a `deduce`
-/// and a concept alike, by `=` and by the range spelling, through
-/// a tie, beside a second `float` read and through the lens written
-/// out: each answers x:1 to x:4. A concept makes the number
-/// the value of every read, so the `float` read is pinned to the stored
-/// numbers reading as `0.1`; where the engine joined it with the hole's
-/// read by a merge on the entity (the `balanced` data), it took the pinned
-/// read for sorted on the entity, and answered only the entities whose
-/// `float` relation held `0.1` exactly, x:1 and x:4.
+/// A number written out tied to a hole read as `float` meets the number it
+/// is and no neighbour, in a select, a `deduce` and a concept alike, by `=`
+/// and by the range spelling, through a tie and beside a second `float`
+/// read, whether or not the engine joins the reads by a merge on the entity
+/// (the `balanced` data).
 #[dialog_common::test]
 async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers() -> Result<()> {
     let mut wrong = Vec::new();
     for balanced in [false, true] {
-        for body in [
-            "(?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1)",
-            "(?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1)",
-            "(?p :a/any ?v) (?p :a/f2 ?v) (?v >= 0.1) (?v <= 0.1)",
-            "(?p :a/any ?v) (?p :a/f2 ?w) (?w = ?v) (?w = 0.1)",
-            "(?p :a/any ?v) (?p :a/f2 ?v) (?p :r/f2 ?v) (?v = 0.1)",
-            "(?p :a/any (float ?v)) (?p :a/f2 ?v) (?v = 0.1)",
-            "(?p :a/f2 ?v) (?p :r/f2 ?v) (?v = 0.1)",
+        let one: &[&str] = &["x:1"];
+        for (body, held) in [
+            ("(?p :a/any (float ?v)) (?p :a/f2 ?v) (?v = 0.1)", one),
+            ("(?p :a/f2 ?v) (?p :a/any (float ?v)) (?v = 0.1)", one),
+            ("(?p :a/any ?v) (?p :a/f2 ?v) (?v >= 0.1) (?v <= 0.1)", one),
+            ("(?p :a/any (float ?v)) (?p :a/f2 ?w) (?w = ?v) (?w = 0.1)", one),
+            (
+                "(?p :a/any (float ?v)) (?p :a/f2 ?v) (?p :r/f2 ?v) (?v = 0.1)",
+                one,
+            ),
+            ("(?p :a/any (float ?v)) (?v = 0.1)", &["x:1", "x:3"]),
+            ("(?p :a/f2 ?v) (?p :r/f2 ?v) (?v = 0.1)", &["x:1", "x:4"]),
         ] {
             for form in ["select", "deduce", "concept"] {
                 let mut notebook = mixed_floats(balanced).await?;
@@ -955,7 +978,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
                         answered(&mut notebook, "(select (?p :dst/any ?v))").await?
                     }
                 };
-                if named(&rows) != set(&["x:1", "x:2", "x:3", "x:4"]) {
+                if named(&rows) != set(held) {
                     wrong.push(format!("balanced {balanced}, {form} {body}: {rows:?}"));
                 }
             }
@@ -965,15 +988,15 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
     Ok(())
 }
 
-/// Arithmetic of a hole an `integer`, `natural` or unsized `float` read
+/// Arithmetic of a hole an `integer`, `natural` or `float` read
 /// narrows is refused as before, `Unsupported`, in a select and a rule,
 /// in both premise orders and through a tie, as a number tied to such a
 /// hole is: the arithmetic is computed in the type that narrows the hole
 /// and a fraction tied to its result is read through that type, so `0.1`
-/// met a sum of `0`. Only a sized float narrows a hole for arithmetic
-/// (`it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type`).
+/// met a sum of `0`. A read that says `float` of the hole is taken
+/// ([`it_computes_arithmetic_of_a_hole_read_as_float`]).
 #[dialog_common::test]
-fn it_refuses_arithmetic_of_a_hole_a_whole_number_type_narrows() {
+fn it_refuses_arithmetic_of_a_hole_a_number_type_narrows() {
     let mut wrong = Vec::new();
     for relation in [":a/i", ":a/n", ":a/f"] {
         for body in [

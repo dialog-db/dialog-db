@@ -1,8 +1,8 @@
 //! The fourth legacy re-review's probes: every arithmetic formula under
 //! `unless` is the exact complement of the same formula outside it over
 //! operands read as each number type and as `any` (a number, text,
-//! nothing) and divisors that are a whole zero, a float zero, a rounded
-//! `-0.0`, an infinity and text; the edges of the `Unsupported` refusal of
+//! nothing) and divisors that are a whole zero, a float zero, a `-0.0`, an
+//! infinity and text; the edges of the `Unsupported` refusal of
 //! a quotient under `unless`; the zeros as one number in every comparison;
 //! a variable read by several claims; and arithmetic of what holds no
 //! number, written out, read, bound by `=` and lifted from an infix form.
@@ -21,7 +21,7 @@ mod session;
 use session::Notebook;
 
 /// The number types an operand is read as.
-const KINDS: [&str; 5] = ["n", "i", "f", "f32", "any"];
+const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
 (claim (:a/n natural) :xyz.a/n)
@@ -32,7 +32,6 @@ const CLAIMS: &str = r#"
 (claim (:b/n natural) :xyz.b/n)
 (claim (:b/i integer) :xyz.b/i)
 (claim (:b/f float) :xyz.b/f)
-(claim (:b/f2 float) :xyz.b/f2)
 (claim (:b/any any) :xyz.b/any)
 (claim (:r/f float) :xyz.r/f)
 (claim (:r/n natural) :xyz.r/n)
@@ -42,6 +41,7 @@ const CLAIMS: &str = r#"
 (claim (:dst/f float) :xyz.dst/f)
 (claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/n natural) :xyz.dst/n)
+(claim (:dst/n8 natural8) :xyz.dst/n8)
 (claim (:app/page {:html any}) :xyz.app/page)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
@@ -143,8 +143,8 @@ fn firsts() -> Vec<Value> {
 }
 
 /// The divisors and other second operands planted: a whole zero, a float
-/// zero, a `-0.0`, a peer's value `float` rounds to `-0.0`, an
-/// infinity, and numbers that divide.
+/// zero, a `-0.0`, a peer's value close to it, an infinity, and numbers
+/// that divide.
 fn seconds() -> Vec<Value> {
     vec![
         Value::UnsignedInt(0),
@@ -245,9 +245,8 @@ async fn complement(
 
 /// Each formula of two operands under `unless` is the exact complement of
 /// the same formula outside it, its operands read as natural, integer,
-/// float, float and `any`, its divisor a whole zero, a float zero,
-/// `-0.0`, a value `float` rounds to `-0.0`, an infinity, a number, or
-/// text, its result written out or a variable a premise binds.
+/// float and `any`, its divisor a whole zero, a float zero, `-0.0`, a value
+/// close to it, an infinity, a number, or text, its result written out or a variable a premise binds.
 #[dialog_common::test]
 async fn it_negates_every_formula_of_two_operands_as_its_exact_complement() -> Result<()> {
     let mut notebook = operands().await?;
@@ -313,7 +312,7 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
     let mut notebook = operands().await?;
     let mut wrong = Vec::new();
     for x in ["f", "any", "n"] {
-        for y in ["f", "any", "f32"] {
+        for y in ["f", "any"] {
             let premises =
                 format!("(?p :a/{x} ?x) (?p :b/{y} ?y) ({{:of ?x :by ?y}} math/quotient ?q)");
             // A quotient of operands of two number types, or of an `any`
@@ -519,8 +518,8 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
     Ok(())
 }
 
-/// A peer's value a `float` read rounds to `-0.0`, and a `-0.0` a
-/// formula makes of a `float`, `float` or `any` read, is the number
+/// A peer's `-0.0`, and a `-0.0` a formula makes of a `float` read, is the
+/// number
 /// zero in every comparison: `=` and `!=` of `0` and `0.0`, a pattern's
 /// value, a join with a natural `0`, `unless` of a pattern, a rule body
 /// and a formula's constant.
@@ -540,9 +539,9 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     planted(
         &notebook,
         &[
-            ("xyz.a/f2".into(), "x:1".into(), Value::Float(-1e-50)),
-            ("xyz.a/f".into(), "x:1".into(), Value::Float(-1e-50)),
-            ("xyz.a/any".into(), "x:1".into(), Value::Float(-1e-50)),
+            ("xyz.a/f2".into(), "x:1".into(), Value::Float(-0.0)),
+            ("xyz.a/f".into(), "x:1".into(), Value::Float(-0.0)),
+            ("xyz.a/any".into(), "x:1".into(), Value::Float(-0.0)),
             ("xyz.a/f2".into(), "x:2".into(), Value::Float(0.5)),
             ("xyz.a/f".into(), "x:2".into(), Value::Float(0.5)),
             ("xyz.a/any".into(), "x:2".into(), Value::Float(0.5)),
@@ -569,7 +568,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     // maintainer, "Approve narrowing"): arithmetic of an `any` read, and a
     // `float` product joined with a read of another number type.
     let mut narrowed: Vec<String> = Vec::new();
-    for claim in ["f32", "f", "any"] {
+    for claim in ["f", "any"] {
         let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
         for (test, zeroes) in [
             ("(?z = 0)", true),
@@ -584,7 +583,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
             ("(unless ({:of ?z :with 0} math/sum 0))", false),
         ] {
             let read = format!("(select {made} {test})");
-            if claim == "any" || (claim == "f32" && test == "(z:2 :r/f ?z)") {
+            if claim == "any" {
                 narrowed.push(read);
                 continue;
             }
@@ -599,7 +598,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     }
     // A natural zero read joins a `-0.0` a formula makes of an `any` or a
     // `float` read, and `unless` of the same join is its complement.
-    for claim in ["f32", "any"] {
+    for claim in ["f", "any"] {
         let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
         narrowed.push(format!("(select {made} (z:1 :a/n ?z))"));
         let unless = format!("(select {made} (unless (z:1 :a/n ?z)))");
@@ -713,8 +712,8 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
 }
 
 /// A variable read by several claims holds what every one reads: a
-/// peer's unrounded `0.1` read as `any` and as `float` joins with
-/// itself, and a literal compared with it answers it; `any` and `text`
+/// peer's `0.1` read as `any` and as `float` joins with itself and with no
+/// neighbour, and a literal compared with it answers it; `any` and `text`
 /// into a natural field, three claims, and a concept's field are each
 /// checked against every type.
 #[dialog_common::test]
@@ -727,7 +726,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ),
         (
             "(deduce (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x) (?p :a/f ?x))",
-            Some("float"),
+            None,
         ),
         (
             "(deduce (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
@@ -752,22 +751,22 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
-        "(claim (:c/v {:x float}) :app.c/v) \
-         (concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/f ?x)) \
-         (deduce (?q :dst/f2 ?v) (?q :c/v {:x ?v}))",
+        "(claim (:c/v {:x natural}) :app.c/v) \
+         (concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
+         (deduce (?q :dst/n8 ?v) (?q :c/v {:x ?v}))",
     );
-    if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "float") {
+    if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {
         wrong.push(format!(
-            "a concept's field read as any and float: {concept:?}"
+            "a concept's field read as any and natural: {concept:?}"
         ));
     }
     let concept = refusals(
-        "(claim (:c/w {:x float}) :app.c/w) (concept (?p :c/w {:x ?x}) (?p :a/f ?x)) \
-         (deduce (?q :dst/f2 ?v) (?q :c/w {:x ?v}))",
+        "(claim (:c/w {:x natural}) :app.c/w) (concept (?p :c/w {:x ?x}) (?p :a/n ?x)) \
+         (deduce (?q :dst/n8 ?v) (?q :c/w {:x ?v}))",
     );
-    if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "float") {
+    if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {
         wrong.push(format!(
-            "a concept's field read as float alone: {concept:?}"
+            "a concept's field read as natural alone: {concept:?}"
         ));
     }
     let mut notebook = notebook(&[]).await?;
@@ -786,11 +785,11 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     )
     .await?;
     for (read, expected) in [
-        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1", "x:2"]),
-        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
+        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
+        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
         (
             "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
-            vec!["x:1", "x:2"],
+            vec!["x:1"],
         ),
         (
             "(select (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
@@ -807,18 +806,22 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             ));
         }
     }
-    // A number written out tied to a variable read as `any` and
-    // `float` is the `float` nearest it in both reads: the read of
-    // `any` is a hole the `float` read fills (#1071). It was refused at
-    // the check before (the maintainer, 2026-12-16, "Approve narrowing").
+    // A number written out tied to a variable read as `any` and as `float`
+    // is refused at the check (the maintainer, 2026-12-16, "Approve
+    // narrowing"), and taken where the read of `any` says `float`.
     for read in [
         "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
         "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
     ] {
-        let (rows, said) = notebook.submit(read).await?;
+        let refused = notebook.submit(read).await;
+        if !unsupported(&refused) {
+            wrong.push(format!("{read}: {:?}", refused.map(|(rows, _)| rows)));
+        }
+        let typed = read.replace(":a/any ?x", ":a/any (float ?x)");
+        let (rows, said) = notebook.submit(&typed).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();
-        if found != ["x:1", "x:2"] || said.iter().any(|said| said.refusal.is_some()) {
-            wrong.push(format!("{read}: {found:?} {said:?}"));
+        if found != ["x:1"] || said.iter().any(|said| said.refusal.is_some()) {
+            wrong.push(format!("{typed}: {found:?} {said:?}"));
         }
     }
     // A rule concluding such a variable into an `any` field is accepted
@@ -833,15 +836,15 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         })
         .map_err(|error| format!("{error:#}"));
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    if !matches!(concluded.as_deref(), Ok([])) || subjects(&rows).len() != 2 {
+    if !matches!(concluded.as_deref(), Ok([])) || rows != ["(x:1 :dst/any 0.1)"] {
         wrong.push(format!(
             "any and float concluded into any: {concluded:?} {rows:?}"
         ));
     }
-    for (read, expected) in [(
-        "(select (?p :dst/any ?v) (?v = 0.10000000149011612))",
-        vec!["x:1", "x:2"],
-    )] {
+    for (read, expected) in [
+        ("(select (?p :dst/any ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(select (?p :dst/any ?v) (?v = 0.10000000149011612))", vec![]),
+    ] {
         let (rows, said) = notebook.submit(read).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();
         if found != expected || said.iter().any(|said| said.refusal.is_some()) {

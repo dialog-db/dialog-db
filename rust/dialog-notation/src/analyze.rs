@@ -1665,7 +1665,7 @@ impl Analyzer {
 /// The first sized float type written in `tree`, `float32` or `float64`,
 /// with the way to it: `(claim (:a/b float32) …)`, `(float64 ?x)`, or
 /// `(:float32 ?x)`. Data quoted holds no type, and a keyword alone, a case
-/// of an enum, is a name.
+/// of an enum, and the name of a record's member are names.
 fn sized_float(tree: &Syntax) -> Option<(Path, String)> {
     let sized = |word: &str| crate::primitive::SIZED_FLOATS.contains(&word);
     match tree {
@@ -1694,7 +1694,11 @@ fn sized_float(tree: &Syntax) -> Option<(Path, String)> {
             items.find_map(|(at, item)| within(Segment::Item(at), item))
         }
         Syntax::Map(entries) => entries.iter().enumerate().find_map(|(at, (key, value))| {
-            within(Segment::Key(at), key).or_else(|| within(Segment::Value(at), value))
+            let key = match key {
+                Syntax::Reference(_) => None,
+                key => within(Segment::Key(at), key),
+            };
+            key.or_else(|| within(Segment::Value(at), value))
         }),
         Syntax::Said(form, _) => sized_float(form),
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) => None,

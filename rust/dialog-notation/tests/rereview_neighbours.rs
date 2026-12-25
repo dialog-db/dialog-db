@@ -81,33 +81,33 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// The reads of a `float` field holding `16777217` and `0.1` written
+/// The reads of a `float` field holding `9007199254740993` and `0.1` written
 /// out, each with what it answers: one row ending so. Every way of
 /// reading agrees that the fields hold the nearest `float`s,
-/// `16777216.0` and `0.10000000149011612`: a pattern of the number
+/// `9007199254740992.0` and `0.1`: a pattern of the number
 /// written in, of its nearest `float`, or of any number of which it is
 /// the nearest `float`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
-    ("(select (?p :dst/f2 16777216))", ":dst/f2 16777216)"),
-    ("(select (?p :dst/f2 16777217))", ":dst/f2 16777216.0)"),
-    ("(select (?p :dst/f2 16777216.0))", ":dst/f2 16777216.0)"),
-    ("(select (?p :dst/f2 0.1))", ":dst/f2 0.10000000149011612)"),
+    ("(select (?p :dst/f2 9007199254740992))", ":dst/f2 9007199254740992)"),
+    ("(select (?p :dst/f2 9007199254740993))", ":dst/f2 9007199254740992.0)"),
+    ("(select (?p :dst/f2 9007199254740992.0))", ":dst/f2 9007199254740992.0)"),
+    ("(select (?p :dst/f2 0.1))", ":dst/f2 0.1)"),
     (
         "(select (?p :dst/f2 ?v) (?v <= 0.1))",
-        ":dst/f2 0.10000000149011612)",
+        ":dst/f2 0.1)",
     ),
     (
         "(select (?p :dst/f2 ?v) (0.1 >= ?v))",
-        ":dst/f2 0.10000000149011612)",
+        ":dst/f2 0.1)",
     ),
     (
         "(select (?p :dst/f2 ?v) (?v = 0.1))",
-        ":dst/f2 0.10000000149011612)",
+        ":dst/f2 0.1)",
     ),
-    ("(select (?p :dst/f2 ?v) (?v > 0.1))", ":dst/f2 16777216.0)"),
+    ("(select (?p :dst/f2 ?v) (?v > 0.1))", ":dst/f2 9007199254740992.0)"),
     (
-        "(select (?p :dst/f2 ?v) (?v >= 16777217))",
-        ":dst/f2 16777216.0)",
+        "(select (?p :dst/f2 ?v) (?v >= 9007199254740993))",
+        ":dst/f2 9007199254740992.0)",
     ),
 ];
 
@@ -116,7 +116,7 @@ const READS: [(&str, &str); 9] = [
 /// every way a number written out reaches a `float` field: a write, a
 /// rule's head, an inductive rule's head and a command's post (a
 /// handler's send posts as a command does,
-/// `it_posts_a_handlers_float_literal_as_its_nearest_float32`). What
+/// `it_posts_a_handlers_float_literal_as_its_nearest_float`). What
 /// is kept is the nearest `float`, so every read of [`READS`] finds
 /// it, and a read of the field reports it.
 #[dialog_common::test]
@@ -124,15 +124,15 @@ async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_howev
 -> Result<()> {
     let data = "(assert (e:1 :src/n 1)) (assert (e:2 :src/n 2))";
     for steps in [
-        vec!["(assert (x:1 :dst/f2 16777217)) (assert (x:2 :dst/f2 0.1))"],
+        vec!["(assert (x:1 :dst/f2 9007199254740993)) (assert (x:2 :dst/f2 0.1))"],
         vec![
-            "(deduce (?p :dst/f2 16777217) (?p :src/n 1))",
+            "(deduce (?p :dst/f2 9007199254740993) (?p :src/n 1))",
             "(deduce (?p :dst/f2 0.1) (?p :src/n 2))",
             data,
         ],
         vec![
             "(induce {:when   #{(?p :src/n 1)}
-                      :assert #{(?p :dst/f2 16777217)}})",
+                      :assert #{(?p :dst/f2 9007199254740993)}})",
             "(induce {:when   #{(?p :src/n 2)}
                       :assert #{(?p :dst/f2 0.1)}})",
             data,
@@ -140,7 +140,7 @@ async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_howev
         vec![
             "(induce {:when   #{(?i :app/f2! {:n ?n})}
                       :assert #{(?i :dst/f2 ?n)}})",
-            "(:app/f2! {:n 16777217})",
+            "(:app/f2! {:n 9007199254740993})",
             "(:app/f2! {:n 0.1})",
         ],
     ] {
@@ -153,7 +153,7 @@ async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_howev
         values.sort();
         assert_eq!(
             values,
-            ["0.10000000149011612)", "16777216.0)"],
+            ["0.1)", "9007199254740992.0)"],
             "{steps:?}: {rows:?}"
         );
         for (read, answer) in READS {
@@ -171,16 +171,16 @@ async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_howev
 /// posts it, and the post keeps the nearest `float`, as a command
 /// posted directly does.
 #[dialog_common::test]
-async fn it_posts_a_handlers_float_literal_as_its_nearest_float32() -> Result<()> {
+async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> {
     for (literal, kept, nearest) in [
         (
-            "16777217",
-            ":dst/f2 16777216.0)",
-            "(select (?p :dst/f2 16777216))",
+            "9007199254740993",
+            ":dst/f2 9007199254740992.0)",
+            "(select (?p :dst/f2 9007199254740992))",
         ),
         (
             "0.1",
-            ":dst/f2 0.10000000149011612)",
+            ":dst/f2 0.1)",
             "(select (?p :dst/f2 ?v) (?v <= 0.1))",
         ),
     ] {
@@ -227,7 +227,7 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float32() -> Result<()
 /// `float` keep a number written out as its nearest `float`, and a
 /// pattern of the number written in finds it.
 #[dialog_common::test]
-async fn it_keeps_a_float_member_or_entry_as_its_nearest_float32() -> Result<()> {
+async fn it_keeps_a_float_member_or_entry_as_its_nearest_float() -> Result<()> {
     let mut notebook =
         notebook(&["(assert (x:1 :x/rec {:a 0.1 :b \"t\"})) (assert (x:1 :x/keyed {\"k\" 0.1}))"])
             .await?;
@@ -239,7 +239,7 @@ async fn it_keeps_a_float_member_or_entry_as_its_nearest_float32() -> Result<()>
     ] {
         let (rows, _) = notebook.submit(read).await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.contains("0.10000000149011612")),
+            matches!(rows.as_slice(), [row] if row.contains("0.1")),
             "{read}: {rows:?}"
         );
     }
@@ -276,35 +276,35 @@ async fn it_compares_a_float_read_with_a_numbers_nearest_float_in_a_rule() -> Re
 }
 
 /// A rule is one rule whichever number written out stands for one value
-/// of a `float`: `16777217` and `16777216.0` in a head, `0.1` and its
-/// nearest `float` in a comparison, and a constant a concept's equality
+/// of a `float`: `9007199254740993` and `9007199254740992.0` in a head and in a
+/// comparison, and a constant a concept's equality
 /// ties to a read of the field and one written in the read. A number past
 /// `float`'s range is still refused at the check.
 #[dialog_common::test]
 fn it_identifies_a_rule_by_the_float_its_numbers_are() {
     for (one, other) in [
         (
-            "(deduce (?p :dst/f2 16777217) (?p :src/n ?x))",
-            "(deduce (?p :dst/f2 16777216.0) (?p :src/n ?x))",
+            "(deduce (?p :dst/f2 9007199254740993) (?p :src/n ?x))",
+            "(deduce (?p :dst/f2 9007199254740992.0) (?p :src/n ?x))",
         ),
         (
-            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 0.1))",
-            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 0.10000000149011612))",
+            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 9007199254740993))",
+            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 9007199254740992.0))",
         ),
         (
             "(concept (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f2 ?k))",
-            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f2 0.10000000149011612))",
+            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f2 0.1))",
         ),
     ] {
         assert_eq!(identities(one), identities(other), "{one} and {other}");
     }
     for refused in [
-        "(deduce (?p :dst/f2 1e39) (?p :src/n ?x))",
-        "(assert (x:1 :dst/f2 1e39))",
+        "(deduce (?p :dst/f2 1e400) (?p :src/n ?x))",
+        "(assert (x:1 :dst/f2 1e400))",
     ] {
         let errors = refusals(refused);
         assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e39` is no float")),
+            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("1e400 is not a number a float holds")),
             "{refused}: {errors:?}"
         );
     }

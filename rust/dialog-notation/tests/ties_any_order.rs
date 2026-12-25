@@ -450,14 +450,14 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
 fn it_lists_the_types_of_a_term_in_one_order() -> Result<()> {
     let analyzer = analyzer()?;
     let sum = "({:of ?n :with 1} math/sum ?r)";
-    let said = "({:of ?n :with 1} math/sum ?r) reads ?n as float and natural16, no one number type";
+    let said = "({:of ?n :with 1} math/sum ?r) reads ?n as integer and natural16, no one number type";
     for premises in [
-        &["(?c :c/f ?n)", "(?c :c/g ?n)", sum][..],
-        &["(?c :c/g ?n)", "(?c :c/f ?n)", "(?c :c/a ?n)", sum],
-        &["(?c :c/g ?n)", "(?c :c/f ?a)", "(?n = ?a)", sum],
+        &["(?c :c/i ?n)", "(?c :c/g ?n)", sum][..],
+        &["(?c :c/g ?n)", "(?c :c/i ?n)", "(?c :c/a ?n)", sum],
+        &["(?c :c/g ?n)", "(?c :c/i ?a)", "(?n = ?a)", sum],
         &[
             "(?c :c/g ?n)",
-            "(?c :c/f ?b)",
+            "(?c :c/i ?b)",
             "(?n = ?a)",
             "(?b = ?a)",
             sum,
@@ -502,13 +502,13 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &analyzer,
         SELECT,
         &[
-            "(?c :c/f ?a)",
-            "(?c :c/f ?b)",
+            "(?c :c/i ?a)",
+            "(?c :c/i ?b)",
             "(?c :c/g ?d)",
             "({:of ?a :times ?d} math/product ?r)",
             "({:of ?b :times ?d} math/product ?s)",
         ],
-        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as float \
+        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as integer \
          and ? as natural16",
     )?;
     assert_mistyped(

@@ -23,7 +23,7 @@ mod session;
 use session::Notebook;
 
 /// The number types an operand or a result is read as.
-const KINDS: [&str; 5] = ["n", "i", "f", "f32", "any"];
+const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
 (claim (:a/n natural) :xyz.a/n)
@@ -34,7 +34,6 @@ const CLAIMS: &str = r#"
 (claim (:b/n natural) :xyz.b/n)
 (claim (:b/i integer) :xyz.b/i)
 (claim (:b/f float) :xyz.b/f)
-(claim (:b/f2 float) :xyz.b/f2)
 (claim (:b/any any) :xyz.b/any)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/i integer) :xyz.r/i)
@@ -314,7 +313,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
     let mut tally = Tally::default();
     for x in KINDS {
         for y in KINDS {
-            let concept = format!("c/p{}{}", x.replace("32", "s"), y.replace("32", "s"));
+            let concept = format!("c/p{x}{y}");
             let (_, said) = notebook
                 .submitted(&format!(
                     "(concept (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
@@ -361,9 +360,9 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
     Ok(())
 }
 
-/// A notebook holding a peer's unrounded `0.1` read as `any` beside a
-/// `float` `0.1` (x:1), the `float` nearest of `0.1` read as `any`
-/// beside the same (x:2), and `0.1` read through `:b/f` of both.
+/// A notebook holding a peer's `0.1` read as `any` beside a `float` `0.1`
+/// (x:1), the `0.1` a single float holds read as `any` beside the same
+/// (x:2), and `0.1` read through `:b/f` of both.
 async fn two_reads() -> Result<Notebook> {
     let notebook = notebook().await?;
     planted(
@@ -388,11 +387,10 @@ async fn two_reads() -> Result<Notebook> {
 }
 
 /// What re-review 4's third probe asks past the rows the narrowing
-/// refuses: the join of two reads of other types answers both rows in
-/// either order, and `(?x = 0.1)` answers as the comparisons do. The
-/// read of no declared type is a hole the `float` read fills (#1071),
-/// so `0.1` is the `float` nearest it in both reads; it was refused as
-/// `Unsupported` before.
+/// refuses: the join of two reads of other types answers the row whose two
+/// numbers are one, in either order. `(?x = 0.1)` of such a variable is
+/// refused, `Unsupported`; where the read of no declared type says `float`
+/// it answers as the comparisons do.
 #[dialog_common::test]
 async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     let mut notebook = two_reads().await?;
@@ -403,32 +401,32 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
         "(select (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
     ] {
         let refused = refusals(read);
-        if !refused.is_empty() {
+        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{read}: {refused:?}"));
         }
     }
     for (read, expected) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
-            vec!["x:1", "x:2"],
+            "(select (?p :a/any (float ?x)) (?p :a/f2 ?x) (?x = 0.1))",
+            vec!["x:1"],
         ),
         (
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
-            vec!["x:1", "x:2"],
+            "(select (?p :a/f2 ?x) (?p :a/any (float ?x)) (?x = 0.1))",
+            vec!["x:1"],
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
-            vec!["x:1", "x:2"],
+            "(select (?p :a/any (float ?x)) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
+            vec!["x:1"],
         ),
-        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1", "x:2"]),
-        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
+        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
+        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
         (
             "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
-            vec!["x:1", "x:2"],
+            vec!["x:1"],
         ),
         (
             "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
-            vec!["x:1", "x:2"],
+            vec!["x:1"],
         ),
         (
             "(select (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
@@ -453,7 +451,7 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     )
     .await;
     let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;
-    if concluded.is_err() || rows.as_ref().map(BTreeSet::len) != Ok(2) {
+    if concluded.is_err() || rows != Ok(["x:1".to_string()].into()) {
         wrong.push(format!("any and float into any: {concluded:?} {rows:?}"));
     }
     assert!(
@@ -528,15 +526,15 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
 }
 
 /// Re-review 4's `(select (?p :a/f2 _) (unless (?p :a/f2 0)))`, which
-/// #1049 refuses for its `_`, asked with a variable: a `float` read of
-/// a peer's `-1e-50` is zero, so `unless` of `0` leaves it out.
+/// #1049 refuses for its `_`, asked with a variable: a peer's `-0.0` is
+/// zero, so `unless` of `0` leaves it out.
 #[dialog_common::test]
 async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
     let mut notebook = notebook().await?;
     planted(
         &notebook,
         &[
-            ("xyz.a/f2".into(), "x:1".into(), Value::Float(-1e-50)),
+            ("xyz.a/f2".into(), "x:1".into(), Value::Float(-0.0)),
             ("xyz.a/f2".into(), "x:2".into(), Value::Float(0.5)),
         ],
     )

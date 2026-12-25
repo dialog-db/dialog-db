@@ -147,9 +147,9 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
     }
 }
 
-/// The `float` result of `op` of `a` read as `float` and `c`, and the
-/// `float` result of `op64` of the stored `a`: the first `a` among a few
-/// where the two differ, so reading `a` as `float` first is told.
+/// The first `a` among a few of which and `c` `op` in single floats, each
+/// operand rounded first, makes another number than `op64` does, so an
+/// answer in singles is told.
 fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option<f64> {
     (1..40_000u32)
         .map(|k| f64::from(k) / 1000.0 + 0.0001)
@@ -160,7 +160,7 @@ fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option
 }
 
 /// An infix operator, its engine name and operand cell, and it on
-/// `float` and `float`.
+/// single and double floats.
 type Op = (
     &'static str,
     &'static str,
@@ -191,9 +191,9 @@ fn written(kind: &str, head: &str, body: &str) -> String {
     }
 }
 
-/// F1. Each `float` operation of a `float` read of a peer's wider
-/// float and a whole number, compared with a `float` read, answers the
-/// row holding the `float` result, and `unless` of it the other row:
+/// F1. Each operation of a `float` read and a whole number, compared with
+/// a `float` read, answers the row holding what it makes in doubles, and
+/// `unless` of it the row holding what it makes in singles:
 /// infix and by name, with the reads before the formula and after it.
 #[dialog_common::test]
 async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
@@ -207,9 +207,9 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
             let wide = op64(a, c);
             let mut notebook = notebook(&[
                 ("xyz.a/f2", "x:1", Value::Float(a)),
-                ("xyz.r/f2", "x:1", Value::Float(f64::from(narrow))),
+                ("xyz.r/f2", "x:1", Value::Float(wide)),
                 ("xyz.a/f2", "x:2", Value::Float(a)),
-                ("xyz.r/f2", "x:2", Value::Float(wide)),
+                ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
             ])
             .await?;
             let c = c as u64;
@@ -249,8 +249,8 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
     Ok(())
 }
 
-/// F1. Two `float` reads of a peer's wider floats combined, `?x op ?y`
-/// compared with a `float` read, answer the `float` result, in either
+/// F1. Two `float` reads combined, `?x op ?y` compared with a `float`
+/// read, answer what it makes in doubles and not in singles, in either
 /// order of the premises, and `unless` of it is its complement.
 #[dialog_common::test]
 async fn it_combines_two_float_reads_exactly() -> Result<()> {
@@ -265,10 +265,10 @@ async fn it_combines_two_float_reads_exactly() -> Result<()> {
         let mut notebook = notebook(&[
             ("xyz.a/f2", "x:1", Value::Float(a)),
             ("xyz.b/f2", "x:1", Value::Float(b)),
-            ("xyz.r/f2", "x:1", Value::Float(f64::from(narrow))),
+            ("xyz.r/f2", "x:1", Value::Float(wide)),
             ("xyz.a/f2", "x:2", Value::Float(a)),
             ("xyz.b/f2", "x:2", Value::Float(b)),
-            ("xyz.r/f2", "x:2", Value::Float(wide)),
+            ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
         ])
         .await?;
         let formula = format!("({{:of ?x {cell} ?y}} {name} ?r)");
@@ -303,7 +303,7 @@ async fn it_combines_two_float_reads_exactly() -> Result<()> {
 }
 
 /// F1. A chain of `float` arithmetic, a product then a sum, compared
-/// with a `float` read, answers the `float` result of each step in
+/// with a `float` read, answers what each step makes in doubles in
 /// turn: nested infix, by name through an intermediate, and by name
 /// written backwards; `unless` of the last step is its complement.
 #[dialog_common::test]
@@ -321,9 +321,9 @@ async fn it_chains_float_arithmetic_exactly() -> Result<()> {
     let wide = a * 3.0 + 1.0;
     let mut notebook = notebook(&[
         ("xyz.a/f2", "x:1", Value::Float(a)),
-        ("xyz.r/f2", "x:1", Value::Float(f64::from(narrow))),
+        ("xyz.r/f2", "x:1", Value::Float(wide)),
         ("xyz.a/f2", "x:2", Value::Float(a)),
-        ("xyz.r/f2", "x:2", Value::Float(wide)),
+        ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
     ])
     .await?;
     let mut wrong = Vec::new();
@@ -392,11 +392,11 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
         ),
         (
             "(?p :c/f ?r)",
-            "(?p :a/f2 ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :a/n ?x) ({:of ?x :times 2} math/product ?r)",
         ),
         (
             "(?p :c/f2 ?r)",
-            "(?p :a/f ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :a/i8 ?x) ({:of ?x :times 2} math/product ?r)",
         ),
         ("(?p :c/i8 ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
         (
@@ -443,7 +443,7 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
 
 /// F2/F4 (nothing correct refused). What arithmetic of one type makes,
 /// written into a field of that type, is accepted in every place: sized
-/// types, a quotient into a float or a `float`, a difference of
+/// types, a quotient into a float, a difference of
 /// naturals into an integer, a floor into an integer, anything into
 /// `any`, numbers written out alone.
 #[dialog_common::test]

@@ -5983,8 +5983,8 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
 
 /// A rule that writes a value its premises read as several kinds, more
 /// than one of which the written claim does not hold, is refused naming
-/// the same kind whatever order the premises are written in: the least
-/// by its written form.
+/// the same kind whatever order the premises are written in: the one that
+/// is held by the other, as an integer among floats, is what both read.
 #[dialog_common::test]
 fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
@@ -6002,7 +6002,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
             .ok_or_else(|| anyhow::anyhow!("not refused: {rule}"))?;
         assert!(
             matches!(&found.refusal, Some(Error::Mistyped(mistyped))
-                if mistyped.bound == "float" && mistyped.declared == "text" && !mistyped.folds),
+                if mistyped.bound == "integer" && mistyped.declared == "text" && !mistyped.folds),
             "{rule}: {found:?}"
         );
     }

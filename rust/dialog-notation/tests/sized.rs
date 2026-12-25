@@ -129,7 +129,6 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
             "(claim (:reading/both {:size SIZED :unit text}) :xyz.reading/both)",
             "(claim (:reading/both {:size (option SIZED)}) :xyz.reading/both)",
             "(claim (:reading/named {text SIZED}) :xyz.reading.named)",
-            "(claim (:reading/named {SIZED text}) :xyz.reading.named)",
             "(select (?r :reading/any (SIZED ?v)))",
             "(select (?r :reading/any (:SIZED ?v)))",
             "(select (?r :reading/any (SIZED 0.1)))",
