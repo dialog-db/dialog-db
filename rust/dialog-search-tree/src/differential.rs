@@ -2544,6 +2544,10 @@ where
         // fixed point: only differing leaf segments (and unique-range
         // subtrees) remain.
         let mut attempted: HashSet<Blake3Hash> = HashSet::new();
+        // The same of the target's blocks, where what the source finds of a
+        // block says nothing of what the target would.
+        let shared = missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
+        let mut attempted_target: HashSet<Blake3Hash> = HashSet::new();
         // How far the walk has got: below this bound the frontier is as the
         // walk last left it. A walk that stops to expand and restart sets it;
         // every change lowers it, including those of a pass that restarts
@@ -2693,15 +2697,18 @@ where
                     continue;
                 }
 
-                let held_source = source.held_back(&target, &attempted);
+                let of_target = match shared {
+                    true => &attempted,
+                    false => &attempted_target,
+                };
+                let held_source = source.held_back(&target, of_target);
                 let held_target = target.held_back(&source, &attempted);
                 // The slots waiting on each block: usually one, and one a
                 // side for a pair whose routed ops differ. A block means the
                 // same bytes on both sides, but absence may not, so a read
                 // serves both sides only where absence is an error on both.
-                let shared =
-                    missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
-                let mut slots: HashMap<Blake3Hash, Vec<(bool, usize)>> = HashMap::new();
+                // Elsewhere each side reads for itself.
+                let mut slots: HashMap<(bool, Blake3Hash), Vec<(bool, usize)>> = HashMap::new();
                 let mut pending: Vec<PendingRead<'_, '_, Env>> = Vec::new();
                 for (is_target, offset, env, reading, hash) in source
                     .unloaded()
@@ -2716,10 +2723,15 @@ where
                             }),
                     )
                 {
-                    if attempted.insert(hash.clone()) {
-                        slots.insert(hash.clone(), vec![(is_target, offset)]);
+                    let apart = is_target && !shared;
+                    let tried = match apart {
+                        true => &mut attempted_target,
+                        false => &mut attempted,
+                    };
+                    if tried.insert(hash.clone()) {
+                        slots.insert((apart, hash.clone()), vec![(is_target, offset)]);
                         pending.push((is_target, offset, env, reading, hash.clone()));
-                    } else if shared && let Some(waiting) = slots.get_mut(hash) {
+                    } else if shared && let Some(waiting) = slots.get_mut(&(false, hash.clone())) {
                         waiting.push((is_target, offset));
                     }
                 }
@@ -2740,13 +2752,14 @@ where
                             env, reading, missing, is_target, offset, hash,
                         ));
                     }
-                    let Some((_, _, node)) = sweep.next().await else {
+                    let Some((is_target, _, node)) = sweep.next().await else {
                         break;
                     };
                     let Some(node) = node else {
                         continue;
                     };
-                    for (is_target, offset) in slots.remove(node.hash()).unwrap_or_default() {
+                    let read_for = (is_target && !shared, node.hash().clone());
+                    for (is_target, offset) in slots.remove(&read_for).unwrap_or_default() {
                         loaded = true;
                         if is_target {
                             target.install(offset, node.clone());
