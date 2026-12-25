@@ -1131,7 +1131,8 @@ fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
 /// type its member has in what `types` says of the record, or of what `=` ties
 /// the record to, and the one a pattern keeps what is left in
 /// ([`super::whole::rest_of`]). A member of `any` is of no type said, so it is
-/// left out.
+/// left out. What one equality takes out another may take apart, each type
+/// once, so a chain of them is followed to its end here.
 pub(crate) fn taken_out(
     premises: &[Syntax],
     types: &std::collections::BTreeMap<String, super::view::Bound>,
@@ -1143,8 +1144,11 @@ pub(crate) fn taken_out(
     }
     let mut types = types.clone();
     super::view::meet_ties(premises, &mut types);
-    let mut found = Vec::new();
+    let root = super::view::tied_classes(premises);
+    let mut patterns: std::collections::BTreeMap<String, Vec<&Syntax>> = Default::default();
+    let mut open: Vec<(String, Type)> = Vec::new();
     for (whole, pattern) in apart {
+        let class = super::view::class_of(&root, whole);
         let held: Vec<&Type> = match types.get(whole) {
             Some(Bound::Typed(kind)) => vec![kind],
             Some(Bound::All(several)) => several.iter().collect(),
@@ -1157,17 +1161,33 @@ pub(crate) fn taken_out(
                 .collect(),
             _ => Vec::new(),
         };
-        for kind in held {
-            let mut members = Vec::new();
-            kinds(pattern, kind, &mut members);
-            found.extend(
-                members
-                    .into_iter()
-                    .filter(|(_, kind)| **kind != Type::Any)
-                    .map(|(name, kind)| (name, kind.clone())),
-            );
-            found.extend(super::whole::rest_of(pattern, kind));
+        open.extend(held.into_iter().map(|kind| (class.clone(), kind.clone())));
+        patterns.entry(class).or_default().push(pattern);
+    }
+    let mut asked: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    let mut found = Vec::new();
+    while let Some((class, kind)) = open.pop() {
+        let Some(patterns) = patterns.get(&class) else {
+            continue;
+        };
+        let asked = asked.entry(class).or_default();
+        if asked.contains(&kind) {
+            continue;
         }
+        for pattern in patterns {
+            let mut members = Vec::new();
+            kinds(pattern, &kind, &mut members);
+            let taken = members
+                .into_iter()
+                .filter(|(_, kind)| **kind != Type::Any)
+                .map(|(name, kind)| (name, kind.clone()))
+                .chain(super::whole::rest_of(pattern, &kind));
+            for (name, kind) in taken {
+                open.push((super::view::class_of(&root, &name), kind.clone()));
+                found.push((name, kind));
+            }
+        }
+        asked.push(kind);
     }
     found
 }
