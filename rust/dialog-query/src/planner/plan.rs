@@ -8,6 +8,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
+use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern::Pattern;
@@ -869,6 +870,11 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                     let kind = types.get(name)?;
                     let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
                     let kind = match own {
+                        own if types.meets_number(name)
+                            && let Some(stored) = as_stored(own.as_ref(), kind) =>
+                        {
+                            stored
+                        }
                         Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
                             true => own.optional(),
                             false => own,
@@ -983,11 +989,29 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     {
         return query;
     }
+    if types.meets_number(name)
+        && let Some(stored) = as_stored(query.is().kind().as_ref(), kind)
+    {
+        return query.with_type(stored);
+    }
     query.with_type(kind.clone())
 }
 
+/// `inferred`, the type a rule infers for a variable, as a read of type `own`
+/// takes it beside a read that rounds: with every number, each as it is
+/// stored. Read through the other read's type, a stored `4.3` would be the
+/// natural `4`, which it is not. `None` where `own` does not hold every
+/// number as it is, or the variable holds none, or is read through a sized
+/// float, which gives its reading to every read of the variable.
+fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
+    let every = own
+        .is_none_or(|own| !reads_several(own) && own.primitive_part().includes(Primitive::NUMBERS));
+    (every && numbers(inferred).is_some() && inferred.float_view().is_none())
+        .then(|| inferred.reading_every_number())
+}
+
 /// The type the field `name` of `concept` declares, when it declares one.
-fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
+pub(crate) fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
     let (_, field) = concept.with().iter().find(|(field, _)| *field == name)?;
     field.content_type().map(Kind::from)
 }

@@ -11,6 +11,7 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+pub(crate) use plan::field_kind;
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
