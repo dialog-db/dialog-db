@@ -1,0 +1,187 @@
+diff --git a/rust/dialog-corpus/src/model/data.rs b/rust/dialog-corpus/src/model/data.rs
+index 79fea1e87..8562c8b3d 100644
+--- a/rust/dialog-corpus/src/model/data.rs
++++ b/rust/dialog-corpus/src/model/data.rs
+@@ -75,6 +75,10 @@ pub struct Datum {
+ }
+ 
+ impl Datum {
++    pub(crate) fn zz_name(&mut self, value: Option<[u8; 32]>) {
++        if let Some(value) = value { self.cause = Some(crate::Cause(value)); }
++    }
++
+     /// The payload for `fact`: only the cause. A spilled value's bytes are
+     /// written separately as a content-addressed block in the archive (keyed by
+     /// the key's 32-byte reference), so the payload never carries value bytes.
+diff --git a/rust/dialog-corpus/src/tree.rs b/rust/dialog-corpus/src/tree.rs
+index 3ed1a941a..5b08f78be 100644
+--- a/rust/dialog-corpus/src/tree.rs
++++ b/rust/dialog-corpus/src/tree.rs
+@@ -1511,6 +1511,7 @@ where
+     // re-assert citing what it overrode.
+     let version = stamp.version();
+     let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
++    let mut zz_named: BTreeMap<Key, [u8; 32]> = BTreeMap::new();
+     let mut changed = false;
+     let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
+         let key = record.key(version, manifest);
+@@ -1716,6 +1717,7 @@ where
+                 let mut superseded_versions: Vec<Version> = Vec::new();
+                 if let Some(index) = elected {
+                     let (key, versions, elected_value, _) = priors.swap_remove(index);
++                    let (way, elected_way) = (zz_way(), elected_value.clone());
+                     // A claim this batch asserted carries the batch's own
+                     // version, and its assertion record is buffered under
+                     // that version. Succeeding it within the batch
+@@ -1739,6 +1741,18 @@ where
+                         buffer_record(&mut history_records, record, version);
+                     }
+                     superseded_versions = versions;
++                    if let Some(version) = &version && !superseded_versions.contains(version) {
++                        if way == 1 {
++                            let record = Record::Retract(Claim {
++                                the: fact.the.clone(), of: fact.of.clone(), is: elected_way,
++                                cause: HistoryCause::new(superseded_versions.clone()),
++                            });
++                            buffer_record(&mut history_records, record, version);
++                        } else if way >= 2 {
++                            zz_named.insert(Record::Assert(Claim { the: fact.the.clone(), of: fact.of.clone(), is: fact.is.clone(), cause: HistoryCause::genesis() }).key(version, manifest),
++                                *dialog_common::Blake3Hash::hash(format!("{elected_way:?}").as_bytes()).as_bytes());
++                        }
++                    }
+                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
+                     transient = transient.erase(&entity_key, storage).await?;
+                     transient = transient.erase(&value_key, storage).await?;
+@@ -1863,13 +1877,16 @@ where
+                 },
+                 Stamp::Fresh(_) | Stamp::Unversioned => record,
+             };
+-            if let Some(coverage) = record.coverage_entry(version) {
++            let named = zz_named.get(&key).copied();
++            if let Some(mut coverage) = record.coverage_entry(version) {
++                if let State::Added(datum) = &mut coverage.1 { datum.zz_name(named); }
+                 entries.push(coverage);
+             }
+             // The map key IS the record's history key (that is what the fold
+             // deduplicated on), so the write reuses it instead of rebuilding
+             // it from the claim.
+-            let entry = record.into_datum(version);
++            let mut entry = record.into_datum(version);
++            if let State::Added(datum) = &mut entry { datum.zz_name(named); }
+             entries.push((key, entry));
+         }
+         transient = transient.write_all(entries, storage).await?;
+@@ -2435,3 +2452,7 @@ mod corrupt_row_tests {
+         Ok(())
+     }
+ }
++
++pub(crate) fn zz_way() -> u8 {
++    std::env::var("ZZWAY").ok().and_then(|way| way.parse().ok()).unwrap_or(0)
++}
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index aede46793..ca19420c0 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -27,6 +27,8 @@ use std::collections::HashMap;
+ use std::sync::atomic::AtomicUsize;
+ use std::sync::{Arc, Mutex, Weak};
+ 
++#[cfg(test)]
++mod zz_compat;
+ mod asset;
+ pub use asset::*;
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/zz_compat.rs b/rust/dialog-repository/src/repository/branch/zz_compat.rs
+new file mode 100644
+index 000000000..13b32c414
+--- /dev/null
++++ b/rust/dialog-repository/src/repository/branch/zz_compat.rs
+@@ -0,0 +1,87 @@
++use anyhow::Result;
++use dialog_capability::Subject;
++use dialog_corpus::{Changes, Entity, Pick, Selector, Update as _, Value};
++use dialog_effects::storage::{Directory, Location};
++use dialog_identity::{OpenCredential, SpaceHandle};
++use dialog_peer::helpers::{onboard, test_grant, test_owned, test_state};
++use dialog_peer::{Peer, Session};
++use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
++use dialog_varsig::Principal as _;
++use futures_util::TryStreamExt as _;
++use crate::{Branch, Download, RepositoryExt as _};
++
++type Env = Peer<NativeSpace, Session>;
++
++fn tag(of: &str, values: &[&str], pick: Pick) -> Result<Changes> {
++    let mut changes = Changes::new();
++    for value in values {
++        changes.associate("note/tag".parse()?, of.parse::<Entity>()?, Value::String((*value).into()), pick.clone());
++    }
++    Ok(changes)
++}
++
++async fn put(branch: &Branch, env: &Env, changes: Changes) -> Result<()> {
++    branch.transaction().integrate(changes).commit().publish().perform(env).await?;
++    Ok(())
++}
++
++async fn show(branch: &Branch, env: &Env) -> Result<String> {
++    let rows: Vec<String> = branch.claims().select(Selector::new().the("note/tag".parse()?)).to_owned().perform(env).await?
++        .map_ok(|fact| format!("{}={:?}", fact.of, fact.is)).try_collect().await?;
++    let of = |id: &str| { let mut r: Vec<_> = rows.iter().filter(|r| r.starts_with(id)).map(|r| r.split('"').nth(1).unwrap_or("?")).collect(); r.sort(); r.join(",") };
++    Ok(format!("{} rows, it:1 [{}] it:2 [{}]", rows.len(), of("it:1="), of("it:2=")))
++}
++
++#[dialog_common::test]
++async fn zz_compat() -> Result<()> {
++    let Ok(op) = std::env::var("ZZOP") else { return Ok(()) };
++    let base = Directory::At(std::env::var("ZZDIR")?);
++    let key = OpenCredential::open("app").at(base.clone()).perform(&CredentialStore::<NativeSpace>::new()).await?;
++    let peer = Peer::new(key.clone()).at(Location::new(base.clone(), "home"))
++        .with(test_owned(Storage::<NativeSpace>::new()).await)
++        .space(test_state(&key.did())).grant(test_grant().await).base(base).build().await?;
++    onboard(&peer).await?;
++    let env = peer.session(b"test").space(peer.state()).allow(Subject::any()).await?;
++    let repo = SpaceHandle { peer: peer.did(), name: "shared".into() }.open().perform(&env).await?;
++    let a = repo.branch("a").open().perform(&env).await?;
++    let b = repo.branch("b").open().perform(&env).await?;
++    let e = |r: Result<String>| r.unwrap_or_else(|e| format!("FAILED {e:#}").chars().take(260).collect());
++    if op == "count" {
++        for (name, branch) in [("a", &a), ("b", &b)] {
++            let root = branch.revision().expect("a head").tree;
++            let tree = dialog_corpus::tree::Corpus::at(dialog_effects::archive::prelude::ArchiveScope::new(Subject::from(repo.did())).index(), dialog_common::Blake3Hash::from(*root.hash()));
++            let entries = tree.stream_range(.., &env);
++            futures_util::pin_mut!(entries);
++            let mut kinds = std::collections::BTreeMap::<u8, (usize, usize)>::new();
++            while let Some(entry) = futures_util::StreamExt::next(&mut entries).await {
++                let entry = entry?;
++                let key: &[u8] = entry.key.as_ref();
++                let slot = kinds.entry(key[0]).or_default();
++                if let dialog_corpus::State::Added(datum) = &entry.value { if !datum.supersedes.is_empty() { slot.0 += 1; } if datum.cause.is_some() { slot.1 += 1; } }
++            }
++            println!("ZZ {name}: by region (entries that replace or retract, slot filled) {kinds:?}");
++        }
++        return Ok(());
++    }
++    if op == "write" {
++        let mut filler = Changes::new();
++        for at in 0..400 { filler.associate("note/tag".parse()?, format!("doc:{at}").parse::<Entity>()?, Value::String(format!("filler {at}")), Pick::All); }
++        put(&a, &env, filler).await?;
++        b.pull(Download::MinimalRanges).from(&a).perform(&env).await?;
++        put(&a, &env, tag("it:1", &["b", "c"], Pick::All)?).await?;
++        put(&a, &env, tag("it:1", &["a"], Pick::Last)?).await?;
++        put(&a, &env, tag("it:2", &["x"], Pick::Last)?).await?;
++        b.pull(Download::MinimalRanges).from(&a).perform(&env).await?;
++        put(&a, &env, tag("it:2", &["y"], Pick::Last)?).await?;
++        put(&b, &env, tag("it:1", &["b"], Pick::All)?).await?;
++        println!("ZZ wrote: a {} | b {}", e(show(&a, &env).await), e(show(&b, &env).await));
++        return Ok(());
++    }
++    println!("ZZ opened: a {} | b {}", e(show(&a, &env).await), e(show(&b, &env).await));
++    println!("ZZ commit on a: {}", e(async { put(&a, &env, tag("it:2", &["z"], Pick::Last)?).await?; show(&a, &env).await }.await));
++    println!("ZZ b pulls a: {}", e(async { b.pull(Download::MinimalRanges).from(&a).perform(&env).await?; show(&b, &env).await }.await));
++    println!("ZZ a pulls b: {}", e(async { a.pull(Download::MinimalRanges).from(&b).perform(&env).await?; show(&a, &env).await }.await));
++    println!("ZZ b replaces, a pulls: {}", e(async { put(&b, &env, tag("it:2", &["w"], Pick::Last)?).await?; a.pull(Download::MinimalRanges).from(&b).perform(&env).await?; show(&a, &env).await }.await));
++    println!("ZZ same head {}", a.revision() == b.revision());
++    Ok(())
++}

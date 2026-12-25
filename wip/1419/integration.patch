@@ -1,0 +1,191 @@
+diff --git a/rust/dialog-corpus/src/model/data.rs b/rust/dialog-corpus/src/model/data.rs
+index c0f290e55..5140d67e3 100644
+--- a/rust/dialog-corpus/src/model/data.rs
++++ b/rust/dialog-corpus/src/model/data.rs
+@@ -123,6 +123,10 @@ impl Default for Datum {
+ }
+ 
+ impl Datum {
++    pub(crate) fn zz_name(&mut self, value: Option<[u8; 32]>) {
++        if let Some(value) = value { self.reserved = Some(Reserved(value)); }
++    }
++
+     /// The payload for `fact`: an entry carrying nothing beyond its key
+     /// until a write stamps its version. A spilled value's bytes are written
+     /// separately as a content-addressed block in the archive (keyed by the
+diff --git a/rust/dialog-corpus/src/tree.rs b/rust/dialog-corpus/src/tree.rs
+index 41394d44a..32f0f9a9f 100644
+--- a/rust/dialog-corpus/src/tree.rs
++++ b/rust/dialog-corpus/src/tree.rs
+@@ -2197,6 +2197,7 @@ where
+     // re-assert citing what it overrode.
+     let version = stamp.version();
+     let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
++    let mut zz_named: BTreeMap<Key, [u8; 32]> = BTreeMap::new();
+     let mut changed = false;
+     let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
+         let key = record.key(version, manifest);
+@@ -2402,6 +2403,7 @@ where
+                 let mut superseded_versions: Vec<Version> = Vec::new();
+                 if let Some(index) = elected {
+                     let (key, versions, elected_value, _) = priors.swap_remove(index);
++                    let (way, elected_way) = (zz_way(), elected_value.clone());
+                     // A claim this batch asserted carries the batch's own
+                     // version, and its assertion record is buffered under
+                     // that version. Succeeding it within the batch
+@@ -2425,6 +2427,18 @@ where
+                         buffer_record(&mut history_records, record, version);
+                     }
+                     superseded_versions = versions;
++                    if let Some(version) = &version && !superseded_versions.contains(version) {
++                        if way == 1 {
++                            let record = Record::Retract(Claim {
++                                the: fact.the.clone(), of: fact.of.clone(), is: elected_way,
++                                cause: Cause::new(superseded_versions.clone()),
++                            });
++                            buffer_record(&mut history_records, record, version);
++                        } else if way >= 2 {
++                            zz_named.insert(Record::Assert(Claim { the: fact.the.clone(), of: fact.of.clone(), is: fact.is.clone(), cause: Cause::genesis() }).key(version, manifest),
++                                *dialog_common::Blake3Hash::hash(format!("{elected_way:?}").as_bytes()).as_bytes());
++                        }
++                    }
+                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
+                     transient = transient.erase(&entity_key, storage).await?;
+                     transient = transient.erase(&value_key, storage).await?;
+@@ -2567,13 +2581,16 @@ where
+                 },
+                 Stamp::Fresh(_) | Stamp::Unversioned => record,
+             };
+-            if let Some(coverage) = record.coverage_entry(version) {
++            let named = zz_named.get(&key).copied();
++            if let Some(mut coverage) = record.coverage_entry(version) {
++                if let State::Added(datum) = &mut coverage.1 { datum.zz_name(named); }
+                 entries.push(coverage);
+             }
+             // The map key IS the record's history key (that is what the fold
+             // deduplicated on), so the write reuses it instead of rebuilding
+             // it from the claim.
+-            let entry = record.into_datum(version);
++            let mut entry = record.into_datum(version);
++            if let State::Added(datum) = &mut entry { datum.zz_name(named); }
+             entries.push((key, entry));
+         }
+         transient = transient.write_all(entries, storage).await?;
+@@ -3745,3 +3762,7 @@ mod corrupt_row_tests {
+         Ok(())
+     }
+ }
++
++pub(crate) fn zz_way() -> u8 {
++    std::env::var("ZZWAY").ok().and_then(|way| way.parse().ok()).unwrap_or(0)
++}
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index 05e86ab44..cefdb683a 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -27,6 +27,8 @@ use std::collections::HashMap;
+ use std::sync::atomic::AtomicUsize;
+ use std::sync::{Arc, Mutex, Weak};
+ 
++#[cfg(test)]
++mod zz_cost;
+ mod asset;
+ pub(crate) mod induction;
+ pub use asset::*;
+diff --git a/rust/dialog-repository/src/repository/branch/zz_cost.rs b/rust/dialog-repository/src/repository/branch/zz_cost.rs
+new file mode 100644
+index 000000000..9548fbaeb
+--- /dev/null
++++ b/rust/dialog-repository/src/repository/branch/zz_cost.rs
+@@ -0,0 +1,91 @@
++#![allow(unused_imports)]
++use std::collections::BTreeMap;
++use anyhow::{Context as _, Result};
++use dialog_common::helpers::entropy;
++use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value};
++use dialog_effects::archive::prelude::*;
++use dialog_effects::credential::prelude::*;
++use dialog_effects::storage::{Directory, Location};
++use dialog_peer::helpers::{Seed, unique_name};
++use dialog_remote_fs::FsAddress;
++use dialog_remote_fs::simulation;
++use dialog_search_tree::{NodeBody, PersistentNode};
++use dialog_storage::provider::FileSystem;
++use dialog_storage::resource::Resource as _;
++use dialog_varsig::Principal as _;
++use dialog_capability::Subject;
++use dialog_common::Blake3Hash;
++use futures_util::StreamExt as _;
++use crate::helpers::{connect, reachable_blocks};
++use crate::{RepositoryExt as _, SiteAddress};
++
++fn text(of: &str, is: String) -> Result<Instruction> {
++    Ok(Instruction::Assert(Fact { the: "doc/text".parse()?, of: of.parse()?, is: Value::String(is) }, Cardinality::One))
++}
++
++/// Text `at` of a document of `length`, as typing changes it.
++fn typed(at: usize, length: usize) -> String {
++    let mut text = "the quick brown fox jumps over the lazy dog ".repeat(length / 44 + 1);
++    text.truncate(length - 6);
++    if std::env::var_os("ZZHEAD").is_some() { format!("{at:06}{text}") } else { format!("{text}{at:06}") }
++}
++
++#[tokio::test(start_paused = true)]
++async fn zz_cost() -> Result<()> {
++    let edits: usize = std::env::var("ZZEDITS")?.parse()?;
++    let length: usize = std::env::var("ZZLEN")?.parse()?;
++    let seed = Seed::new(77);
++    let _entropy: entropy::Seeded = seed.entropy();
++    let (operator, profile) = seed.session_with_peer().await;
++    let repository = profile.space(seed.name("cost")).create().with_credential(seed.signer("space").await?).perform(&operator).await?;
++    let location = Location::new(Directory::Temp, unique_name("cost"));
++    let site = FileSystem::open(&location).await?;
++    repository.did().credential().key("self").save(dialog_credentials::Credential::Signer(repository.credential().clone())).perform(&site).await?;
++    let remote = connect("origin", SiteAddress::Fs(FsAddress::new(location)), repository.did(), &operator).await?;
++    let branch = repository.branch("main").open().perform(&operator).await?;
++    let served = remote.branch("main").open().perform(&operator).await?;
++    branch.set_upstream(served).perform(&operator).await?;
++    let facts = (0..2000).map(|at| text(&format!("doc:{at:05}"), typed(at, length))).collect::<Result<Changes>>()?;
++    branch.transaction().integrate(facts).commit().publish().perform(&operator).await?;
++    branch.push().perform(&operator).await?.context("push")?;
++    let mut total = [0u64; 3];
++    let mut trips = BTreeMap::<u64, usize>::new();
++    for at in 1..=edits {
++        branch.transaction().integrate([text("doc:01000", typed(100_000 + at, length))?].into_iter().collect::<Changes>()).commit().publish().perform(&operator).await?;
++        simulation::lockstep(true);
++        
++        simulation::reset_tally();
++        let start = simulation::tally();
++        branch.push().perform(&operator).await?.context("push")?;
++        let sent = simulation::tally().since(&start);
++        let chain = simulation::longest_chain();
++        simulation::lockstep(false);
++        let (requests, bytes) = sent.total();
++        let blocks: u64 = sent.rows().filter(|(kind, ..)| kind.label().contains("import") || kind.label().contains("put")).map(|(_, count, _)| count).sum();
++        for (sum, more) in total.iter_mut().zip([blocks, requests, bytes]) { *sum += more; }
++        *trips.entry(chain).or_default() += 1;
++        if at == 1 { println!("ZZ first edit: blocks {blocks} requests {requests} bytes {bytes} trips {chain} | {:?}", sent.rows().filter(|r| r.1 > 0).map(|(k, c, b)| format!("{} {c}x {b}B", k.label())).collect::<Vec<_>>()); }
++        if [1, 100, 1000].contains(&at) {
++            let root = Blake3Hash::from(*branch.revision().context("head")?.tree.hash());
++            let nodes = reachable_blocks(&operator, &repository.did(), [root]).await?;
++            let catalog = dialog_effects::archive::prelude::ArchiveScope::new(Subject::from(repository.did())).index();
++            let mut size = 0;
++            let count = nodes.len();
++            for node in nodes { size += catalog.clone().get(node).perform(&operator).await?.map_or(0, |bytes| bytes.len()); }
++            let mut kinds = BTreeMap::<u8, (usize, usize)>::new();
++            let tree = dialog_corpus::tree::Corpus::at(Subject::from(repository.did()), dialog_common::Blake3Hash::from(*branch.revision().context("head")?.tree.hash()));
++            let entries = tree.stream_range(.., &operator);
++            futures_util::pin_mut!(entries);
++            while let Some(entry) = entries.next().await {
++                let entry = entry?;
++                let key: &[u8] = entry.key.as_ref();
++                let slot = kinds.entry(key[0]).or_default();
++                slot.0 += 1; slot.1 += key.len();
++            }
++            println!("ZZ after {at}: tree {count} blocks {size} bytes; entries by region (count, key bytes) {kinds:?}");
++        }
++    }
++    println!("ZZ mean of {edits} edits: blocks {:.2} requests {:.2} bytes {:.0}, trips {trips:?}", total[0] as f64 / edits as f64, total[1] as f64 / edits as f64, total[2] as f64 / edits as f64);
++    Ok(())
++}
++
