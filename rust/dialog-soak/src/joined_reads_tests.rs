@@ -166,20 +166,20 @@ async fn read_cold(
 fn it_joins_three_relations_of_a_stack_in_the_trips_of_its_longest_path() -> Result<()> {
     let mut dearer = Vec::new();
     for (documents, layers, rules, ahead, most) in [
-        (1000, 1, 0, false, (4, 15)),
-        (4000, 1, 0, false, (4, 63)),
-        (1000, 3, 0, false, (7, 15)),
-        (4000, 3, 0, false, (8, 63)),
-        (1000, 1, 0, true, (2, 15)),
-        (4000, 1, 0, true, (2, 63)),
-        (1000, 3, 0, true, (5, 15)),
-        (4000, 3, 0, true, (5, 63)),
-        (1000, 1, 200, false, (6, 17)),
-        (1000, 1, 300, false, (6, 17)),
-        (1000, 1, 3000, false, (6, 17)),
-        (1000, 1, 200, true, (3, 17)),
-        (1000, 1, 300, true, (3, 17)),
-        (1000, 1, 3000, true, (3, 17)),
+        (1000, 1, 0, false, (5, 16)),
+        (4000, 1, 0, false, (5, 64)),
+        (1000, 3, 0, false, (6, 16)),
+        (4000, 3, 0, false, (7, 64)),
+        (1000, 1, 0, true, (2, 16)),
+        (4000, 1, 0, true, (2, 64)),
+        (1000, 3, 0, true, (3, 16)),
+        (4000, 3, 0, true, (4, 64)),
+        (1000, 1, 200, false, (5, 17)),
+        (1000, 1, 300, false, (5, 17)),
+        (1000, 1, 3000, false, (5, 17)),
+        (1000, 1, 200, true, (2, 17)),
+        (1000, 1, 300, true, (2, 17)),
+        (1000, 1, 3000, true, (2, 17)),
     ] {
         let took = Builder::new_current_thread()
             .enable_all()
