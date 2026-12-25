@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window over a keyed list reads the entries of the window, however it is written
+
+[#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
+
+`(?c :l/log {?k ?m})` read the whole list where a bound of `?k` was written
+out, `(?k >= "n05000")`: only a bound that a variable holds reached the scan.
+Where a bound was computed from a fact by a chain of formulas, or another
+premise named the list, what was read followed the order the premises were
+written in. A window of 50 over a list of 600, its bounds written out, read
+650 rows, and 5,400 where nothing said which of three lists.
+
+What this changes for you:
+
+- A bound written out narrows the read as one that a variable holds does, from
+  either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
+  reads 100 rows, and 450.
+- The order of the premises decides less of what such a rule reads. It still
+  does where two ways to go on cost the same by the planner's count. The
+  premises that lead to a bound of the key are read before the list, unless they
+  read the entries' own members. So are those that name the list, where the
+  bound is written out or is of the same thing: the page a window is of names
+  its list and holds its bounds. Where the two have nothing to do with each
+  other, the window of every list is read, as before, and not once for each pair.
+- On a replica that holds none of the database, no window measured waits more
+  round trips than before, of one layer or three. The first page of two lists of
+  6,000 took up to 79 round trips and 146 requests, and takes 6 and 7.
+- The answers are the same. A bound that can be no key gives no range on its
+  side, and the comparison still filters each row.
+
+Why: the spelling of a query must not decide what it costs, and a written bound
+is how the first page of every list is asked for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -5576,6 +5613,40 @@ What this changes for you:
 - A rule whose firing would derive a non-bytes `dialog.rule/source` has that firing set aside with the `ReservedRelation` reason instead of the `InvalidRule` one.
 
 Why: what the check accepts must commit. The check took a hand-written rule body that the commit then refused, and the commit refused a non-body with an error that said it was a broken rule rather than a write into Dialog-DB's own relation.
+
+### Two reads joined on what they share answer every row, whatever order each answers in
+
+[#1599](https://github.com/dialog-db/dialog-db/pull/1599), for [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+
+Two reads whose ranges are of like size are merged: each is read once, in
+the order of the variable they share. Some reads do not answer in that
+order, and were merged as if they did, which lost rows. The merge now takes
+the rows of such a read as they come, and looks each up among the rows of
+the other. The choice of which reads are merged is as before.
+
+What this changes for you:
+
+- A rule or a select that joins one of these with another read may answer
+  rows it left out, and an optional premise after one no longer says
+  "absent" of a fact that is there:
+  - a relation some rule derives, a recursion's among them, where facts of
+    it are written too;
+  - a read `:in ?l` of one value, joined on its value, where a layer holds
+    a claim that its winner beats;
+  - every entry of a keyed collection, joined on the entity;
+  - a read joined on values too long to stand in a key (over 4 KiB);
+  - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
+    its beginning, of the attributes of a domain, and of a value an
+    earlier premise binds under an attribute that varies.
+- Where such a read is merged, the rows of the other read are held in
+  memory, as far as they were read. The rows come in another order.
+- Such a read is read whole and sorted before the first row is answered where
+  two of them are merged, where it is an optional premise, or where two reads
+  repeat a row for each layer or value.
+
+Why: whether two reads are merged depends on the sizes of their ranges, so
+facts that had nothing to do with a query changed its answer, and nothing
+was reported.
 
 ### Breaking: no stored rule concludes a relation only the notation lays
 
