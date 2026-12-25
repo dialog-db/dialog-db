@@ -3267,18 +3267,20 @@ What this changes for you:
   that another layer alone holds, a session's say, is not used. The overlay of a
   branch is `:session` to the branch, and to a stack over it, whose session layer
   is its own, a part of `:memory`, as it is for every fact.
-- A claim is stored under its short name, so one read of the name gives it. A
-  document that does nothing but read every fact of one relation it does not
-  claim, `(select (?t :todo/title ?x))`, waits one round trip more through a
-  stack than one that claims it, on a replica that holds none of the database.
-  No other document measured waits more, and an app that writes its claims in the
-  document pays nothing.
+- A claim is stored under its short name, so one read of the name gives it. An
+  app that writes its claims in the document pays nothing. A name that is not
+  claimed is looked up, and the first time a replica uses it that can take one
+  round trip more: for a document that only reads every fact of a relation,
+  `(select (?t :todo/title ?x))`, or that makes a rule or an effect of the name.
+  Once the replica holds the name, no document measured waits more.
 - A document that writes its claims reads the first facts of its selects while it
   asks whether the claims are stored, so on such a replica 16 claims and 16
   selects wait for 2 round trips and not 17.
 - `(retract claim:…)` takes a claim back, under every name it has.
-- A claim that is stored is not written again, so a document of claims and
-  reads makes no revision when it is evaluated again.
+- A claim that is stored is not written again, nor is its other name, `@name`,
+  or the comment above it, so a document of claims and reads makes no revision
+  when it is evaluated again. A relation of your own said of a claim, `@my/tag`,
+  is written each time, as an `assert` is.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
   `Claim::refers` gives the entity the claim is stored as.
 - What a concept declares for itself is not stored as a claim. The concept is

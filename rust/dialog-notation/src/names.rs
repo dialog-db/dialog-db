@@ -24,8 +24,9 @@
 //!
 //! What applying the document reads first, whatever the names come to, is
 //! read beside the names: the index of the rules, and what the entities
-//! it writes hold. So a replica that holds none of it waits for the names
-//! no longer than for these (`tests/evaluation_trips.rs`).
+//! it writes hold. What the name alone says to read next, every fact of a
+//! relation or where a rule is stored, can wait one round trip more the
+//! first time a replica uses the name (`tests/evaluation_trips.rs`).
 //!
 //! Only text checked anew looks a name up. What is compiled holds the
 //! relation in full, so no stored rule, standing query or document already
@@ -376,21 +377,31 @@ async fn warm<S: Read<E>, E: Reader>(
     .await;
 }
 
-/// The claims `checked` makes that the primary of `store` holds, where a
-/// document writes them, each by its entity and its short name: a claim is
-/// named by what it says, so one that is there need not be written again,
-/// and a document that claims what is claimed already and only reads
-/// changes nothing.
+/// What a document says of claims that the database holds already, so it is
+/// not written again.
+#[derive(Debug, Default)]
+pub(crate) struct Standing {
+    /// The claims, each by its entity and its short name.
+    pub(crate) claims: BTreeSet<(Entity, String)>,
+    /// What is said of a claim beside it: another name, `@name`, and a
+    /// description.
+    pub(crate) said: Vec<crate::Meta>,
+}
+
+/// The claims `checked` makes, and what it says of them, that the primary of
+/// `store` holds, where a document writes them: a claim is named by what it
+/// says, so one that is there need not be written again, and a document
+/// that claims what is claimed already and only reads changes nothing.
 ///
 /// They are asked for together, and beside them what applying the document
-/// and answering its selects read first, so that asking makes no round trip of its own
-/// (`tests/evaluation_trips.rs`). One the document also retracts is not
+/// and answering its selects read first, so that asking makes no round trip
+/// of its own (`tests/evaluation_trips.rs`). One the document also retracts is not
 /// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,
     env: &E,
-) -> BTreeSet<(Entity, String)> {
+) -> Standing {
     let retracted: BTreeSet<&Entity> = checked
         .steps()
         .iter()
@@ -408,10 +419,10 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         })
         .collect();
     if claims.is_empty() {
-        return BTreeSet::new();
+        return Standing::default();
     }
     let Some(primary) = primary() else {
-        return BTreeSet::new();
+        return Standing::default();
     };
     let primary = &primary;
     let held = join_all(claims.iter().map(|claim| async move {
@@ -421,6 +432,29 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         let values = store.read(values, &[], env).await.ok()?.rows;
         let holds = values.iter().any(|fact| fact.is == stored.value);
         holds.then(|| (stored.this.clone(), stored.name.clone()))
+    }));
+    let said = checked.steps().iter().filter_map(|step| match step {
+        Step::Relate(said) => {
+            let of = match said.the.as_str() == CLAIM_VALUE {
+                true => claimed::entity(&said.is).ok()?,
+                false => said.of.clone(),
+            };
+            (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
+        }
+        _ => None,
+    });
+    let said = join_all(said.map(|said| async move {
+        let query = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(said.the.clone())),
+            Term::from(said.of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        )
+        .with_layer(Term::from(primary.clone()));
+        let held = store.read(query, &[], env).await.ok()?.rows;
+        held.iter()
+            .any(|fact| fact.is == said.is)
+            .then(|| said.clone())
     }));
     let on = claims
         .iter()
@@ -444,8 +478,12 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             .take(AHEAD)
             .map(|query| store.begin(query, env)),
     );
-    let (held, _, _) = join3(held, warm(on, written, store, env), asked).await;
-    held.into_iter().flatten().collect()
+    let ahead = join(warm(on, written, store, env), asked);
+    let (claims, said, _) = join3(held, said, ahead).await;
+    Standing {
+        claims: claims.into_iter().flatten().collect(),
+        said: said.into_iter().flatten().collect(),
+    }
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

@@ -456,8 +456,22 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_ne!(second, first);
     desk.submit(renamed).await?;
     assert_eq!(desk.branch.revision(), second);
+    // Neither is another name of it, or what a comment says of it.
+    let said = format!(
+        "; What is to be done.\n(claim (:todo/title text) :app.todo/title @name :todo/what) {TITLES}"
+    );
+    desk.submit(&said).await?;
+    let third = desk.branch.revision();
+    assert_ne!(third, second);
+    desk.submit(&said).await?;
+    assert_eq!(desk.branch.revision(), third);
     let this = stored(renamed)?.this;
+    // Retracted and claimed again in one document, all of it stands.
+    desk.submit(&format!("(retract {this}) {said}")).await?;
+    let what = "(select (?t :todo/what ?x))";
+    no_refusal(&desk.check(what).await?);
     desk.submit(&format!("(retract {this})")).await?;
+    assert!(matches!(desk.refused(what).await?, Error::Undeclared(_)));
     desk.submit(renamed).await?;
     assert_eq!(desk.submit("(select (?t :task/label ?x))").await?.len(), 0);
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));

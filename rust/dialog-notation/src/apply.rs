@@ -531,7 +531,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 report.did.push(Did::Claimed(stored.clone()));
                 // One the store holds is not written again, so a document
                 // of claims that are there and reads makes no revision.
-                if !standing.contains(&(stored.this.clone(), stored.name.clone())) {
+                if !standing
+                    .claims
+                    .contains(&(stored.this.clone(), stored.name.clone()))
+                {
                     transaction = transaction.assert(stored.clone());
                 }
             }
@@ -580,7 +583,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Relate(meta) => {
                 did.push(Did::Related(meta.clone()));
-                transaction.assert(meta.clone())
+                match standing.said.contains(meta) {
+                    true => transaction,
+                    false => transaction.assert(meta.clone()),
+                }
             }
             Step::Retract(statement) => {
                 did.push(Did::Retracted(statement.clone()));
