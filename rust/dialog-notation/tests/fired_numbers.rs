@@ -1,0 +1,131 @@
+//! An effect fires on a number as a rule of the same body reads it: where
+//! the claim its head reads is of a type that reads the number stored as
+//! another, the effect writes what the rule concludes (#1120).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The head an effect fires by, the rest of its body, and what it writes.
+const BODIES: [(&str, &str, &str); 8] = [
+    ("(?x :a/n* ?v)", "", "?v"),
+    ("(?x :a/n* _)", "", "true"),
+    ("(?x :a/one ?v)", "", "?v"),
+    ("(?x :a/n* ?v)", "(?v > 1)", "?v"),
+    ("(?x :a/n* ?v)", "(?x :b/n* ?v)", "?v"),
+    ("(?x :a/n* ?v)", "(?x :b/any* ?v)", "?v"),
+    ("(?x :a/one ?v)", "(?x :b/one ?w)", "[?v ?w]"),
+    ("(?x :a/n* 2)", "", "true"),
+];
+
+/// What each document of `commits` leaves to be read of `body`: by a rule,
+/// and written by an effect, an effect with the head's read again behind
+/// an `induce`. An effect does not take back what it wrote, so the rows of the
+/// rule after every commit are the ones to compare.
+async fn written(
+    claim: &str,
+    body: (&str, &str, &str),
+    commits: &[String],
+) -> Result<[Vec<String>; 3]> {
+    let (head, rest, value) = body;
+    let mut notebook = Notebook::open().await?;
+    for line in [
+        format!(
+            "(claim (:a/n* {claim}) :eg.a/n) (claim (:a/raw* any) :eg.a/n)
+             (claim (:a/one {claim}) :eg.a/one) (claim (:a/rawone any) :eg.a/one)
+             (claim (:b/n* {claim}) :eg.b/n) (claim (:b/any* any) :eg.b/n)
+             (claim (:b/one {claim}) :eg.b/one) (claim (:b/rawone any) :eg.b/one)
+             (claim (:o/rule* any) :eg.o/rule) (claim (:o/effect* any) :eg.o/effect)
+             (claim (:o/induce* any) :eg.o/induce)"
+        ),
+        format!("(concept (?x :o/rule* {value}) {head} {rest})"),
+        format!("(effect {head} :name :ef.x/e {rest} (assert (?x :o/effect* {value})))"),
+        format!("(induce {{:when #{{{head} {rest}}} :assert #{{(?x :o/induce* {value})}}}})"),
+    ] {
+        notebook.submit(&line).await?;
+    }
+    // A number is one however it is spelled: a rule's 2.0 is stored and read
+    // back through `any` as 2.
+    let plain = |row: String| {
+        row.replace(".0)", ")")
+            .replace(".0]", "]")
+            .replace(".0 ", " ")
+    };
+    let said = |rows: Vec<String>, form: &str| {
+        let mut rows: Vec<String> = (rows.into_iter())
+            .map(|row| plain(row.replace(&format!(":o/{form}*"), ":o/rule*")))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let mut concluded = std::collections::BTreeSet::new();
+    for commit in commits {
+        notebook.submit(commit).await?;
+        concluded.extend(said(
+            notebook.submit("(select (?x :o/rule* ?v))").await?.0,
+            "rule",
+        ));
+    }
+    let effect = notebook.submit("(select (?x :o/effect* ?v))").await?.0;
+    let induce = notebook.submit("(select (?x :o/induce* ?v))").await?.0;
+    Ok([
+        concluded.into_iter().collect(),
+        said(effect, "effect"),
+        said(induce, "induce"),
+    ])
+}
+
+/// The number written alone, after another, and beside a second field.
+#[dialog_common::test]
+async fn it_fires_on_the_number_its_heads_type_reads() -> Result<()> {
+    let mut wrong = Vec::new();
+    let mut rows = 0;
+    for (claim, numbers) in [
+        ("integer", ["2.5", "2.0", "-2.5"]),
+        ("natural", ["2.5", "2.0", "-2.5"]),
+        ("float", ["9007199254740993", "2", "2.5"]),
+        ("any", ["2.5", "2.0", "2"]),
+    ] {
+        for number in numbers {
+            let both = format!(
+                "(assert (s:1 :a/raw* {number})) (assert (s:1 :b/any* {number}))
+                 (assert (s:1 :a/rawone {number})) (assert (s:1 :b/rawone {number}))"
+            );
+            let one = "(assert (s:1 :a/raw* 1)) (assert (s:1 :b/any* 1))
+                       (assert (s:1 :a/rawone 1)) (assert (s:1 :b/rawone 1))";
+            let second =
+                format!("(assert (s:1 :b/any* {number})) (assert (s:1 :b/rawone {number}))");
+            let first =
+                format!("(assert (s:1 :a/raw* {number})) (assert (s:1 :a/rawone {number}))");
+            for commits in [
+                vec![both.clone()],
+                vec![one.to_string(), both.clone()],
+                vec![second.clone(), first.clone()],
+            ] {
+                for body in BODIES {
+                    let [rule, effect, induce] = written(claim, body, &commits).await?;
+                    rows += rule.len();
+                    if rule != effect || rule != induce {
+                        wrong.push(format!(
+                            "{claim} {number} {body:?} over {} commits: rule {rule:?}, effect {effect:?}, induce {induce:?}",
+                            commits.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(rows > 300, "the bodies answer something: {rows}");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
