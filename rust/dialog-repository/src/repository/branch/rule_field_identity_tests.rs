@@ -24,6 +24,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt as _;
 
+use super::second_body_tests::errors;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -918,6 +919,10 @@ async fn two_bodies_scenario<S: PeerSpace>(
         assert!(
             rule.fires(&repo, &branch, session).await?,
             "beside each other, the rule fires"
+        );
+        assert!(
+            errors(&branch, session, &entity).await?.is_empty(),
+            "both are the rule's, so neither is reported"
         );
     }
     if retract {
