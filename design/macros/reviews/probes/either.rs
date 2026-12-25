@@ -139,15 +139,65 @@ async fn either() -> Result<()> {
     }
     let mut n = [0usize; 4];
     for (rule, ask) in cases {
-        let (m, warned) = run(&if std::env::var("STORED").is_ok() { vec![format!("{CLAIMS}{macros}"), rule.clone(), FACTS.into(), ask.into()] } else { vec![format!("{CLAIMS}{macros}{rule}"), FACTS.into(), ask.into()] }).await?;
-        let (h, _) = run(&[format!("{CLAIMS}{hand}{}", by_hand(&rule)), FACTS.into(), ask.into()]).await?;
+        let (m, warned) = run(&if std::env::var("SELECT").is_ok() { vec![format!("{CLAIMS}{rule}"), FACTS.into(), format!("{macros}{ask}")] } else if std::env::var("STORED").is_ok() { vec![format!("{CLAIMS}{macros}"), rule.clone(), FACTS.into(), ask.into()] } else { vec![format!("{CLAIMS}{macros}{rule}"), FACTS.into(), ask.into()] }).await?;
+        let (h, _) = run(&[format!("{CLAIMS}{hand}{}", by_hand(&rule)), FACTS.into(), by_hand(ask)]).await?;
         n[0] += 1;
         match (&m, &h) {
-            (Ok(a), Ok(b)) if a == b => { n[1] += 1; if show { println!("%%SAME ({warned}) {rule}\n     {a:?}"); } if warned == 0 { println!("%%NOT WARNED {rule}"); } }
-            (Err(_), Err(_)) => { n[2] += 1; println!("%%BOTH REFUSE {rule}\n     M {}\n     H {}", m.unwrap_err().chars().take(260).collect::<String>(), h.unwrap_err().chars().take(200).collect::<String>()); }
-            _ => { n[3] += 1; println!("%%DIFFER {rule}\n     M {}\n     H {}", format!("{m:?}").chars().take(420).collect::<String>(), format!("{h:?}").chars().take(420).collect::<String>()); }
+            (Ok(a), Ok(b)) if a == b => { n[1] += 1; if show { println!("%%SAME ({warned}) {rule}\n     {a:?}"); } if warned == 0 { println!("%%NOT WARNED {rule} {ask}"); } }
+            (Err(_), Err(_)) => { n[2] += 1; println!("%%BOTH REFUSE {rule} {ask}\n     M {}\n     H {}", m.unwrap_err().chars().take(260).collect::<String>(), h.unwrap_err().chars().take(200).collect::<String>()); }
+            _ => { n[3] += 1; println!("%%DIFFER {rule} {ask}\n     M {}\n     H {}", format!("{m:?}").chars().take(420).collect::<String>(), format!("{h:?}").chars().take(420).collect::<String>()); }
         }
     }
     println!("%%all {} same {} both refuse {} differ {}", n[0], n[1], n[2], n[3]);
+    Ok(())
+}
+
+const CHANGES: [&str; 6] = [
+    "(assert (t:4 :todo/dropped true)) (retract (t:3 :todo/done true))",
+    "(retract (t:1 :todo/tag* \"a\")) (assert (t:2 :todo/tag* \"a\")) (assert (t:4 :todo/note* \"z\"))",
+    "(retract (t:3 :todo/dropped true)) (assert (t:2 :todo/done true))",
+    "(assert (t:1 :todo/size 1)) (assert (t:4 :todo/rank 9)) (retract (t:3 :todo/size 7))",
+    "(assert (t:5 :todo/title \"five\")) (assert (t:5 :todo/done true)) (assert (t:5 :todo/rank 2)) (assert (t:5 :todo/list l:1))",
+    "(retract (t:2 :todo/done true)) (retract (t:2 :todo/dropped true)) (assert (t:1 :todo/title \"uno\"))",
+];
+/// Each select of CASES kept live over CHANGES, against itself asked anew.
+#[tokio::test]
+async fn live() -> Result<()> {
+    use dialog_notation::live::Live;
+    use dialog_notation::Step;
+    let mut macros = String::new();
+    let mut hand = String::new();
+    for (form, said, made) in FORMS {
+        for m in made { macros.push_str(&format!("(deduce (?f :syntax/expansion* `{m}) (?f :syntax/form `{form}))")); if !form.contains("three") && !form.contains("busy") { hand.push_str(&format!("(deduce {said} {m})")); } }
+    }
+    let Ok(file) = std::env::var("CASES") else { return Ok(()) };
+    let sort = |rows: Vec<String>| { let mut r = rows; r.sort(); r };
+    let (mut n, mut bad, mut steps) = (0, 0, 0);
+    for line in std::fs::read_to_string(file)?.lines() {
+        let ask = line.trim_start_matches('|');
+        let (op, profile) = test_session_with_peer().await;
+        let repo = test_repo(&op, &profile).await;
+        let branch = repo.branch("main").open().perform(&op).await?;
+        let mut analyzer = Analyzer::new()?;
+        for text in [format!("{CLAIMS}{hand}"), FACTS.to_string()] { let c = syntax_rules::check(&analyzer, &text, &op).await?; apply(&mut analyzer, &branch, &c, &op).await?; }
+        let checked = syntax_rules::check(&analyzer, &format!("{macros}{ask}"), &op).await?;
+        let Some(Step::Query(q)) = checked.steps().iter().find(|s| matches!(s, Step::Query(_))) else { continue };
+        let live = Live::new(branch.clone());
+        let mut standing = live.standing((**q).clone())?;
+        n += 1;
+        let mut held: Vec<String> = vec![];
+        for change in [""].into_iter().chain(CHANGES) {
+            if !change.is_empty() { let c = syntax_rules::check(&analyzer, change, &op).await?; apply(&mut analyzer, &branch, &c, &op).await?; }
+            for _ in 0..2 { match standing.poll(&op).await { Ok(Some(rows)) => held = rows.iter().map(ToString::to_string).collect(), Ok(None) => {}, Err(e) => { println!("%%POLL {ask} {e}"); } } }
+            let now = apply(&mut analyzer, &branch, &checked, &op).await?;
+            let mut again = vec![]; for f in now.answers.forms { again.extend(f.answered?.iter().map(ToString::to_string)); }
+            let by = syntax_rules::check(&analyzer, &by_hand(ask), &op).await?;
+            let mut said = None; if by.refusals().next().is_none() { let mut v = vec![]; for f in apply(&mut analyzer, &branch, &by, &op).await?.answers.forms { v.extend(f.answered?.iter().map(ToString::to_string)); } said = Some(sort(v)); }
+            steps += 1;
+            let (h, a) = (sort(held.clone()), sort(again));
+            if h != a || said.as_ref().is_some_and(|s| *s != a) { bad += 1; if bad < 12 { println!("%%LIVE {ask} after {change}\n   live {h:?}\n   anew {a:?}\n   hand {said:?}"); } }
+        }
+    }
+    println!("%%live selects {n} steps {steps} differ {bad}");
     Ok(())
 }

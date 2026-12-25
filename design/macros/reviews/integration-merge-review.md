@@ -346,3 +346,43 @@ is left is what the issue asks: the document that writes it is accepted.
 
 Not run: wasm, the filesystem store, subscriptions, origins, approved pairs, and
 the branch's own suites.
+
+## Rules held, and forms in a select, at `1bbe349e9`
+
+**E1 and E2 are fixed.** The 581 rules of `probes/either.rs` end as before but for
+the views, whose refusal now names the premise and the way around it, and the
+concept given two values, now refused as the one rule over a relation defined
+twice is. Nothing else came to be refused.
+
+**What a check holds.** `probes/rules-held.rs` writes 19 rules to two branches of
+one repository, through one session and through a second on the same storage: it
+adds, retracts, approves and takes approvals back at random, with rules refused
+alone and only together, denials, folds and rules that lead to others. After each
+change it checks a text on both branches in the first session and on the first
+branch in the second, as it is and with nothing held, and compares the
+diagnostics, the steps and the origins. In 94,800 checks, 81,200 answered from
+what was held, none differed. With the last rule left out of what tells a set,
+144 of 5,400 differ, so the comparison notices a stale set. With the order left
+out, none do in 5,500: the runs do not show that order matters, and the code
+keeps it. A set is told by entities read from the branch at each check, and an
+entity is the hash of its rule, which reading verifies, so a forged rule cannot
+stand in for another either (from reading).
+
+- Not of this change (ran): a branch handle opened before another session
+  committed checks by the rules it knew, held or not, in 7 of 100 of these
+  steps. That is what `check_on` says it does. A commit from such a handle fails
+  with a version mismatch.
+
+**Forms in a select.** 377 selects, 13 patterns with 29 lists of premises, asked
+with the forms and with a relation two rules conclude. 290 answer the same, 39
+are refused in both. Those 290 kept live over 6 changes answer after each what
+they do asked anew, and what the other spelling does.
+
+- **G1** (ran): the other 48 are refused, all for one reason. An expansion that is
+  one fact of several relations, `(?t :todo/done true :todo/rank 1)`, is refused in
+  a select, held or under `unless`, with one expansion or two: "nothing says what
+  #{(?t :todo/done true) (?t :todo/rank 1)} is". Written in the select by hand it
+  answers, and as a premise of a concept the form does too.
+
+Not run: a pull that brings rules in, wasm, the filesystem store, the branch's own
+suites, the cost.
