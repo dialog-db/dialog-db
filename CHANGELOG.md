@@ -2216,6 +2216,25 @@ anything it reads changed wrote at times its author did not name.
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
 
+### A sized number type is held to its size wherever a rule writes it
+
+[#1749](https://github.com/dialog-db/dialog-db/pull/1749), for [#1689](https://github.com/dialog-db/dialog-db/issues/1689).
+
+`(natural8 ?v)` beside a read, and `(option (natural8 ?v))` for a member of a
+record, were compiled to `natural`, without the size. A fact's own value and a
+member that has to be there kept it.
+
+What this changes for you:
+
+- `{:m (option ?v)}` under a claim of `{:m (option natural8)}` leaves out a
+  record whose `:m` is 300, as it leaves out one whose `:m` is a text. It gave
+  300. Under `float32` it gives the nearest `float32`, as the plain member does.
+- `(natural8 ?v)` alone does not hold of 300, and `(unless (natural8 ?v))`
+  keeps 300.
+- A rule with a sized type shows with it when it is read back.
+
+Why: a type means the same wherever it is written.
+
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
