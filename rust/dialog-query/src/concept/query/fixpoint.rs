@@ -50,10 +50,10 @@
 //! full fixpoint and joins the caller's bindings against the result
 //! afterwards.
 
-use super::ConceptQuery;
 use super::affected::{MovedRead, moved_reads};
 use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
+use super::{ConceptQuery, Reader};
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -702,8 +702,7 @@ fn in_component(
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
             Some((query, ranking)) => {
-                let plain =
-                    ranking.is_none() && query.terms.iter().count() == 2 && query.layer_free();
+                let plain = query.asks(ranking.as_ref(), Reader::Within).is_none();
                 (query, false, plain)
             }
             None => return Ok(None),

@@ -36,6 +36,7 @@ use crate::rule::deductive::within::{LAYER, Within};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Layers, Selection, Standing};
 use crate::selective::{Ranking, Selective};
+use crate::session::FactDetail;
 use crate::source::{LeaveOut, SelectRules, Unplaced};
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
@@ -2090,11 +2091,7 @@ impl ConceptQuery {
             // names the primary (decision A', taken by agents 2026-12-20,
             // to confirm), and must answer where it answered before. A
             // layer the read binds is still refused: no row holds one.
-            let asks = !(self.layer_free() || self.layer_constant() || self.reads_by_place())
-                || self.terms.get(DEDUCED).is_some()
-                || self.terms.get(CAUSE).is_some()
-                || ranking.is_some();
-            if asks {
+            if self.asks(ranking.as_ref(), Reader::Outside).is_some() {
                 let relation = self
                     .predicate
                     .attribute_field()
@@ -2155,6 +2152,28 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// What this query, a read of a relation's attribute concept elected by
+    /// `ranking`, asks of a fact that the rows of a cycle do not keep, where
+    /// the relation is on a cycle and `reader` reads it: the first of what it
+    /// asks. `None` where the rows answer it.
+    ///
+    /// Outside its cycle a relation read in a layer a constant names, or
+    /// once for each place, answers as one read in no layer does. A rule of
+    /// the cycle joins the rows themselves, so it may name none.
+    pub(crate) fn asks(&self, ranking: Option<&Ranking>, reader: Reader) -> Option<FactDetail> {
+        let outside = reader == Reader::Outside;
+        if !(self.layer_free() || outside && (self.layer_constant() || self.reads_by_place())) {
+            return Some(FactDetail::Layer);
+        }
+        if self.terms.get(CAUSE).is_some() {
+            return Some(FactDetail::Cause);
+        }
+        if self.terms.get(DEDUCED).is_some() {
+            return Some(FactDetail::Deduced);
+        }
+        ranking.map(|_| FactDetail::Pick)
     }
 
     /// Whether this query answers once for each place ([`by_place`]).
@@ -2957,6 +2976,15 @@ struct Candidate {
     /// answer.
     unbound: bool,
     source: Source,
+}
+
+/// Where a read of a relation on a cycle of rules stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// In a rule of the cycle.
+    Within,
+    /// Anywhere else.
+    Outside,
 }
 
 /// The parameter an attribute read binds whether a fact was deduced to,

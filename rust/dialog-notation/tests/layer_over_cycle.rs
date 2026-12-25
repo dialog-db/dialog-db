@@ -60,10 +60,11 @@ const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r
 const ONE: &str = "(p:1 :k/r* 5)";
 const BOTH: [&str; 2] = [ONE, "(p:2 :k/r* 5)"];
 
-/// What refuses or reports the reader names the relation and the member
-/// that binds the layer.
+/// What refuses or reports the reader names the relation and what is asked of
+/// it. Not the variable that binds the layer: a stored rule keeps no name its
+/// author gave.
 fn names_the_read(said: &str) {
-    for part in ["app.k/r", "?l", "layer", "cycle"] {
+    for part in ["app.k/r", "layer", "cycle"] {
         assert!(said.contains(part), "`{part}` is not in: {said}");
     }
 }
@@ -166,15 +167,16 @@ const HOPS: [&str; 2] = ["(n:1 :o/reach* n:2)", "(n:2 :o/reach* n:3)"];
 const PATHS: [&str; 3] = [HOPS[0], "(n:1 :o/reach* n:3)", HOPS[1]];
 
 /// The members that ask of a relation, `reach` or `via`, what the rows of
-/// a cycle do not keep: its layer, one value, or whether it was deduced. A
-/// cause is not spelled in the notation.
+/// a cycle do not keep: its layer, one value by an order, or whether it was
+/// deduced. A cause is not spelled in the notation. `claim/one` never failed
+/// a read: it is set aside as an absence test is, and its refusal is one with
+/// theirs (#1563).
 fn asking(relation: &str) -> Vec<String> {
     vec![
         format!("(?x :d/link* ?y :in ?l) (?y :o/{relation}* ?v :in ?l)"),
         format!("(?x :d/link* ?y) (?l = :memory) (?y :o/{relation}* ?v :in ?l)"),
         format!("(?x :d/link* ?y) (?y :o/{relation}* ?v :in :memory)"),
         format!("(?x :d/link* ?y) (?y :o/{relation}* (max ?v))"),
-        format!("(?x :d/link* ?y) (_ claim/one {{:the :app.o/{relation} :of ?y :is ?v}})"),
         format!(
             "(?x :d/link* ?y) (_ claim/many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
         ),

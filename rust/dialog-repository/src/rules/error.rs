@@ -25,7 +25,7 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -187,6 +187,21 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
+    /// The rule compiles, and reads a relation that the rules the branch
+    /// holds put on a cycle, asking of its facts what the rows of a cycle do
+    /// not keep: their layer, their cause, one of them picked, or whether
+    /// they were deduced. No read of what it concludes could answer, so it is
+    /// set aside; the relation answers without it.
+    Unkept {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation it reads.
+        relation: Entity,
+        /// What it asks of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl RuleError {
@@ -207,6 +222,7 @@ impl RuleError {
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::Unkept { .. } => "unkept",
         }
     }
 
@@ -223,6 +239,7 @@ impl RuleError {
             RuleError::Cycle { .. }
                 | RuleError::ReadsItself { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
         )
@@ -239,7 +256,8 @@ impl RuleError {
             .map(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)))
             .collect();
         let (QuarantineReason::Cycle { cycle, .. }
-        | QuarantineReason::TypedRecursion { cycle, .. }) = &reason;
+        | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unkept { cycle, .. }) = &reason;
         let concept = concluded
             .iter()
             .find(|concept| cycle.contains(concept))
@@ -270,7 +288,8 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`).
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
-            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
         };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
@@ -317,6 +336,7 @@ impl RuleError {
             RuleError::Cycle { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -327,6 +347,16 @@ impl RuleError {
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
+            QuarantineReason::Unkept {
+                relation,
+                asked,
+                cycle,
+            } => RuleError::Unkept {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                asked: asked.clone(),
+                cycle: cycle.clone(),
+            },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
@@ -399,6 +429,23 @@ impl Display for RuleError {
                     write!(f, " {concept}")?;
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
+            }
+            RuleError::Unkept {
+                relation,
+                asked,
+                cycle,
+                ..
+            } => {
+                write!(
+                    f,
+                    "the rule asks of {relation} {asked}, and {relation} is derived on a cycle \
+                     of rules, whose rows do not keep it, so the rule is set aside: read \
+                     {relation} without asking, or break the cycle, which goes through"
+                )?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                Ok(())
             }
             RuleError::ReadsItself { concept, cycle } => {
                 write!(f, "a read went round a cycle through")?;
