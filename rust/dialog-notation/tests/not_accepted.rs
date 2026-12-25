@@ -170,7 +170,7 @@ async fn it_refuses_the_positional_select() -> Result<()> {
 /// L7: the older rule about syntax.
 #[dialog_common::test]
 async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
-    let case = "(rule (syntax (assert ?f)) (expand (put ?f)))";
+    let case = "(rule (?form :syntax/expansion* `(assert ?f)) (?form :syntax/form `(put ?f)))";
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == case),
@@ -250,7 +250,7 @@ async fn it_refuses_prefix_and_labelled_formulas_and_unequal() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why == &format!("{call} is not a term: it applies no formula, and a list where a value stands is `[1 2 3]`")),
+                if why == &format!("{call} is not a term: it applies no formula, and parentheses are not data without a quote: a value of several items is `[1 2 3]`")),
             "{operator}: {refusal:?}"
         );
     }

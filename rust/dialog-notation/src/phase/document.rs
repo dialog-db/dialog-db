@@ -318,6 +318,7 @@ fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {
         steps,
         refused,
         by_macro,
+        ..
     } = rules.walked(tree);
     let mut macroed = Vec::new();
     let mut before = tree.clone();
@@ -336,6 +337,21 @@ fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {
             from.by_macro |= step.builtin;
             from
         };
+        // A step inside a form leaves the forms the tree stands for as
+        // many as they were: a way past the form, or past one of several.
+        let top = usize::from(several(&before).is_some());
+        if step.path.len() > top {
+            if step.builtin {
+                match step.path.first() {
+                    Some(Segment::Item(at)) if top == 1 && *at < made.len() => {
+                        made[*at] = stamp(made[*at]);
+                    }
+                    _ => made = made.iter().copied().map(stamp).collect(),
+                }
+            }
+            before = step.form.clone();
+            continue;
+        }
         let after = forms_of(&step.form).len();
         made = match step.path.as_slice() {
             [Segment::Item(at)] if *at < made.len() && after + 1 >= made.len() => {
@@ -811,7 +827,7 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
 fn equates_left(tree: &Syntax) -> bool {
     match tree {
         Syntax::Application(operator, operand) => {
-            if matches!(tree.applies(), Some("syntax" | "quote")) {
+            if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return false;
             }
             let left = matches!(
@@ -840,7 +856,7 @@ fn equates_left(tree: &Syntax) -> bool {
 fn equated_right(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Application(operator, operand) => {
-            if matches!(tree.applies(), Some("syntax" | "quote")) {
+            if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return tree.clone();
             }
             if let (

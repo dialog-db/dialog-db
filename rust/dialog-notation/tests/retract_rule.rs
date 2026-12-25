@@ -1207,10 +1207,9 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
 /// the other stays, and one text may retract them all.
 #[dialog_common::test]
 async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Result<()> {
-    const BOTH: &str = "(deduce {:when #{(expand (app/both ?a ?b))}
-                                 :assert #{(syntax (concept (?t ?a {:m ?y}) (?t :c/k ?y)))
-                                           (syntax (concept (?t ?b {:m ?y}) (?t :c/k ?y)))}
-                                 :name :both})";
+    const BOTH: &str = "(deduce {:when #{(?form :syntax/form `(app/both ?a ?b))}
+                                 :assert #{(?form :syntax/expansion* `(concept (?t ?a {:m ?y}) (?t :c/k ?y)))
+                                           (?form :syntax/expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
     const FORM: &str = "(app/both :k/w* :k/z*)";
     const READS: [&str; 2] = ["(select (?x :k/w* {:m ?v}))", "(select (?x :k/z* {:m ?v}))"];
     let mut analyzer = having(&[KEPT, BOTH])?;

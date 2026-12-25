@@ -168,6 +168,8 @@ define_formulas! {
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
 
+    "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
+
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
     "boolean/not"             => Not(Not, super::logic::NotQuery),

@@ -392,15 +392,9 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
         // A vector of rows, the whole of a read placed in markup, is no
         // element: the lay-out refuses it, `Unplaced`, naming what it is.
         Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => None,
-        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
-            Syntax::Reference(name) if name == crate::pattern::REST => {
-                let next = items
-                    .get(at + 1)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                Some(ShapeError::Malformed(
-                    format!("... {next}").trim_end().to_string(),
-                ))
+        Syntax::Tuple(items) => items.iter().find_map(|item| match item {
+            _ if crate::pattern::rest_of(item).is_some() => {
+                Some(ShapeError::Malformed(item.to_string()))
             }
             _ => unplaceable(item),
         }),
@@ -2207,6 +2201,8 @@ fn one(
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
+/// - `collection/partition` fixes what it gives, `match:` and `rest:`,
+///   once the collection it is given is fixed;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2240,6 +2236,21 @@ fn fixes(
         };
         return match subject_fixed && one(term, &relation, fixed, functional) {
             true => names(term),
+            false => Vec::new(),
+        };
+    }
+    // A partition gives the members that fit its pattern and the
+    // others, both of the collection it is given and of nothing else:
+    // the variables of its pattern are its own.
+    if let Syntax::Application(operator, operand) = premise
+        && operator.as_label() == Some(crate::compile::PARTITION)
+    {
+        return match operand.terms.get("of").is_some_and(all_fixed) {
+            true => ["match", "rest"]
+                .iter()
+                .filter_map(|part| operand.terms.get(*part))
+                .flat_map(names)
+                .collect(),
             false => Vec::new(),
         };
     }

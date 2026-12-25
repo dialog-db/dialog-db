@@ -388,7 +388,7 @@ pub(crate) fn row_field(at: usize) -> String {
 /// `value`, a pattern a fact's relation is matched by, with each part
 /// it does not name named, at any depth: a blank, the members of a map it
 /// does not name (a map in a fact is open, a record or a dictionary) and
-/// the items of a list after `...`. `fresh` names each. Taken apart from
+/// the items of a list `...` takes. `fresh` names each. Taken apart from
 /// the whole value by an equality, which is closed, it matches what the
 /// fact would. A set and a constant are left as they are.
 fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
@@ -416,13 +416,19 @@ fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
-                if dots(item) {
-                    named.push(item.clone());
-                    match items.get(at + 1) {
-                        Some(Syntax::Variable(run)) => named.push(Syntax::Variable(run.clone())),
-                        _ => named.push(fresh()),
-                    }
-                    break;
+                if let Some(run) = crate::pattern::rest_of(item) {
+                    named.push(crate::pattern::rest(match run {
+                        Syntax::Variable(run) => Syntax::Variable(run.clone()),
+                        Syntax::Blank => fresh(),
+                        // A pattern each of those items matches, named
+                        // as any pattern is: what names a part of it
+                        // takes a list.
+                        other => named_pattern(other, fresh),
+                    }));
+                    // The items written after the run are the last of
+                    // the list, each named as the first are.
+                    at += 1;
+                    continue;
                 }
                 named.push(named_pattern(item, fresh));
                 at += 1;

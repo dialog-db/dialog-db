@@ -672,9 +672,8 @@ fn respell(
             pattern => iter::once(("of".to_string(), write.of.clone()))
                 .chain(
                     pattern
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("is.{place}"), term.clone())),
                 )
                 .collect(),
@@ -3875,12 +3874,12 @@ mod tests {
             "when": [
                 {
                     "assert": { "with": {
-                        "a": { "the": "test/a", "as": "composite:list" },
+                        "a": { "the": "test/a", "as": "composite:tuple" },
                         "a.0": { "the": "test/a0", "as": "text:" }
                     } },
                     "where": {
                         "this": { "?": { "name": "this" } },
-                        "a": { "match": { "list": [
+                        "a": { "match": { "tuple": [
                             { "?": { "name": first } },
                             { "?": { "name": second } }
                         ] } },
@@ -3904,8 +3903,8 @@ mod tests {
     /// the concept's fields are re-keyed `#0`, `#1` before the labelling
     /// reads them, so no rule's atom holds two slots under one key, and
     /// the three spellings are three rules, each always named alike. The
-    /// entities are pinned as a rule's head became a set of writes; on
-    /// `a48d84a2` they were `rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ`,
+    /// entities are pinned as a tuple's wire word became `tuple`, which the
+    /// numbering of a rule's variables hashes; on `a48d84a2` they were `rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ`,
     /// `rule:EG8SVTdtQ1xjapfb45t6vRuPW3tF5z2nhmoP9nX2eYkM` and
     /// `rule:99NvGFqiwGvaHN5ks3kikZAmnnhVBQ5MhnqmkxQGiGzJ`.
     #[dialog_common::test]
@@ -3913,15 +3912,15 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:9b5D3LYBstkiLjdP2igFGwMyJLEL5z8Zi2c4irGFZ54e",
+                "rule:312SzYGJe4nv3kpM13SavmFidDjdLKCX9HUL6aYtA8ho",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:9GpUXLtp6TNdcbKfECw2FuuXGCJ9fP9PYbW8VxXcanmV",
+                "rule:2VVpeZrcztjXRtBY8SuHTesznGNsMFptA8W3S5TyopF6",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:9JVqvMWKhaQeqrtHmYGwSMrGtrCMbWwwZNoy6x5k5yM3",
+                "rule:C1D6cZA2VJYVNN4Zt9Eqtw7dV7fh8JtYueFSMe3zuLpa",
             ),
         ];
         let computed: Vec<String> = cases

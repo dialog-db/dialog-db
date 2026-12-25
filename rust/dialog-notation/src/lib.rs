@@ -222,6 +222,9 @@ mod select;
 pub mod store;
 pub mod supplied;
 mod syntax;
+#[doc(hidden)]
+#[cfg(feature = "repository")]
+pub mod syntax_rules;
 pub mod view;
 mod written;
 
@@ -237,6 +240,7 @@ pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, L
 pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
+pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
 pub use syntax::{Parameters, Said, Syntax};
@@ -325,6 +329,9 @@ impl Error {
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            Error::SetPattern(a, why) => Error::SetPattern(say(&a), why),
+            // The parts are shown as written.
+            Error::Collected(why) => Error::Collected(why),
             // The code is the author's, as written.
             Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -376,6 +383,7 @@ impl Error {
                 heads.iter().map(|head| say(head)).collect(),
                 say(&c),
             ),
+            Error::Together(places, rules, why) => Error::Together(places, rules, say(&why)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -406,6 +414,7 @@ impl Error {
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::Approves => Error::Approves,
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
                 write: say(&derived.write),
                 ..*derived
@@ -930,6 +939,20 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A set pattern, as written, whose parts do not say which of them
+    /// holds a member: two that can hold one member with neither the
+    /// more specific, a part written alone beside a run of the same, or
+    /// two the check cannot tell apart. It is refused where the rule
+    /// that holds it is written, by the engine's own check
+    /// ([`dialog_query::SetPatternError`]).
+    #[error("{0}: {1}")]
+    SetPattern(String, dialog_query::SetPatternError),
+    /// A rule uses a variable of `... PATTERN`, which holds what it took
+    /// of each member, for something other than writing it back under
+    /// `...` in what the rule concludes ([`CollectedError`]). It is
+    /// refused where the rule is written.
+    #[error("{0}")]
+    Collected(CollectedError),
     /// A rule about syntax refused a form with the code its author chose,
     /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
     /// colon, `svg/unknown-element`, and what was said. A caller matches
@@ -1023,6 +1046,15 @@ pub enum Error {
     /// taken.
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
+    /// A rule that names the approval of two rules about syntax,
+    /// `:syntax/approved-with*`, where it would give it: in what it
+    /// concludes or writes, or, for a rule about syntax, anywhere. A
+    /// member approves two rules, with an `assert` written out.
+    #[error(
+        "`:syntax/approved-with*` says that a member approved two rules together, and no rule \
+         says it: write it yourself, `(assert (rule:… :syntax/approved-with* rule:…))`"
+    )]
+    Approves,
     /// A write of a relation a concept derives, `(assert (todo:1
     /// :todo/home {:name "Away"}))`: a concept is read, never written,
     /// as a relation a Datalog rule derives or a SQL view that is not
@@ -1058,6 +1090,19 @@ pub enum Error {
     /// per row, is not built (the maintainer, 2026-12-02: open).
     #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
     Several(String, Vec<String>, String),
+    /// Rules about syntax that are each fine cannot be evaluated together:
+    /// the places of those rules among the forms they were read from, what
+    /// each is called, and why. Without any one of them the others can be.
+    #[error(
+        "the rules {rules} cannot be evaluated together: {2}",
+        rules = .0
+            .iter()
+            .zip(.1)
+            .map(|(place, rule)| format!("`{rule}` (form {})", place + 1))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )]
+    Together(Vec<usize>, Vec<String>, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
@@ -1274,7 +1319,7 @@ pub enum Error {
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(expand (toggle …))`: the word, and why. A word without a
+    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
     /// namespace is the core's, the prelude's written forms among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]

@@ -184,6 +184,8 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod laid_refusal_tests;
 #[cfg(test)]
+mod list_rule_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
@@ -244,6 +246,8 @@ mod review_port_a_tests;
 pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
+#[cfg(test)]
+mod rule_dispatch_tests;
 #[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]

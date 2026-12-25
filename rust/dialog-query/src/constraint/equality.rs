@@ -60,13 +60,13 @@ pub struct Equality {
     pub is: Pattern,
 }
 
-/// The kind a side of an equality has: a leaf's own, and a record for a
-/// map or a list, which is what a value of that shape is kept
+/// The kind a side of an equality has: a leaf's own, and any composite's
+/// for a map, a tuple or a list, which is what a value of that shape is kept
 /// as.
 fn kind_of(side: &Pattern) -> Option<Kind> {
     match side {
         Pattern::Term(term) => term.kind(),
-        _ => Some(Kind::from(ValueType::Map).union(&Kind::from(ValueType::List))),
+        _ => Some(Kind::from(ValueType::Composite)),
     }
 }
 
@@ -233,7 +233,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None

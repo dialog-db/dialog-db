@@ -51,7 +51,8 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
-use crate::identity::{NULL, RULE, field};
+use crate::corpus::Type as ValueType;
+use crate::identity::{NULL, RULE, field, type_name};
 use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::pattern::Pattern;
@@ -304,7 +305,7 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
         Shaped::Formula(cells) => ("formula", text(cells.formula().name())),
     };
     let parameters = shaped.parameters();
-    let terms = parameters
+    let mut terms = parameters
         .iter()
         .map(|(name, term)| {
             let reference = match parameters.shape(name) {
@@ -314,6 +315,17 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
             Some((text(name), reference))
         })
         .collect::<Option<Vec<_>>>()?;
+    // A read lists `deduced` among its parameters only where it is a
+    // variable. Written out, `true` or `false`, it says which facts are
+    // read, so it is part of the rule as it is of a read of no pattern.
+    if let Shaped::Read(read) = shaped
+        && read.deduced.is_constant()
+    {
+        terms.push((
+            text("deduced"),
+            term_reference(&Term::<Any>::from(&read.deduced))?,
+        ));
+    }
     Some(Type::MAP.map([
         (text("shaped"), text(kind)),
         (text("assert"), head),
@@ -363,9 +375,52 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
             Type::MAP.map(shape)
         }
         Pattern::List(list) => {
-            let mut shape = vec![(text("list:"), parts(list.items())?)];
-            if let Some(run) = list.run() {
-                shape.push((text("run"), term_reference(run)?));
+            let kind = match list.is_tuple() {
+                true => "list:",
+                false => "composite-list:",
+            };
+            let mut shape = vec![(text(kind), parts(list.items())?)];
+            // A run that is a pattern is named by the pattern, in
+            // place of the blank that stands for what it takes.
+            match list.each() {
+                Some(each) => shape.push((text("each"), pattern_reference(each)?)),
+                None => {
+                    if let Some(run) = list.run() {
+                        shape.push((text("run"), term_reference(run)?));
+                    }
+                }
+            }
+            // The last items, written only where there are some, so
+            // that a pattern with none is named as it was before.
+            if !list.after().is_empty() {
+                shape.push((text("after"), parts(list.after())?));
+            }
+            Type::MAP.map(shape)
+        }
+        // The parts in the pattern's own order, which neither the order
+        // they were written in nor a variable's name has a say in: the
+        // parts written alone, then the runs where there are some.
+        Pattern::Set(set) => {
+            let named = |patterns: Vec<&Pattern>| -> Option<Reference> {
+                Some(
+                    Type::LIST.list(
+                        patterns
+                            .into_iter()
+                            .map(pattern_reference)
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                )
+            };
+            // The set of what its parts are is named apart from the
+            // pattern that parts a set by the same parts.
+            let ones = match set.is_built() {
+                true => "members:",
+                false => "set:",
+            };
+            let mut shape = vec![(text(ones), named(set.ones().collect())?)];
+            let runs: Vec<&Pattern> = set.runs().collect();
+            if !runs.is_empty() {
+                shape.push((text("runs"), named(runs)?));
             }
             Type::MAP.map(shape)
         }
@@ -691,7 +746,7 @@ impl Node {
                 Type::MAP.map(
                     entries
                         .iter()
-                        .map(|(key, value)| (key.reference(), value.reference())),
+                        .map(|(key, value)| (keyed(key, value), value.reference())),
                 )
             }
             Node::List(items) => Type::LIST.list(items.iter().map(Node::reference)),
@@ -701,6 +756,24 @@ impl Node {
             Node::Bytes(bytes) => Reference::hash(bytes),
             Node::Unit => NULL.reference_of(&[]),
         }
+    }
+}
+
+/// The reference of a map's `key`, over `value`. A tuple and a list, as a
+/// member of a type and as the tag of a constant, go by the names they are
+/// identified by (see [`type_name`]) and not by the wire's words.
+/// Nothing else a wire form holds writes `tuple` or `list` over an empty map.
+fn keyed(key: &Node, value: &Node) -> Reference {
+    let Node::Text(word) = key else {
+        return key.reference();
+    };
+    let member = matches!(value, Node::Map(entries) if entries.is_empty());
+    match word.as_str() {
+        "tuple" if member => text("list"),
+        "list" if member => text("composite-list"),
+        "composite:tuple" => text(&type_name(ValueType::Tuple)),
+        "composite:list" => text(&type_name(ValueType::List)),
+        word => text(word),
     }
 }
 
@@ -1746,6 +1819,47 @@ mod tests {
         assert_ne!(read(Some("control:")), read(None));
         assert_ne!(read(Some("control:")), read(Some("memory:")));
         assert_eq!(read(Some("control:")), read(Some("control:")));
+    }
+
+    /// A read whose value is a pattern lists `deduced` among its
+    /// parameters only where it is a variable; written out, it is part
+    /// of its rule's identity all the same: left out, `true` and `false`
+    /// are three rules, and two alike are one.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_whether_a_pattern_read_asks_for_deduced_facts() {
+        use crate::proposition::shaped::{Read, Selected, Shaped};
+        use crate::{Cardinality, ConceptDescriptor, Pattern, Term, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |deduced: Term<bool>| {
+            let read = Shaped::read(Read {
+                the: Selected::Relation(Term::from(the!("probe.source/out"))),
+                cardinality: Cardinality::Many,
+                pick: None,
+                optional: false,
+                of: Term::<Entity>::var("this"),
+                is: Pattern::map([("map".to_string(), Term::<Any>::var("out"))])
+                    .expect("a map pattern"),
+                key: None,
+                cause: Term::blank(),
+                layer: Term::blank(),
+                deduced,
+            })
+            .expect("a read");
+            DeductiveRule::new(head.clone(), vec![Premise::Assert(read)])
+                .expect("the rule compiles")
+                .this()
+        };
+        let both = read(Term::blank());
+        let deduced = read(Term::from(true));
+        let written = read(Term::from(false));
+        assert_ne!(deduced, both, "fixing it to true is another rule");
+        assert_ne!(written, both, "fixing it to false is another rule");
+        assert_ne!(deduced, written, "true and false are two rules");
+        assert_eq!(read(Term::from(true)), deduced, "alike, one rule");
+        assert_eq!(read(Term::blank()), both, "alike, one rule");
     }
 
     /// Whether an attribute premise asks for deduced facts is part of

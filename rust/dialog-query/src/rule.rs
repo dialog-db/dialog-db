@@ -42,6 +42,8 @@ use std::sync::Arc;
 pub mod analyzer;
 pub mod body;
 pub mod canonical;
+/// What a rule may do with what a set's part collected.
+pub mod collected;
 /// Deductive rule definitions for deriving new facts.
 pub mod deductive;
 /// Inductive rule definitions (a.k.a. effects).
@@ -651,6 +653,13 @@ fn compile_rule_as<T: Compile>(
             ),
         });
     }
+    // What a set's part collected has an order no set has, and is read
+    // nowhere but under a run of a set in the head. Asked of every rule
+    // its writer compiles, one a peer stored among them, and of none the
+    // engine rebuilds of one, whose patterns may be lowered.
+    if spelling == Spelling::Stored {
+        collected::check(&premises, writes.as_ref(), &reduce)?;
+    }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
     // A write's lowering names what it adds apart from a premise's: a
@@ -1086,12 +1095,13 @@ fn encodable_constants(
         {
             spelled(Some(type_of.is.clone()))?;
         }
-        // A constant inside a map or a list of terms is stored as one
-        // is anywhere else.
+        // A constant or a type inside a map or a list of terms is stored as
+        // one is anywhere else.
         for (_, pattern) in premise.parameters().shapes() {
             for term in pattern.terms() {
-                if let Term::Constant(value) = term {
-                    refuse(value)?;
+                match term {
+                    Term::Constant(value) => refuse(value)?,
+                    variable => spelled(variable.kind())?,
                 }
             }
         }

@@ -64,7 +64,7 @@ pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Err
     }
 }
 
-/// What working the formula `name` out over `input` walks, for the fuel
+/// What working the formula `name` out over `input` walks, for the budget
 /// it burns ([`crate::pattern::burn`]): `input` once, and for
 /// `syntax/bound` once more for each field of the head's record it may
 /// put a list in, each field compared with the others. Counted no
@@ -164,9 +164,9 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
             ));
         }
         let given = BTreeMap::from([(variable.to_string(), list.clone())]);
-        // What is made burns fuel as it is made: the list is copied into
+        // What is made burns budget as it is made: the list is copied into
         // every place the variable is written, so what a body of `k`
-        // premises each naming it makes is `k` lists. Out of fuel, the
+        // premises each naming it makes is `k` lists. Out of budget, the
         // formula gives up, and its caller refuses the form.
         if !burn_put(&value, variable, &list) {
             return Ok(None);
@@ -330,7 +330,7 @@ pub(crate) fn bound_at(
 
 /// Burn what putting `list` where `variable` is written in `tree` makes
 /// ([`crate::pattern::burn`]): `tree` copied, and `list` copied for each
-/// place `variable` is written in it. `false` where the fuel ran out.
+/// place `variable` is written in it. `false` where the budget ran out.
 fn burn_put(tree: &Syntax, variable: &str, list: &Syntax) -> bool {
     crate::pattern::burn_with(|most| {
         let copy = crate::pattern::copy_upto(tree, most);

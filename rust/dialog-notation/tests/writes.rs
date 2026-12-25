@@ -192,8 +192,8 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
 fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
     let form = |attributes: &str| {
         format!(
-            "(deduce {{:when #{{(expand (demo/copied ?t))}}
-               :assert #{{(syntax (assert (?t :out/text* \"copied\")))}} {attributes}}})"
+            "(deduce {{:when #{{(?form :syntax/form `(demo/copied ?t))}}
+               :assert #{{(?form :syntax/expansion* `(assert (?t :out/text* \"copied\")))}} {attributes}}})"
         )
     };
     type Is = fn(&Error) -> bool;

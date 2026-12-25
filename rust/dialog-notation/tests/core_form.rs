@@ -91,7 +91,7 @@ fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
 
 /// How many rules about syntax a fixture holds.
 fn definitions(fixture: &str) -> usize {
-    fixture.matches("(expand ").count()
+    fixture.matches(":syntax/form ").count()
 }
 
 /// How many times `part` stands in `forms`.
@@ -226,17 +226,17 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 #[dialog_common::test]
 fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
     let lets_be =
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :when #{... ?premise} ... _}))}
-         :assert #{(syntax (induce {:when    #{... ?premise}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :when (option #{... ?premise}) ... _}))}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}
          :name   :do/write})";
     assert!(KEYS.contains(lets_be));
     let keeps = KEYS.replace(
         lets_be,
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
-         :assert #{(syntax (induce {:assert #{(x:1 :item/made {... ?keys})}}))}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :when (option #{... ?premise}) ... ?keys}))}
+         :assert #{(?f :syntax/expansion* `(induce {:assert #{(x:1 :item/made {... ?keys})}}))}
          :name   :do/write})",
     );
     let rules = expanded(
@@ -253,11 +253,11 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
 }
 
 /// The shape with its effects in one set takes the other shape's rules
-/// and three more, one for each kind of effect it takes into its set.
+/// and one more, which parts the effects of its set by their kind.
 #[dialog_common::test]
 fn it_counts_the_rules_each_shape_takes() {
     assert_eq!(definitions(KEYS), 8);
-    assert_eq!(definitions(EFFECTS), 11);
+    assert_eq!(definitions(EFFECTS), 9);
 }
 
 /// The example run on a branch: adding an item names it and tags it new

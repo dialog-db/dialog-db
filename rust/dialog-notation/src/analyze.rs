@@ -153,6 +153,12 @@ impl State {
             .chain(passing.iter().copied())
             .collect();
         let mut primitives = Vec::new();
+        // Where each tree kept stands among `primitives`, by its number
+        // ([`crate::syntax::numbered`]), in the order kept: a rule given
+        // again is found among the few of its number, not by comparing
+        // it with every rule before it.
+        let mut numbered: std::collections::HashMap<u64, Vec<usize>> =
+            std::collections::HashMap::new();
         for (at, rules) in done {
             // A select answers as it is written, by the relation its head
             // names, so one is a repeat only of the same select: two may
@@ -172,12 +178,14 @@ impl State {
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
                 let stored_fold = own_fold && !phased.laid.contains(&at);
-                let kept = primitives
-                    .iter()
-                    .zip(&self.origin)
-                    .position(|(kept, origin)| {
-                        *kept == rule && alike.is_none_or(|first| *origin == first || *origin == at)
-                    });
+                let number = crate::syntax::numbered(&rule);
+                let kept = numbered.get(&number).and_then(|same: &Vec<usize>| {
+                    same.iter().copied().find(|kept| {
+                        let origin = self.origin[*kept];
+                        primitives[*kept] == rule
+                            && alike.is_none_or(|first| origin == first || origin == at)
+                    })
+                });
                 // An effect a revoke between may take is no repeat: it is
                 // installed again, and a revoke that left it leaves it the
                 // one rule it is. Which names it goes by a branch says, so
@@ -192,10 +200,12 @@ impl State {
                     });
                 match kept {
                     _ if revoked => {
+                        numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }
                     Some(first) if stored_fold && self.origin[first] != at => {
+                        numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }
@@ -215,6 +225,7 @@ impl State {
                         }
                     }
                     _ => {
+                        numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }
@@ -801,6 +812,14 @@ impl Analyzer {
     /// ```
     pub fn is_current(&self, checked: &crate::Checked) -> bool {
         checked.edition == self.edition
+    }
+
+    /// An analyzer of the rules that rules about syntax are lowered to
+    /// ([`crate::phase::Rules::for_lowered`]).
+    pub(crate) fn for_lowered() -> Result<Self, Error> {
+        let mut analyzer = Analyzer::new()?;
+        analyzer.state.agreed = analyzer.state.agreed.for_lowered();
+        Ok(analyzer)
     }
 
     /// This analyzer, for a host that serves the commands `attributes`

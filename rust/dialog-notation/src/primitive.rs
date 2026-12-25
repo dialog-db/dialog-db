@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::rest_of;
 use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
@@ -154,7 +154,7 @@ pub enum Term {
     Symbol(String),
     /// An application of a formula, standing for its `is:` value.
     Formula(Box<Formula>),
-    /// A struct, `{key value}`, a list, `[a b]`, or a quoted form,
+    /// A struct, `{key value}`, a tuple, `[a b]`, or a quoted form,
     /// `'(todo ?t)`, the form as data. With no variable in it, it is a
     /// value; with one, a pattern. A quoted form holds none: its `?t` is
     /// a literal.
@@ -332,6 +332,13 @@ pub struct Rule {
 /// its tree.
 pub const QUOTE: &str = "quote";
 
+/// What the reader makes of a backtick before a form, `` `form ``:
+/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
+/// pattern it matches or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it
+/// stands.
+pub const QUASIQUOTE: &str = "quasiquote";
+
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
         Syntax::Variable(name) => Term::Variable(name.clone()),
@@ -375,8 +382,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         }
         Syntax::Application(..) => {
             return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and a list where a value stands \
-                 is `[1 2 3]`"
+                "{node} is not a term: it applies no formula, and parentheses are not data \
+                 without a quote: a value of several items is `[1 2 3]`"
             )));
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),
@@ -667,10 +674,8 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     // A trailing `...` says the other fields are left out on purpose. A
     // relation has no list of its fields, so it reads the same with it
     // and without.
-    let dots = |part: &Syntax| matches!(part, Syntax::Reference(name) if name == REST);
     let items = match operand.items.as_slice() {
-        [items @ .., last] if dots(last) => items,
-        [items @ .., last, Syntax::Blank] if dots(last) => items,
+        [items @ .., last] if rest_of(last) == Some(&Syntax::Blank) => items,
         items => items,
     };
     let entity = match items {

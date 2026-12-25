@@ -228,7 +228,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     let mut terms = Parameters::new();
     terms.insert(
         "forms".into(),
-        Term::Constant(Value::Composite(Composite::list(forms)?)),
+        Term::Constant(Value::Composite(Composite::tuple(forms)?)),
     );
     for cell in ["at", "severity", "code", "message", "path"] {
         terms.insert(cell.into(), Term::var(cell));
@@ -268,7 +268,7 @@ async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
     supply(&operator, &Analyzer::new()?);
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document = r#"(deduce {:when   #{(expand (app/greet ?who)) (:keyword ?who)}
+    let document = r#"(deduce {:when   #{(?form :syntax/form `(app/greet ?who)) (keyword ?who)}
                                :assert #{(refusal ?who "is a keyword" :app/keyword-greeted)}
                                :name   :app/greet})
                       (app/greet :someone)"#;
@@ -279,7 +279,7 @@ async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
     let mut terms = Parameters::new();
     terms.insert(
         "forms".into(),
-        Term::Constant(Value::Composite(Composite::list(forms)?)),
+        Term::Constant(Value::Composite(Composite::tuple(forms)?)),
     );
     for cell in ["at", "severity", "code", "message", "path"] {
         terms.insert(cell.into(), Term::var(cell));
@@ -512,7 +512,7 @@ fn expand_of(tree: Option<Value>) -> Result<Premise> {
 /// The items of the list `row` holds under `cell`.
 fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
     match row.get(cell) {
-        Some(Value::Composite(list)) if list.is_list() => list.items().collect(),
+        Some(Value::Composite(list)) if list.is_tuple() => list.items().collect(),
         other => panic!("{cell} is {other:?}"),
     }
 }
@@ -622,7 +622,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
     );
     assert_eq!(
         field("path"),
-        Some(Value::Composite(Composite::list([Value::UnsignedInt(0)])?))
+        Some(Value::Composite(Composite::tuple([Value::UnsignedInt(0)])?))
     );
     assert_eq!(items(&rows[1], "expanded"), expanded_by_the_prelude(fact)?);
     assert!(items(&rows[1], "said").is_empty());
