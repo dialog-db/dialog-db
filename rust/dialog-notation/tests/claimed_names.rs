@@ -449,7 +449,8 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), second);
     // Neither is another name of it, or what a comment says of it.
     let said = format!(
-        "; What is to be done.\n(claim (:todo/title text) :app.todo/title @name :todo/what) {TITLES}"
+        "; What is to be done.\n(claim (:my/tag text) :app.my/tag)
+         (claim (:todo/title text) :app.todo/title @name :todo/what @my/tag \"a\") {TITLES}"
     );
     desk.submit(&said).await?;
     let third = desk.branch.revision();

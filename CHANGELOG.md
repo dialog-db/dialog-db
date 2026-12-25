@@ -3277,10 +3277,9 @@ What this changes for you:
   asks whether the claims are stored, so on such a replica 16 claims and 16
   selects wait for 2 round trips and not 17.
 - `(retract claim:…)` takes a claim back, under every name it has.
-- A claim that is stored is not written again, nor is its other name, `@name`,
-  or the comment above it, so a document of claims and reads makes no revision
-  when it is evaluated again. A relation of your own said of a claim, `@my/tag`,
-  is written each time, as an `assert` is.
+- A claim that is stored is not written again, nor is what is said of it, `@name`,
+  `@my/tag` or the comment above it, so a document of claims and reads makes no
+  revision when it is evaluated again.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
   `Claim::refers` gives the entity the claim is stored as.
 - What a concept declares for itself is not stored as a claim. To use a
