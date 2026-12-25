@@ -251,133 +251,209 @@ async fn it_pushes_over_its_dropped_merge_on_a_filesystem_branch() -> Result<()>
     scenarios(&peer, &session).await
 }
 
-/// Random programs of three replicas and the upstream they share: each
-/// writes, retracts, pushes to the upstream, pulls it, and two of them pull
-/// each other at the same moment, which is what makes rival merges.
-///
-/// A fact is written once and never again after a retraction. So a push that
-/// lands leaves on the upstream every fact it held, less those that somebody
-/// retracted: also one that lands over a merge that its head has no record
-/// of, of which the programs make several.
+/// A stream of choices, the same for one seed.
+struct Choices(u64);
+
+impl Choices {
+    fn next(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+/// `count` random writes to `branch`, each a new title or the retraction of
+/// one that it holds, taken into `model`: the titles written and not
+/// retracted. A title is never written twice.
+async fn edit<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    count: usize,
+    choices: &mut Choices,
+    model: &mut BTreeSet<String>,
+    written: &mut usize,
+) -> Result<()> {
+    for _ in 0..count {
+        let held = titles(branch, session).await?;
+        if held.is_empty() || choices.next(3) > 0 {
+            *written += 1;
+            let of = format!("post:{written}");
+            write(branch, session, &of).await?;
+            model.insert(of);
+        } else {
+            let of = &held[choices.next(held.len())];
+            branch
+                .commit(stream::iter(vec![Instruction::Retract(title(of)?)]))
+                .perform(session)
+                .await?;
+            model.remove(of);
+        }
+    }
+    Ok(())
+}
+
+/// Rounds in each of which a replica pushes its merge to `shared`, takes the
+/// rival merge in its place and pushes again, with random writes and
+/// retractions of every replica before and after, and at times another
+/// replica's push in between. After each round `shared` holds every fact
+/// written and not retracted, and no other.
+async fn program<S: PeerSpace>(peer: &Peer<S>, first: &Peer<S, Session>, seed: u64) -> Result<()> {
+    let mut choices = Choices(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let name = unique_name("repo");
+    peer.space(name.clone()).open().perform(first).await?;
+    let mut replicas = Vec::new();
+    for at in ["one", "two", "three"] {
+        let session = peer
+            .session(at.as_bytes())
+            .space(peer.state())
+            .allow(Subject::any())
+            .await?;
+        let branch = open(&session, peer, &name, at).await?;
+        replicas.push((origin(&branch, &session).await?, session, branch));
+    }
+    replicas.sort_by_key(|(origin, ..)| *origin);
+    let [(_, ws, writer), (_, ls, lesser), (_, gs, greater)] = &replicas[..] else {
+        unreachable!("three replicas");
+    };
+    let mut model = BTreeSet::new();
+    let mut written = 0;
+    for round in 0..4 {
+        let what = format!("seed {seed} round {round}");
+        let shared = open(ls, peer, &name, "shared").await?;
+        if shared.revision().is_some() {
+            // One head to begin with: a replica left at the dropped merge
+            // merges what it lacks, and the others take that.
+            let all = [(writer, ws), (lesser, ls), (greater, gs)];
+            for (branch, session) in all.into_iter().chain(all) {
+                let shared = open(session, peer, &name, "shared").await?;
+                branch
+                    .pull(Download::MinimalRanges)
+                    .from(&shared)
+                    .perform(session)
+                    .await?;
+                branch.push().to(&shared).perform(session).await?;
+            }
+            assert_eq!(writer.revision(), lesser.revision(), "{what}: one head");
+            assert_eq!(greater.revision(), lesser.revision(), "{what}: one head");
+        }
+        let shared = open(ls, peer, &name, "shared").await?;
+        for (branch, session) in [(writer, ws), (greater, gs)] {
+            let count = 1 + choices.next(4);
+            edit(
+                branch,
+                session,
+                count,
+                &mut choices,
+                &mut model,
+                &mut written,
+            )
+            .await?;
+        }
+        // Both merge the same two heads, and the lesser merge is pushed.
+        for from in [writer, greater] {
+            lesser
+                .pull(Download::MinimalRanges)
+                .from(from)
+                .perform(ls)
+                .await?;
+        }
+        greater
+            .pull(Download::MinimalRanges)
+            .from(writer)
+            .perform(gs)
+            .await?;
+        let dropped = lesser.revision();
+        lesser.push().to(&shared).perform(ls).await?;
+        let follows = choices.next(2) == 0;
+        let (branch, session, other, os) = match follows {
+            true => {
+                writer
+                    .pull(Download::MinimalRanges)
+                    .from(&shared)
+                    .perform(ws)
+                    .await?;
+                assert_eq!(writer.revision(), dropped, "{what}: follows");
+                (writer, ws, lesser, ls)
+            }
+            false => (lesser, ls, writer, ws),
+        };
+        branch
+            .pull(Download::MinimalRanges)
+            .from(greater)
+            .perform(session)
+            .await?;
+        assert_ne!(branch.revision(), dropped, "{what}: its merge is dropped");
+        assert_eq!(branch.revision(), greater.revision(), "{what}");
+
+        let count = choices.next(3);
+        edit(
+            branch,
+            session,
+            count,
+            &mut choices,
+            &mut model,
+            &mut written,
+        )
+        .await?;
+        let moves = choices.next(3) == 0;
+        if moves {
+            let shared = open(os, peer, &name, "shared").await?;
+            other
+                .pull(Download::MinimalRanges)
+                .from(&shared)
+                .perform(os)
+                .await?;
+            edit(other, os, 1, &mut choices, &mut model, &mut written).await?;
+            other.push().to(&shared).perform(os).await?;
+        }
+        let shared = open(session, peer, &name, "shared").await?;
+        let pushed = branch.push().to(&shared).perform(session).await;
+        if moves {
+            assert!(
+                matches!(pushed, Err(PushError::NonFastForward { .. })),
+                "{what}: the upstream moved: {pushed:?}"
+            );
+            branch
+                .pull(Download::MinimalRanges)
+                .from(&shared)
+                .perform(session)
+                .await?;
+            branch.push().to(&shared).perform(session).await?;
+        } else {
+            assert!(pushed.is_ok(), "{what}: {pushed:?}");
+        }
+        let shared = open(session, peer, &name, "shared").await?;
+        assert_eq!(shared.revision(), branch.revision(), "{what}");
+        let held: BTreeSet<String> = titles(&shared, session).await?.into_iter().collect();
+        assert_eq!(held, model, "{what}: every fact and no other");
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
-async fn it_loses_no_fact_pushing_over_a_dropped_merge() -> Result<()> {
+async fn it_loses_no_fact_pushing_over_a_dropped_merge_on_a_volatile_branch() -> Result<()> {
     let seeds: u64 = env::var("DIALOG_DROPPED_MERGE_PROGRAMS")
         .ok()
         .and_then(|seeds| seeds.parse().ok())
-        .unwrap_or(40);
-    let (first, peer) = test_session_with_peer().await;
-    let (mut landed, mut over_dropped, mut refused) = (0, 0, 0);
+        .unwrap_or(25);
+    let (session, peer) = test_session_with_peer().await;
     for seed in 0..seeds {
-        let name = unique_name("repo");
-        peer.space(name.clone()).open().perform(&first).await?;
-        let mut replicas = Vec::new();
-        for at in ["one", "two", "three"] {
-            let session = peer
-                .session(at.as_bytes())
-                .space(peer.state())
-                .allow(Subject::any())
-                .await?;
-            replicas.push((open(&session, &peer, &name, at).await?, session));
-        }
-        let mut retracted = BTreeSet::new();
-        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-        let mut next = |bound: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % bound as u64) as usize
-        };
-        for step in 0..40 {
-            let at = next(3);
-            let other = (at + 1 + next(2)) % 3;
-            let (branch, session) = &replicas[at];
-            let what = format!("seed {seed} step {step} replica {at}");
-            match next(18) {
-                0 | 1 => write(branch, session, &format!("post:{seed}-{step}")).await?,
-                2 => {
-                    let held = titles(branch, session).await?;
-                    if !held.is_empty() {
-                        let of = held[next(held.len())].clone();
-                        branch
-                            .commit(stream::iter(vec![Instruction::Retract(title(&of)?)]))
-                            .perform(session)
-                            .await?;
-                        retracted.insert(of);
-                    }
-                }
-                3..=8 => {
-                    // Each pulls the head the other had when both began.
-                    let mut heads = Vec::new();
-                    for side in [at, other] {
-                        let (branch, session) = &replicas[side];
-                        let stood = open(session, &peer, &name, &format!("stood-{side}")).await?;
-                        if let Some(head) = branch.revision() {
-                            stood.reset(head).perform_unchecked(session).await?;
-                        }
-                        heads.push(stood);
-                    }
-                    for (side, theirs) in [(at, &heads[1]), (other, &heads[0])] {
-                        if theirs.revision().is_none() {
-                            continue;
-                        }
-                        let (branch, session) = &replicas[side];
-                        branch
-                            .pull(Download::MinimalRanges)
-                            .from(theirs)
-                            .perform(session)
-                            .await?;
-                    }
-                }
-                9 | 10 => {
-                    let shared = open(session, &peer, &name, "shared").await?;
-                    if shared.revision().is_some() {
-                        branch
-                            .pull(Download::MinimalRanges)
-                            .from(&shared)
-                            .perform(session)
-                            .await?;
-                    }
-                }
-                _ => {
-                    let shared = open(session, &peer, &name, "shared").await?;
-                    let before = shared.revision();
-                    let held = titles(&shared, session).await?;
-                    let recorded = match (branch.revision(), &before) {
-                        (Some(_), Some(theirs)) => branch
-                            .history(session)
-                            .revision_record(&theirs.version())
-                            .await?
-                            .is_some(),
-                        _ => true,
-                    };
-                    let pushed = branch.push().to(&shared).perform(session).await;
-                    let shared = open(session, &peer, &name, "shared").await?;
-                    match pushed {
-                        Ok(_) => {
-                            landed += 1;
-                            if !recorded && shared.revision() != before {
-                                over_dropped += 1;
-                            }
-                        }
-                        Err(PushError::NonFastForward { .. }) => {
-                            refused += 1;
-                            assert_eq!(shared.revision(), before, "{what}: nothing is written");
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
-                    let now = titles(&shared, session).await?;
-                    let lost: Vec<_> = held
-                        .iter()
-                        .filter(|of| !now.contains(of) && !retracted.contains(*of))
-                        .collect();
-                    assert!(lost.is_empty(), "{what}: the push lost {lost:?}");
-                }
-            }
-        }
+        program(&peer, &session, seed).await?;
     }
-    eprintln!(
-        "{seeds} programs: {landed} pushes, {over_dropped} over a dropped merge, {refused} refused"
-    );
-    assert!(over_dropped > 0 && refused > 0, "each kind of push ran");
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one; the web run of
+/// `it_loses_no_fact_pushing_over_a_dropped_merge_on_a_volatile_branch`
+/// pins the programs there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_loses_no_fact_pushing_over_a_dropped_merge_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    for seed in 0..5 {
+        program(&peer, &session, seed).await?;
+    }
     Ok(())
 }

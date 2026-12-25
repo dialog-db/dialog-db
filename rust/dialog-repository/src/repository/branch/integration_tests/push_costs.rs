@@ -144,30 +144,41 @@ async fn it_counts_a_push_after_a_fast_forward_pull(s3: S3Address) -> Result<()>
     Ok(())
 }
 
-/// A replica pushed its merge, then a pull took another replica's merge of
-/// the same writes in its place (#1490). Its next push lands with one read of
-/// the remote's head and one write of it, and asks the remote nothing, as
-/// the push of a write does.
-#[dialog_common::test]
-async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<()> {
+/// A replica that pushed its merge over S3 and then, by a pull, took
+/// another replica's merge of the same writes in its place (#1490).
+struct Dropped {
+    /// The repository both replicas are of.
+    subject: dialog_capability::Did,
+    /// The replica whose merge was dropped, and what it performs through.
+    branch: Branch,
+    env: Counting<Peer<VolatileSpace, dialog_peer::Session>>,
+    /// The remote's branch, which stands at the dropped merge.
+    remote: crate::ConnectedBranch,
+    /// The peer the replicas are of, held for the test.
+    _profile: Peer<VolatileSpace>,
+}
+
+/// [`Dropped`] over `s3`, where each of the two replicas wrote what
+/// `writes` gives for it before both merged.
+async fn dropped(s3: &S3Address, writes: impl Fn(usize) -> Vec<Instruction>) -> Result<Dropped> {
     let (operator, profile) = test_session_with_peer().await;
-    let (repo, _) = setup_repo_with_s3_remote(&operator, &profile, &s3, "cost-dropped").await?;
-    let remote = connect("shared", s3_site_address(&s3), repo.did(), &operator)
+    let (repo, _) = setup_repo_with_s3_remote(&operator, &profile, s3, "cost-dropped").await?;
+    let remote = connect("shared", s3_site_address(s3), repo.did(), &operator)
         .await?
         .branch("main")
         .open()
         .perform(&operator)
         .await?;
     let mut replicas = Vec::new();
-    for at in ["one", "two"] {
+    for (at, name) in ["one", "two"].into_iter().enumerate() {
         let session = profile
-            .session(at.as_bytes())
+            .session(name.as_bytes())
             .space(profile.state())
             .allow(Subject::any())
             .await?;
-        let branch = repo.branch(at).open().perform(&session).await?;
+        let branch = repo.branch(name).open().perform(&session).await?;
         branch
-            .commit(stream::iter(vec![named(&format!("user:{at}"), at)]))
+            .commit(stream::iter(writes(at)))
             .perform(&session)
             .await?;
         let written = branch.revision().expect("a write");
@@ -192,14 +203,13 @@ async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<(
             .await?;
     }
     replicas.sort_by_key(|(branch, ..)| branch.revision().expect("a merge").version());
-    let [(lesser, session, _), (greater, ..)] = &replicas[..] else {
-        unreachable!("two replicas");
-    };
-    let env = Counting::new(session.clone());
+    let (greater, ..) = replicas.pop().expect("two replicas");
+    let (lesser, session, _) = replicas.pop().expect("two replicas");
+    let env = Counting::new(session);
     lesser.push().to(&remote).perform(&env).await?;
     lesser
         .pull(crate::Download::MinimalRanges)
-        .from(greater)
+        .from(&greater)
         .perform(&env)
         .await?;
     assert_eq!(
@@ -207,6 +217,29 @@ async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<(
         greater.revision(),
         "our merge is dropped"
     );
+    Ok(Dropped {
+        subject: repo.did(),
+        branch: lesser,
+        env,
+        remote,
+        _profile: profile,
+    })
+}
+
+/// The push after a pull that dropped our merge ([`Dropped`]) lands with
+/// one read of the remote's head and one write of it, and asks the remote
+/// nothing, as the push of a write does.
+#[dialog_common::test]
+async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<()> {
+    let Dropped {
+        branch,
+        env,
+        remote,
+        ..
+    } = &dropped(&s3, |at| {
+        vec![named(&format!("user:{at}"), &format!("{at}"))]
+    })
+    .await?;
 
     let heads = |env: &Counting<_>| {
         let of = |kind: &str| -> u64 {
@@ -219,18 +252,72 @@ async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<(
         (of("memory::Resolve"), of("memory::Publish"))
     };
     env.reset();
-    lesser.push().to(&remote).perform(&env).await?;
-    assert_eq!(tally("after our merge was dropped", &env), (0, 0));
-    let dropped = heads(&env);
+    branch.push().to(remote).perform(env).await?;
+    assert_eq!(tally("after our merge was dropped", env), (0, 0));
+    let dropped = heads(env);
 
-    lesser
+    branch
         .commit(stream::iter(vec![named("user:three", "three")]))
-        .perform(&env)
+        .perform(env)
         .await?;
     env.reset();
-    lesser.push().to(&remote).perform(&env).await?;
-    assert_eq!(tally("of a write", &env), (0, 0));
-    assert_eq!(dropped, heads(&env), "as the push of a write");
+    branch.push().to(remote).perform(env).await?;
+    assert_eq!(tally("of a write", env), (0, 0));
+    assert_eq!(dropped, heads(env), "as the push of a write");
     assert_eq!(dropped, (1, 1), "one read of the head, one write");
+    Ok(())
+}
+
+/// The remote holds the whole of the head that such a push leaves it, not
+/// only what the dropped merge had ([`Dropped`]): a device that shares no
+/// storage with the replicas takes every block and blob of it from the
+/// remote, and reads every write, after the push of the other's merge and
+/// after the next.
+#[dialog_common::test]
+async fn it_leaves_the_remote_whole_after_our_merge_was_dropped(s3: S3Address) -> Result<()> {
+    let written = |at: usize| -> Vec<Instruction> {
+        let spilled = "a value too long to stand in a leaf ".repeat(400);
+        (0..4)
+            .flat_map(|batch| residents(at * 4 + batch))
+            .chain([named(
+                &format!("user:long-{at}"),
+                &format!("{at} {spilled}"),
+            )])
+            .collect()
+    };
+    let Dropped {
+        subject,
+        branch,
+        env,
+        remote,
+        ..
+    } = &dropped(&s3, written).await?;
+
+    for (more, expected) in [(0, 602), (1, 603)] {
+        if more > 0 {
+            branch
+                .commit(stream::iter(vec![named("user:three", "three")]))
+                .perform(env)
+                .await?;
+        }
+        branch.push().to(remote).perform(env).await?;
+        let (operator, reader) = remote_reader(&s3, subject).await?;
+        assert_eq!(reader.revision(), branch.revision());
+        reader
+            .download(crate::Download::Everything)
+            .perform(&operator)
+            .await?;
+        let read = reader
+            .claims()
+            .select(Selector::new().the("user/name".parse()?))
+            .to_owned()
+            .perform(&operator)
+            .await?
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(read.len(), expected);
+    }
     Ok(())
 }
