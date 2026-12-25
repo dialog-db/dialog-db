@@ -844,3 +844,256 @@ on_both_providers! {
         it_owes_an_undeclared_name_nothing_on_a_volatile_replica,
         it_owes_an_undeclared_name_nothing_on_a_filesystem_replica;
 }
+/// Throwaway: the same script on a replica that reads the layer all along
+/// and on one that does not for a while.
+async fn zz_script<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+    chain: &[Revision],
+    own: &[Changes],
+    in_layer: bool,
+    on: &InductiveRule,
+    away: Option<&HashSet<Blake3Hash>>,
+    peer_at_once: bool,
+    follows: Option<&Changes>,
+) -> Result<(Vec<Vec<String>>, HashSet<Blake3Hash>, u64)> {
+    let branch = repo.branch(name).open().perform(operator).await?;
+    declare(&branch, operator).await?;
+    let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
+    alone!(branch, operator, other);
+    point_at(&branch, operator, OTHER, &chain[0]).await?;
+    if !in_layer {
+        stacked!(branch, operator, on.clone());
+    }
+    stacked!(branch, operator, write(PRIMARY, "x/s", "doc:1", "a")?);
+    let mut out = vec![fired(&branch, operator).await?];
+    let peer = repo
+        .branch(format!("{name}-peer").as_str())
+        .open()
+        .perform(operator)
+        .await?;
+
+    point_at(&branch, operator, OTHER, &chain[1]).await?;
+    peer.pull(Download::MinimalRanges)
+        .from(&branch)
+        .perform(operator)
+        .await?;
+    let failing = Failing::new(operator.clone());
+    let mut blocks_out = HashSet::new();
+    match away {
+        None => stacked!(branch, operator, note("doc:9")?),
+        Some(held) => {
+            HeldCaches::of(operator).clear();
+            let blocks = [Blake3Hash::from(*chain[1].tree.hash())];
+            let blocks = reachable_blocks(operator, branch.of(), blocks).await?;
+            for block in blocks.into_iter().filter(|block| !held.contains(block)) {
+                failing.fault(block.clone(), Fault::Away);
+                blocks_out.insert(block);
+            }
+        }
+    }
+    let through = repo.branch(name).open().perform(&failing).await?;
+    for change in own {
+        stacked!(through, &failing, change.clone());
+    }
+    let asked = failing.asked();
+    let failed = failing.failed();
+    HeldCaches::of(operator).clear();
+    let branch = repo.branch(name).open().perform(operator).await?;
+    if let Some(last) = chain.get(2) {
+        if !peer_at_once {
+            stacked!(branch, operator, note("doc:90")?);
+        }
+        if let Some(change) = follows {
+            peer.refresh(operator).await?;
+            peer.pull(Download::MinimalRanges)
+                .from(&branch)
+                .perform(operator)
+                .await?;
+            stacked!(peer, operator, change.clone());
+            stacked!(peer, operator, note("doc:91")?);
+        } else {
+            point_at(&peer, operator, OTHER, last).await?;
+        }
+        branch.refresh(operator).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .from(&peer)
+            .perform(operator)
+            .await?;
+    }
+    stacked!(branch, operator, write(OTHER, "doc/body", "doc:10", "b")?);
+    out.push(fired(&branch, operator).await?);
+    stacked!(branch, operator, note("doc:11")?);
+    out.push(fired(&branch, operator).await?);
+    stacked!(branch, operator, write(PRIMARY, "x/s", "doc:2", "a")?);
+    out.push(fired(&branch, operator).await?);
+    stacked!(branch, operator, note("doc:12")?);
+    out.push(fired(&branch, operator).await?);
+    Ok((out, asked, failed))
+}
+
+#[dialog_common::test]
+async fn zz_orders() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let closing = copied("x/v", "x/v", None)?;
+    let numbers = copied("x/v", "x/n", Some("integer:"))?;
+    let texts = copied("x/v", "x/s", Some("text:"))?;
+    let on: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
+        "when": [{
+            "assert": { "with": { "value": { "the": "x/v" } } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": { "name": "seen" } } }
+        }]
+    }))?;
+    let on = on.labeled(Label {
+        trigger: Some("x/v".into()),
+    })?;
+    let op = |name: &str| -> Changes {
+        let mut changes = Changes::new();
+        match name {
+            "C+" => closing.clone().assert(&mut changes),
+            "C-" => closing.clone().retract(&mut changes),
+            "T+" => texts.clone().assert(&mut changes),
+            "T-" => texts.clone().retract(&mut changes),
+            "E+" => on.clone().assert(&mut changes),
+            "E-" => on.clone().retract(&mut changes),
+            _ => {}
+        }
+        changes
+    };
+    let mut bad = 0;
+    let mut unread = 0;
+    let mut run = 0;
+    for in_layer in [false, true] {
+        let alphabet: &[&str] = if in_layer {
+            &["C+", "C-", "E+", "E-"]
+        } else {
+            &["C+", "C-", "T+", "T-"]
+        };
+        let mut owns: Vec<Vec<&str>> = alphabet.iter().map(|a| vec![*a]).collect();
+        for a in alphabet {
+            for b in alphabet {
+                if a != b {
+                    owns.push(vec![a, b]);
+                }
+            }
+        }
+        for own in &owns {
+            for first in ["", "C+", "C-", "E+"] {
+                if first == "E+" && !in_layer {
+                    continue;
+                }
+                for last in ["none", "", "C+", "C-", "T-", "E-"] {
+                    if last == "E-" && !in_layer {
+                        continue;
+                    }
+                    for at_once in [true, false] {
+                        if last == "none" && !at_once {
+                            continue;
+                        }
+                        run += 1;
+                        let (operator, peer) = (&operator, &peer);
+                        let repo = test_repo(operator, peer).await;
+                        let donor = "rules";
+                        let mut chain = Vec::new();
+                        let mut rev = None;
+                        for rule in [&numbers, &closing, &texts] {
+                            let mut rows = Changes::new();
+                            rule.clone().assert(&mut rows);
+                            rev = Some(mint_apart(&repo, operator, donor, rows).await?);
+                        }
+                        if in_layer {
+                            rev = Some(mint_apart(&repo, operator, donor, op("E+")).await?);
+                        }
+                        chain.extend(rev);
+                        let mut rows = op(first);
+                        for at in 0..700 {
+                            let body = Value::String("a".into());
+                            rows.associate(
+                                "doc/body".parse()?,
+                                format!("doc:x{at}").parse()?,
+                                body,
+                                Cardinality::Many,
+                            );
+                        }
+                        chain.push(mint_apart(&repo, operator, donor, rows).await?);
+                        if last != "none" {
+                            let mut rows = op(last);
+                            rows.associate(
+                                "doc/body".parse()?,
+                                "doc:y".parse()?,
+                                Value::String("a".into()),
+                                Cardinality::Many,
+                            );
+                            chain.push(mint_apart(&repo, operator, donor, rows).await?);
+                        }
+                        let owned: Vec<Changes> = own
+                            .iter()
+                            .map(|name| Ok(op(name).into_layer(OTHER.parse()?)))
+                            .collect::<Result<_>>()?;
+                        let follows = match std::env::var("FOLLOWS") {
+                            Ok(_) if last == "none" => continue,
+                            Ok(_) => Some(op(last).into_layer(OTHER.parse()?)),
+                            Err(_) => None,
+                        };
+                        let case = format!(
+                            "effect in layer {in_layer} first {first:?} own {own:?} last {last:?} at once {at_once}"
+                        );
+                        let read = zz_script(
+                            &repo,
+                            operator,
+                            "read",
+                            &chain,
+                            &owned,
+                            in_layer,
+                            &on,
+                            None,
+                            at_once,
+                            follows.as_ref(),
+                        )
+                        .await;
+                        let (want, held, _) = match read {
+                            Ok(read) => read,
+                            Err(error) => {
+                                println!("ZR {case} read: {error:.200}");
+                                continue;
+                            }
+                        };
+                        println!("ZW {case}: {want:?}");
+                        match zz_script(
+                            &repo,
+                            operator,
+                            "away",
+                            &chain,
+                            &owned,
+                            in_layer,
+                            &on,
+                            Some(&held),
+                            at_once,
+                            follows.as_ref(),
+                        )
+                        .await
+                        {
+                            Ok((got, _, failed)) => {
+                                if failed == 0 {
+                                    unread += 1;
+                                }
+                                if got != want {
+                                    bad += 1;
+                                    println!(
+                                        "ZD {case} failed {failed}: read {want:?} away {got:?}"
+                                    );
+                                }
+                            }
+                            Err(error) => println!("ZE {case}: {error:.300}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("ZZ run {run} differ {bad} nothing unread {unread}");
+    Ok(())
+}
