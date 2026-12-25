@@ -43,10 +43,11 @@ enum Names {
     Told,
 }
 
-/// The round trips made one after another, and the requests.
+/// The round trips the document waited for one after another, and the
+/// requests. A request made ahead that nothing waits for is no trip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cost {
-    trips: u64,
+    trips: u128,
     requests: u64,
 }
 
@@ -60,6 +61,12 @@ fn uses(at: usize) -> String {
 
 fn reads(at: usize) -> String {
     format!("(select (id:{at}-3 :k{at}/v ?x))\n")
+}
+
+/// A select of every fact of a relation, which is read by the relation's
+/// name in full.
+fn all_of(at: usize) -> String {
+    format!("(select (?t :k{at}/v ?x))\n")
 }
 
 /// The documents that claim names the database holds claims of, each beside
@@ -76,6 +83,7 @@ fn claiming() -> Vec<(&'static str, String, String)> {
     let (uses_all, only_uses) = all(uses);
     vec![
         ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
+        ("1 claim, 1 select of all", claim(7) + &all_of(7), all_of(7)),
         ("16 claims, 16 selects", reads_all, only_reads),
         ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
         ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
@@ -100,13 +108,6 @@ fn documents() -> Vec<(&'static str, String)> {
         (
             "one name written",
             "(assert (new:7 :k7/v \"new\"))".to_string(),
-        ),
-        ("one name read of all", "(select (?t :k7/v ?x))".to_string()),
-        (
-            "one name read of all, 16 times",
-            names()
-                .map(|at| format!("(select (?t :k{at}/v ?x))"))
-                .collect(),
         ),
         ("16 names", names().map(uses).collect()),
         (
@@ -259,7 +260,8 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     }
     simulation::lockstep(true);
     simulation::reset_tally();
-    let (chain, tally) = (simulation::longest_chain(), simulation::tally());
+    let started = tokio::time::Instant::now();
+    let tally = simulation::tally();
     let errors = match layers {
         1 => {
             let checked = match names {
@@ -295,11 +297,33 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     };
     assert_eq!(errors, 0);
     let cost = Cost {
-        trips: simulation::longest_chain() - chain,
+        // In lockstep a round of requests is one millisecond.
+        trips: started.elapsed().as_millis(),
         requests: simulation::tally().since(&tally).total().0,
     };
     simulation::lockstep(false);
     Ok(cost)
+}
+
+/// Where a document does nothing but read every fact of a relation, there is
+/// nothing to ask for before the claim is there: the name gives the claim,
+/// the claim the relation, and the relation the facts. It waits one round
+/// trip more than told the claim or claiming it itself. No other document
+/// measured waits more ([`documents`]).
+#[tokio::test(start_paused = true)]
+async fn it_waits_once_more_to_read_every_fact_of_a_name_looked_up() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let many = (0..16).map(|at| all_of(at * 23)).collect::<String>();
+    for (text, waits) in [(all_of(7), [3, 7]), (many, [20, 24])] {
+        for (layers, waits) in [1, 3].into_iter().zip(waits) {
+            for ahead in [false, true] {
+                let told = cost(&text, Names::Told, layers, ahead).await?;
+                let stored = cost(&text, Names::Stored, layers, ahead).await?;
+                assert_eq!((told.trips, stored.trips), (waits, waits + 1), "{text}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// With the names of a document looked up in the database, evaluating it
