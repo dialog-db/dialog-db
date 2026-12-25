@@ -13,8 +13,6 @@
 //! run it took, is left as it was written: its value may be any value a
 //! fact holds.
 
-use dialog_query::type_system::Type;
-
 use super::*;
 use crate::phase::expand::{SHAPES, is_shaped};
 
@@ -39,9 +37,9 @@ pub(in crate::syntax_rules) fn claim(kind: &str) -> String {
 }
 
 /// Whether `part` is what `kind` says: one of the kinds of node
-/// ([`SHAPES`]), or a type, of which the part is a constant. A type
-/// takes the constants a premise typed by it takes, so a number is what
-/// it is read as.
+/// ([`SHAPES`]), or a type, of which the part is a constant: one
+/// that can be written where the type is declared, so `4` is an `integer`
+/// and a `float`, and `4.5` is no `integer`.
 pub(in crate::syntax_rules) fn holds(kind: &str, part: &Syntax) -> bool {
     if SHAPES.contains(&kind) {
         return is_shaped(kind, part);
@@ -52,7 +50,7 @@ pub(in crate::syntax_rules) fn holds(kind: &str, part: &Syntax) -> bool {
     serde_json::from_value::<dialog_query::types::Type>(serde_json::Value::String(
         crate::primitive::type_uri(kind),
     ))
-    .is_ok_and(|corpus| Type::from(corpus).admits(value))
+    .is_ok_and(|kind| kind.holds(value))
 }
 
 /// Every part of `node`, itself first: what a variable of a pattern can

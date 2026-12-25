@@ -3130,7 +3130,7 @@ fn testing(test: &str) -> String {
 /// constants it reads, and a kind of node, as it is written.
 #[dialog_common::test]
 async fn a_test_beside_the_pattern_says_what_a_part_is() -> Result<()> {
-    const PARTS: [&str; 10] = [
+    const PARTS: [&str; 11] = [
         ":urgent",
         "person:ada",
         "\"text\"",
@@ -3141,14 +3141,16 @@ async fn a_test_beside_the_pattern_says_what_a_part_is() -> Result<()> {
         "{:a 1}",
         "?x",
         "(app/call 1)",
+        "4.5",
     ];
-    let holds: [(&str, &[usize]); 12] = [
+    let holds: [(&str, &[usize]); 13] = [
         ("keyword", &[0]),
         // A keyword names an entity.
         ("entity", &[0, 1]),
         ("text", &[2]),
         ("integer", &[3]),
         ("natural", &[3]),
+        ("float", &[3, 10]),
         ("boolean", &[4]),
         ("list", &[5]),
         ("set", &[6]),
