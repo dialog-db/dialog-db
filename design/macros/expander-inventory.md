@@ -1,0 +1,251 @@
+# What uses the old expander, and how each is written as a rule about syntax
+
+Preparation for #1461 (the driver takes the expander's place) and #1462
+(at about its cost). Read on `feat/notation-integration` at `c4792f82`,
+2026-12-25. The new spellings were run on the driver of
+`feat/set-pattern-joined` at `49581136`.
+
+- **The corpus** is `rust/dialog-notation/examples/expander_corpus/`:
+  each macro in both spellings (`corpus.rs`), and what the old expander
+  gives (`expected.txt`). `cargo test -p dialog-notation --example
+  expander_corpus` checks it against the old expander. `driver.rs` there
+  runs it on the driver, and says how.
+- **The decisions** are `design-clauses.md` and specification 001 on
+  `claude/project-thread-b95erw`.
+
+0.6 is new notation, so what a decision removed is marked to drop and not
+to port.
+
+## Summary
+
+The repository has 13 rules in the prelude, 19 in two fixtures, and about 90 more
+in tests, nearly all of those the same few macros again. The corpus holds
+them as 27 entries with 71 forms.
+
+| | |
+|---|---|
+| Written, and the driver gives the old result today | `view`, `memo-kind`, `memo-claim`, `frob`, `declare-pair`, `title`, `page`, `panel`, `endless` |
+| Written, and the driver refuses it where a decision says it stands | `pair`, `mc`, `both`, `display-both`, `pages`, `go-page` (several forms from one rule); `title-each`, `mark` (two rules, two expansions) |
+| Written, and waits for the merge with integration | `toggle` (an `effect` needs no `:name` there), `core-form / assert-each with keyword pairs` (`@key value`) |
+| Written, and waits for a premise the driver lacks | `greet`, `core-form`, `core-form-keys`, `effect`, `concept` |
+| To drop | `bound`, `deduce` of a head, `deduce*`, most of `match_bound.rs` |
+| Cannot be written yet | `max-field`, `min-field`; `view/html` |
+
+`twice` is refused on both sides, but on the driver for concluding two
+expansions and not for the form that is no core form, so it says nothing
+until several expansions are taken.
+
+With the type tests taken out of the text, which is a probe and no port,
+every form of `core-form` and `core-form-keys` came to the old result but
+two: the one spelled `@key value`, and the one the type test is there to
+refuse.
+
+## The prelude
+
+`src/phase/prelude.clj`. Uses are counted over `rust/` and `guide/`, by a
+text search that takes in comments and refused examples.
+
+| Rule | Uses | As a rule about syntax |
+|---|---|---|
+| `effect` (3) | 199 in 48 files | Written, `corpus.rs` `EFFECT`: one relation a kind of part, each gathered with `distinct`. **Waits** for a part of a call tested against a pattern. No formula `syntax/effect` is needed after that. |
+| `deduce` of a head | 1048 in 108 files | **Drop** (#1625): `concept`, or the map form. |
+| `deduce*` (2) | 19 in 8 files | **Drop** (#1625): the map form concludes several facts. |
+| `bound` | a part of `concept` | **Drop.** `(?h = [:h1 ?t])` is an equality, and the compiler closes it. `syntax/bound` goes with it. A field bound twice, and a premise that cannot hold the list, are then for the compiler to refuse. |
+| `max-field`, `min-field` | 63 in 17 files | **Cannot be written.** They name two relations by a hash of a third, and read the elector out of a record under a key that varies. As decided, `(max ?t)` belongs to the relation's claim, so this is work on claims (#1413) and these rules go. |
+| `concept` (3) | 1038 in 121 files | Written, `CONCEPT`. **Waits** for `(keyword ?r)`, and for an answer on the claim (below). |
+| `the` | a refusal | Written the same way as any refusal. It matters only while `deduce` of a map is checked by a rule. |
+| `view/html` | 312 in 91 files | **Cannot be written.** It is Rust (`phase/view.rs`), and what is missing is a rule that checks a tree of any depth. That is #1238, design first. Until then the driver has to call a built-in macro, as `Rules::with_macro` does. |
+
+The 1048 short `deduce` are the largest single cost of the change, and none
+of it is about macros. They can be rewritten before #1409 lands and
+without the driver, since the map form and `concept` both work today.
+
+## The fixtures
+
+`core-form.clj` (11 rules) and `core-form-keys.clj` (8) are one set of 15
+rules in the new spelling. Two fixtures existed because the first shape
+folded effects one a step and the order of the rules chose between them.
+With each kind of fact a relation of the form, both shapes are read into the
+same relations. `app/do` is 11 rules and the forms over it 4.
+
+Differences from the old rules:
+
+- `... {?key ?value}` is gone (#1407, #1540). `:name :add :doc "…"` after
+  the effects is `@name :add @doc "…"`, and no rule carries it.
+- `(app/do {})` came to `(induce {})`, a rule that writes nothing. Here
+  nothing is concluded, and the form is refused.
+- `:when` left out needs `(option …)` (#1685). The driver at `49581136`
+  still lets a key be left out; the branch that ends that is
+  `claude/project-thread-fkceaa`.
+
+`tests/core_form.rs` also swaps one rule by its text
+(`it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys`). It
+tests what keyword pairs become, so it is **dropped**.
+
+## Macros in tests
+
+| Where | Macros | Corpus | Verdict |
+|---|---|---|---|
+| `notation.rs` | `app/memo-kind`, `app/my-kind` | `memo-kind` | port |
+| | `app/pair` | `pair` | port; several forms |
+| | `app/mc` (4) | `mc` | port; several forms |
+| `view.rs`, `query_word.rs` | `app/view`, `app/query` | `view` | port |
+| `query_word.rs` | bare `query` | none | port the refusal: a word without a namespace is Dialog's |
+| | `app/title`, `app/aaa` | `title` | port |
+| | `app/title*` | `title-each` | port; the star no longer matters, since every rule that fits takes part |
+| | a clause refused alone (7 texts) | none | port three: a bad rule is set aside and the others stand. The other four are mistakes in the old spelling and are dropped |
+| | two `(expand …)` in one rule | none | **decide by the driver**: two patterns over one form are now two premises, which is no mistake |
+| `phases.rs` | `app/toggle` | `toggle` | port |
+| | `app/twice`, `app/nothing` | `twice` | port |
+| | `app/grow`, `app/nest` | `endless` | port |
+| | `app/mark`, twice in turn | `mark` | **drop** as written: a later text no longer replaces a word's rules. The corpus has both rules in one text |
+| | `core/mark` | none | port the refusal once it is said who may add a rule to a word of a library |
+| | `app/many` | none | port the bound when the driver has one for forms a rule gives |
+| | a word the notation keeps; a pattern that applies no word | none | port, as refusals |
+| `display_macro.rs` | `app/page`, `app/pages`, `app/go-page`, `app/panel`, `app/frob` | the same names | port |
+| | `app/both`, `app/nest` | `display-both` | port; several forms |
+| | a rule named `concept`, `all`, `bound`, `command` | none | **drop**: a name is outside identity (#1481) and takes nothing |
+| | a rule for `view/html` or `view/lines` | none | port the refusal while the macros are built in |
+| `refusal_codes.rs`, `supplied.rs` | `app/greet` | `greet` | port; the code has no place yet |
+| `retract_rule.rs` | `app/both` | `both` | port; several forms |
+| `descriptions.rs`, `src/check.rs` | `app/declare-text`, `app/memo-claim`, `app/declare-pair` | `memo-claim`, `declare-pair` | port |
+| `src/check.rs` | `app/mine` | none | port the refusal of a reserved relation in a template |
+| `writes.rs` | `demo/copied` | none | port one, `:name 5`; the rest are attributes of the old spelling |
+| `effect.rs` | `app/mark` (2) | none | keep: the compiler refuses these after expansion, whoever expanded |
+| `not_accepted.rs`, `form.rs`, `parse.rs`, `syntax.rs`, `lib.rs` | `(rule (syntax …) (expand …))` | none | **drop**, or change the sample: they test the reader with an older spelling |
+| `match_bound.rs` | about 12 words, 28 texts | `endless` in part | **mostly drop**, below |
+
+`match_bound.rs` tests the bound on trying a set pattern in every order.
+Its patterns put a bare variable for one member, `#{?x ... ?rest}`, which
+is now refused where it is written, so there is nothing left to bound.
+What stays is worth porting as cost and not as results: a large rule at
+forms it does not fit, long strings, a template whose fill grows, and a
+document's forms bounded together.
+
+`inner_forms.rs` and `rule_relations.rs`, which #1461 names, are not on
+integration. They are on `feat/set-pattern-joined`, already in the
+relational spelling and run by the old expander, so they are not in this
+corpus.
+
+## Rust that calls the expander
+
+| Where | What it needs from the driver |
+|---|---|
+| `phase/document.rs` | A document's rules and forms together, a form's claims beside its rules, where in the text a refusal is. The main caller. |
+| `analyze.rs`, `check.rs` | `with_macro`, the rules in force by a number, a document's bound of work |
+| `supplied.rs` | `syntax/expand` and `syntax/analyze`: a form expanded by the prelude **inside a query**, with no session at hand. The driver's `expand` is `async` and takes an operator, so this one cannot simply be switched. |
+| `phase/view.rs` | The trait `Macro`, until #1238 |
+| `pattern.rs` | The bounds `WALK_GRANT`, `FORM_WORK`, `DOCUMENT_WORK` are declared in `expand.rs` and used outside it |
+| #1558 | `Rule::templates`, the names a word's rules write |
+
+## What the driver has to learn
+
+Found by running the corpus. The first two keep eight macros out.
+
+1. **Several forms from one rule.** A rule in the map form with two
+   `:syntax/expansion*` in its `:assert` is refused: "a form has one
+   expansion". Six macros do this, each a claim beside a concept, or two
+   concepts. Writing `:syntax/deduction*` instead is no way round: what
+   they conclude is a `concept` or a `view/html`, no core form.
+   Specification 001 leaves the spelling open; the corpus uses the map form,
+   which an ordinary rule already has.
+2. **Two rules, two expansions of one form** are refused. Decided: both are
+   kept, with a warning (#1692).
+3. **A rule written with `concept`** is "neither a rule about syntax nor a
+   claim". The guide and #1625 make it the way to write one.
+4. **The type tests as premises**: `keyword`, `list`, `fact` and the rest of
+   the table in specification 001.
+5. **A part of a call tested against a pattern**,
+   ``(?part = `(assert ?fact))``. A set pattern parts a set by shape. A
+   call's parts are in order, and `effect` needs them parted too, in and
+   out of `unless`.
+6. **The record `{:at ?part :reason "…"}`** of an error. It takes text
+   alone, so a refusal cannot say which part it is about.
+7. **A form nested too deep** is refused with "composites nest at most 128
+   deep", which names neither the form nor the rules. The old refusal
+   names both.
+
+## What it costs
+
+Instructions by `valgrind --tool=callgrind`, each step alone
+(`measure.rs` says how), with 50, 400 and 2,000 rules defined, one word
+each. The dev profile without debug information. Two runs of a step
+differed by less than 1 part in 100.
+
+| Step | 50 | 400 | 2,000 | calls of the allocator |
+|---|---|---|---|---|
+| define a rule | 68,109 | 78,222 | 116,770 | 163 |
+| the first form | 732,370 | 733,591 | 735,513 | 1,457 |
+| a later form, each of another word | 734,828 | 734,689 | 736,031 | 1,455 |
+| a form of the core-form fixture | 1,139,804 | 1,141,351 | 1,139,276 | 2,151 |
+| a form of the corpus | 554,597 | 554,722 | 554,235 | 1,015 |
+
+Reading the prelude, once a process, is 10.7 million.
+
+In time on this machine: 8 to 16 microseconds to define a rule, about 0.25
+to 0.8 ms for the first form, 60 to 100 microseconds for a later one, 115
+to 175 for one of the fixture.
+
+What follows for #1462:
+
+- **The target for reading a rule was set about ten times too high.** The
+  issue gives 0.12 to 0.13 ms for a rule defined on the old expander. That
+  measurement writes its rules as `(deduce HEAD premise…)`, and most of the
+  time is the prelude rewriting the short form. On
+  `feat/set-pattern-joined`, 400 rules: 899,000 instructions each in the
+  short form, 236,000 in the map form. Integration reads the older spelling
+  in 78,000. "Within twice" is a different criterion against each of them,
+  so the spelling has to be named with the number.
+- **There is no separate cost of a first form** in the old expander beyond
+  cold caches: 733,000 instructions, as any later one. The driver's first
+  form was 8 to 11 ms beside a later one of 1.3 to 1.8, on the same day and
+  machine. That difference is all the driver's.
+- **Expansion does not grow with the number of rules, and definition does**,
+  a little: about 50 instructions for each rule already kept. Each `define`
+  walks every word to find the prelude's, and with 2,000 rules that walk
+  heads the profile. Its total is therefore a square with a small factor, and the
+  issue's criterion that the driver's is not is stricter than what it
+  replaces.
+
+One caution on the fixture's figures. `Rules::define` keeps one rule a
+word, and what keeps several is private on integration, so the fixture's
+rules are loaded as a prelude's are, whose matching is not counted
+against a bound. The rows for `define` and the many words are of ordinary
+rules; `app/do` inside them is not.
+
+## Calls taken here
+
+Each can be turned around by editing one entry of `corpus.rs`.
+
+- One rule that gives several forms is the map form with several
+  conclusions. The other way is a rule for each form, which cannot share
+  the variables of its own between them, and which warns of itself (#1692).
+- `app/do {}` is refused. The other way is to keep `(induce {})`.
+- Results are compared without `:name` and without empty sets, a refusal
+  only as a refusal. The driver words refusals its own way, and holding it
+  to the old words would be a port of the wording.
+- The corpus is an example of the crate and not a test, since `tests/`
+  needs each file named in `suite.rs`, which others are changing.
+
+## For the maintainer
+
+In the order they hold something up.
+
+1. **What claim does a concept with a short name give?** Decided is that a
+   concept gives its claim every time. With the relation in full,
+   `:demo.grocery/entry`, the claim is `{:the :demo.grocery/entry
+   :cardinality :one}`. With `:grocery/item` there is no attribute to name,
+   and the old expander gives no claim and leaves it to the compiler.
+   Proposed: no rule about syntax gives one; the compiler infers it as
+   today, and the only test needed is one for a name written in full.
+   That test, `(relation ?r)`, has no decided spelling. The same rule gives
+   no claim for a starred relation in full, `:demo.grocery/label*`, which
+   looks like an oversight.
+2. **Where does a refusal's code go?** `(refusal ?who "…"
+   :app/keyword-greeted)` has a code a program can test for. The decided
+   record is `{:at :reason}`. Proposed: an optional `:code` beside them.
+   The other way is to drop codes and tell refusals apart by the rule that
+   concluded them, `:syntax/origin*`, which breaks when the rule is
+   edited.
+3. **"Within twice" of what?** See the cost above. Proposed: within twice
+   of the same rule in the map form.

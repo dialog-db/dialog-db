@@ -1,0 +1,237 @@
+; What the old expander makes of each form of `corpus.rs`, written by
+; `cargo run -p dialog-notation --example expander_corpus -- write`.
+; A variable an expansion made its own is `?name_own` (`compare.rs`).
+
+# view / a short name
+(deduce {:when #{(?c :card/title ?t)} :assert #{(?c :card/heading {:title ?t})} :name :card/heading})
+
+# view / a relation in full
+(claim (:xyz.card/heading {:title ?t}) {:the :xyz.card/heading :cardinality :one})
+(deduce {:when #{(?c :card/title ?t)} :assert #{(?c :xyz.card/heading {:title ?t})} :name :xyz.card/heading})
+
+# view / one part too few
+! (app/view (?c :card/heading {:title ?t})) is taken by no rule
+
+# view / one part too many
+! (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t) (?c :card/open true)) is taken by no rule
+
+# memo-kind / a short name
+(deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note {:text ?x_own})} :name :memo/note})
+
+# memo-kind / a relation in full
+(claim (:xyz.memo/note {:text ?x_own}) {:the :xyz.memo/note :cardinality :one})
+(deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :xyz.memo/note {:text ?x_own})} :name :xyz.memo/note})
+
+# memo-kind / a starred relation
+(deduce {:when #{(?t_own :memo/text ?x_own)} :assert #{(?t_own :memo/note* {:text ?x_own})} :name :memo/note*})
+
+# memo-claim / a claim
+(claim (:memo/note text) :xyz.memo/text)
+
+# frob / a claim of a record
+(claim (:app/go {:page entity}) {:the :demo.app/go})
+
+# declare-pair / two claims
+(claim (:test/id entity) :app.test/id)
+(claim (:test/title text) :app.test/title)
+
+# pair / a concept and a rule
+(deduce {:when #{(?t_own :c/k ?x_own)} :assert #{(?t_own :k/p ?x_own)} :name :k/p})
+(deduce {:when #{(?t_own :c/k ?x_own)} :assert #{(?t_own :k/n ?x_own)} :name :k/n})
+
+# mc / a claim and a concept
+(claim (:k/a {:x natural}) :xyz.k/a)
+(deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/b ?y_own)} :name :k/b})
+
+# both / two concepts
+(deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/w* {:m ?y_own})} :name :k/w*})
+(deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/z* {:m ?y_own})} :name :k/z*})
+
+# both / one concept twice
+(deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/w* {:m ?y_own})} :name :k/w*})
+(deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/w* {:m ?y_own})} :name :k/w*})
+
+# toggle / an effect with variables of its own
+(induce {:when #{(_ :grocery/toggle! {:item ?item_own}) (?item_own :grocery/done ?was_own) (?was_own boolean/not ?flipped_own)} :assert #{(?item_own :grocery/done ?flipped_own)} :on :grocery/toggle!})
+
+# title / no part
+(assert (card:a :card/title "one"))
+
+# title / one part
+(assert (card:b :card/title "two"))
+
+# title / two parts, which no rule takes
+! (app/title card:b card:c) is taken by no rule
+
+# title-each / two rules take one form
+(assert (card:a :card/title "one"))
+(assert (card:b :card/title "two"))
+
+# mark / both patterns fit
+(assert (item:1 :grocery/done true))
+
+# mark / the second alone fits
+(assert (item:1 :grocery/done false))
+
+# display-both / the form given and one more
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/name {:t ?t})} :name :app/name})
+(assert (app:main :app/title "Home"))
+
+# display-both / through another macro
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/name {:t ?t})} :name :app/name})
+(assert (app:main :app/title "Home"))
+
+# display-both / a macro inside its own use
+(assert (app:main :app/open true))
+(assert (app:main :app/title "Home"))
+(assert (app:main :app/title "Home"))
+
+# page / markup given
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
+
+# page / a handler in the markup given
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 {:on/click (app/open! page: ?p)} ?t]})} :name :app/page})
+
+# page / a handler that reads what no event has
+! :onclick page: `.target.nope`: it reads past what a page gives of an event: a field reads `.target.value`, `.currentTarget.value`, `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`, `.submitter.value`, `.currentTarget.elements.<name>.value`, or `.detail` and a path under it
+
+# pages / a view and a concept
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/aside {:html [:h2 ?t]})} :name :app/aside})
+
+# go-page / a claim and a view that invokes it
+(claim (:app/go {:page entity}) :demo.app/go)
+(deduce {:when #{(app:main :app/title ?t)} :assert #{(app:main :app/page {:html [:h1 {:on/click (app/go! page: app:main)} ?t]})} :name :app/page})
+
+# panel / a handler of the macro's own
+(deduce {:when #{(app:main :app/title ?t_own)} :assert #{(app:main :app/aside {:html [:h1 {:on/click (app/open! page: app:main)} ?t_own]})} :name :app/aside})
+
+# greet / a keyword
+! :someone is a keyword, and a greeting names someone
+
+# greet / a list
+! "someone" is a list, and a greeting names someone
+
+# greet / text
+! "someone" is not greeted yet
+
+# twice / one of two is no form
+! (app/twice (item:1 :grocery/done true)) expands to (frobnicate (item:1 :grocery/done true)), which is no core form: a rule about syntax expands at last to `(deduce {…})` or `(induce {…})`
+
+# twice / the one is no form
+! (app/nothing 1) expands to (frobnicate 1), which is no core form: a rule about syntax expands at last to `(deduce {…})` or `(induce {…})`
+
+# endless / a form that doubles
+! (app/grow 1) exceeds the limit of 1072 syntax nodes for this input, with an expansion of 2049 parts, through grow, then grow, then grow, then grow, then grow, then grow, then grow, then grow, then grow, then grow
+
+# endless / a form that deepens
+! (app/deepen 1) exceeds the nesting limit of 128 levels, with a result 129 levels deep, through deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen, then deepen
+
+# endless / a form that comes to itself
+! (app/again 1) expands to itself again, through again
+
+# core-form / assert-each with keyword pairs
+(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
+
+# core-form / assert-each
+(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
+
+# core-form / retract-each
+(induce {:when #{(_ :item/add! {:name ?n}) (?i :item/name ?n)} :retract #{(?i :item/tag* "new")}})
+
+# core-form / derive
+(deduce {:when #{(?i :item/name ?n) (?i :item/tag* "new")} :assert #{(?i :item/fresh ?n)}})
+
+# core-form / derive-each
+(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/known ?n) (?i :item/named ?n)}})
+
+# core-form / do of effects
+(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})
+
+# core-form / do of keys
+(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})
+
+# core-form / do that writes and derives
+(induce {:when #{(?i :item/name ?n)} :assert #{(?i :item/tag* ?n)}})
+(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n)}})
+
+# core-form / do that derives alone
+(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/known ?n) (?i :item/named ?n)}})
+
+# core-form / do with no when
+(induce {:assert #{(item:1 :item/name "milk")}})
+
+# core-form / do of effects that retracts and derives
+(induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* ?n)}})
+(deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}})
+
+# core-form / derive of what is no fact
+! (app/derive 1 (?i :item/name ?n)) is taken by no rule
+
+# core-form / do of nothing
+(induce {})
+
+# core-form-keys / do of keys
+(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})
+
+# core-form-keys / do of keys that asserts and derives
+(induce {:when #{(?i :item/name ?n)} :assert #{(?i :item/tag* ?n)}})
+(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n)}})
+
+# core-form-keys / do of keys that retracts and derives
+(induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* ?n)}})
+(deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}})
+
+# effect / asserts
+(induce {:when #{(?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was) (?was boolean/not ?next)} :assert #{(?todo :todo/status ?next)} :on :todo/toggle!})
+
+# effect / asserts and retracts
+(induce {:when #{(?c :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)} :on :item/retag!})
+
+# effect / a premise that must not hold
+(induce {:when #{(?c :todo/toggle! {:item ?todo}) (unless (?todo :todo/done true))} :assert #{(?todo :todo/status true)} :on :todo/toggle!})
+
+# effect / writes nothing
+! (?c :todo/toggle! {:item ?todo}) is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`
+
+# effect / no head
+! (effect) has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`
+
+# effect / a head that is no fact
+! (effect :todo/toggle! (assert (todo:1 :todo/seen true))) has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`
+
+# concept / a short name
+(deduce {:when #{(?i :grocery/name ?n) (?i :grocery/done ?d)} :assert #{(?i :grocery/item {:name ?n :done ?d})} :name :grocery/item})
+
+# concept / a relation in full
+(claim (:demo.grocery/entry {:name ?n}) {:the :demo.grocery/entry :cardinality :one})
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :demo.grocery/entry {:name ?n})} :name :demo.grocery/entry})
+
+# concept / a starred relation in full
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :demo.grocery/label* ?n)} :name :demo.grocery/label*})
+
+# concept / no premise
+(deduce {:assert #{(item:1 :grocery/kind "fruit")} :name :grocery/kind})
+
+# concept / a head of two relations
+! (concept (?i grocery/a: ?n grocery/b: ?n) (?i :grocery/name ?n)) is taken by no rule
+
+# concept-bound / markup bound by an equality
+(deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
+
+# concept-elected / the greatest
+(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity/from ?slot_own)} :assert #{(_ claim/many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) (_ claim/many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
+(deduce {:when #{(_ claim/max {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity/from ?slot_own) (_ claim/one {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/best {:rank ?rank :title ?title})} :name :todo/best})
+
+# concept-elected / the least
+(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity/from ?slot_own)} :assert #{(_ claim/many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) (_ claim/many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
+(deduce {:when #{(_ claim/min {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity/from ?slot_own) (_ claim/one {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/first {:rank ?rank :title ?title})} :name :todo/first})
+
+# deduce-short / a head and premises
+(deduce {:when #{(?i :item/name ?n) (?i :item/tag* "new")} :assert #{(?i :item/fresh ?n)}})
+
+# deduce-short / several heads
+(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})
+
+# deduce-short / a map that says `:the`
+! :demo.item/x follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`
