@@ -386,3 +386,48 @@ they do asked anew, and what the other spelling does.
 
 Not run: a pull that brings rules in, wasm, the filesystem store, the branch's own
 suites, the cost.
+
+## Storing again, at `f17b707b3`
+
+On `claude/project-thread-5mnftx`. Two faults, one of them a must-fix. All ran,
+native, in memory.
+
+- **S3, must fix** (ran, `probes/keyword-blank.rs`): a rule with `(keyword _)`,
+  bare or under `unless`, is accepted and stored, and then every check of a
+  text that uses its form returns an `Err`, `the engine, asked what the rules
+  conclude: Unbound variable "of"`. It is no refusal: no diagnostic points at the
+  rule, and the other forms of the text are lost with it. The same with the rule
+  in the text, with `:syntax/warning*`, and with both values of `SYNTAX_EVAL`.
+  Texts that do not use the form check as before. `(variable _)`, `(list _)`,
+  `(fact _)`, `(application _)` and `(relation _)` are refused where the rule is
+  defined, so `keyword` is the one kind that gets through. This breaks "what is
+  accepted runs", and since the rule is stored, a branch that holds one has the
+  fault too. Whether `1bbe349e9` has it was not run.
+- **S2, half fixed** (ran, `probes/refused-as-stored.rs`): where the rule that
+  tests a passed value is the new one, the refusal quotes it and its `?0` can be
+  found. Where that rule is stored and the new one passes the value, the refusal
+  quotes the new one: `stored, this rule is (deduce assert: #{(?0
+  :demo.my/part* ?1)} when: #{(?0 :syntax/form `(app/q ?1))}), and of that: (?0
+  = 1): ?0 is no part …`. That rule has no `(?0 = 1)`, and its `?0` is the
+  form. It should quote the stored rule, and name it.
+- **E4, fixed** (ran): an expansion that is one fact of two relations is stored
+  and answers as it does in one text, as a premise, with a constant, and under
+  `unless` (where #1516 still decides the answer).
+- **Retracting a rule a macro made** (ran, `probes/retract-made.rs`): two rules
+  by two macro rules and two by one over given relations, with the macro in the
+  text, stored, and form by form. In the document of the form, retracting one is
+  refused and retracting all is done. Retracted before the form, or in a later
+  document, one goes and the other stays. The three ways of checking agree.
+- **`StoredRules::None`** (ran, four texts): `check` and `check_forms` refuse
+  the same forms.
+- **Written and stored** (ran, `probes/written-and-stored-again.rs`): 3,165
+  rules with the new patterns, kind tests and gathering premises, 4,280 texts.
+  3,029 are refused by both, 255 are not stored (quoted trees and
+  names in a comparison, said to be not done, and bare `[1]` or `{"k" 1}` under
+  a quasiquote), 24 are the known small case where `stored()` alone accepts what
+  a text refuses, and 38 are S3. In the other 934, expansions, warnings, origins
+  and diagnostics are the same by text and by branch, renaming the variables
+  keeps the entity, and no entity gives two answers.
+
+Not run: a pull that brings rules in, wasm, the filesystem store, the branch's own
+suites, the cost.
