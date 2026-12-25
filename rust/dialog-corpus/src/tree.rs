@@ -2374,10 +2374,9 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
-                // A reader of the value's type is asked of the elected claim
-                // alone: an integer 4 asserted over an elected 4.3 is what
-                // the cell already reads as, and a 4.3 standing beside an
-                // elected 4 says nothing of either.
+                // The elected claim alone is asked, and whether it is the same
+                // number, in whatever type: the integer 4 asserted over an
+                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
                 if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }

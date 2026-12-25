@@ -13,12 +13,12 @@ pub mod selector;
 pub use selector::{AttributeBound, Selector, ValueBound};
 
 mod estimate;
-pub use estimate::Estimate;
+pub use estimate::{AtHand, Estimate};
 
 mod query;
 pub use query::{
-    Extent, FactStream, FetchBudget, LayerIndex, Layered, LayeredStream, Likelihood, Preload,
-    PreloadQueue, PreloadRequest, Select, SelectIn, Speculation,
+    Extent, FactStream, FetchBudget, Holding, LayerIndex, Layered, LayeredStream, Likelihood,
+    Lookahead, Outlook, Preload, PreloadQueue, PreloadRequest, Select, SelectIn, Speculation,
 };
 
 mod asset;
