@@ -35,6 +35,7 @@ use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
 use dialog_capability::Provider;
+use dialog_common::ConditionalSync;
 use dialog_corpus::Symbol;
 
 /// The variables a query of an attribute binds the entity and the value
@@ -430,14 +431,8 @@ impl DynamicAttributeQuery {
         if self.written_only() {
             return self.scan(env, selection);
         }
-        // A named relation, or a variable one over the entries of a keyed
-        // collection; any other variable relation is the scan.
-        let reach = match self.the() {
-            Term::Constant(Value::Symbol(relation)) => Reach::Relation(relation.clone()),
-            _ => match self.collection() {
-                Some((collection, _)) => Reach::of(&collection),
-                None => return self.scan(env, selection),
-            },
+        let Some(reach) = self.reach() else {
+            return self.scan(env, selection);
         };
         Box::pin(try_stream! {
             let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
@@ -452,6 +447,104 @@ impl DynamicAttributeQuery {
                 yield row?;
             }
         })
+    }
+
+    /// What a rule has to conclude for this read to answer more than its
+    /// scan does: a named relation, or a variable one over the entries of a
+    /// keyed collection. `None` for a read that is its scan whatever the
+    /// rules are.
+    fn reach(&self) -> Option<Reach> {
+        if self.written_only() {
+            return None;
+        }
+        match self.the() {
+            Term::Constant(Value::Symbol(relation)) => Some(Reach::Relation(relation.clone())),
+            _ => self
+                .collection()
+                .map(|(collection, _)| Reach::of(&collection)),
+        }
+    }
+
+    /// Whether this read may answer the rows that extend `row` out of the
+    /// order of `variable`, which a merge join steps through its inputs in.
+    /// The merge sorts the rows of such a read.
+    ///
+    /// Three reads do:
+    ///
+    /// - one of a relation some rule derives, which answers in the order
+    ///   the relation's candidates are gathered in;
+    /// - one joined on its value. A value too long for a key is stored
+    ///   under its beginning and a hash, so two that begin alike are not
+    ///   in order; and a read that elects answers the winner of each cell,
+    ///   or of each layer's claims of it, where the cell's or the layer's
+    ///   first claim was met;
+    /// - one whose scan walks an index that another component leads
+    ///   ([`walks_in_order`](Self::walks_in_order)).
+    pub(crate) async fn answers_unsorted<Env>(
+        &self,
+        env: &Env,
+        variable: &str,
+        row: &Match,
+    ) -> Result<bool, EvaluationError>
+    where
+        Env: Provider<DerivesRelation> + ConditionalSync,
+    {
+        if self.is().name() == Some(variable) {
+            return Ok(true);
+        }
+        if !self.walks_in_order(variable, row) {
+            return Ok(true);
+        }
+        match self.reach() {
+            Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the scan for `row` walks its index in the order of
+    /// `variable`: whether `variable` is the first component of the index
+    /// that the selector leaves open.
+    ///
+    /// [`sort_order`](Self::sort_order) says so of the terms as written,
+    /// which is what a plan can tell. The index is chosen by the selector
+    /// (`selector_range`), and that also knows what the row binds, and the
+    /// prefixes and bounds the terms' kinds add. A component that is open
+    /// and has no name, a blank, leads the order as a named one does.
+    fn walks_in_order(&self, variable: &str, row: &Match) -> bool {
+        let Ok(selector) = self.resolved_selector(row) else {
+            return false;
+        };
+        let the = (selector.attribute().is_none(), self.the().name());
+        let of = (selector.entity().is_none(), self.of().name());
+        let is = (selector.value().is_none(), self.is().name());
+        let narrows_attribute = selector.attribute_prefix().is_some()
+            || selector.attribute_lower().is_some()
+            || selector.attribute_upper().is_some();
+        // A read that elects among a known attribute's claims reads every
+        // claim of a cell, whatever its value's kind says, unless a planner
+        // marked it as ranged.
+        let narrows_value = (selector.value_prefix().is_some()
+            || selector.value_lower().is_some()
+            || selector.value_upper().is_some())
+            && match self {
+                DynamicAttributeQuery::All(_) => true,
+                DynamicAttributeQuery::Only(query) => query.is_ranged() || the.0,
+            };
+        let by_entity =
+            !of.0 || (selector.entity_prefix().is_some() && is.0 && the.0 && !narrows_attribute);
+        let components = if by_entity {
+            [of, the, is]
+        } else if !is.0 || narrows_value {
+            [is, the, of]
+        } else if !the.0 || narrows_attribute {
+            [the, of, is]
+        } else {
+            [of, the, is]
+        };
+        components
+            .into_iter()
+            .find(|(open, _)| *open)
+            .is_some_and(|(_, name)| name == Some(variable))
     }
 
     /// This read with a blank entity bound under [`OF`] and a blank
@@ -716,6 +809,31 @@ impl DynamicAttributeQuery {
             return None;
         };
         Some(name)
+    }
+
+    /// This read of the entries whose key is in the interval `key` states
+    /// ([`The::entries_within`]): the range a comparison of the key with a
+    /// constant proved. `None` for a read of no collection's entries, and
+    /// where `key` gives no range.
+    pub(crate) fn within_keys(&self, key: &Kind) -> Option<Self> {
+        self.entry_variable()?;
+        let (collection, _) = self.collection()?;
+        let entries = collection.entries_within(self.the().kind()?, key)?;
+        Some(self.clone().with_subject_kinds(Some(entries), None))
+    }
+
+    /// Whether this read, made with `bound` bound, scans the range of
+    /// entries its attribute variable states
+    /// ([`within_keys`](Self::within_keys)).
+    pub(crate) fn takes_key_range(&self, bound: &Environment) -> bool {
+        let ranged = |kind: Kind| {
+            kind.refinement()
+                .is_some_and(|kind| kind.interval.is_some())
+        };
+        self.entry_variable()
+            .is_some_and(|name| !bound.contains(name))
+            && !self.is().is_bound(bound)
+            && self.the().kind().is_some_and(ranged)
     }
 
     /// Whether `range` bounds the entry this read binds its attribute

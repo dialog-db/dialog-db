@@ -156,6 +156,20 @@ impl Needs {
         }
     }
 
+    /// The variables the premise reads or binds.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.iter().filter_map(|(_, term)| term.name())
+    }
+
+    /// The variables a premise beside this one can join it on: all but the one
+    /// for the layer it reads, which holds one of few values.
+    pub(crate) fn joins(&self) -> impl Iterator<Item = &str> {
+        self.parameters
+            .iter()
+            .filter(|(name, _)| *name != "in")
+            .filter_map(|(_, term)| term.name())
+    }
+
     /// The premise's [`feasible`](Premise::feasible).
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
         let (binds, requires) = categorize(
