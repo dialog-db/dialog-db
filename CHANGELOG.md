@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule costs the same to run however it is written and whatever it is called
 
-For [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
+[#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
 
 Of premises that cost the same, the planner takes the one after which the rest
 of the rule costs least. Where that is the same too, it goes by what the
