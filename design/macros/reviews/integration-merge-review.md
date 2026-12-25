@@ -178,3 +178,32 @@ Put back as a key it is right. If a key is a keyword to a test it should be one
 where it is written and compared.
 
 Not run: the branch's own suites, wasm, and the cost.
+
+## The fixes to U1 and U2, at `8e5d525e1`
+
+1,975 rules, each a pattern and one or two premises, alone and under `unless`,
+over up to 25 forms, by both evaluators, on `0fa6d1772` and on this head
+(ran; `probes/refused-before-and-after.rs`). U2 is fixed. U1 is fixed for what
+it named but one spelling: maps, sets, forms, numbers in either type and keys
+compare as they are written, and the evaluators agree on every comparison of
+one part. Of 524 results that turned into a refusal, 330 never held before and
+most of the rest are an `unless` that always held. What is left:
+
+- **X1 (ran).** `(?z = 1) (unless (?x = ?z))` still lets 1 through, for a part
+  and for a run. `(?z = 1) (?x = ?z)` is read right. A variable tied to a part
+  is found among the premises that must hold and not among those under
+  `unless`, so ?z is a plain value there.
+- **X2 (ran), a false refusal.** `(app/a [... ?xs])` with `(?xs = [])`, or
+  `(unless (?xs = []))`, told an empty list from one with members, by both
+  evaluators. It is refused now, "takes several parts". The refusal's advice,
+  `(?xs collection/member ?one)`, cannot say that a run is empty.
+- **X3 (ran), a false refusal.** A part another rule passed on, compared after a
+  backtick, worked: ``(?f :my/part* ?p) (?p = `(foo 1))``, and `` `[1] ``,
+  `` `#{1} ``, `` `name ``, and `'(foo 1)`, that one under `unless` too. All are
+  refused now. Without the backtick they never held, so only those had to go.
+  ``(?p = `(foo ?x))``, with a variable in it, still works, so the refusal
+  depends on whether the pattern has one.
+- Small: `(?x = _)` held of every part and is refused, with advice about a
+  backtick.
+
+Not run: the branch's own suites and wasm.
