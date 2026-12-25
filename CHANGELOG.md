@@ -14,41 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A cold read or commit ends however few requests the transport carries at once
-
-[#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
-
-A block read in progress no longer depends on the reader that asked for it.
-Each peer's scheduler has a task that goes on with the requests whose readers
-are away, so they cannot hold every connection while other readers wait.
-
-What this changes for you:
-
-- A read or a commit over a replica that holds little could wait for ever
-  where the transport carries fewer requests at once than the 64 a peer asks a
-  site for, and moves them only while they are polled. It ends now.
-- `dialog_common::Scheduler` starts that task once two requests are under
-  way, on the tokio runtime of the caller that waits, or on the page's or
-  worker's own executor. It holds no request alive: one that nobody wants any
-  more is cancelled as before. Outside of both there is none, and a read is
-  driven as before. It gives readers a few turns first, so that a page that
-  ends early asks for no more blocks than it did.
-- A scan starts every read it makes ahead the first time it waits. It
-  started two at a time where the requests wake themselves in their first
-  poll.
-- `dialog_common::is_driven_for_another` tells a transport that a poll comes
-  from that task and not from the reader. In a browser the S3 transport asks
-  it, so what it fetches ahead of its readers stays bounded as it was.
-
-Why: a merge reads its inputs together and leaves one that has its row until
-the others have theirs. What that input had asked for ahead kept its
-connections meanwhile, and the others waited for one.
-
-#### Compatibility and migration
-
-- Nothing is rewritten, and what is stored and sent is the same. There is
-  nothing to run, and older releases read and sync as before.
-
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -1419,6 +1384,41 @@ What this changes for you:
   `Standing::layer`, as the order of `Standing` does not.
 
 Why: an answer that depends on which rule was read first is no answer.
+
+### A cold read or commit ends however few requests the transport carries at once
+
+[#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
+
+A block read in progress no longer depends on the reader that asked for it.
+Each peer's scheduler has a task that goes on with the requests whose readers
+are away, so they cannot hold every connection while other readers wait.
+
+What this changes for you:
+
+- A read or a commit over a replica that holds little could wait for ever
+  where the transport carries fewer requests at once than the 64 a peer asks a
+  site for, and moves them only while they are polled. It ends now.
+- `dialog_common::Scheduler` starts that task once two requests are under
+  way, on the tokio runtime of the caller that waits, or on the page's or
+  worker's own executor. It holds no request alive: one that nobody wants any
+  more is cancelled as before. Outside of both there is none, and a read is
+  driven as before. It gives readers a few turns first, so that a page that
+  ends early asks for no more blocks than it did.
+- A scan starts every read it makes ahead the first time it waits. It
+  started two at a time where the requests wake themselves in their first
+  poll.
+- `dialog_common::is_driven_for_another` tells a transport that a poll comes
+  from that task and not from the reader. In a browser the S3 transport asks
+  it, so what it fetches ahead of its readers stays bounded as it was.
+
+Why: a merge reads its inputs together and leaves one that has its row until
+the others have theirs. What that input had asked for ahead kept its
+connections meanwhile, and the others waited for one.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is stored and sent is the same. There is
+  nothing to run, and older releases read and sync as before.
 
 ### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
 
