@@ -438,6 +438,17 @@ pub(super) fn tested(
     }
     let parts = Parts::of(rule, &|relation| survey.passes(relation));
     let constants = constants(rule, &parts);
+    // What a formula gives or takes is a value, and equal to no part.
+    let mut computed: Vec<String> = Vec::new();
+    for member in &rule.when {
+        if let Some((_, formula, _)) = phase::formula_parts(&member.form)
+            && formula != "="
+            && !formula.starts_with("collection/")
+            && !phase::expand::formula::is_formula(formula)
+        {
+            member.form.variables(&mut computed);
+        }
+    }
     // What a side of a premise says, a variable by what it is said to be.
     let said = |side: &Syntax| -> Syntax {
         let known = match side {
@@ -584,6 +595,16 @@ pub(super) fn tested(
                     &name,
                     Test::Against(how, with.clone()),
                 )])
+            }
+            (Some(Compared::Equal), None)
+                if matches!(other, Syntax::Variable(other)
+                    if !parts.holds(other) && computed.contains(other)) =>
+            {
+                Err(no_value(
+                    premise,
+                    &name,
+                    "and what a formula gives is a value, which it never equals",
+                ))
             }
             // Joined with a value of the rule's, or taken apart after a
             // backtick.
