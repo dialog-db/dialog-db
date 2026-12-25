@@ -8,7 +8,8 @@ wrote a nested composite again to read it, and the dag-cbor composite on
 the notation's line, which is decoded whole.
 
 **2026-12-24 (#1573): two kinds of sequence.** What this note calls a list
-is a **tuple**, `[a b]`; a **list**, `(a b)`, is a value of its own. A tuple
+is a **tuple**, `[a b]`; a **list** is a value of its own, which the
+notation does not write yet: parentheses are not data without a quote. A tuple
 kept the list's bytes (`seq(2)`) and its reference (`list:`), so no stored
 value moved. A list's body is `seq(4)`, its reference `composite-list:` and
 its type `composite:list`; a tuple's type is `composite:tuple` (byte 29).

@@ -8,7 +8,7 @@
 //!   not a composite, text the usual one. A key may hold several values, so
 //!   a map is a set of entries, sorted, without repeats.
 //! - a **tuple**: items in order, repeats kept, written `[a b]`.
-//! - a **list**: items in order, repeats kept, written `(a b)`. A list and a
+//! - a **list**: items in order, repeats kept. A list and a
 //!   tuple of the same items are two values.
 //! - a **set**: members, each once, in no order of the author's: they are
 //!   kept in the order a key's values are.
@@ -146,7 +146,7 @@ pub enum CompositeKind {
     Map,
     /// Items in order, written `[a b]`.
     Tuple,
-    /// Items in order, written `(a b)`: another value than the tuple of
+    /// Items in order: another value than the tuple of
     /// the same items.
     List,
     /// Members, each once, in no order of the author's.

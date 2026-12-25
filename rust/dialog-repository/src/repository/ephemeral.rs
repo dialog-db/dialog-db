@@ -1296,6 +1296,24 @@ impl Ephemeral {
         self.state.read().now.scan(selector)
     }
 
+    /// What `take` makes of each fact of attribute `the` this line holds, in
+    /// entity order. The facts are read where they are held, under the lock
+    /// `take` runs in, and the whole line is gone through: for a line of a
+    /// few facts, such as what one query lays over its lines.
+    pub(crate) fn each_of<T>(
+        &self,
+        the: &Relation,
+        take: impl FnMut(&Fact) -> Option<T>,
+    ) -> Vec<T> {
+        let state = self.state.read();
+        let facts = &state.now.facts;
+        if !facts.holds_attribute(the) {
+            return Vec::new();
+        }
+        let held = facts.iter().filter(|fact| fact.the == *the);
+        held.filter_map(take).collect()
+    }
+
     /// The facts a selector matches, in the order a scan of a tree
     /// written under `manifest` would produce them: what a query merges
     /// with that tree's rows. A fact's index keys differ between formats

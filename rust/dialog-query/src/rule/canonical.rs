@@ -128,28 +128,27 @@ pub struct Identity {
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
     /// for nearly every rule.
     pub needs: Vec<String>,
-    /// What an inductive rule is called and the attribute that triggers
-    /// it, where its writer says ([`Label`]): part of what it is, so two
-    /// effects of one body under two names are two rules.
+    /// The attribute that triggers an inductive rule, where its writer
+    /// says ([`Label`]): part of what it is, so one body fired by two
+    /// attributes is two rules.
     pub label: Label,
 }
 
-/// What an inductive rule written as an effect is called, `name`, and
-/// the attribute it fires on, `trigger`: what a writer finds it by to
-/// revoke it. Each is a relation's name, `domain/name`; neither is set
-/// for a rule written without them, whose identity is what it was.
+/// The attribute an inductive rule written as an effect fires on,
+/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
+/// to revoke it. It is not set for a rule written without one, whose
+/// identity is what it was. What an effect is called is no part of it: a
+/// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The rule's name.
-    pub name: Option<String>,
     /// The attribute the rule fires on, by its identifier.
     pub trigger: Option<String>,
 }
 
 impl Label {
-    /// Whether the rule is written with neither.
+    /// Whether the rule is written with no trigger.
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && self.trigger.is_none()
+        self.trigger.is_none()
     }
 }
 

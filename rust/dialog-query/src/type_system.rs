@@ -1401,6 +1401,8 @@ impl Type {
     /// True when the given runtime value inhabits this type: the
     /// value's data type is a member of the primitive part, and the
     /// refinement (if any) admits the value itself.
+    // Asked of every row a read finds: a call here is one more for each.
+    #[inline]
     pub fn admits(&self, value: &Value) -> bool {
         if !self.primitive_part().contains(value.data_type()) || self.omits_past_place_limit(value)
         {

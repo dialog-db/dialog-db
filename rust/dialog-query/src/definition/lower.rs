@@ -24,8 +24,8 @@ use thiserror::Error;
 
 use super::error::shown;
 use super::{
-    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Layer, Member,
-    Pick, Premise, Shape, Term, The, Write, Written, word,
+    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind as Said,
+    Layer, Member, Pick, Premise, Shape, Term, The, Write, Written,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::constraint::{self, Coalesce, Equality};
@@ -171,11 +171,11 @@ pub enum LowerError {
     /// `(text ?0)` in an `(unless …)`, where only a term can stand: that no
     /// such value exists and that the value is of the type are two premises,
     /// and an `unless` negates one.
-    #[error("({kind} …) in an `unless` is a premise of its own, and an `unless` is of one")]
-    TypedInUnless {
-        /// The type's word.
-        kind: &'static str,
-    },
+    #[error("{0} in an `unless` is a premise of its own, and an `unless` is of one")]
+    TypedInUnless(String),
+    /// A listing of no case.
+    #[error("a listing names at least one case")]
+    NoCase,
     /// A quotient in an `(unless …)` whose divisor is not known and whose
     /// result could be an infinity.
     #[error(
@@ -486,7 +486,7 @@ impl Body {
             Premise::Typed(Term::Variable {
                 name,
                 kind: Some(kind),
-            }) => Ok(typed(EngineTerm::var(named(name)), *kind)),
+            }) => Ok(typed(EngineTerm::var(named(name)), kind_of(kind)?)),
             Premise::Typed(term) => misplaced(Place::Typed, term),
         }
     }
@@ -529,14 +529,16 @@ impl Body {
         };
         let deduced = match &fact.deduced {
             None
-            | Some(Term::Blank {
-                kind: None | Some(ValueType::Boolean),
-            }) => EngineTerm::blank(),
+            | Some(Term::Blank { kind: None }) => EngineTerm::blank(),
+            Some(Term::Blank { kind: Some(kind) }) if is_type(kind, ValueType::Boolean) => {
+                EngineTerm::blank()
+            }
             Some(Term::Constant(Value::Boolean(deduced))) => EngineTerm::from(*deduced),
-            Some(Term::Variable {
-                name,
-                kind: None | Some(ValueType::Boolean),
-            }) => EngineTerm::var(named(name)),
+            Some(Term::Variable { name, kind })
+                if kind.as_ref().is_none_or(|kind| is_type(kind, ValueType::Boolean)) =>
+            {
+                EngineTerm::var(named(name))
+            }
             Some(other) => return misplaced(Place::Deduced, other),
         };
         Ok(Shaped::read(Read {
@@ -852,7 +854,7 @@ impl Body {
     /// `term` where the engine reads no type of it: a type it says is a premise
     /// beside it.
     fn term(&mut self, term: &Term) -> Result<EngineTerm<Any>, LowerError> {
-        let (term, kind) = match term {
+        let (lowered, kind) = match term {
             Term::Constant(value) => return Ok(EngineTerm::Constant(value.clone())),
             Term::Blank { kind: None } => return Ok(EngineTerm::blank()),
             Term::Variable { name, kind } => (EngineTerm::<Any>::var(named(name)), kind),
@@ -860,13 +862,11 @@ impl Body {
         };
         if let Some(kind) = kind {
             if self.negated {
-                return Err(LowerError::TypedInUnless {
-                    kind: word::kind_name(*kind).unwrap_or("type"),
-                });
+                return Err(LowerError::TypedInUnless(Found::from(term).0));
             }
-            self.when.push(typed(term.clone(), *kind));
+            self.when.push(typed(lowered.clone(), kind_of(kind)?));
         }
-        Ok(term)
+        Ok(lowered)
     }
 
     fn write(&mut self, write: &Write, verb: Verb) -> Result<write::Write, LowerError> {
@@ -933,7 +933,18 @@ impl Body {
             }
             Shape::Term(term) => match term {
                 Term::Variable { name, kind } => {
-                    (Pattern::from(EngineTerm::<Any>::var(named(name))), *kind)
+                    let of = EngineTerm::<Any>::var(named(name));
+                    let kind = match kind {
+                        None => None,
+                        Some(Said::Type(word)) => Some(word.value_type()),
+                        // The type a write says is one the engine has a name
+                        // for, so that it is one of the cases is a premise.
+                        Some(cases) => {
+                            self.when.push(typed(of.clone(), kind_of(cases)?));
+                            Some(ValueType::Entity)
+                        }
+                    };
+                    (Pattern::from(of), kind)
                 }
                 Term::Constant(value) => (value.clone().into(), carried(value)),
                 blank => return misplaced(Place::Written, blank),
@@ -966,24 +977,20 @@ impl Body {
         cardinality: Cardinality,
         of: EngineTerm<Any>,
     ) -> Result<write::Write, LowerError> {
-        let Term::Variable { .. } = &fold.of else {
-            return misplaced(Place::Folded, &fold.of);
+        let (apply, of_each, by, cardinality) = match fold {
+            Fold::Count(of) => (Aggregator::Count, of, None, cardinality),
+            Fold::Distinct(of) => (Aggregator::Distinct, of, None, Cardinality::Many),
+            Fold::List { of, by } => (Aggregator::List, of, Some(by), cardinality),
         };
-        let is = self.term(&fold.of)?;
-        let by = match &fold.by {
-            None => None,
-            Some(by @ Term::Variable { .. }) => Some(self.term(by)?),
-            Some(other) => return misplaced(Place::Folded, other),
+        let mut variable = |term: &Term| match term {
+            Term::Variable { .. } => self.term(term),
+            other => misplaced(Place::Folded, other),
         };
-        let cardinality = match fold.with {
-            Aggregator::Distinct => Cardinality::Many,
-            _ => cardinality,
-        };
+        let is = variable(of_each)?;
+        let by = by.map(variable).transpose()?;
         let attribute = AttributeDescriptor::over(the, "", cardinality, None);
-        let mut lowered = write::Write::new(attribute, of, is).folded(write::Fold {
-            apply: fold.with,
-            by,
-        });
+        let mut lowered =
+            write::Write::new(attribute, of, is).folded(write::Fold { apply, by });
         lowered.key = key;
         Ok(lowered)
     }
@@ -995,8 +1002,23 @@ fn named(name: &str) -> String {
     format!("?{name}")
 }
 
-fn typed(of: EngineTerm<Any>, kind: ValueType) -> Proposition {
-    constraint::Constraint::TypeOf(constraint::TypeOf::new(of, Kind::from(kind))).into()
+fn typed(of: EngineTerm<Any>, kind: Kind) -> Proposition {
+    constraint::Constraint::TypeOf(constraint::TypeOf::new(of, kind)).into()
+}
+
+/// Whether `said` is the type `kind`.
+fn is_type(said: &Said, kind: ValueType) -> bool {
+    matches!(said, Said::Type(word) if word.value_type() == kind)
+}
+
+/// What the engine reads a term said to be `said` as.
+fn kind_of(said: &Said) -> Result<Kind, LowerError> {
+    match said {
+        Said::Type(word) => Ok(word.value_type().into()),
+        Said::Cases(cases) => Kind::from(ValueType::Entity)
+            .with_among(cases.iter().cloned())
+            .ok_or(LowerError::NoCase),
+    }
 }
 
 fn apply(name: &str, parameters: Parameters) -> Result<Proposition, LowerError> {
@@ -1048,14 +1070,13 @@ fn entry_key(name: &Term, position: bool) -> Result<EngineTerm<Any>, LowerError>
 
 /// The entity of a fact, which is of the type an entity is said to be.
 fn entity(term: &Term) -> Result<EngineTerm<Entity>, LowerError> {
+    let entity = |kind: &Option<Said>| {
+        kind.as_ref()
+            .is_none_or(|kind| is_type(kind, ValueType::Entity))
+    };
     match term {
-        Term::Variable {
-            name,
-            kind: None | Some(ValueType::Entity),
-        } => Ok(EngineTerm::var(named(name))),
-        Term::Blank {
-            kind: None | Some(ValueType::Entity),
-        } => Ok(EngineTerm::blank()),
+        Term::Variable { name, kind } if entity(kind) => Ok(EngineTerm::var(named(name))),
+        Term::Blank { kind } if entity(kind) => Ok(EngineTerm::blank()),
         Term::Constant(Value::Entity(entity)) => Ok(entity.clone().into()),
         other => misplaced(Place::Entity, other),
     }
@@ -1104,7 +1125,7 @@ fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
         )
     };
     Ok(match shape {
-        Shape::Term(term) => leaf(term).into(),
+        Shape::Term(term) => leaf(term)?.into(),
         Shape::Record { entries, rest: run } => {
             let map = MapPattern::new(
                 entries
@@ -1125,7 +1146,7 @@ fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
             Shape::Term(Term::Variable { name, kind }) => EngineTerm::typed_var(
                 named(name),
                 match kind {
-                    Some(kind) => Kind::from(*kind).optional(),
+                    Some(kind) => kind_of(kind)?.optional(),
                     None => Kind::Primitive(Primitive::ANY),
                 },
             )
@@ -1136,23 +1157,23 @@ fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
 }
 
 /// `term` where the engine reads the type it says.
-fn leaf(term: &Term) -> EngineTerm<Any> {
-    match term {
+fn leaf(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
+    Ok(match term {
         Term::Constant(value) => EngineTerm::Constant(value.clone()),
         Term::Variable { name, kind: None } => EngineTerm::var(named(name)),
         Term::Variable {
             name,
             kind: Some(kind),
-        } => EngineTerm::typed_var(named(name), Kind::from(*kind)),
+        } => EngineTerm::typed_var(named(name), kind_of(kind)?),
         Term::Blank { kind: None } => EngineTerm::blank(),
-        Term::Blank { kind: Some(kind) } => EngineTerm::blank().with_kind(Kind::from(*kind)),
-    }
+        Term::Blank { kind: Some(kind) } => EngineTerm::blank().with_kind(kind_of(kind)?),
+    })
 }
 
 /// What takes the parts not named.
 fn rest(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
     match term {
-        Term::Variable { kind: None, .. } | Term::Blank { kind: None } => Ok(leaf(term)),
+        Term::Variable { kind: None, .. } | Term::Blank { kind: None } => leaf(term),
         other => misplaced(Place::Rest, other),
     }
 }
@@ -1190,11 +1211,10 @@ impl Write {
         self.of.name(into);
         match &self.is {
             Written::Each(shape) => shape.name(into),
-            Written::Fold(fold) => {
-                fold.of.name(into);
-                if let Some(by) = &fold.by {
-                    by.name(into);
-                }
+            Written::Fold(Fold::Count(of) | Fold::Distinct(of)) => of.name(into),
+            Written::Fold(Fold::List { of, by }) => {
+                of.name(into);
+                by.name(into);
             }
         }
     }
