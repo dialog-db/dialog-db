@@ -784,7 +784,7 @@ fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
     use dialog_notation::{Analyzer, Declaration, check};
     let layer = |said: &str| -> Result<Option<String>> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{DECLARED} (concept (?t :todo/said* {{:title ?x}}) (?t :todo/title ?x{said}))"
             ),
@@ -885,7 +885,7 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
                        :assert #{{(?t :todo/seen* ?x)}}}})"
         ),
         _ => format!(
-            "(effect (_ :todo/poke! {{:item ?t}}) :name :app.todo/seeing {premise}
+            "(effect (_ :todo/poke! {{:item ?t}}) @name :app.todo/seeing {premise}
                (assert (?t :todo/seen* ?x)))"
         ),
     };

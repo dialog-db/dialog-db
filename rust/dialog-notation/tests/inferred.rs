@@ -44,8 +44,8 @@ fn the_claim(text: &str, name: &str) -> Result<Claim> {
 
 /// The refusals `text` meets.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -118,22 +118,24 @@ fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
     Ok(())
 }
 
-/// Two definitions of a concept that infers its claim give its head the
-/// same members; two that do not are refused, naming both heads.
+/// Two definitions of a concept that infers its claim are alternatives,
+/// whatever members their heads have: the claim has every member of either,
+/// and one that is not in both may be missing.
 #[dialog_common::test]
-fn it_refuses_definitions_of_a_concept_whose_heads_differ() -> Result<()> {
+fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
     let text = "(claim (:todo/title text) :app.todo/title)
        (claim (:todo/status [:done :todo]) :app.todo/status)
        (concept (?t :todo/card {:title ?x}) (?t :todo/title ?x))
        (concept (?t :todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
-    let refused = refusals(text)?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Unlike(first, second, name)]
-            if first == "(?t :todo/card {:title ?x})"
-                && second == "(?t :todo/card {:title ?x :status ?s})"
-                && name == ":todo/card"),
-        "{refused:?}"
-    );
+    assert!(refusals(text)?.is_empty());
+    let Type::Record(members) = the_claim(text, "todo/card")?.value else {
+        panic!("a record");
+    };
+    let members: Vec<_> = members
+        .iter()
+        .map(|(name, field)| (name.as_str(), field.optional))
+        .collect();
+    assert_eq!(members, [("status", true), ("title", false)]);
     // Two definitions of one head are alternatives.
     let alternatives = "(claim (:todo/title text) :app.todo/title)
        (claim (:todo/note text) :app.todo/note)

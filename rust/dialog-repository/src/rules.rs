@@ -10,7 +10,13 @@
 //! the attribute, every head of one rule sharing a single evaluation of
 //! its body. A rule written against one concept is therefore seen by
 //! every concept selecting any attribute it derives, a plain
-//! one-attribute read included. The union of those heads, plus the
+//! one-attribute read included. Of those heads a read keeps the ones
+//! whose type its own type reads (`DeductiveRule::concludes_for`, read
+//! from each rule's own head, every number type reading every other):
+//! two rules concluding one relation under two types answer two
+//! attributes, and a read declaring no type sees both, as it sees
+//! stored facts of every type. The `derives` index stays keyed by the
+//! relation alone. The union of those heads, plus the
 //! implicit read of each attribute's stored facts, is what the query
 //! engine plans.
 //!
@@ -51,6 +57,7 @@
 //!   bug structurally impossible.
 
 pub(crate) mod error;
+pub(crate) mod graph;
 pub(crate) mod layer_names;
 pub(crate) mod source;
 
@@ -60,7 +67,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -73,6 +80,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
+use dialog_query::selection::Standing;
 use dialog_query::session::Quarantine;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
@@ -85,6 +93,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
+use graph::{RuleEdit, RuleGraph, RulesAt};
 
 // The `dialog.rule/*` vocabulary and the Statement lowerings that
 // install/uninstall a rule by plain assertion/retraction live with the
@@ -165,12 +174,47 @@ pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {
     conclusion_claims.into_iter().map(|a| a.of).collect()
 }
 
-/// Extract the source bytes from a `dialog.rule/source` fact batch.
-pub(crate) fn source_bytes(source_claims: Vec<Fact>) -> Option<Vec<u8>> {
-    source_claims.into_iter().find_map(|a| match a.is {
-        Value::Bytes(bytes) => Some(bytes),
-        _ => None,
-    })
+/// Every body of a `dialog.rule/source` fact batch. An entity may hold
+/// more than one: a peer writes what it likes there, and an earlier
+/// release stored some rules in two formats. Which of them is the
+/// entity's rule is told by [`own_body`], never by which comes first.
+pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
+    source_claims
+        .into_iter()
+        .filter_map(|a| match a.is {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the entity holding `bodies` is, each judged by `judged`: the rule
+/// of the body that hashes to the entity, whatever stands beside it. Of
+/// two bodies of one rule the smallest by its bytes is read, so every
+/// replica reads the same. With no rule among them it is why, said of the
+/// body nearest to being the entity's
+/// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
+/// two as near. `None` where there is no body.
+pub(crate) fn own_body(
+    mut bodies: Vec<Vec<u8>>,
+    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
+) -> Option<Result<error::Hydrated, error::RuleError>> {
+    bodies.sort();
+    let mut refused: Option<error::RuleError> = None;
+    for body in &bodies {
+        match judged(body) {
+            Ok(rule) => return Some(Ok(rule)),
+            Err(error) => {
+                if refused
+                    .as_ref()
+                    .is_none_or(|held| error.nearness() > held.nearness())
+                {
+                    refused = Some(error);
+                }
+            }
+        }
+    }
+    refused.map(Err)
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
@@ -293,20 +337,8 @@ pub(crate) fn builtin_rules() -> &'static [DeductiveRule] {
     })
 }
 
-/// The built-in rules deriving the attribute concept `attribute`, each
-/// re-headed onto it: how a query over one attribute of a built-in
-/// concept sees the built-in derivation.
-/// Whether a built-in rule derives the relation whose trigger key is
-/// `on`: the key alone decides, so a caller formed it from the
-/// attribute without describing or hashing a concept.
-pub(crate) fn builtin_derives(on: &Entity) -> bool {
-    static KEYS: OnceLock<HashSet<Entity>> = OnceLock::new();
-    KEYS.get_or_init(|| builtin_rules().iter().flat_map(derives_entities).collect())
-        .contains(on)
-}
-
-/// The relations a built-in rule derives, by name: what every set of
-/// [`Derivations`] holds whatever the layers hold.
+/// The names of the `derives` keys a built-in rule is filed under,
+/// whatever the layers hold.
 pub(crate) fn builtin_derived() -> &'static HashSet<String> {
     static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
     RELATIONS.get_or_init(|| {
@@ -318,30 +350,34 @@ pub(crate) fn builtin_derived() -> &'static HashSet<String> {
     })
 }
 
-/// The name of the relation a `derives` key names: the key is
-/// `on:<relation>`. `None` for a key naming no relation (a domain's
-/// cover key, which an attribute read never asks by).
+/// The name a `derives` key holds after its `on:`: a relation's, or a
+/// keyed collection's half of its domain (`l/_symbol`).
 pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
     on.as_str().strip_prefix("on:")
 }
 
-pub(crate) fn builtin_deriving(attribute: &Entity) -> Vec<DeductiveRule> {
+/// The heads by which the built-in rules derive the relation whose
+/// trigger key is `on`: how a query over one attribute of a built-in
+/// concept sees the built-in derivation. They are every one, whatever
+/// type each concludes: which of them a read under a type takes is
+/// [`DeductiveRule::concludes_for`]'s to say, as it is of the rules a
+/// layer holds.
+pub(crate) fn builtin_deriving(on: &Entity) -> &'static [DeductiveRule] {
     static HEADS: OnceLock<HashMap<Entity, Vec<DeductiveRule>>> = OnceLock::new();
     HEADS
         .get_or_init(|| {
             let mut heads: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
             for rule in builtin_rules() {
                 for head in rule.heads().expect("built-in rules split per attribute") {
-                    heads
-                        .entry(ConceptDescriptor::of_attribute(&head.field).this())
-                        .or_default()
-                        .push(head.rule);
+                    for on in derives_keys(&ConceptDescriptor::of_attribute(&head.field)) {
+                        heads.entry(on).or_default().push(head.rule.clone());
+                    }
                 }
             }
             heads
         })
-        .get(attribute)
-        .cloned()
+        .get(on)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -496,9 +532,26 @@ pub struct RuleCache {
     /// tell a read that asked for rules from one that asked for none.
     #[cfg(test)]
     assembled: AtomicUsize,
-    /// How many sets of derived relations were gathered and recorded.
+    /// How many `derives` keys were looked up and recorded.
     #[cfg(test)]
-    gathered: AtomicUsize,
+    looked_up: AtomicUsize,
+    /// How many commits of rules the rule graph cleared, so a test can
+    /// tell one from a commit whose program was looked at.
+    #[cfg(test)]
+    pub(crate) cleared: AtomicUsize,
+    /// Whether a test turned off the comparison of what a commit is judged
+    /// by with every rule held, which reads them all: only one counting
+    /// what a commit reads does.
+    #[cfg(test)]
+    pub(crate) uncompared: AtomicBool,
+    /// Whether a test has a typed read of a relation evaluate every rule
+    /// concluding the relation, whatever type each concludes it under.
+    #[cfg(test)]
+    pub(crate) untyped: AtomicBool,
+    /// The relations reads selected facts of, by name, so a test can tell
+    /// which rules a read evaluated by what their bodies read.
+    #[cfg(test)]
+    pub(crate) selected: Mutex<HashSet<String>>,
     /// How many reads of a stored rule's bodies or maps were made to say
     /// a refusal in written names, so a test can tell what a report costs.
     #[cfg(test)]
@@ -524,10 +577,47 @@ pub(crate) struct TriggerFootprint {
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
 
-/// Rules read as if they were not stored, each with the layer it is
-/// stored in; `None` for none, as in every read but one of the state
-/// before a pull.
-pub(crate) type Without = Option<Arc<Vec<(Entity, Entity)>>>;
+/// The rules as they stood before what arrived, in a read of the state
+/// before it: the ones that arrived, and when the others were installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    /// The rules read as if they were not stored, each with the layer it
+    /// is stored in.
+    pub(crate) without: Vec<(Entity, Entity)>,
+    /// The install of each rule whose index row left or was dated anew:
+    /// the layer, the rule, the `on:` entity it was indexed at, and the
+    /// standing it had there. Rules are set aside by their installs, so a
+    /// rule put back with none would be the newest, and another set aside
+    /// than was.
+    pub(crate) dated: Vec<(Entity, Entity, Entity, Standing)>,
+}
+
+impl Earlier {
+    /// Whether `rule`, stored in `layer`, had not arrived.
+    pub(crate) fn lacks(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.without
+            .iter()
+            .any(|(holds, out)| holds == layer && out == rule)
+    }
+
+    /// When `rule`, indexed at `key` of `layer`, was installed, where that
+    /// is not what the layer says now.
+    pub(crate) fn installed(
+        &self,
+        layer: &Entity,
+        rule: &Entity,
+        key: &Entity,
+    ) -> Option<Installed> {
+        self.dated
+            .iter()
+            .find(|(holds, of, at, _)| holds == layer && of == rule && at == key)
+            .map(|(.., standing)| Installed::Committed(standing.clone()))
+    }
+}
+
+/// What a read of the state before a pull reads otherwise; `None` in every
+/// other read.
+pub(crate) type Before = Option<Arc<Earlier>>;
 
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
@@ -548,15 +638,23 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
-    /// The rules of the lines read as if they were not stored, each with
-    /// the layer it is stored in.
-    pub(crate) without: Without,
+    /// The rules of the lines read as they stood before what arrived.
+    pub(crate) earlier: Before,
 }
 
 /// How many heads a rule cache holds the trigger footprint of
 /// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
 /// a stack, each at the head a commit builds on and the one it mints.
 const FOOTPRINTS: usize = 8;
+
+/// How many rule graphs a cache holds of its line, and how many of the
+/// layers in memory over it ([`RuleCacheInner::graphs`]): the one a commit
+/// builds on and the one it mints. A line's holds the rules commits through
+/// this handle reached and the names they asked about, about 1 KB a rule,
+/// so what a cache keeps is bounded by twice those, whatever the line
+/// holds; the two share all but the latest edits, unless a commit wrote
+/// more than a graph carries beside its base.
+const GRAPHS: usize = 2;
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
@@ -633,14 +731,20 @@ struct RuleCacheInner {
     /// [`hide_from_analysis`]: crate::helpers::hide_from_analysis
     #[cfg(any(test, feature = "helpers"))]
     hidden: Vec<Entity>,
-    /// The relations some rule derives over layers holding these rule
-    /// facts, kept beside the rule sets assembled over them and keyed
+    /// Whether some rule derives into the relation or the keyed
+    /// collection a `derives` key names, by the key's name, for the keys
+    /// asked about over layers holding these rule facts: a no is kept as
+    /// a yes is. Kept beside the rule sets assembled over them and keyed
     /// alike, so it stands exactly as long as they do: a write of a rule
     /// fact on any layer, a pull or a merge gives a new key, under which
-    /// the set is gathered afresh. The newest few keys are kept, so a
-    /// branch's reads and a transaction's, whose staged rules key a set
+    /// each is looked up afresh. The newest few keys are kept, so a
+    /// branch's reads and a transaction's, whose staged rules key answers
     /// of their own, do not evict each other's.
-    derivations: Vec<(RuleKey, Derivations)>,
+    derives: Vec<(RuleKey, HashMap<String, bool>)>,
+    /// The rules of a line or a layer by the names they lead from and to,
+    /// each graph under the rule facts it is a function of, the latest
+    /// last: at most [`GRAPHS`] of the line and as many of layers.
+    graphs: VecDeque<(RulesAt, Arc<RuleGraph>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -732,11 +836,10 @@ pub(crate) enum Learned {
     Known,
 }
 
-/// The relations some rule derives, by name: every relation a stored or
-/// staged `dialog.rule/derives` claim names, on any layer, and every
-/// relation a built-in rule derives. A relation outside it is read as
-/// written, with no rule asked for.
-pub(crate) type Derivations = Arc<HashSet<String>>;
+/// How many answers a [`RuleKey`] keeps of which keys rules derive. Past
+/// it they are dropped and looked up again: the names asked about come
+/// from queries and rule bodies, which nothing bounds.
+const ANSWERS: usize = 4096;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
@@ -1173,29 +1276,98 @@ impl RuleCache {
         self.inner.write().quarantined = Some((key, quarantined, RuleDemand::new(reads)));
     }
 
-    /// The relations some rule derives over layers holding the rule
-    /// facts `key` names, if gathered for exactly those.
-    pub(crate) fn derivations(&self, key: &RuleKey) -> Option<Derivations> {
+    /// Whether some rule is filed under the `derives` key `name` over
+    /// layers holding the rule facts `key` names, if that was looked up
+    /// over exactly those.
+    pub(crate) fn derives(&self, key: &RuleKey, name: &str) -> Option<bool> {
         self.inner
             .read()
-            .derivations
+            .derives
             .iter()
             .find(|(at, _)| at == key)
-            .map(|(_, derivations)| derivations.clone())
+            .and_then(|(_, answers)| answers.get(name).copied())
     }
 
-    /// Record the relations some rule derives over layers holding the
-    /// rule facts `key` names, dropping the oldest key's past
-    /// [`SPELLINGS`].
-    pub(crate) fn record_derivations(&self, key: RuleKey, derivations: Derivations) {
+    /// Record whether some rule is filed under the `derives` key `name`
+    /// over layers holding the rule facts `key` names, dropping the
+    /// oldest key's answers past [`SPELLINGS`].
+    pub(crate) fn record_derives(&self, key: RuleKey, name: &str, derived: bool) {
         #[cfg(test)]
-        self.gathered.fetch_add(1, Ordering::Relaxed);
+        self.looked_up.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.inner.write();
-        inner.derivations.retain(|(at, _)| *at != key);
-        if inner.derivations.len() == SPELLINGS {
-            inner.derivations.remove(0);
+        let at = match inner.derives.iter().position(|(at, _)| *at == key) {
+            Some(at) => at,
+            None => {
+                if inner.derives.len() == SPELLINGS {
+                    inner.derives.remove(0);
+                }
+                inner.derives.push((key, HashMap::new()));
+                inner.derives.len() - 1
+            }
+        };
+        let answers = &mut inner.derives[at].1;
+        if answers.len() == ANSWERS {
+            answers.clear();
         }
-        inner.derivations.push((key, derivations));
+        answers.insert(name.to_string(), derived);
+    }
+
+    /// The graph of the rules `at` names, where it is kept.
+    pub(crate) fn graph(&self, at: &RulesAt) -> Option<Arc<RuleGraph>> {
+        let inner = self.inner.read();
+        let kept = inner.graphs.iter().find(|(known, _)| known == at);
+        kept.map(|(_, graph)| graph.clone())
+    }
+
+    /// How many rules the graph kept for the tree of `head` holds, where
+    /// one is kept.
+    #[cfg(test)]
+    pub(crate) fn kept_graph(&self, head: Option<&Revision>) -> Option<usize> {
+        let root = self.rules_root(head.map(|head| *head.tree.hash()));
+        let graph = self.graph(&RulesAt::Line(root))?;
+        Some(graph.held().0.len())
+    }
+
+    /// Keep `graph` as the one of the rules `at` names.
+    pub(crate) fn record_graph(&self, at: RulesAt, graph: Arc<RuleGraph>) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| *known != at);
+        let of_line = |at: &RulesAt| matches!(at, RulesAt::Line(_));
+        let alike = |(known, _): &(RulesAt, _)| of_line(known) == of_line(&at);
+        if inner.graphs.iter().filter(|kept| alike(kept)).count() == GRAPHS
+            && let Some(oldest) = inner.graphs.iter().position(alike)
+        {
+            inner.graphs.remove(oldest);
+        }
+        inner.graphs.push_back((at, graph));
+    }
+
+    /// Leave the graph of the rules `at` names to the reader that found it
+    /// here, which records it again once it holds more: until then another
+    /// reader makes one of its own.
+    pub(crate) fn hand_graph(&self, at: &RulesAt) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| known != at);
+    }
+
+    /// Note that the commit from the tree at `previous` to the tree at
+    /// `root` did `edits` to the rules it holds, asked to write those of
+    /// `own`: the graph kept
+    /// for `previous`, if any, is carried to `root` with them done. A
+    /// tree is named by what it holds, so a commit that is not published
+    /// in the end leaves nothing a read of another tree finds.
+    pub(crate) fn carry_graph(
+        &self,
+        previous: Root,
+        root: Root,
+        edits: Vec<(Entity, RuleEdit)>,
+        own: &RuleGraph,
+    ) {
+        if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous)))
+            && let Some(next) = graph.after(edits, own)
+        {
+            self.record_graph(RulesAt::Line(root), Arc::new(next));
+        }
     }
 
     /// The rule set assembled for `descriptor` over layers holding the
@@ -1249,11 +1421,11 @@ impl RuleCache {
         self.assembled.load(Ordering::Relaxed)
     }
 
-    /// How many sets of derived relations
-    /// [`record_derivations`](Self::record_derivations) recorded.
+    /// How many keys [`record_derives`](Self::record_derives) recorded an
+    /// answer for.
     #[cfg(test)]
-    pub(crate) fn gathered(&self) -> usize {
-        self.gathered.load(Ordering::Relaxed)
+    pub(crate) fn looked_up(&self) -> usize {
+        self.looked_up.load(Ordering::Relaxed)
     }
 
     /// Record the rule set assembled for `descriptor` over layers holding
@@ -1602,14 +1774,16 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
-            without: None,
+            earlier: None,
         }
     }
 
     /// `rule:{name}` set aside for going round a cycle.
     fn aside(name: &str) -> Quarantine {
+        let rule: Entity = format!("rule:{name}").parse().expect("an entity");
         Quarantine {
-            rule: format!("rule:{name}").parse().expect("an entity"),
+            held: vec![rule.clone()],
+            rule,
             concept: "concept:cycle".parse().expect("an entity"),
             reason: QuarantineReason::Cycle {
                 cycle: Vec::new(),

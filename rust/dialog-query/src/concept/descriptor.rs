@@ -268,6 +268,14 @@ impl ConceptDescriptor {
         Some(field.attribute_concept())
     }
 
+    /// Whether some field reads a layer the terms of an application give.
+    pub fn takes_a_layer(&self) -> bool {
+        self.with().iter().any(|(_, field)| {
+            let layer = field.descriptor().layer();
+            layer.is_some_and(|layer| !matches!(layer, Term::Constant(_)))
+        })
+    }
+
     /// The keyed-collection fields of this concept.
     pub fn collections(&self) -> impl Iterator<Item = (&str, &ConceptFieldDescriptor)> {
         self.with()
@@ -975,6 +983,10 @@ impl Application for ConceptQuery {
 
     fn concept(&self) -> Option<&ConceptDescriptor> {
         Some(&self.predicate)
+    }
+
+    fn terms(&self) -> Option<&Parameters> {
+        Some(&self.terms)
     }
 
     /// A concept conclusion keeps the match it was realized from, and
@@ -2674,7 +2686,7 @@ mod tests {
     #[dialog_common::test]
     fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
         let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
-            Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
+            Ok(Value::Composite(dialog_corpus::Composite::tuple(items)?))
         };
         let kinds = vec![
             None,

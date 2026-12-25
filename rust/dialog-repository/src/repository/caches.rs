@@ -73,6 +73,8 @@ use dialog_query::formula::{FORMULA_CACHE_CAPACITY, FormulaCache};
 use dialog_search_tree::{CACHE_CAPACITY, Cache, NODE_CACHE_BUDGET, NodeCache, Scope};
 use dialog_varsig::Did;
 
+use super::branch::dropped::Dropped;
+use super::branch::induction::Clear;
 use super::branch::{LayerMetadataMemo, Writer, Writers};
 use super::source::Caches;
 use crate::BranchReference;
@@ -218,6 +220,15 @@ impl CacheBudget {
     }
 }
 
+/// What the handles of one branch share.
+type Lane = (
+    SharedRuleCache,
+    WeakSpineSlot,
+    LayerMetadataMemo,
+    Clear,
+    Dropped,
+);
+
 /// What the branches of one repository share, and what each keeps to
 /// itself.
 struct Repository {
@@ -230,7 +241,7 @@ struct Repository {
     rewrites: Cache<Blake3Hash, Blake3Hash>,
     /// By branch name: its rule cache, its live spine (held by its open
     /// handles, not here), and the metadata its queries fold in.
-    branches: Mutex<HashMap<String, (SharedRuleCache, WeakSpineSlot, LayerMetadataMemo)>>,
+    branches: Mutex<HashMap<String, Lane>>,
 }
 
 impl Repository {
@@ -484,7 +495,7 @@ impl HeldCaches {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .values()
-                    .filter(|(_, spine, _)| spine.upgrade().is_some_and(|slot| slot.is_held()))
+                    .filter(|(_, spine, ..)| spine.upgrade().is_some_and(|slot| slot.is_held()))
                     .count()
             })
             .unwrap_or(0)
@@ -548,21 +559,22 @@ impl HeldCaches {
             .entry(branch.of().to_string())
             .or_insert_with(|| Arc::new(Repository::new(&self.limits)))
             .clone();
-        let (rules, spine, metadata) = {
+        let (rules, spine, metadata, owed, dropped) = {
             let mut branches = repository
                 .branches
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let (rules, weak, metadata) =
-                branches
-                    .entry(branch.name().to_string())
-                    .or_insert_with(|| {
-                        (
-                            Arc::new(RuleCache::sharing(shared.content.clone())),
-                            WeakSpineSlot::new(),
-                            LayerMetadataMemo::default(),
-                        )
-                    });
+            let (rules, weak, metadata, owed, dropped) = branches
+                .entry(branch.name().to_string())
+                .or_insert_with(|| {
+                    (
+                        Arc::new(RuleCache::sharing(shared.content.clone())),
+                        WeakSpineSlot::new(),
+                        LayerMetadataMemo::default(),
+                        Clear::default(),
+                        Dropped::default(),
+                    )
+                });
             // The spine of the handles already open, or a fresh slot for
             // this one when the last of them went.
             let spine = weak.upgrade().unwrap_or_else(|| {
@@ -570,7 +582,13 @@ impl HeldCaches {
                 *weak = slot.downgrade();
                 slot
             });
-            (rules.clone(), spine, metadata.clone())
+            (
+                rules.clone(),
+                spine,
+                metadata.clone(),
+                owed.clone(),
+                dropped.clone(),
+            )
         };
         Caches {
             nodes: self.nodes.scoped(scope(branch.of())),
@@ -583,6 +601,8 @@ impl HeldCaches {
             rewrites: repository.rewrites.clone(),
             spine,
             metadata,
+            owed,
+            dropped,
             limits: self.limits,
         }
     }
@@ -613,6 +633,8 @@ impl HeldCaches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
+            dropped: Dropped::default(),
             limits: self.limits,
         }
     }
@@ -1148,7 +1170,7 @@ mod tests {
         let (main, _) = commit(&repository, &operator).await?;
         let revision = main.revision().expect("the commit set a head");
 
-        let snapshot = repository.snapshot_in(&operator, revision.clone());
+        let snapshot = repository.snapshot_in(&operator, revision.clone())?;
         let held = snapshot.caches();
         assert_eq!(held.records.capacity(), 2);
         assert_eq!(held.rewrites.capacity(), 2);
@@ -1161,7 +1183,7 @@ mod tests {
             "what is keyed by version starts cold"
         );
 
-        let unbudgeted = repository.snapshot(revision);
+        let unbudgeted = repository.snapshot(revision)?;
         assert_eq!(unbudgeted.caches().records.capacity(), CACHE_CAPACITY);
         assert_eq!(unbudgeted.caches().spills.budget(), SPILL_CACHE_BUDGET);
         Ok(())

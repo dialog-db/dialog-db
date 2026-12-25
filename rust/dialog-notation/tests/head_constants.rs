@@ -180,8 +180,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
 
 /// The second definition of (d): the label for the browser says the
 /// thing is sized, a keyword as the terminal's label is, so the two
-/// definitions give one record (`Error::Unlike` refuses two that type
-/// `:label` apart).
+/// definitions give one record.
 const GUI: &str = r#"
     (concept (?x :thing/label* {:display :gui :label ?l})
       (?x :thing/size _)
@@ -313,7 +312,7 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
 #[dialog_common::test]
 fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{SIZES}{SMALL}"),
     );
     assert!(

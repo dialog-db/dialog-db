@@ -99,6 +99,7 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::source::Unplaced;
+use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
@@ -113,34 +114,41 @@ use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::branch::attributes::Declarations;
+use crate::repository::branch::induction::{Asleep, Outstanding};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
-use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
-use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
+use crate::rules::error::{Hydrated, judge as judge_body};
+use crate::rules::{
+    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
+    source_selector, transient_attr,
+};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
-use lag::{Arrivals, arrivals};
+use lag::{Arrivals, Install, Turn, arrivals};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
+use std::ops::Range;
 use std::slice::from_ref;
 use std::sync::LazyLock;
-use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
+use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
 /// a rule derived that was set aside rather than written, each the rule
 /// and why ([`set_aside_derived`]), and what the rules asserted into the
-/// durable layers ([`Held::durable`]).
+/// durable layers ([`Held::durable`]), and the layers they did not run
+/// over.
 pub(crate) type Induced = (
     Changes,
     Vec<Vec<(Entity, Changes)>>,
     u32,
     Vec<(Entity, String)>,
     Vec<Derived>,
+    Outstanding,
 );
 
 /// Round bound for the induction loop: a cascade still emitting
@@ -159,6 +167,80 @@ pub(crate) struct Reads<'a> {
     /// The durable ones among them, each with the claims of its pointer:
     /// none on a branch alone.
     pub(crate) durables: &'a [DurableLayer],
+    /// Whether the commit reads the layers of a stack, or is one on the
+    /// branch alone, which reads none and leaves them owed.
+    pub(crate) stacked: bool,
+    /// The layers whose rules an earlier link of the chain left behind.
+    pub(crate) asleep: &'a [Asleep],
+    /// What the commit declares, withdraws and revokes.
+    pub(crate) declarations: &'a Declarations,
+}
+
+/// Whose rules a pass of the first round runs, and over what.
+#[derive(Clone, Default)]
+struct Pass {
+    /// The rules of a layer that alone run; none where every layer's do.
+    own: Option<Asleep>,
+    /// The layers whose rules are not run here for being held by them.
+    skip: Vec<Asleep>,
+    stimulus: Stimulus,
+    /// Where what arrived stands in `stimulus`.
+    arrived: Range<usize>,
+    /// The installs that left with it, as [`Arrivals::dated`].
+    dated: Vec<Install>,
+}
+
+impl Pass {
+    /// The rules of `filed` this pass runs. One that a layer outside `skip`
+    /// holds too, or memory does, runs with that layer's.
+    fn runs(
+        &self,
+        filed: BTreeMap<Entity, Named>,
+        dispatch: &Dispatch<'_>,
+        overlay: &OverlayTriggers,
+    ) -> BTreeMap<Entity, Named> {
+        if self.skip.is_empty() && self.own.is_none() {
+            return filed;
+        }
+        let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
+        let mut runs = BTreeMap::new();
+        for (rule, named) in filed {
+            let held = [&dispatch.held, overlay];
+            let mut elsewhere =
+                named.is_empty() || held.iter().any(|slice| slice.sources.contains_key(&rule));
+            let mut owned = false;
+            for holder in named.iter().filter_map(|at| holders.get(*at)) {
+                elsewhere = elsewhere || holder.is_none_or(|layer| !self.skips(layer, &rule));
+                owned = owned || holder.is_some_and(|layer| self.owns(layer, &rule));
+            }
+            let runs_here = match self.own {
+                None => elsewhere,
+                Some(_) => owned && !elsewhere,
+            };
+            if runs_here {
+                runs.insert(rule, named);
+            }
+        }
+        runs
+    }
+
+    fn skips(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.skip.iter().any(|asleep| asleep.holds(layer, rule))
+    }
+
+    fn owns(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.own.as_ref().is_some_and(|own| own.holds(layer, rule))
+    }
+
+    /// Whether this pass runs `rule`, which the row at `at` of its stimulus
+    /// installs in `layer`.
+    fn installs(&self, at: usize, layer: &Entity, rule: &Entity) -> bool {
+        let arrived = self.arrived.contains(&at);
+        match self.own {
+            Some(_) => arrived && self.owns(layer, rule),
+            None => !arrived || !self.skips(layer, rule),
+        }
+    }
 }
 
 /// Run commit-time induction over `changes` + `transients`, folding
@@ -187,7 +269,6 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
-    declarations: &Declarations,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
@@ -251,7 +332,39 @@ where
         rows,
         beside,
         rules,
+        turns,
+        mut owing,
+        dated,
     } = arrivals(view, reads, changes, env).await?;
+    // The layers whose rules do not run in this commit.
+    let asleep = match reads.asleep.is_empty() {
+        true => owing.asleep(),
+        false => reads.asleep.to_vec(),
+    };
+    let mut skip = asleep.clone();
+    skip.extend(turns.iter().map(|turn| turn.own.clone()));
+    let mut behind: Vec<Pass> = Vec::new();
+    for (at, Turn { own, rows, dated }) in turns.into_iter().enumerate() {
+        let mut stimulus = stimulus.clone();
+        for (layer, rows) in rows {
+            stimulus.land_in(layer, rows);
+        }
+        let arrived = arrived..stimulus.rows.len();
+        stimulus.dispatch(&transients);
+        if stimulus.is_empty() {
+            continue;
+        }
+        let mut skip = skip.clone();
+        // A rule an earlier turn's layer holds ran with it.
+        skip.drain(asleep.len()..asleep.len() + at);
+        behind.push(Pass {
+            own: Some(own),
+            skip,
+            stimulus,
+            arrived,
+            dated,
+        });
+    }
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
     }
@@ -276,8 +389,15 @@ where
     // The deductions the rounds' reads left out for lying in no one layer.
     let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
-    if stimulus.is_empty() {
-        return Ok((induced, ticks, 0, aside, asserted));
+    let mut every = Pass {
+        own: None,
+        skip,
+        stimulus,
+        arrived,
+        dated,
+    };
+    if every.stimulus.is_empty() && behind.is_empty() {
+        return Ok((induced, ticks, 0, aside, asserted, owing));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -309,7 +429,7 @@ where
     };
     // Which effects sleep, their triggers revoked: read once a trigger,
     // and only for a rule that has one.
-    let mut dormancy = Dormancy::new(declarations);
+    let mut dormancy = Dormancy::new(reads.declarations);
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -335,7 +455,7 @@ where
     // this round is it without that round's transients. `None` in the
     // first round, which starts from the head without what arrived.
     let mut previous: Option<(QueryEnv<'_>, usize)> = None;
-    while !stimulus.is_empty() {
+    while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
             // What a rule derives never fails the commit that fires it
@@ -378,7 +498,8 @@ where
                 ));
                 unsettled.insert(rule);
             }
-            stimulus = start.stimulus.clone();
+            every = start.every.clone();
+            behind = start.behind.clone();
             previous = None;
             transient_overlay = start.transients.clone();
             induced = Changes::new();
@@ -391,109 +512,10 @@ where
         }
         contributed.clear();
 
-        // Probe keys straight off the instructions — no schema lookup.
-        // The rows are kept too: assert/replace rows seed
-        // delta-restricted evaluation; retract and replace *attributes*
-        // decide when a candidate needs the full-body fallback (a
-        // removal can newly enable a rule only through `unless`, which
-        // a seed cannot express).
-        let mut assert_rows: Vec<Fact> = Vec::new();
-        let mut retract_attrs: BTreeSet<Relation> = BTreeSet::new();
-        let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
-        for instruction in &stimulus.rows {
-            match instruction {
-                Instruction::Assert(a, policy) => {
-                    assert_rows.push(a.clone());
-                    if policy.elects() {
-                        replace_attrs.insert(a.the.clone());
-                    }
-                }
-                Instruction::Retract(a) => {
-                    retract_attrs.insert(a.the.clone());
-                }
-            }
-        }
-        // Reach is tracked per attribute, or per keyed half of a
-        // domain for a collection: a stimulus row touches its own
-        // attribute, and a rule reading or writing a collection
-        // reaches every attribute of that half.
-        let mut touched: BTreeSet<Reach> = stimulus
-            .rows
-            .iter()
-            .map(|instruction| match instruction {
-                Instruction::Assert(a, _) | Instruction::Retract(a) => {
-                    Reach::Relation(a.the.clone())
-                }
-            })
-            .collect();
-
         // The overlay's trigger slice: rules, markers, and support
         // edges staged in this transaction (including novelty from
         // earlier rounds).
         let overlay = OverlayTriggers::scan(changes);
-
-        // Installation handles current state: a rule is itself a fact,
-        // so the circumstance "rule exists ∧ premises hold" completes
-        // at the commit that installs it — the same instant semantics
-        // as any other conjunction, and the propagator discipline
-        // (attaching alerts once over current contents). An installed
-        // inductive rule (its `dialog.rule/on` rows in this stimulus —
-        // whether staged here or arriving through the watermark lag)
-        // becomes a full-evaluation candidate; an installed deductive
-        // rule (its `dialog.rule/reads` rows) makes its conclusions
-        // derived-touched, so rules premised on the newly derivable
-        // concepts re-evaluate. So does one whose retraction arrived: what
-        // another rule derives where it answered nothing (`unless`), or
-        // what it stood over in a cell of one value, comes to hold without
-        // it. One this commit retracts itself wakes nothing: it answers
-        // until the commit has landed, so what it concludes would fire.
-        let on = on_attr();
-        let reads = reads_attr();
-        let mut installed: BTreeSet<Entity> = BTreeSet::new();
-        let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
-        let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
-        let arriving = |at: &usize| round == 1 && arrived.contains(at);
-        let installable = &stimulus.rows[..stimulus.installable];
-        for (at, instruction) in installable.iter().enumerate() {
-            match instruction {
-                Instruction::Assert(a, _) if a.the == on => {
-                    installed.insert(a.of.clone());
-                }
-                Instruction::Assert(a, _) if a.the == reads => {
-                    installed_deductive.insert(a.of.clone());
-                }
-                Instruction::Retract(Fact {
-                    the,
-                    of,
-                    is: Value::Bytes(bytes),
-                }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
-                _ => {}
-            }
-        }
-        // What changed derivedly this round: every attribute a
-        // deductive rule concludes from something touched, or that a
-        // deductive rule installed this round concludes, whether or
-        // not a row of the round also writes it (see
-        // [`expand_through_deduction`](Dispatch::expand_through_deduction)).
-        let mut derived: BTreeSet<Reach> = BTreeSet::new();
-        let mut bodies = Vec::new();
-        for entity in &installed_deductive {
-            bodies.extend(dispatch.deductive(entity, &overlay, env).await?);
-        }
-        // The body a retraction names is in the retraction.
-        for (entity, bytes) in withdrawn {
-            if let Ok(Hydrated::Deductive(body)) = dispatch.view.rule_cache().stored(entity, bytes)
-            {
-                bodies.push(body);
-            }
-        }
-        for body in bodies {
-            for (_, field) in body.conclusion().with().iter() {
-                let reach = Reach::of(field.descriptor().the());
-                derived.insert(reach.clone());
-                touched.insert(reach);
-            }
-        }
 
         // The frozen round view: branch ⊕ durable changes ⊕ this
         // round's transients, through the same layered QueryEnv a
@@ -508,14 +530,7 @@ where
         // cell; over no stack, `session:` is the branch's session
         // overlay, read the same way (see [`Composite::absorb`]); a layer
         // it does not hold reads them as a staged layer.
-        let written = Staged::from(changes.clone());
-        let mut layered = composite.clone();
-        let mut shares: Vec<Staged> = Vec::new();
-        for (layer, share) in written.shares() {
-            if !layered.absorb(layer, share, Moment::PENDING) {
-                shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
-            }
-        }
+        let (written, layered, shares) = staged(composite, changes);
         let landing = shares.len();
         let mut control = transient_overlay.clone();
         let transient_shares = control.take_shares();
@@ -530,43 +545,12 @@ where
                             .map(|(layer, share)| Staged::from(share).in_layer(layer)),
                     )
                     .collect(),
-            );
+            )
+            .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
 
         // Tests measure what a round reads, through a counting cover.
         #[cfg(test)]
         let view = view.with_demand(crate::Demand::counting_into(oracle::rows_counter()));
-
-        // Close the touched set over derivation: a base-fact write
-        // reaches inductive rules premised on the derived concepts it
-        // (transitively) supports through deductive rules.
-        dispatch
-            .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
-            .await?;
-
-        // Trigger-indexed discovery: footprint gate, then one
-        // `dialog.rule/on` lookup (head-cached) per surviving attribute.
-        // Nothing ever enumerates all rules.
-        let mut candidates: BTreeSet<Entity> = dispatch
-            .rules(
-                Watch::On,
-                touched.iter().flat_map(Reach::probes),
-                &overlay,
-                env,
-            )
-            .await?
-            .into_iter()
-            .collect();
-        candidates.extend(installed.iter().cloned());
-
-        // Attributes that changed derivedly: a candidate premised on
-        // one is evaluated in full, since a row seeds only the facts
-        // it is, and a fact derived from it is another. An attribute a
-        // row of the round writes is among them when a deductive rule
-        // also concludes it from something touched: the row seeds its
-        // own value at its own entity, and what the rule derives from
-        // the round's rows (for another entity, at another value, or
-        // from another attribute) is found only in full.
-        let expanded = derived;
 
         let mut novelty = Changes::new();
         // What this round's heads said of the claims the view holds: the
@@ -574,176 +558,336 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = Changes::new();
         let mut emitted_transients = Changes::new();
-        let mut woken = Vec::new();
-        for entity in candidates {
-            if unsettled.contains(&entity) {
-                continue;
-            }
-            let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
-                continue;
-            };
-            // An effect fires on its trigger alone, whatever else its body
-            // reads, and the index files it under all of that: one whose
-            // trigger the round did not touch is passed over. One the
-            // round installs meets what holds already, as any rule does.
-            let trigger = match installed.contains(&entity) {
-                true => None,
-                false => Trigger::of(&rule),
-            };
-            if let Some(trigger) = &trigger
-                && !trigger.wakes(&assert_rows, &expanded)
-            {
-                continue;
-            }
-            // An effect whose trigger's claim is revoked is dormant: kept,
-            // and firing on nothing (`dialog.rule/dormant` reports it).
-            if dormancy.sleeps(&rule, &dispatch.view, env).await? {
-                continue;
-            }
-            woken.push((entity, rule, trigger));
-        }
-        // Which of their heads are transient is asked of all at once, so
-        // none waits for another.
-        let heads = woken.iter().map(|(_, rule, _)| rule.conclusion().this());
-        let heads: Vec<Entity> = heads.collect();
-        let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
-        for ((entity, rule, trigger), transient_head) in woken.into_iter().zip(transient_heads) {
-            // A rule needing a relation derived that no rule here
-            // derives, a fold rule a peer removed, is set aside rather
-            // than fired as if the relation held nothing, and says so.
-            if !rule.needs().is_empty() {
-                match view.unmet_boxed(rule.needs()).await {
-                    Ok(None) => {}
-                    Ok(Some(relation)) => {
-                        aside.push((
-                            entity.clone(),
-                            format!(
-                                "rule {entity} was set aside: {}",
-                                crate::RuleError::Needs { relation }
-                            ),
-                        ));
-                        continue;
+        // One pass runs the rules over what the round reacts to. In the
+        // first, each layer that was behind the others then runs its own
+        // over what came since it last did.
+        for pass in once(&every).chain(&behind) {
+            let Pass {
+                stimulus,
+                arrived,
+                dated,
+                ..
+            } = pass;
+            // Probe keys straight off the instructions — no schema lookup.
+            // The rows are kept too: assert/replace rows seed
+            // delta-restricted evaluation; retract and replace *attributes*
+            // decide when a candidate needs the full-body fallback (a
+            // removal can newly enable a rule only through `unless`, which
+            // a seed cannot express).
+            let mut assert_rows: Vec<Fact> = Vec::new();
+            let mut retract_attrs: BTreeSet<Relation> = BTreeSet::new();
+            let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
+            for instruction in &stimulus.rows {
+                match instruction {
+                    Instruction::Assert(a, policy) => {
+                        assert_rows.push(a.clone());
+                        if policy.elects() {
+                            replace_attrs.insert(a.the.clone());
+                        }
                     }
-                    Err(error) => {
-                        aside.push((entity.clone(), evaluation(&rule, "what it needs", error)?));
-                        continue;
+                    Instruction::Retract(a) => {
+                        retract_attrs.insert(a.the.clone());
                     }
                 }
             }
-            // Delta restriction: bind stimulus rows into the premises
-            // they match and evaluate with those bindings fixed, so
-            // cost follows the delta's join fan-out rather than
-            // relation size. The full-body fallback covers what a
-            // seed cannot express: enabling by removal (`unless` over
-            // a retracted or superseded fact), premises that changed
-            // derivedly through the deductive closure, and a touched
-            // relation a premise reads directly, which a seed binds
-            // into no premise.
-            let PremiseReach {
-                positive,
-                unless,
-                direct,
-            } = premise_reach(&rule);
-            // An effect is seeded by its trigger's rows, and evaluated in
-            // full where its trigger changed derivedly or is read
-            // directly; no other premise decides it. In full, only the
-            // matches of a trigger row the round touched are written.
-            let full = match &trigger {
-                Some(trigger) => trigger.in_full(&direct, &expanded),
-                None => {
-                    installed.contains(&entity)
-                        || expanded
-                            .iter()
-                            .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
-                        || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
-                        || retract_attrs
-                            .iter()
-                            .any(|a| unless.iter().any(|u| u.covers(a)))
-                        || replace_attrs
-                            .iter()
-                            .any(|a| unless.iter().any(|u| u.covers(a)))
+            // Reach is tracked per attribute, or per keyed half of a
+            // domain for a collection: a stimulus row touches its own
+            // attribute, and a rule reading or writing a collection
+            // reaches every attribute of that half.
+            let mut touched: BTreeSet<Reach> = stimulus
+                .rows
+                .iter()
+                .map(|instruction| match instruction {
+                    Instruction::Assert(a, _) | Instruction::Retract(a) => {
+                        Reach::Relation(a.the.clone())
+                    }
+                })
+                .collect();
+
+            // Installation handles current state: a rule is itself a fact,
+            // so the circumstance "rule exists ∧ premises hold" completes
+            // at the commit that installs it — the same instant semantics
+            // as any other conjunction, and the propagator discipline
+            // (attaching alerts once over current contents). An installed
+            // inductive rule (its `dialog.rule/on` rows in this stimulus —
+            // whether staged here or arriving through the watermark lag)
+            // becomes a full-evaluation candidate; an installed deductive
+            // rule (its `dialog.rule/reads` rows) makes its conclusions
+            // derived-touched, so rules premised on the newly derivable
+            // concepts re-evaluate. So does one whose retraction arrived: what
+            // another rule derives where it answered nothing (`unless`), or
+            // what it stood over in a cell of one value, comes to hold without
+            // it. One this commit retracts itself wakes nothing: it answers
+            // until the commit has landed, so what it concludes would fire.
+            let on = on_attr();
+            let reads = reads_attr();
+            let derives = derives_attr();
+            let mut installed: BTreeSet<Entity> = BTreeSet::new();
+            let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
+            let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
+            let arriving = |at: &usize| round == 1 && arrived.contains(at);
+            let installable = 0..stimulus.installable;
+            let installable = stimulus.placed(&installable);
+            for (at, (layer, instruction)) in installable.enumerate() {
+                match instruction {
+                    Instruction::Assert(a, _) if a.the == on => {
+                        if round == 1 && !pass.installs(at, layer, &a.of) {
+                            continue;
+                        }
+                        installed.insert(a.of.clone());
+                    }
+                    Instruction::Assert(a, _) if a.the == reads => {
+                        installed_deductive.insert(a.of.clone());
+                    }
+                    // A rule whose index row alone arrived is dated anew, and
+                    // another may be set aside for it.
+                    Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
+                        installed_deductive.insert(a.of.clone());
+                    }
+                    Instruction::Retract(Fact {
+                        the,
+                        of,
+                        is: Value::Bytes(bytes),
+                    }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
+                    _ => {}
                 }
-            };
-            // What the rule or the data it reads makes a firing raise is
-            // set aside with the rule named, and the commit lands; what
-            // the store fails with fails it (see [`Judge`]).
-            let mut reasons = Vec::new();
-            let judge = Judge { held: layers };
-            // A firing in full reads the whole body, and a premise over a
-            // command with no row this round ends it with nothing: skip it.
-            if full
-                && dispatch
-                    .without_command(&rule, &overlay, &view, env, &mut reasons)
-                    .await?
+            }
+            // What changed derivedly this round: every attribute a
+            // deductive rule concludes from something touched, or that a
+            // deductive rule installed this round concludes, whether or
+            // not a row of the round also writes it (see
+            // [`expand_through_deduction`](Dispatch::expand_through_deduction)).
+            let mut derived: BTreeSet<Reach> = BTreeSet::new();
+            let mut bodies = Vec::new();
+            let unnamed = Named::default();
+            for entity in &installed_deductive {
+                let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
+                bodies.extend(deductive.await?);
+            }
+            // The body a retraction names is in the retraction.
+            for (entity, bytes) in withdrawn {
+                if let Ok(Hydrated::Deductive(body)) =
+                    dispatch.view.rule_cache().stored(entity, bytes)
+                {
+                    bodies.push(body);
+                }
+            }
+            for body in bodies {
+                for (_, field) in body.conclusion().with().iter() {
+                    let reach = Reach::of(field.descriptor().the());
+                    derived.insert(reach.clone());
+                    touched.insert(reach);
+                }
+            }
+
+            // Close the touched set over derivation: a base-fact write
+            // reaches inductive rules premised on the derived concepts it
+            // (transitively) supports through deductive rules.
+            dispatch
+                .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
+                .await?;
+
+            // Trigger-indexed discovery: footprint gate, then one
+            // `dialog.rule/on` lookup (head-cached) per surviving attribute.
+            // Nothing ever enumerates all rules.
+            let filed = dispatch
+                .rules(
+                    Watch::On,
+                    touched.iter().flat_map(Reach::probes),
+                    &overlay,
+                    env,
+                )
+                .await?;
+            let mut candidates = pass.runs(filed, &dispatch, &overlay);
+            for entity in &installed {
+                candidates.entry(entity.clone()).or_default();
+            }
+
+            // Attributes that changed derivedly: a candidate premised on
+            // one is evaluated in full, since a row seeds only the facts
+            // it is, and a fact derived from it is another. An attribute a
+            // row of the round writes is among them when a deductive rule
+            // also concludes it from something touched: the row seeds its
+            // own value at its own entity, and what the rule derives from
+            // the round's rows (for another entity, at another value, or
+            // from another attribute) is found only in full.
+            let expanded = derived;
+
+            let mut woken = Vec::new();
+            for (entity, named) in candidates {
+                if unsettled.contains(&entity) {
+                    continue;
+                }
+                let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
+                    continue;
+                };
+                // An effect fires on its trigger alone, whatever else its body
+                // reads, and the index files it under all of that: one whose
+                // trigger the round did not touch is passed over. One the
+                // round installs meets what holds already, as any rule does.
+                let trigger = match installed.contains(&entity) {
+                    true => None,
+                    false => Trigger::of(&rule),
+                };
+                if let Some(trigger) = &trigger
+                    && !trigger.wakes(&assert_rows, &expanded)
+                {
+                    continue;
+                }
+                // An effect whose trigger's claim is revoked is dormant: kept,
+                // and firing on nothing (`dialog.rule/dormant` reports it).
+                if dormancy.sleeps(&rule, &dispatch.view, env).await? {
+                    continue;
+                }
+                woken.push((entity, rule, trigger));
+            }
+            // Which of their heads are transient is asked of all at once, so
+            // none waits for another.
+            let heads = woken.iter().map(|(_, rule, _)| rule.conclusion().this());
+            let heads: Vec<Entity> = heads.collect();
+            let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
+            for ((entity, rule, trigger), transient_head) in woken.into_iter().zip(transient_heads)
             {
+                // A rule needing a relation derived that no rule here
+                // derives, a fold rule a peer removed, is set aside rather
+                // than fired as if the relation held nothing, and says so.
+                if !rule.needs().is_empty() {
+                    match view.unmet_boxed(rule.needs()).await {
+                        Ok(None) => {}
+                        Ok(Some(relation)) => {
+                            aside.push((
+                                entity.clone(),
+                                format!(
+                                    "rule {entity} was set aside: {}",
+                                    crate::RuleError::Needs { relation }
+                                ),
+                            ));
+                            continue;
+                        }
+                        Err(error) => {
+                            aside
+                                .push((entity.clone(), evaluation(&rule, "what it needs", error)?));
+                            continue;
+                        }
+                    }
+                }
+                // Delta restriction: bind stimulus rows into the premises
+                // they match and evaluate with those bindings fixed, so
+                // cost follows the delta's join fan-out rather than
+                // relation size. The full-body fallback covers what a
+                // seed cannot express: enabling by removal (`unless` over
+                // a retracted or superseded fact), premises that changed
+                // derivedly through the deductive closure, and a touched
+                // relation a premise reads directly, which a seed binds
+                // into no premise.
+                let PremiseReach {
+                    positive,
+                    unless,
+                    direct,
+                } = premise_reach(&rule);
+                // An effect is seeded by its trigger's rows, and evaluated in
+                // full where its trigger changed derivedly or is read
+                // directly; no other premise decides it. In full, only the
+                // matches of a trigger row the round touched are written.
+                let full = match &trigger {
+                    Some(trigger) => trigger.in_full(&direct, &expanded),
+                    None => {
+                        installed.contains(&entity)
+                            || expanded.iter().any(|a| {
+                                positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
+                            })
+                            || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
+                            || retract_attrs
+                                .iter()
+                                .any(|a| unless.iter().any(|u| u.covers(a)))
+                            || replace_attrs
+                                .iter()
+                                .any(|a| unless.iter().any(|u| u.covers(a)))
+                    }
+                };
+                // What the rule or the data it reads makes a firing raise is
+                // set aside with the rule named, and the commit lands; what
+                // the store fails with fails it (see [`Judge`]).
+                let mut reasons = Vec::new();
+                let judge = Judge { held: layers };
+                // A firing in full reads the whole body, and a premise over a
+                // command with no row this round ends it with nothing: skip it.
+                if full
+                    && dispatch
+                        .without_command(&rule, &overlay, &view, env, &mut reasons)
+                        .await?
+                {
+                    aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+                    continue;
+                }
+                // Each firing derives apart, and each of its matches is judged
+                // apart: a match deriving what a commit would refuse is set
+                // aside whole, and the rule's other matches land.
+                let mut derived = Changes::new();
+                let mut held = Changes::new();
+                let mut emitted = Changes::new();
+                let mut emits = Emits {
+                    rule: &entity,
+                    novelty: &mut derived,
+                    held_claims: &mut held,
+                    transients: &mut emitted,
+                    judge,
+                    aside: &mut reasons,
+                };
+                match (full, &trigger) {
+                    (true, None) => fire(&rule, transient_head, &view, &mut emits).await?,
+                    (true, Some(trigger)) => {
+                        let before = trigger.derived(&expanded).then(|| match &previous {
+                            Some((view, landing)) => before(view, *landing),
+                            None => {
+                                arrivals_undone(&view, composite, stimulus.placed(arrived), dated)
+                            }
+                        });
+                        // Boxed, so a commit that fires none does not carry it.
+                        Box::pin(fire_triggered(
+                            &rule,
+                            trigger,
+                            transient_head,
+                            stimulus,
+                            &view,
+                            before.as_ref(),
+                            &mut emits,
+                        ))
+                        .await?
+                    }
+                    (false, None) => {
+                        fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
+                    }
+                    (false, Some(trigger)) => {
+                        let rows = trigger.rows(stimulus);
+                        fire_seeded(&rule, transient_head, &rows, &view, &mut emits).await?
+                    }
+                }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
-                continue;
-            }
-            // Each firing derives apart, and each of its matches is judged
-            // apart: a match deriving what a commit would refuse is set
-            // aside whole, and the rule's other matches land.
-            let mut derived = Changes::new();
-            let mut held = Changes::new();
-            let mut emitted = Changes::new();
-            let mut emits = Emits {
-                rule: &entity,
-                novelty: &mut derived,
-                held_claims: &mut held,
-                transients: &mut emitted,
-                judge,
-                aside: &mut reasons,
-            };
-            match (full, &trigger) {
-                (true, None) => fire(&rule, transient_head, &view, &mut emits).await?,
-                (true, Some(trigger)) => {
-                    let before = trigger.derived(&expanded).then(|| match &previous {
-                        Some((view, landing)) => before(view, *landing),
-                        None => arrivals_undone(&view, composite, stimulus.placed(&arrived)),
-                    });
-                    // Boxed, so a commit that fires none does not carry it.
-                    Box::pin(fire_triggered(
-                        &rule,
-                        trigger,
-                        transient_head,
-                        &stimulus,
-                        &view,
-                        before.as_ref(),
-                        &mut emits,
-                    ))
-                    .await?
+                if !derived.is_empty() || !emitted.is_empty() {
+                    contributed.insert(entity.clone());
                 }
-                (false, None) => {
-                    fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
+                if let Some(held) = layers
+                    && !held.durable.is_empty()
+                {
+                    asserted.extend(
+                        derived
+                            .iter_in()
+                            .filter(|(layer, _, _, change)| {
+                                matches!(change, Change::Assert(..)) && held.durable.contains(layer)
+                            })
+                            .map(|(layer, of, the, _)| Derived {
+                                rule: entity.clone(),
+                                the: the.clone(),
+                                of: of.clone(),
+                                layer: layer.clone(),
+                            }),
+                    );
                 }
-                (false, Some(trigger)) => {
-                    let rows = trigger.rows(&stimulus);
-                    fire_seeded(&rule, transient_head, &rows, &view, &mut emits).await?
-                }
+                absorb(&mut novelty, derived);
+                absorb(&mut held_claims, held);
+                absorb(&mut emitted_transients, emitted);
             }
-            aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
-            if !derived.is_empty() || !emitted.is_empty() {
-                contributed.insert(entity.clone());
-            }
-            if let Some(held) = layers
-                && !held.durable.is_empty()
-            {
-                asserted.extend(
-                    derived
-                        .iter_in()
-                        .filter(|(layer, _, _, change)| {
-                            matches!(change, Change::Assert(..)) && held.durable.contains(layer)
-                        })
-                        .map(|(layer, of, the, _)| Derived {
-                            rule: entity.clone(),
-                            the: the.clone(),
-                            of: of.clone(),
-                            layer: layer.clone(),
-                        }),
-                );
-            }
-            absorb(&mut novelty, derived);
-            absorb(&mut held_claims, held);
-            absorb(&mut emitted_transients, emitted);
         }
         if round > MAX_ROUNDS / 2 {
             late.extend(contributed.iter().cloned());
@@ -783,11 +927,19 @@ where
         // nothing below has moved it yet.
         if first.is_none() && !next.is_empty() {
             first = Some(FirstRound {
-                stimulus: take(&mut stimulus),
+                every: take(&mut every),
+                behind: take(&mut behind),
                 transients: take(&mut transient_overlay),
             });
         }
-        stimulus = next;
+        every = Pass {
+            own: None,
+            skip: asleep.clone(),
+            stimulus: next,
+            arrived: 0..0,
+            dated: Vec::new(),
+        };
+        behind.clear();
         let shares = novelty.take_shares();
         for (layer, share) in &shares {
             changes.merge_noting(share.clone().into_layer(layer.clone()), &mut folded);
@@ -799,7 +951,7 @@ where
         emitted_transients.clone().assert(&mut induced);
         if marks {
             let marked = invoked(&emitted_transients, round + 1);
-            stimulus.dispatch(&marked);
+            every.stimulus.dispatch(&marked);
             emitted_transients.merge(marked);
         }
         transient_overlay = emitted_transients;
@@ -812,7 +964,8 @@ where
         let rule = unplaced.rule.clone()?;
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
-    Ok((induced, ticks, round, aside, asserted))
+    owing.installed = installed_rules(changes);
+    Ok((induced, ticks, round, aside, asserted, owing))
 }
 
 /// Merge one firing's `firing` into the round's `round`. A round where
@@ -830,8 +983,9 @@ fn absorb(round: &mut Changes, firing: Changes) {
 /// What an induction run's first round read besides the commit's own
 /// writes, kept to start the run again when its rounds do not settle.
 struct FirstRound {
-    /// The first round's stimulus.
-    stimulus: Stimulus,
+    /// The first round's passes.
+    every: Pass,
+    behind: Vec<Pass>,
     /// The transients the first round read.
     transients: Changes,
 }
@@ -925,7 +1079,6 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    head: Option<Revision>,
     footprint: TriggerFootprint,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
@@ -934,6 +1087,11 @@ struct Dispatch<'a> {
     /// hold, each by its holder.
     held: OverlayTriggers,
 }
+
+/// The [lines](Dispatch::lines) whose committed index names a rule, each by
+/// its place among them. Empty where only memory names it, or the round
+/// that installs it.
+type Named = BTreeSet<usize>;
 
 /// A slice of rule facts by holder: the transaction's, rules, markers
 /// and support edges staged (or derived) in this very commit and their
@@ -945,15 +1103,16 @@ struct OverlayTriggers {
     on: HashMap<Entity, Vec<(Holder, Entity)>>,
     /// `on:` entity → deductive-rule entities asserted, by holder.
     reads: HashMap<Entity, Vec<(Holder, Entity)>>,
-    /// Rule entity → its `dialog.rule/source` bytes.
-    sources: HashMap<Entity, Vec<u8>>,
+    /// Rule entity → every `dialog.rule/source` body asserted there.
+    sources: HashMap<Entity, Vec<Vec<u8>>>,
     /// Concepts marked transient.
     transient: BTreeSet<Entity>,
     /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose `dialog.rule/source` is retracted, each from
-    /// its holder: excluded from dispatch there, even if the committed
-    /// slice still lists them.
+    /// Rule entities whose own `dialog.rule/source` is retracted, each
+    /// from its holder: excluded from dispatch there, even if the
+    /// committed slice still lists them. Withdrawing another body from
+    /// beside a rule's own leaves the rule.
     removed: BTreeSet<(Holder, Entity)>,
 }
 
@@ -1039,9 +1198,12 @@ impl OverlayTriggers {
         } else if *attribute == *SOURCE {
             match change {
                 Change::Assert(Value::Bytes(bytes), _) => {
-                    self.sources.insert(entity.clone(), bytes.clone());
+                    let bodies = self.sources.entry(entity.clone()).or_default();
+                    if !bodies.contains(bytes) {
+                        bodies.push(bytes.clone());
+                    }
                 }
-                Change::Retract(_) => {
+                Change::Retract(Value::Bytes(bytes)) if judge_body(entity, bytes).is_ok() => {
                     self.removed.insert((holder.clone(), entity.clone()));
                 }
                 _ => {}
@@ -1167,6 +1329,13 @@ static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 
+/// Read the rule triggers `view` holds, as its next induction does
+/// ([`Dispatch::resolve`]), which then finds them held by the head. What
+/// fails here is left to that one to fail.
+pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let _ = Dispatch::resolve(view, env).await;
+}
+
 /// An index a rule is found by.
 #[derive(Clone, Copy)]
 enum Watch {
@@ -1224,11 +1393,10 @@ impl<'a> Dispatch<'a> {
     /// the trigger footprint at it (cached per head; one range scan over
     /// each of `dialog.rule/on` and `dialog.rule/reads` on a miss).
     async fn resolve<Env: RuleEnv>(view: View<'a>, env: &Env) -> Result<Dispatch<'a>, CommitError> {
-        let Some(head) = view.revision().cloned() else {
+        let Some(head) = view.revision() else {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                head: None,
                 footprint: TriggerFootprint::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
@@ -1236,7 +1404,7 @@ impl<'a> Dispatch<'a> {
         };
 
         let cache = view.rule_cache();
-        let footprint = match cache.footprint(&head) {
+        let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
                 let mut footprint = TriggerFootprint::default();
@@ -1256,17 +1424,18 @@ impl<'a> Dispatch<'a> {
         };
         Ok(Dispatch {
             view,
-            head: Some(head),
             footprint,
             layers: Vec::new(),
             held: OverlayTriggers::default(),
         })
     }
 
-    /// The rule entities `index` files under any of `keys`: each committed
+    /// The rule entities `index` files under any of `keys`, each with its
+    /// holder, none for the primary, a session layer or the commit: each committed
     /// slice's (footprint-gated, head-cached), what the session layers
     /// hold, and the overlay's, minus rules the overlay retracts from where
-    /// they are held.
+    /// they are held. Each comes with the lines whose committed index names
+    /// it, which are where its body is asked for ([`rule`](Self::rule)).
     ///
     /// What a line answers from its footprint or its cache is answered
     /// here, and only what is left is read: together, so none waits for
@@ -1277,8 +1446,8 @@ impl<'a> Dispatch<'a> {
         keys: impl Iterator<Item = Entity>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<Entity>, CommitError> {
-        let mut entities: Vec<Entity> = Vec::new();
+    ) -> Result<BTreeMap<Entity, Named>, CommitError> {
+        let mut entities: BTreeMap<Entity, Named> = BTreeMap::new();
         // Where no rule is filed at all, the keys are not computed.
         let filed = self.lines().any(|(_, line)| match index {
             Watch::On => !line.footprint.on.is_empty(),
@@ -1289,25 +1458,33 @@ impl<'a> Dispatch<'a> {
         }
         let mut unread = Vec::new();
         for key in keys {
-            for (holder, line) in self.lines() {
+            for (at, (holder, line)) in self.lines().enumerate() {
                 match line.known(index, &key) {
-                    Some(found) => entities.extend(
-                        found
-                            .into_iter()
-                            .filter(|entity| !overlay.removes(holder, entity)),
-                    ),
-                    None => unread.push((holder, line, key.clone())),
+                    Some(found) => {
+                        for entity in found {
+                            if !overlay.removes(holder, &entity) {
+                                entities.entry(entity).or_default().insert(at);
+                            }
+                        }
+                    }
+                    None => unread.push((at, holder, line, key.clone())),
                 }
             }
-            entities.extend(OverlayTriggers::under(index.of(&self.held), &key, overlay));
-            entities.extend(OverlayTriggers::under(index.of(overlay), &key, overlay));
+            for slice in [&self.held, overlay] {
+                for entity in OverlayTriggers::under(index.of(slice), &key, overlay) {
+                    entities.entry(entity).or_default();
+                }
+            }
         }
         let read = unread
             .iter()
-            .map(|(_, line, key)| line.committed_rules(index, key, env));
-        for ((holder, ..), found) in unread.iter().zip(together(read).await?) {
-            let stands = |entity: &Entity| !overlay.removes(*holder, entity);
-            entities.extend(found.into_iter().filter(stands));
+            .map(|(_, _, line, key)| line.committed_rules(index, key, env));
+        for ((at, holder, ..), found) in unread.iter().zip(together(read).await?) {
+            for entity in found {
+                if !overlay.removes(*holder, &entity) {
+                    entities.entry(entity).or_default().insert(*at);
+                }
+            }
         }
         Ok(entities)
     }
@@ -1316,7 +1493,7 @@ impl<'a> Dispatch<'a> {
     /// where the footprint or the cache says; `None` where the tree is to
     /// be read.
     fn known(&self, index: Watch, key: &Entity) -> Option<Vec<Entity>> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Some(Vec::new());
         };
         let cache = self.view.rule_cache();
@@ -1336,7 +1513,7 @@ impl<'a> Dispatch<'a> {
         key: &Entity,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Ok(Vec::new());
         };
         let the = match index {
@@ -1378,8 +1555,8 @@ impl<'a> Dispatch<'a> {
         while let Some(reach) = frontier.pop() {
             let probes = once(&reach).flat_map(Reach::probes);
             let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
-            for reader in readers {
-                let Some(body) = self.deductive(&reader, overlay, env).await? else {
+            for (reader, named) in readers {
+                let Some(body) = self.deductive(&reader, &named, overlay, env).await? else {
                     continue;
                 };
                 for (_, field) in body.conclusion().with().iter() {
@@ -1401,19 +1578,12 @@ impl<'a> Dispatch<'a> {
     async fn deductive<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<dialog_query::DeductiveRule>, CommitError> {
-        let Some(bytes) = self.body(entity, overlay, env).await? else {
-            return Ok(None);
-        };
-        // Judged once and remembered either way: forged bytes stored
-        // under a mismatching entity, and bytes that are no rule here,
-        // are inert, one concluding a relation only the notation lays
-        // among them, as where a read resolves a stored rule
-        // ([`RuleCache::stored`](crate::RuleCache::stored)).
-        Ok(match self.view.rule_cache().stored(entity, &bytes) {
-            Ok(Hydrated::Deductive(body)) => Some(body),
+        Ok(match self.rule(entity, named, overlay, env).await? {
+            Some(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
     }
@@ -1425,49 +1595,74 @@ impl<'a> Dispatch<'a> {
     async fn load<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<InductiveRule>, CommitError> {
-        let Some(bytes) = self.body(entity, overlay, env).await? else {
-            return Ok(None);
-        };
-        // Undecodable bytes, or bytes whose content address is not the
-        // entity they were stored under, are forged or corrupt entries
-        // in the carved-out namespace — inert, like any dangling index
-        // entry. This check is what makes the `dialog.rule/*`
-        // reserved-namespace carve-out safe. Judged once and remembered
-        // either way.
-        Ok(match self.view.rule_cache().judged(entity, &bytes) {
-            Ok(Hydrated::Inductive(rule)) => Some(rule),
+        Ok(match self.rule(entity, named, overlay, env).await? {
+            Some(Hydrated::Inductive(rule)) => Some(rule),
             _ => None,
         })
     }
 
-    /// The `dialog.rule/source` bytes of `entity`: staged in the
-    /// overlay, held in a session layer, or committed to the primary or
-    /// a durable layer, the first found. A rule is named by its content,
-    /// so any of them is the same rule.
-    async fn body<Env: RuleEnv>(
+    /// The rule of `entity`: staged in the overlay, held in a session
+    /// layer, or committed to the primary or a durable layer, the first
+    /// found. A rule is named by its content, so any of them is the same
+    /// rule.
+    ///
+    /// Undecodable bytes, or bytes whose content address is not the
+    /// entity they were stored under, are forged or corrupt entries in
+    /// the carved-out namespace: inert, like any dangling index entry,
+    /// and so is a rule concluding a relation only the notation lays, as
+    /// where a read resolves a stored rule
+    /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
+    /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
+    /// They hide no rule either: the body that hashes to the entity is
+    /// looked for beside them ([`own_body`]), and in the next place where
+    /// none here does. Each is judged once and remembered either way.
+    ///
+    /// Where a committed index names the rule, only the lines `named` are
+    /// asked: a body in a line that does not name it is what a withdrawal
+    /// left there. The first of them holds the rule but where something else
+    /// stands in its place, and the others are read together only then. A
+    /// rule no committed index names, one held in memory or installed by the
+    /// round, is looked for in every line.
+    async fn rule<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<Vec<u8>>, CommitError> {
-        if let Some(bytes) = overlay.sources.get(entity) {
-            return Ok(Some(bytes.clone()));
-        }
-        if let Some(bytes) = self.held.sources.get(entity) {
-            return Ok(Some(bytes.clone()));
-        }
-        if let Some(bytes) = self.source_bytes(entity, env).await? {
-            return Ok(Some(bytes));
-        }
-        for (_, line) in &self.layers {
-            if let Some(bytes) = line.source_bytes(entity, env).await? {
-                return Ok(Some(bytes));
+    ) -> Result<Option<Hydrated>, CommitError> {
+        let cache = self.view.rule_cache();
+        let own = |bodies: Vec<Vec<u8>>| {
+            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
+        };
+        for held in [&overlay.sources, &self.held.sources] {
+            if let Some(rule) = held.get(entity).cloned().and_then(own) {
+                return Ok(Some(rule));
             }
         }
-        Ok(None)
+        let lines = self.lines().map(|(_, line)| line);
+        if named.is_empty() {
+            for line in lines {
+                if let Some(rule) = own(line.committed_bodies(entity, env).await?) {
+                    return Ok(Some(rule));
+                }
+            }
+            return Ok(None);
+        }
+        let mut naming = lines.enumerate().filter(|(at, _)| named.contains(at));
+        if let Some((_, first)) = naming.next()
+            && let Some(rule) = own(first.committed_bodies(entity, env).await?)
+        {
+            return Ok(Some(rule));
+        }
+        let rest: Vec<_> = naming.collect();
+        let read = rest
+            .iter()
+            .map(|(_, line)| line.committed_bodies(entity, env));
+        Ok(together(read).await?.into_iter().find_map(own))
     }
 
     /// Whether the concept at `concept` carries the
@@ -1537,7 +1732,7 @@ impl<'a> Dispatch<'a> {
             return true;
         }
         for (_, line) in self.lines() {
-            let Some(head) = &line.head else {
+            let Some(head) = line.view.revision() else {
                 continue;
             };
             match line.view.rule_cache().transient(concept, head) {
@@ -1664,12 +1859,12 @@ impl<'a> Dispatch<'a> {
         Ok(false)
     }
 
-    /// The committed `dialog.rule/source` bytes for a rule entity, if any.
-    async fn source_bytes<Env>(
+    /// Every committed `dialog.rule/source` body of a rule entity.
+    async fn committed_bodies<Env>(
         &self,
         entity: &Entity,
         env: &Env,
-    ) -> Result<Option<Vec<u8>>, CommitError>
+    ) -> Result<Vec<Vec<u8>>, CommitError>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -1689,17 +1884,11 @@ impl<'a> Dispatch<'a> {
             + ConditionalSync
             + 'static,
     {
-        if self.head.is_none() {
-            return Ok(None);
+        if self.view.revision().is_none() {
+            return Ok(Vec::new());
         }
-        let selector = Selector::new().the(source_attr()).of(entity.clone());
-        Ok(committed(&self.view, selector, env)
-            .await?
-            .into_iter()
-            .find_map(|claim| match claim.is {
-                Value::Bytes(bytes) => Some(bytes),
-                _ => None,
-            }))
+        let claims = committed(&self.view, source_selector(entity), env).await?;
+        Ok(source_bodies(claims))
     }
 }
 
@@ -1873,6 +2062,143 @@ fn planning(rule: &InductiveRule, what: &str, error: impl Display) -> String {
     )
 }
 
+/// `composite` with what `changes` writes, as a round reads it: the writes
+/// in the primary, the composite with those of the memory layers it holds
+/// applied, and the writes in every other layer.
+fn staged(composite: &Composite, changes: &Changes) -> (Staged, Composite, Vec<Staged>) {
+    let written = Staged::from(changes.clone());
+    let mut layered = composite.clone();
+    let mut shares: Vec<Staged> = Vec::new();
+    for (layer, share) in written.shares() {
+        if !layered.absorb(layer, share, Moment::PENDING) {
+            shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
+        }
+    }
+    (written, layered, shares)
+}
+
+/// What a firing emits, kept from everything.
+#[derive(Default)]
+struct Scratch {
+    novelty: Changes,
+    held_claims: Changes,
+    transients: Changes,
+    aside: Vec<String>,
+}
+
+impl Scratch {
+    fn emits<'e>(&'e mut self, rule: &'e Entity) -> Emits<'e> {
+        Emits {
+            rule,
+            novelty: &mut self.novelty,
+            held_claims: &mut self.held_claims,
+            transients: &mut self.transients,
+            judge: Judge { held: None },
+            aside: &mut self.aside,
+        }
+    }
+}
+
+/// Make the reads the first round makes for the effects that `arrived`, what
+/// came into each layer, wakes beside `changes`, and drop what they find: the
+/// round then finds them held. The effects are fired as the round fires them,
+/// into nothing.
+async fn foresee<Env: RuleEnv>(
+    dispatch: &Dispatch<'_>,
+    Reads {
+        composite,
+        declarations,
+        ..
+    }: Reads<'_>,
+    changes: &Changes,
+    arrived: Vec<(Entity, Vec<Instruction>)>,
+    env: &Env,
+) -> Result<(), CommitError> {
+    let mut stimulus = Stimulus::default();
+    stimulus.land(changes.clone().into_instructions());
+    stimulus.land_layered(changes);
+    let from = stimulus.rows.len();
+    for (layer, rows) in arrived {
+        stimulus.land_in(layer, rows);
+    }
+    let arrived = from..stimulus.rows.len();
+    let rows = stimulus.rows.iter().filter_map(|row| match row {
+        Instruction::Assert(fact, _) => Some(fact.clone()),
+        Instruction::Retract(_) => None,
+    });
+    let rows: Vec<Fact> = rows.collect();
+
+    let overlay = OverlayTriggers::scan(changes);
+    let relations = rows.iter().map(|row| Reach::Relation(row.the.clone()));
+    let mut touched: BTreeSet<Reach> = relations.collect();
+    let mut derived = BTreeSet::new();
+    dispatch
+        .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
+        .await?;
+    let probes = touched.iter().flat_map(Reach::probes);
+    let woken = dispatch.rules(Watch::On, probes, &overlay, env).await?;
+    if woken.is_empty() {
+        return Ok(());
+    }
+    let loaded = woken.iter().map(async |(entity, named)| {
+        let rule = dispatch.load(entity, named, &overlay, env).await?;
+        Ok(rule.map(|rule| (entity, rule)))
+    });
+    let mut dormancy = Dormancy::new(declarations);
+    let mut firing = Vec::new();
+    for (entity, rule) in together(loaded).await?.into_iter().flatten() {
+        if let Some(trigger) = Trigger::of(&rule).filter(|trigger| trigger.wakes(&rows, &derived))
+            && !dormancy.sleeps(&rule, &dispatch.view, env).await?
+        {
+            firing.push((entity, rule, trigger));
+        }
+    }
+    let (written, layered, shares) = staged(composite, changes);
+    let view = QueryEnv::over(layered, Ephemeral::default(), env)
+        .with_layers(once(written).chain(shares).collect())
+        .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
+    let fired = firing.iter().map(async |(entity, rule, trigger)| {
+        // Each entity's rows apart, so none waits for another's.
+        let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();
+        let full = trigger.in_full(&premise_reach(rule).direct, &derived);
+        if !full {
+            for row in trigger.rows(&stimulus) {
+                seeds.entry(row.of.clone()).or_default().push(row);
+            }
+        }
+        let seeded = seeds.values().map(async |rows| {
+            let mut scratch = Scratch::default();
+            fire_seeded(rule, false, rows, &view, &mut scratch.emits(entity)).await
+        });
+        together(seeded).await?;
+        if !full {
+            return Ok(());
+        }
+        let before = trigger
+            .derived(&derived)
+            .then(|| arrivals_undone(&view, composite, stimulus.placed(&arrived), &[]));
+        let before = before.as_ref();
+        let aside = &mut Vec::new();
+        let matches = triggered_matches(rule, trigger, &stimulus, &view, before, aside);
+        // Each match apart too: what one writes is read beside another's.
+        let emitted = Box::pin(matches).await?.into_iter().map(async |matched| {
+            let mut scratch = Scratch::default();
+            emit_matches(
+                rule,
+                false,
+                vec![matched],
+                &view,
+                &mut scratch.emits(entity),
+            )
+            .await
+        });
+        together(emitted).await?;
+        Ok(())
+    });
+    together(fired).await?;
+    Ok(())
+}
+
 /// Evaluate one rule's body against the frozen round view and emit its
 /// head for every binding into `emits`. An evaluation in full that raises
 /// an error stops there, its stream ending, so the matches it would have
@@ -1887,9 +2213,10 @@ async fn fire<'a>(
     oracle::fired_in_full();
     let matches: Vec<Match> = match view
         .setting_aside(|| {
-            rule.plan(&Environment::new())
-                .evaluate(Match::new().seed(), view)
-                .try_collect()
+            view.collect(
+                rule.plan(&Environment::new())
+                    .evaluate(Match::new().seed(), view),
+            )
         })
         .await
     {
@@ -2155,7 +2482,7 @@ async fn evaluate_seed<'a, 'r>(
                 .flatten()
                 .expect("a body seeded and planned once is seeded and planned again")
         });
-        plan.evaluate(matched.seed(), view).try_collect()
+        view.collect(plan.evaluate(matched.seed(), view))
     })
     .await
     .map_err(Seeded::Evaluation)
@@ -2302,12 +2629,19 @@ fn seed<'r>(
             if !Reach::of(relation).covers(&row.the) {
                 continue;
             }
-            if !bind_seed(
-                &mut matched,
-                &mut scope,
-                query.terms.get(name),
-                row.is.clone(),
-            ) {
+            let term = query.terms.get(name);
+            // A constant is met by the number stored, and a variable takes
+            // the number the field's type reads of it, as the premise reads
+            // the row: no row of an `integer` is read as a 2.5. A value the
+            // type does not read is no fact of the field.
+            let value = match (term, field.descriptor().content_type()) {
+                (Some(Term::Constant(_)), _) | (_, None) => row.is.clone(),
+                (_, Some(declared)) if row.is.data_type().is_number() => {
+                    Kind::from(declared).view(row.is.clone())?
+                }
+                _ => row.is.clone(),
+            };
+            if !bind_seed(&mut matched, &mut scope, term, value) {
                 return None;
             }
             // A collection premise binds the entry's key too: the
@@ -2360,8 +2694,8 @@ fn bind_seed(
             scope.add(name.as_ref());
             true
         }
-        // A constant agrees with the number its type reads the row as,
-        // as a scan for that constant admits the row.
+        // A constant agrees with a row of its number, in whatever type,
+        // as a scan for that constant admits the row (#1145).
         Some(Term::Constant(expected)) => value.reads_as(expected),
         Some(Term::Variable { name: None, .. }) | None => true,
     }
@@ -3019,7 +3353,7 @@ mod tests {
     use dialog_effects::memory::Resolve;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_query::rule::statement::on_entities;
-    use dialog_query::{ConceptDescriptor, InductiveRule};
+    use dialog_query::{AttributeStatement, ConceptDescriptor, InductiveRule};
     use dialog_search_tree::nodes;
     use futures_util::StreamExt as _;
     use serde_json::json;
@@ -5421,11 +5755,13 @@ mod tests {
             super::Reads {
                 composite: &Composite::of(view.to_source()),
                 durables: &[],
+                stacked: false,
+                asleep: &[],
+                declarations: &super::Declarations::none(),
             },
             &mut changes,
             transients,
             None,
-            &super::Declarations::none(),
             &operator,
         )
         .await?;
@@ -5594,6 +5930,84 @@ mod tests {
             values(&branch, &operator, "issue/assignee", &issue).await?,
             vec![Value::String("member-0".to_string())]
         );
+        Ok(())
+    }
+
+    /// A commit's row seeds a rule by the number its field's type reads of
+    /// it, as an evaluation in full reads it: of one value and of many, one
+    /// field alone and two of one entity in one commit.
+    #[dialog_common::test]
+    async fn it_seeds_the_number_the_fields_type_reads() -> Result<()> {
+        for (declared, number, read) in [
+            ("integer:", Value::Float(2.5), Value::SignedInt(2)),
+            ("natural:", Value::Float(2.5), Value::UnsignedInt(2)),
+            (
+                "float:",
+                Value::UnsignedInt((1 << 53) + 1),
+                Value::Float(9007199254740992.0),
+            ),
+        ] {
+            for cardinality in ["one", "many"] {
+                let (operator, profile) = test_session_with_peer().await;
+                let repo = test_repo(&operator, &profile).await;
+                let branch = repo.branch("main").open().perform(&operator).await?;
+                let rule: InductiveRule = serde_json::from_value(json!({
+                    "assert!": { "with": {
+                        "a": { "the": "seen/a", "as": declared, "cardinality": "many" },
+                        "b": { "the": "seen/b", "as": declared, "cardinality": "many" }
+                    } },
+                    "when": [ {
+                        "assert": { "with": {
+                            "a": { "the": "item/a", "as": declared, "cardinality": cardinality },
+                            "b": { "the": "item/b", "as": declared, "cardinality": cardinality }
+                        } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "a": { "?": { "name": "a" } },
+                            "b": { "?": { "name": "b" } }
+                        }
+                    } ]
+                }))?;
+                let write = |the: &str, is: &Value| -> Result<AttributeStatement> {
+                    Ok(AttributeStatement {
+                        the: the.parse::<dialog_corpus::Relation>()?.into(),
+                        of: "item:1".parse()?,
+                        is: is.clone(),
+                        cardinality: Some(match cardinality {
+                            "one" => dialog_query::Cardinality::One,
+                            _ => dialog_query::Cardinality::Many,
+                        }),
+                    })
+                };
+                let first = Value::UnsignedInt(1);
+                branch
+                    .transaction()
+                    .assert(rule)
+                    .commit()
+                    .publish()
+                    .perform(&operator)
+                    .await?;
+                for value in [&first, &number] {
+                    branch.refresh(&operator).await?;
+                    branch
+                        .transaction()
+                        .assert(write("item/a", value)?)
+                        .assert(write("item/b", value)?)
+                        .commit()
+                        .publish()
+                        .perform(&operator)
+                        .await?;
+                }
+                branch.refresh(&operator).await?;
+                for seen in ["seen/a", "seen/b"] {
+                    let held = values(&branch, &operator, seen, &"item:1".parse()?).await?;
+                    assert!(
+                        held.len() == 2 && held.iter().any(|held| held.same_number(&read)),
+                        "{declared} {cardinality} {seen}: {held:?}"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 

@@ -40,13 +40,14 @@
 //! again; and the wide property over separate stores. Each needs a remote apart from
 //! the replica's store, or reads the remote's own holdings.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs::{self, create_dir_all};
 use std::iter::once;
 use std::ops::Range;
 use std::path::Path;
 use std::process;
+use std::slice::from_ref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,6 +63,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
+use dialog_network::Route as HydrationRoute;
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -1292,6 +1294,366 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     back_online(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// A stack of ten layers a peer declared, one between the others at a tree
+/// `a` cannot read, offline, and the others at trees `a` holds whole. With
+/// `rooted`, `a` holds the root of the tree and nothing under it, so the
+/// revision reads and the tree's declarations do not. Without, `a` never
+/// fetched a block of it.
+///
+/// The layers are read together as the stack opens, and what each read
+/// found is applied to its own layer: the stack opens, the one layer alone
+/// is reported, and a read of it fails naming its tree and the block that is
+/// missing. The layers before it and after it read what `b` wrote. A commit
+/// into all ten is refused with [`CommitError::LayerUnread`] of the one and
+/// moves nothing, and a commit into the others lands.
+async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) -> Result<()> {
+    use dialog_capability::Provider;
+    use dialog_common::Blake3Hash;
+    use dialog_corpus::tree::CorpusNode;
+
+    let (mut a, mut b) = pair(replicas);
+    let beside = (0..4)
+        .map(|index| format!("memory:before{index}"))
+        .chain((0..5).map(|index| format!("memory:over{index}")))
+        .map(|name| Ok(name.parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = b.stack.primary().transaction();
+    for layer in &beside {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(&b.operator).await?;
+    b.reopen().await?;
+    b.commit(many("b").0).await?;
+    for layer in &beside {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/note".parse::<Relation>()?),
+            of: "doc:beside".parse()?,
+            is: Value::String(format!("in {layer}")),
+            cardinality: Some(Cardinality::Many),
+        }
+        .at(layer.clone())
+        .assert(&mut changes);
+        b.commit(changes).await?;
+    }
+    b.sync(Download::QueriedRanges).await?;
+    a.pull_unfetched().await?;
+    a.offline().await?;
+
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let subject = b.stack.primary().of();
+    let under = reachable_blocks(&b.operator, subject, once(root.clone())).await?;
+    assert!(under.len() > 1, "the tree has blocks under its root");
+    let mut given: Vec<_> = rooted.then(|| root.clone()).into_iter().collect();
+    for layer in &beside {
+        let pointed = b.stack.pointed(layer).expect("b points the layer");
+        let root = Blake3Hash::from(*pointed.tree.hash());
+        given.extend(reachable_blocks(&b.operator, subject, once(root)).await?);
+    }
+    let mut nodes = Vec::new();
+    for block in given {
+        let read = nodes::Read::new(b.stack.primary().subject(), block);
+        let node = Provider::<nodes::Read<CorpusNode>>::execute(&b.operator, read).await?;
+        nodes.push(node.expect("b holds its own trees"));
+    }
+    nodes::Write::new(a.stack.primary().subject(), nodes)
+        .perform(&a.operator)
+        .await?;
+
+    a.reopen().await?;
+    let durables = a.stack.durables();
+    let place = durables.layers().iter().position(|layer| *layer == notes());
+    assert_eq!(place, Some(4), "{:?}", durables.layers());
+    let aside: Vec<Entity> = a
+        .stack
+        .set_aside()
+        .into_iter()
+        .map(|aside| aside.layer)
+        .collect();
+    assert_eq!(aside, vec![notes()], "only the unread layer is reported");
+    let refused = read(&a.stack, &a.operator).await;
+    let missing = |block: &Blake3Hash| (*block != root) == rooted;
+    assert!(
+        under
+            .iter()
+            .filter(|block| missing(block))
+            .any(|block| unread_layer_at(&refused, &theirs.tree, block.as_bytes())),
+        "{refused:?}"
+    );
+    for layer in &beside {
+        assert_eq!(
+            a.stack.pointed(layer),
+            b.stack.pointed(layer),
+            "{layer} stands where b's claim names"
+        );
+        let query = AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>()?))
+                .of(Term::<Entity>::var("e"))
+                .is(Term::<String>::var("v")),
+        )
+        .with_layer(Term::Constant(Value::Entity(layer.clone())));
+        let found: Vec<dialog_query::Claim> = a
+            .stack
+            .query()
+            .select(query)
+            .perform(&a.operator)
+            .try_vec()
+            .await?;
+        let found: Vec<Value> = found.into_iter().map(|claim| claim.is).collect();
+        assert_eq!(found, vec![Value::String(format!("in {layer}"))]);
+    }
+
+    // The layers are written together, and all or none: a commit into all
+    // ten is refused for the one, which is the fifth, and moves no other.
+    let into = |layers: &[Entity]| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for layer in layers {
+            AttributeStatement {
+                the: QueryRelation::from("doc/note".parse::<Relation>()?),
+                of: "doc:beside".parse()?,
+                is: Value::String(format!("more in {layer}")),
+                cardinality: Some(Cardinality::Many),
+            }
+            .at(layer.clone())
+            .assert(&mut changes);
+        }
+        Ok(changes)
+    };
+    let every = [&beside[..4], &[notes()], &beside[4..]].concat();
+    let head = a.stack.primary().revision();
+    let refused = a.attempt(into(&every)?).await;
+    assert!(
+        matches!(&refused, Err(CommitError::LayerUnread { layer, tree, .. })
+            if *layer == notes() && *tree == theirs.tree),
+        "{refused:?}"
+    );
+    for open in [false, true] {
+        if open {
+            a.reopen().await?;
+        }
+        assert_eq!(a.stack.primary().revision(), head);
+        for layer in &beside {
+            assert_eq!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
+        }
+    }
+
+    // Without the one it lands, in every layer it names.
+    a.commit(into(&beside)?).await?;
+    a.reopen().await?;
+    for layer in &beside {
+        assert_ne!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through() -> Result<()> {
+    let seed = Seed::new(87_001);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, true).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through_on_the_filesystem() -> Result<()>
+{
+    let seed = Seed::new(87_002);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        true,
+    )
+    .await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched() -> Result<()> {
+    let seed = Seed::new(87_003);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, false).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(87_004);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        false,
+    )
+    .await
+}
+
+/// A stack of ten layers, two of which lose blocks that nothing reads before
+/// a commit writes there. The commit into all ten is refused for the first of
+/// the two, and that one alone is set aside. The other was no reason for the
+/// refusal: once its blocks are back, the same open stack reads it and
+/// writes into it, though its write ran beside the refused one.
+async fn two_of_ten_lost<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    const HELD: usize = 200;
+    let (a, _b) = pair(replicas);
+    let ten = (0..10)
+        .map(|index| Ok(format!("memory:ten{index}").parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = a.stack.primary().transaction();
+    for layer in &ten {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(&a.operator).await?;
+
+    let the = "doc/note".parse::<Relation>()?;
+    let into = |layers: &[Entity], text: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for layer in layers {
+            for id in 0..HELD {
+                AttributeStatement {
+                    the: QueryRelation::from(the.clone()),
+                    of: format!("doc:{id}").parse()?,
+                    is: Value::String(format!("{text} in {layer} {}", "y".repeat(300))),
+                    cardinality: Some(Cardinality::One),
+                }
+                .at(layer.clone())
+                .assert(&mut changes);
+            }
+        }
+        Ok(changes)
+    };
+    let open = async |env: &Failing<_>| -> Result<_> {
+        let branch = a.repository.branch("main").open().perform(env).await?;
+        Ok(branch.stack().perform(env).await?)
+    };
+    let whole = Failing::new(a.operator.clone());
+    let stack = open(&whole).await?;
+    stack
+        .transaction()
+        .assert(into(&ten, "first")?)
+        .commit()
+        .publish()
+        .perform(&whole)
+        .await?;
+
+    // What a write into one layer reads, and one into another does not.
+    let asked = async |layer: &Entity| -> Result<HashSet<Blake3Hash>> {
+        let recording = Failing::new(a.operator.clone());
+        let stack = open(&recording).await?;
+        let _ = stack
+            .transaction()
+            .assert(into(from_ref(layer), "probe")?)
+            .commit()
+            .perform(&recording)
+            .await?;
+        Ok(recording.asked())
+    };
+    let common = asked(&ten[0]).await?;
+    let failing = Failing::new(a.operator.clone());
+    for lost in [&ten[2], &ten[6]] {
+        let own: Vec<Blake3Hash> = asked(lost).await?.difference(&common).cloned().collect();
+        assert!(!own.is_empty(), "a write into {lost} reads blocks of it");
+        for block in own {
+            failing.fault(block, Fault::Absent);
+        }
+    }
+
+    let stack = open(&failing).await?;
+    let aside = || -> Vec<Entity> {
+        let aside = stack.set_aside().into_iter();
+        aside.map(|aside| aside.layer).collect()
+    };
+    let known = aside();
+    assert!(!known.contains(&ten[2]) && !known.contains(&ten[6]));
+    let head = stack.primary().revision();
+    let refused = stack
+        .transaction()
+        .assert(into(&ten, "second")?)
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await
+        .map(|_| ());
+    assert!(
+        matches!(&refused, Err(CommitError::LayerUnread { layer, .. }) if *layer == ten[2]),
+        "{refused:?}"
+    );
+    assert_eq!(stack.primary().revision(), head, "nothing moved");
+    assert!(aside().contains(&ten[2]), "{:?}", aside());
+    assert!(!aside().contains(&ten[6]), "{:?}", aside());
+
+    failing.heal();
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from(the.clone()))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(ten[6].clone())));
+    let found: Vec<dialog_query::Claim> = stack
+        .query()
+        .select(query)
+        .perform(&failing)
+        .try_vec()
+        .await?;
+    assert_eq!(found.len(), HELD, "the layer behind reads as before");
+    let stood = stack.pointed(&ten[6]);
+    stack
+        .transaction()
+        .assert(into(&ten[6..7], "third")?)
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    assert_ne!(stack.pointed(&ten[6]), stood, "and is written into");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_refused_layer_alone() -> Result<()> {
+    let seed = Seed::new(162_001);
+    let _entropy = seed.entropy();
+    two_of_ten_lost(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_refused_layer_alone_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(162_002);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    two_of_ten_lost(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// A cardinality-one write of the number a durable layer answers with leaves
+/// the layer where it is, also with a `4.3` beside it that reads as 4 too
+/// (#1426).
+#[dialog_common::test]
+async fn it_leaves_the_elected_number_of_a_durable_layer() -> Result<()> {
+    let seed = Seed::new(142_601);
+    let _entropy = seed.entropy();
+    let (a, _b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+    let write = |is: Value, cardinality| -> Result<Changes> {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/size".parse::<Relation>()?),
+            of: "doc:sized".parse()?,
+            is,
+            cardinality: Some(cardinality),
+        }
+        .at(notes())
+        .assert(&mut changes);
+        Ok(changes)
+    };
+    for number in [Value::Float(4.3), Value::UnsignedInt(4)] {
+        a.commit(write(number, Cardinality::Many)?).await?;
+    }
+    let before = a.stack.pointed(&notes());
+    a.commit(write(Value::UnsignedInt(4), Cardinality::One)?)
+        .await?;
+    assert_eq!(a.stack.pointed(&notes()), before, "the write does nothing");
+    a.commit(write(Value::UnsignedInt(5), Cardinality::One)?)
+        .await?;
+    assert_ne!(a.stack.pointed(&notes()), before, "another number moves it");
+    Ok(())
 }
 
 /// `doc/tag` of `doc:<id>` as `tag <id>`, in the primary.
@@ -5155,6 +5517,83 @@ async fn it_forwards_a_carried_layer_tree_from_the_remote_that_holds_it_on_the_f
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     forwarded_to_a_mirror(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
+}
+
+/// Two remotes, the root of a layer's tree served by one and the push going
+/// to the other. `b` publishes a head to the origin without the tree its
+/// claim names, and a mirror holds that tree whole. `a`, which wrote the
+/// layer too, syncs with the origin and reads `b`'s tree from the mirror,
+/// merges the two and pushes to the origin.
+///
+/// The mirror having served the root says nothing of the origin: the push
+/// uploads the merged tree whole, not as a delta against a tree the origin
+/// does not hold, so every block of it is on the origin.
+async fn served_by_another_remote<S: PeerSpace>(
+    seed: &Seed,
+    peers: Vec<(Peer<S, Session>, Peer<S>)>,
+) -> Result<()> {
+    let (replicas, mirrors) = apart_mirrored(seed, peers, 1).await?;
+    let (a, b) = pair(replicas);
+    a.write("a1").await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    b.commit(many("b").0).await?;
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let mirror = connect("mirror", mirrors[0].clone(), b.origin.did(), &b.operator).await?;
+    let target = mirror.branch("main").open().perform(&b.operator).await?;
+    b.stack
+        .primary()
+        .push()
+        .to(&target)
+        .perform(&b.operator)
+        .await
+        .map_err(|error| anyhow!("b pushes to the mirror: {error}"))?;
+    b.bare_push().await?;
+    assert!(!b.upstream_holds(&root).await?, "the origin lacks b's tree");
+
+    a.write("a2").await?;
+    let mirror = connect("mirror", mirrors[0].clone(), a.origin.did(), &a.operator).await?;
+    let routes = a.stack.primary().routes();
+    let at = mirror.address();
+    let _loan = routes.lend(
+        a.stack.primary().of(),
+        Some(HydrationRoute::Remote {
+            address: at.address,
+            subject: at.subject,
+        }),
+    );
+    let served = routes.note();
+    a.sync(Download::Everything).await?;
+    let from = |remote: &ConnectedReplica| {
+        let at = remote.address();
+        served.by(&at.address, &at.subject, &root)
+    };
+    assert!(from(&mirror), "the mirror served the root of b's tree");
+    assert!(!from(&a.origin), "the origin did not");
+
+    let merged = a.stack.pointed(&notes()).expect("a points the layer");
+    assert_ne!(merged.tree, theirs.tree, "a merged the layer");
+    let merged_root = Blake3Hash::from(*merged.tree.hash());
+    assert!(a.upstream_holds(&merged_root).await?, "a pushed the layer");
+    let holes = layer_holes(&a).await?;
+    assert!(holes.is_empty(), "{} blocks missing", holes.len());
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_asks_a_remote_for_a_tree_another_remote_served() -> Result<()> {
+    let seed = Seed::new(4163);
+    let _entropy = seed.entropy();
+    served_by_another_remote(&seed, volatile_peers(&seed, 2).await).await
+}
+
+#[dialog_common::test]
+async fn it_asks_a_remote_for_a_tree_another_remote_served_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(4164);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    served_by_another_remote(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
 }
 
 mod review_probes;

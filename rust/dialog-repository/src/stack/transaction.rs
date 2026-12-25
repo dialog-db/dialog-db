@@ -26,8 +26,9 @@ use dialog_query::query::Application;
 use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, Revision, SelectQuery, SnapshotClaims, Stack, StackEnv,
-    Transaction, TransactionBatch, TransactionCommit, TransactionQuery,
+    Branch, CommitError, Line, QueryLayer, Report, Retractions, Revision, SelectQuery,
+    SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
+    TransactionQuery,
 };
 
 /// A transaction through a [`Stack`], opened by [`Stack::transaction`],
@@ -137,6 +138,13 @@ impl Stack {
 }
 
 impl<L: Line> StackTransaction<L> {
+    /// Report into `report` what the commit could not check: see
+    /// [`Transaction::reporting`].
+    pub fn reporting(mut self, report: &Report) -> Self {
+        self.transaction = self.transaction.reporting(report);
+        self
+    }
+
     /// Assert a claim into this transaction, into the layer it names
     /// (with [`Statement::at`]), the primary with none named.
     pub fn assert<C: Statement>(mut self, claim: C) -> Self {
@@ -147,6 +155,13 @@ impl<L: Line> StackTransaction<L> {
     /// Retract a claim from this transaction.
     pub fn retract<C: Statement>(mut self, claim: C) -> Self {
         self.transaction = self.transaction.retract(claim);
+        self
+    }
+
+    /// Have the commit put in `retractions` which of the facts this
+    /// transaction retracts it found stored. See [`Transaction::tell`].
+    pub fn tell(mut self, retractions: &Retractions) -> Self {
+        self.transaction = self.transaction.tell(retractions);
         self
     }
 
@@ -253,7 +268,7 @@ impl StackPublish<&Branch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        batch.publish().perform(env).await
+        Box::pin(batch.publish().perform(env)).await
     }
 }
 
@@ -263,7 +278,7 @@ impl StackPublish<TransactionBatch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        batch.publish().perform(env).await
+        Box::pin(batch.publish().perform(env)).await
     }
 }
 

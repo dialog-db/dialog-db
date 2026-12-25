@@ -31,10 +31,10 @@ const CLAIMS: &str = r#"
 (claim (:app/t {:t text}) :xyz.app/t)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -263,7 +263,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
             "}})",
         ),
         (
-            "(effect (?p :app/title ?t) :name :app/page",
+            "(effect (?p :app/title ?t) @name :app/page",
             " (assert (?p :app/page {:html ?h})))",
         ),
     ] {

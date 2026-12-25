@@ -36,12 +36,18 @@ where
         Env: Provider<memory::Publish>,
     {
         let content = self.cache.encode(&self.content).await?;
+        let request = self.cache.request();
         let when = self.cache.version();
-        let version = self.capability.publish(content, when).perform(env).await?;
-        self.cache.update(memory::Edition {
+        let version = self
+            .capability
+            .publish(content, when.clone())
+            .perform(env)
+            .await?;
+        let edition = memory::Edition {
             content: self.content,
             version,
-        });
+        };
+        request.landed(when, Some(edition));
         Ok(())
     }
 
@@ -84,17 +90,19 @@ where
         Env: Provider<Fork<A::Site, memory::Publish>> + ConditionalSync,
     {
         let content = self.cache.encode(&self.content).await?;
+        let request = self.cache.request();
         let when = self.cache.version();
         let version = self
             .capability
-            .publish(content, when)
+            .publish(content, when.clone())
             .fork(&self.address)
             .perform(env)
             .await?;
-        self.cache.update(memory::Edition {
+        let edition = memory::Edition {
             content: self.content,
             version,
-        });
+        };
+        request.landed(when, Some(edition));
         Ok(())
     }
 }
@@ -115,13 +123,15 @@ where
     Codec: Encoder<Bytes = Vec<u8>> + Clone,
 {
     /// Perform the publish against the local environment. On success the
-    /// sticky cache is updated to reflect the new value.
+    /// sticky cache is updated to what the cell then holds: the new value,
+    /// or one written over it since.
     pub async fn perform(
         self,
         env: &(impl Provider<memory::Publish> + ConditionalSync),
     ) -> Result<(), PublishError> {
+        let cache = self.inner.cache.clone();
         self.inner.perform(env).await?;
-        *self.sticky.write() = self.value;
+        *self.sticky.write() = cache.content().unwrap_or(self.value);
         Ok(())
     }
 }

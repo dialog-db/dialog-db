@@ -38,7 +38,8 @@
 //!
 //! Every refinement has a slot: a prefix is `domain` when it ends at the
 //! name boundary and `starts-with` otherwise, a name shape is `name`,
-//! sized number types are `views`, conformance is `as`, and an interval
+//! sized number types are `views`, conformance is `as`, a listing is
+//! `among`, an object keyed by the entities it lists, and an interval
 //! is its bounds, `>=`/`>` and `<=`/`<`, each the literal it came from.
 //! A literal is written bare when a bare JSON value reads back as that
 //! very value (a natural, a negative integer, a float, text, a boolean)
@@ -64,10 +65,12 @@
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value as Json};
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::sync::Arc;
 
-use crate::corpus::{Type as ValueType, Value, decode_value, encode_value_owned};
+use crate::corpus::{Entity, Type as ValueType, Value, decode_value, encode_value_owned};
 use crate::rule::body;
 
 use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views};
@@ -76,7 +79,7 @@ use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinemen
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 13] = [
+const VARIANTS: [(&str, Option<ValueType>); 14] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -87,6 +90,7 @@ const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
+    ("tuple", Some(ValueType::Tuple)),
     ("list", Some(ValueType::List)),
     ("symbol", Some(ValueType::Symbol)),
     ("option", None),
@@ -272,6 +276,13 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             .map(|view| Json::String(view.uri().into()))
             .collect();
         out.insert("views".into(), Json::Array(views));
+    }
+    if let Some(listed) = &refinement.among {
+        let listed = listed
+            .iter()
+            .map(|entity| (entity.to_string(), Json::Object(Map::new())))
+            .collect();
+        out.insert("among".into(), Json::Object(listed));
     }
     if !refinement.conforms.is_empty() {
         let targets = refinement
@@ -575,6 +586,24 @@ fn value_to_json(value: &Value) -> Option<Json> {
     Some(Json::Object(tagged))
 }
 
+/// The entities of an `among` slot, `{"todo:done": {}}`: each key is an
+/// entity as it is written, with nothing beside it.
+fn decode_among(json: &Json) -> Result<BTreeSet<Entity>, WireError> {
+    let malformed = || WireError::Malformed("among: an object of entities, each `{}`");
+    json.as_object()
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|(written, beside)| {
+            let entity: Entity = written.parse().map_err(|_| malformed())?;
+            let bare = beside.as_object().is_some_and(Map::is_empty);
+            if !bare || entity.to_string() != *written {
+                return Err(malformed());
+            }
+            Ok(entity)
+        })
+        .collect()
+}
+
 /// Read a [`Type`] from a `/query` request, in either the named wire
 /// form or the legacy derived one. Each constraint narrows the set as it
 /// narrows a variable.
@@ -631,6 +660,9 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
                 }
                 kind
             }
+            "among" => kind
+                .with_among(decode_among(value)?)
+                .ok_or(WireError::Uninhabited("among"))?,
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {
                     slot: slot.clone(),
@@ -719,6 +751,13 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                     return Err(WireError::Uninhabited("as"));
                 }
                 refinement.conforms = read_conformance(value)?.into_iter().collect();
+            }
+            "among" => {
+                let listed = decode_among(value)?;
+                if listed.is_empty() || !admits(primitive, Primitive::from(ValueType::Entity)) {
+                    return Err(WireError::Uninhabited("among"));
+                }
+                refinement.among = Some(Arc::new(listed));
             }
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {
@@ -1071,7 +1110,7 @@ mod tests {
     }
 
     /// EVERY set of admissible types survives the round trip. This
-    /// walks every subset of the wire's variants (4096 of twelve): a
+    /// walks every subset of the wire's variants (16384 of fourteen): a
     /// variant whose wire name were missing or duplicated would show
     /// up here rather than the first time someone queried for it.
     #[dialog_common::test]
@@ -1094,6 +1133,95 @@ mod tests {
                 "type set {bits:#012b} did not survive the round trip"
             );
         }
+    }
+
+    fn entities(listed: &[&str]) -> Vec<Entity> {
+        listed.iter().map(|uri| uri.parse().unwrap()).collect()
+    }
+
+    /// A listing is written once, whatever order and however often its
+    /// entities were given, and reads back as itself, as a stored type and
+    /// as a request.
+    #[dialog_common::test]
+    fn it_writes_a_listing_whatever_its_order() {
+        let listing = |listed: &[&str]| {
+            Type::from(Primitive::ALL)
+                .with_among(entities(listed))
+                .expect("an entity may be listed")
+        };
+        let kind = listing(&["case:todo", "case:done"]);
+        assert_eq!(kind, listing(&["case:done", "case:todo", "case:done"]));
+        let written = encode(&kind);
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "type": { "entity": {} },
+                "among": { "case:done": {}, "case:todo": {} },
+            })
+        );
+        assert_eq!(roundtrip(&kind), kind);
+        assert_eq!(serde_json::from_value::<Type>(written).unwrap(), kind);
+
+        let optional = kind.clone().optional();
+        assert_eq!(roundtrip(&optional), optional);
+        assert!(kind.admits(&Value::Entity("case:done".parse().unwrap())));
+        assert!(!kind.admits(&Value::Entity("case:huge".parse().unwrap())));
+        assert!(!kind.admits(&Value::String("case:done".into())));
+    }
+
+    /// Two listings met are what both list, and none at all where they
+    /// share nothing; joined, what either lists. A listing is within one
+    /// that lists more, and within the type with none.
+    #[dialog_common::test]
+    fn it_meets_and_joins_listings() {
+        let entity = Type::from(ValueType::Entity);
+        let listing = |listed: &[&str]| entity.clone().with_among(entities(listed)).unwrap();
+        let (one, other) = (listing(&["c:a", "c:b"]), listing(&["c:b", "c:d"]));
+        assert_eq!(one.intersect(&other), Some(listing(&["c:b"])));
+        assert_eq!(other.intersect(&one), Some(listing(&["c:b"])));
+        assert_eq!(one.intersect(&entity), Some(one.clone()));
+        assert_eq!(one.intersect(&listing(&["c:d"])), None);
+        assert_eq!(one.union(&other), listing(&["c:a", "c:b", "c:d"]));
+        assert_eq!(one.union(&entity), entity);
+        assert!(one.includes(&listing(&["c:a"])));
+        assert!(!listing(&["c:a"]).includes(&one));
+        assert!(entity.includes(&one) && !one.includes(&entity));
+        assert_eq!(entity.clone().with_among([]), None);
+        assert_eq!(
+            Type::from(ValueType::String).with_among(entities(&["c:a"])),
+            None
+        );
+    }
+
+    /// A listing that is not one, as a peer may write it, is refused
+    /// where a stored type is read and where a request is, and no part of
+    /// it is read as less than it says.
+    #[dialog_common::test]
+    fn it_refuses_a_listing_that_lists_no_entity() {
+        for (written, empty) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "no entity": {} }), false),
+            (serde_json::json!({ "": {} }), false),
+            (serde_json::json!({ "case:done": { "more": 1 } }), false),
+            (serde_json::json!({ "case:done": 1 }), false),
+            (serde_json::json!(["case:done"]), false),
+            (serde_json::json!("case:done"), false),
+        ] {
+            let kind = serde_json::json!({ "type": { "entity": {} }, "among": written });
+            for read in [read(&kind), decode(&kind)] {
+                assert!(
+                    match &read {
+                        Err(WireError::Uninhabited("among")) => empty,
+                        Err(WireError::Malformed(_)) => !empty,
+                        _ => false,
+                    },
+                    "{kind}: {read:?}"
+                );
+            }
+        }
+        let text = serde_json::json!({ "type": { "text": {} }, "among": { "case:done": {} } });
+        assert_eq!(read(&text), Err(WireError::Uninhabited("among")));
+        assert_eq!(decode(&text), Err(WireError::Uninhabited("among")));
     }
 
     /// A whole-domain prefix is written as a `domain`, not as a raw
@@ -1462,7 +1590,11 @@ mod tests {
             ),
             (
                 Type::from(ValueType::Composite),
-                Type::from(Primitive::from(ValueType::List).union(Primitive::from(ValueType::Map))),
+                Type::from(
+                    Primitive::from(ValueType::List)
+                        .union(Primitive::from(ValueType::Tuple))
+                        .union(Primitive::from(ValueType::Map)),
+                ),
             ),
             (
                 Type::from(ValueType::CompositeRecord),

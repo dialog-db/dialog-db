@@ -538,13 +538,15 @@ impl Live {
             // A query asking a formula whose code is the notation's lays
             // no rule, and is kept by a subscription of its own kind.
             asked.push(match (&query.asked, read) {
-                (Some(premises), true) => Some(self.subscribe(premises.query.clone())),
+                (Some(premises), true) => {
+                    Some(self.subscribe(premises.query.clone()).reporting_each())
+                }
                 _ => None,
             });
             feeds.push(if read && query.asked.is_none() {
                 self.lay(&mut lease, &query.laid, None)?;
                 self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
-                Some(self.subscribe(query.select.clone()))
+                Some(self.subscribe(query.select.clone()).reporting_each())
             } else {
                 None
             });
@@ -575,7 +577,9 @@ impl Live {
     }
 }
 
-/// Apply what a subscription reported to the rows kept of it.
+/// Apply what a subscription reported to the rows kept of it: every row,
+/// equal ones each, so the subscription is one
+/// [`reporting_each`](Subscription::reporting_each).
 fn applied<C: PartialEq>(rows: &mut Vec<C>, delta: Delta<C>) {
     for gone in delta.retracted {
         if let Some(at) = rows.iter().position(|row| *row == gone) {
