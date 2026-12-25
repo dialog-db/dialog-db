@@ -4572,7 +4572,9 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let written = scope.rule("deduce", concept, None);
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
-        rule: Some(deductive(written, patterns, read)?),
+        rule: Some(
+            deductive(written, patterns, read).map_err(|error| as_written(error, &variables))?,
+        ),
         laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
@@ -4585,6 +4587,53 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         variables,
         said: Vec::new(),
     })))
+}
+
+/// `error`, a refusal of a select's rule, naming each variable as the
+/// author wrote it. A variable the select reports is a column of its
+/// report to Dialog-DB, `c0`, whose refusal says that name: `names` holds
+/// the name each variable went by. What the refusal quotes is left as it
+/// is.
+fn as_written(error: Error, names: &BTreeMap<String, String>) -> Error {
+    let Error::Refused(text) = error else {
+        return error;
+    };
+    let columns: BTreeMap<&str, &str> = names
+        .iter()
+        .filter(|(name, column)| {
+            !crate::syntax::unwritten(name)
+                && column.strip_prefix('c').is_some_and(|at| {
+                    !at.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+        .map(|(name, column)| (column.as_str(), name.as_str()))
+        .collect();
+    let part_of_a_name = |char: char| char.is_alphanumeric() || "?_-/:.[]".contains(char);
+    let mut said = String::with_capacity(text.len());
+    let mut quoted = false;
+    let mut rest = text.as_str();
+    while let Some(first) = rest.chars().next() {
+        let length = match part_of_a_name(first) {
+            true => rest
+                .find(|char| !part_of_a_name(char))
+                .unwrap_or(rest.len()),
+            false => first.len_utf8(),
+        };
+        let (word, after) = rest.split_at(length);
+        quoted ^= first == '"';
+        // A name at the end of a clause is followed by its colon or point.
+        let name = word.trim_end_matches([':', '.']);
+        match columns.get(name) {
+            Some(written) if !quoted => {
+                said.push('?');
+                said.push_str(written);
+                said.push_str(&word[name.len()..]);
+            }
+            _ => said.push_str(word),
+        }
+        rest = after;
+    }
+    Error::Refused(said)
 }
 
 /// The premises of the rule `written` asked with no rule: its `when`,

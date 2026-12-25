@@ -920,3 +920,77 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// Programs of #1251, whose verdict followed the written order: a number
+/// that is a float and the length of a text or an integer, compared,
+/// divided and written. Each is accepted in every order or refused in
+/// every order with one message, whichever premise the select reports.
+#[dialog_common::test]
+fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
+    let analyzer = analyzer()?;
+    let form = "(select %)";
+    let mixed = [
+        "(?c :c/label ?z)",
+        "(?n = 1.5)",
+        "(?c :c/i ?a)",
+        "({:of ?a :with 1} math/sum ?b)",
+        "(?n = ?b)",
+        "({:of ?n :with 1} math/sum ?r)",
+    ];
+    let mut said = std::collections::BTreeSet::new();
+    for (document, names) in spellings(form, &mixed) {
+        // The first part of a select is a fact it reports.
+        if !document.starts_with("(select (?") || document.starts_with("(select (?n =") {
+            continue;
+        }
+        let as_written: BTreeMap<String, String> =
+            names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+        if renamed(&document, &as_written).starts_with("(select (?n =") {
+            continue;
+        }
+        let found = refusal(&analyzer, &document)?;
+        let Some((Error::Refused(_), message)) = found else {
+            bail!("{document}: {found:?}");
+        };
+        said.insert(renamed(&message, &as_written));
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said.iter().all(|said| said.contains("read ?a as a float")),
+        "{said:?}"
+    );
+
+    assert_accepted(
+        &analyzer,
+        SELECT,
+        &[
+            "(?c :c/f ?a)",
+            "(?n = ?a)",
+            "(?c :c/t ?b)",
+            "(?b text/length ?n)",
+            "({:of ?n :by 2} math/quotient ?r)",
+        ],
+    )?;
+    assert_accepted(
+        &analyzer,
+        "(deduce (?c :out/f ?n) %)",
+        &["(?c :c/a ?n)", "(?c :c/t ?a)", "(?a text/length ?n)"],
+    )
+}
+
+/// A variable tied to two constants is refused in words that do not follow
+/// the order the ties are written in.
+#[dialog_common::test]
+fn it_says_two_constants_of_a_tie_in_one_order() -> Result<()> {
+    let analyzer = analyzer()?;
+    let found = alike(
+        &analyzer,
+        SELECT,
+        &["(?c :c/f ?n)", "(?n = 5)", "(?n = 1.5)"],
+    )?;
+    assert!(
+        matches!(&found, Some((Error::Refused(why), _)) if why.contains("tied to both 1.5 and 5,")),
+        "{found:?}"
+    );
+    Ok(())
+}

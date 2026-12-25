@@ -953,9 +953,14 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// The refusal of a class tied to two constants.
+/// The refusal of a class tied to two constants, the same in whatever
+/// order its ties are written.
 fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
-    let named: Vec<String> = chain.iter().map(|name| format!("?{name}")).collect();
+    // In an order of their own, and not in the order they are written.
+    let mut named: Vec<String> = chain.iter().map(|name| format!("?{name}")).collect();
+    named.sort();
+    let (x, y) = (x.to_string(), y.to_string());
+    let (x, y) = if y < x { (y, x) } else { (x, y) };
     Error::Refused(format!(
         "{} {} tied to both {x} and {y}, which no value is: a definition that holds of nothing",
         named.join(", "),

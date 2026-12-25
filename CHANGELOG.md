@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A refusal of a select reads the same whatever order its premises are in
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave such a select
+one verdict in every order of its premises. The words still followed the order.
+
+What this changes for you:
+
+- A refusal names a variable the select reports as you wrote it, `?a`, and not
+  `c0`, the name of a column of the report.
+- "is tied to both 1.5 and 5" names the two constants, and the variables tied
+  to them, in one order.
+
+Why: a refusal that names what is not in the document cannot be acted on.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
