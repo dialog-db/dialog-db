@@ -1303,12 +1303,13 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 } else {
                     Either::Right(merge::screen_data(data_changes, their_context.clone()))
                 };
-                let screened = followed_by(screened_history, screened_data);
 
                 let mut delta = ArchiveDelta::zero();
-                merged = Box::pin(merged.edit().integrate(screened, &tree_store))
-                    .await?
-                    .persist(delta.nodes())?;
+                let merging =
+                    merged
+                        .edit()
+                        .integrate_in_turn(screened_history, screened_data, &tree_store);
+                merged = Box::pin(merging).await?.persist(delta.nodes())?;
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
                 // The replay can degenerate, and the head selection must
@@ -1542,43 +1543,6 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
     }
 }
 
-/// The changes of `first` and then those of `second`, as chaining them
-/// gives, except that `second` starts to read while `first` waits: both are
-/// read to the end, so their first blocks share a round trip.
-///
-/// `second` is read up to its first change and no further before `first`
-/// is done, so no more than that one change is held.
-fn followed_by<'a>(
-    first: impl Differential<Key, State<Datum>> + 'a,
-    second: impl Differential<Key, State<Datum>> + 'a,
-) -> impl Differential<Key, State<Datum>> + 'a {
-    // Every change passes through here, so it is handed on as it was polled:
-    // a generator would move it once more.
-    let mut first = Some(Box::pin(first));
-    let mut second = Box::pin(second);
-    let mut ahead = None;
-    stream::poll_fn(move |context| {
-        if let Some(changes) = &mut first {
-            match changes.as_mut().poll_next(context) {
-                Poll::Ready(None) => first = None,
-                Poll::Pending => {
-                    if ahead.is_none()
-                        && let Poll::Ready(change) = second.as_mut().poll_next(context)
-                    {
-                        ahead = Some(change);
-                    }
-                    return Poll::Pending;
-                }
-                change => return change,
-            }
-        }
-        if ahead.is_some() {
-            return Poll::Ready(ahead.take().flatten());
-        }
-        second.as_mut().poll_next(context)
-    })
-}
-
 /// What [`integrate`] leaves: the merged tree, its new nodes in `delta`
 /// (persisted into it, not yet into the archive), and the merged head's
 /// causal context, the local context absorbing every revision the
@@ -1628,7 +1592,7 @@ where
     let local_snapshot = local_index.clone();
 
     // History changes are screened + emitted first, data changes
-    // second; chaining them into one stream integrated in a single
+    // second; integrating them in turn, in a single
     // pass keeps that order (so R3's coverage removes precede the
     // R1 data adds that would otherwise contest the same slots)
     // without an intermediate persist. `integrate` applies changes
@@ -1679,12 +1643,12 @@ where
     } else {
         Either::Right(merge::screen_data(observed_data, local_context.clone()))
     };
-    let screened = followed_by(screened_history, screened_data);
 
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(merged.edit().integrate(screened, &tree_store))
-        .await?
-        .persist(delta.nodes())?;
+    let merging = merged
+        .edit()
+        .integrate_in_turn(screened_history, screened_data, &tree_store);
+    merged = Box::pin(merging).await?.persist(delta.nodes())?;
 
     // The merged head's context, derived incrementally: the local
     // context absorbing every revision that rode the delta

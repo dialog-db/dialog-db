@@ -239,8 +239,9 @@ pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
 /// How many records [`screen_history`] screens ahead of the one it is
 /// emitting. Each covering record's slot scan is a read of the receiver's
 /// tree, which over a partial replica is a round trip; screened one at a
-/// time they would cost one round trip each, in a row.
-const SCREEN_LOOKAHEAD: usize = 16;
+/// time they would cost one round trip each, in a row, and a peer's few
+/// dozen writes are to share one.
+const SCREEN_LOOKAHEAD: usize = 64;
 
 /// Screen the **history-region** slice of an incoming merge
 /// differential: every record appends (history keys are unique and
