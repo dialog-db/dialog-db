@@ -4778,7 +4778,15 @@ What this changes for you:
 - What a commit writes into a session or memory layer, or sends as a command,
   while a layer does not read is not kept for that layer's effects.
 - A commit on the branch alone reads no layer, so an effect stored in one
-  does not fire on what such a commit writes, as before.
+  does not fire on what such a commit writes, as before. The exception is an
+  effect whose layer was away already: it runs later over everything written
+  since it last ran, and cannot leave that commit out.
+- A layer two replicas moved is pointed at two trees, and one may not read.
+  The effects the other holds go on, and those only the unread one holds wait
+  for it. Where a tree whose effects ran goes away and another comes, the
+  layer's effects wait until the first reads again, since nothing else says
+  which of them ran. Once all of it reads, no effect runs again over what it
+  ran over.
 - A tree the rules already ran over may be gone, held by no store. What
   arrived since cannot then be told from what they ran over: none of it
   fires, it is logged, and the rules go on from where the layer stands. That

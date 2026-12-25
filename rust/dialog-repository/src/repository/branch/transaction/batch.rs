@@ -38,7 +38,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Outstanding, OwedCell};
+use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -1662,7 +1662,7 @@ pub(super) async fn mint_link<Env>(
     amend: Option<Amended>,
     stack: Option<&StackContext>,
     staged: Vec<Stood>,
-    asleep: &[Entity],
+    asleep: &[Asleep],
     tell: Option<Retractions>,
     env: &Env,
 ) -> Result<Link, CommitError>

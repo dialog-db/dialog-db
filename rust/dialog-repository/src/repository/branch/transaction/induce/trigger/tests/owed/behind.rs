@@ -1,7 +1,7 @@
 //! The effects of a layer that does not read run once it does, over what
 //! came since they last ran, and the other effects go on meanwhile (#1370).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use dialog_corpus::DialogCorpusError;
@@ -12,6 +12,8 @@ use crate::CommitError;
 const THIRD: &str = "memory:third";
 const LOG: &str = "memory:log";
 const FILLER: usize = 1500;
+
+mod claims;
 
 /// An effect on `cmd/done` read in `on`, told from the others by `name`. It
 /// adds the title the primary holds to `memory:log`: a firing that reads every
@@ -342,17 +344,40 @@ async fn count<S: PeerSpace>(
     Ok(())
 }
 
-/// Run the orders of `seed`, and answer what did not fire once: `None` where
-/// the effect was never put.
+/// What an order fired.
+struct Told {
+    /// How often each document it brought fired.
+    counts: Vec<usize>,
+    /// Those an effect was to fire on.
+    wanted: BTreeSet<usize>,
+    /// What was done, for a failure to say.
+    steps: String,
+}
+
+/// How the layers of an order are pointed at their trees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pointing {
+    /// At one tree, and any may be away.
+    One,
+    /// At each beside those before it, and any may be away.
+    Rivals,
+    /// As [`Pointing::Rivals`], and none is ever away.
+    RivalsRead,
+}
+
+/// Run the order of `seed`, and answer what it fired: `None` where the effect
+/// was never put.
 async fn order<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     seed: u64,
-) -> Result<Option<Vec<String>>> {
+    pointing: Pointing,
+) -> Result<Option<Told>> {
+    let rivals = pointing != Pointing::One;
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let documents: Vec<String> = (0..30).map(|at| format!("doc:{at}")).collect();
     let titled: Vec<&str> = documents.iter().map(String::as_str).collect();
-    let name = format!("order-{seed}");
+    let name = format!("order-{seed}-{pointing:?}").to_lowercase();
     let branch = layered(repo, operator, &name, &titled).await?;
     let kept = [NOTES, OTHER, PRIMARY][rng.below(3) as usize];
     // Read in the primary, it fires on what this replica writes itself.
@@ -361,7 +386,7 @@ async fn order<S: PeerSpace>(
     if rng.coin() {
         stacked!(branch, operator, named_effect("unrelated", THIRD)?);
     }
-    let mut trees: BTreeMap<&str, Revision> = BTreeMap::new();
+    let mut trees: Vec<(&str, Revision)> = Vec::new();
     let (mut next, mut put) = (0, false);
     let mut wanted: Vec<&str> = Vec::new();
     let mut counts = BTreeMap::new();
@@ -377,14 +402,22 @@ async fn order<S: PeerSpace>(
         }
         match step {
             0 | 1 => {
-                let donor = format!("{name}-notes");
+                let mut donor = format!("{name}-notes");
+                if rivals && rng.coin() {
+                    donor.push_str("-apart");
+                }
                 let facts = mint_apart(repo, operator, &donor, done(&[titled[next]])?).await?;
                 if on == NOTES {
                     wanted.push(titled[next]);
                 }
                 next += 1;
-                point(&branch, operator, &facts).await?;
-                trees.insert(NOTES, facts);
+                if rivals {
+                    claims::point_beside(&branch, operator, NOTES, &facts).await?;
+                } else {
+                    point(&branch, operator, &facts).await?;
+                    trees.retain(|(layer, _)| *layer != NOTES);
+                }
+                trees.push((NOTES, facts));
             }
             2 if !put => {
                 put = true;
@@ -394,11 +427,30 @@ async fn order<S: PeerSpace>(
                     let layer = kept.trim_start_matches("memory:");
                     let donor = format!("{name}-{layer}");
                     let minted = mint_apart(repo, operator, &donor, rule.clone()).await?;
-                    point_at(&branch, operator, kept, &minted).await?;
-                    trees.insert(kept, minted);
+                    if rivals {
+                        claims::point_beside(&branch, operator, kept, &minted).await?;
+                    } else {
+                        point_at(&branch, operator, kept, &minted).await?;
+                        trees.retain(|(layer, _)| *layer != kept);
+                    }
+                    trees.push((kept, minted));
                 }
             }
             3 => alone!(branch, operator, body),
+            // The effect's layer is moved: by one that holds the effect, or by
+            // one that does not.
+            2 if rivals && kept == OTHER && rng.coin() => {
+                let mut donor = format!("{name}-other");
+                if rng.coin() {
+                    donor.push_str("-apart");
+                }
+                let moved = mint_apart(repo, operator, &donor, body).await?;
+                claims::point_beside(&branch, operator, OTHER, &moved).await?;
+                trees.push((OTHER, moved));
+                if own {
+                    wanted.pop();
+                }
+            }
             2 | 4 => {
                 let fault = if rng.coin() {
                     Fault::Away
@@ -406,9 +458,9 @@ async fn order<S: PeerSpace>(
                     Fault::Absent
                 };
                 let away: Vec<_> = trees
-                    .values()
-                    .filter(|_| rng.coin())
-                    .map(|minted| (root(minted), fault))
+                    .iter()
+                    .filter(|_| rng.coin() && pointing != Pointing::RivalsRead)
+                    .map(|(_, minted)| (root(minted), fault))
                     .collect();
                 let commit = commit_without(repo, operator, &name, &away, body);
                 if let Err(error) = commit.await {
@@ -445,13 +497,15 @@ async fn order<S: PeerSpace>(
         count(&branch, operator, &mut counts).await?;
         stacked!(branch, operator, note("doc:80")?);
     }
-    let wrong = titled[..next].iter().filter_map(|of| {
-        let count = counts.get(&row(of, "a")).copied().unwrap_or_default();
-        let wants = usize::from(wanted.contains(of));
-        (count != wants)
-            .then(|| format!("{seed}: {of} fired {count} times, {kept} on {on}, {steps:?}"))
-    });
-    Ok(Some(wrong.collect()))
+    let fires = |of: &&str| counts.get(&row(of, "a")).copied().unwrap_or_default();
+    let brought = titled[..next].iter();
+    Ok(Some(Told {
+        counts: brought.clone().map(fires).collect(),
+        wanted: (0..next)
+            .filter(|at| wanted.contains(&titled[*at]))
+            .collect(),
+        steps: format!("{kept} on {on}, {steps:?}"),
+    }))
 }
 
 /// Whatever the order in which layers receive, go away and come back, and
@@ -460,9 +514,13 @@ async fn any_order<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     let repo = test_repo(&operator, &peer).await;
     let (mut ran, mut wrong) = (0, Vec::new());
     for seed in SEEDS {
-        if let Some(found) = Box::pin(order(&repo, &operator, seed)).await? {
-            ran += 1;
-            wrong.extend(found);
+        let order = Box::pin(order(&repo, &operator, seed, Pointing::One));
+        let Some(told) = order.await? else { continue };
+        ran += 1;
+        for (at, count) in told.counts.iter().enumerate() {
+            if *count != usize::from(told.wanted.contains(&at)) {
+                wrong.push(format!("{seed}: doc:{at} fired {count}, {}", told.steps));
+            }
         }
     }
     assert!(ran > 0);

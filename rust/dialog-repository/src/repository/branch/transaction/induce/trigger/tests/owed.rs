@@ -11,6 +11,8 @@ use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::Value;
 use dialog_effects::memory::{Cell as CellScope, Publish, Resolve};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::DeductiveRule;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use futures_util::future::{Either, pending, select};
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
@@ -461,6 +463,103 @@ async fn own_writes<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     Ok(())
 }
 
+/// The rule deriving `to` from `from`, both typed `as_` where it is given.
+fn copied(to: &str, from: &str, as_: Option<&str>) -> Result<DeductiveRule> {
+    let field = |the: &str| match as_ {
+        Some(as_) => json!({ "the": the, "as": as_ }),
+        None => json!({ "the": the }),
+    };
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "v": field(to) } },
+        "when": [{
+            "assert": { "with": { "value": field(from) } },
+            "where": { "this": var("this"), "value": var("v") }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// Three rules that may not answer together, stored in a layer: the newest is
+/// set aside. While what the layer received does not read whole, this replica
+/// writes another of them again, which makes that the newest. What the first
+/// derives fires with that commit, and not again once the layer reads: the
+/// rule stood at its new date before the rest arrived.
+async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let closing = copied("x/v", "x/v", None)?;
+    let rules = [
+        copied("x/v", "x/n", Some("integer:"))?,
+        closing.clone(),
+        copied("x/v", "x/s", Some("text:"))?,
+    ];
+    let on: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
+        "when": [{
+            "assert": { "with": { "value": { "the": "x/v" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "seen" } }
+            }
+        }]
+    }))?;
+    let on = on.labeled(Label {
+        name: Some("app/derived".into()),
+        trigger: Some("x/v".into()),
+    })?;
+    let mut first = None;
+    for rule in rules {
+        let mut rows = Changes::new();
+        rule.assert(&mut rows);
+        first = Some(mint_apart(&repo, &operator, "rules", rows).await?);
+    }
+    let first = first.expect("the donor's revision");
+    let mut rows = Changes::new();
+    for at in 0..1500 {
+        let body = Value::String("a".into());
+        let of = format!("doc:x{at}").parse()?;
+        rows.associate("doc/body".parse()?, of, body, Cardinality::Many);
+    }
+    let later = mint_apart(&repo, &operator, "rules", rows).await?;
+    let anew = || -> Result<Changes> {
+        let mut changes = Changes::new();
+        closing.clone().assert(&mut changes);
+        Ok(changes.into_layer(OTHER.parse()?))
+    };
+
+    let mut held = HashSet::new();
+    for name in ["plain", "main"] {
+        let branch = repo.branch(name).open().perform(&operator).await?;
+        declare(&branch, &operator).await?;
+        let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
+        alone!(branch, &operator, other);
+        point_at(&branch, &operator, OTHER, &first).await?;
+        stacked!(branch, &operator, on.clone());
+        stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:1", "a")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "it is set aside");
+
+        point_at(&branch, &operator, OTHER, &later).await?;
+        let failing = Failing::new(operator.clone());
+        if name == "plain" {
+            stacked!(branch, &operator, note("doc:9")?);
+        } else {
+            let blocks = [Blake3Hash::from(*later.tree.hash())];
+            let blocks = reachable_blocks(&operator, branch.of(), blocks).await?;
+            for block in blocks.into_iter().filter(|block| !held.contains(block)) {
+                failing.fault(block, Fault::Away);
+            }
+        }
+        let through = repo.branch(name).open().perform(&failing).await?;
+        stacked!(through, &failing, anew()?);
+        held = failing.asked();
+        assert_eq!(failing.failed() > 0, name == "main");
+        assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
+        stacked!(branch, &operator, note("doc:10")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}");
+    }
+    Ok(())
+}
+
 /// What is owed counts at the watermark it was written for alone: a
 /// release that does not know the cell moves the watermark and leaves it.
 /// A commit of records alone, which takes the watermark along, takes what
@@ -715,6 +814,9 @@ on_both_providers! {
     withdrawn:
         it_owes_a_withdrawn_layer_nothing_on_a_volatile_replica,
         it_owes_a_withdrawn_layer_nothing_on_a_filesystem_replica;
+    redated:
+        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_volatile_replica,
+        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_filesystem_replica;
     own_writes:
         it_fires_its_own_writes_once_while_owed_on_a_volatile_replica,
         it_fires_its_own_writes_once_while_owed_on_a_filesystem_replica;

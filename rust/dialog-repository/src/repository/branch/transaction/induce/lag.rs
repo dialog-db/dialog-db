@@ -38,9 +38,11 @@ use crate::placement::{
     Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
 };
 use crate::repository::archive::erased;
-use crate::repository::branch::induction::{Behind, Debt, Lagging, Outstanding, Owes, Owing};
+use crate::repository::branch::induction::{
+    Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Rules,
+};
 use crate::repository::source::{Source, View};
-use crate::rules::derives_attr;
+use crate::rules::{derives_attr, source_attr};
 use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, judge, on_entity, read_claim, read_failure,
     standing, tree_named, unreadable_claim,
@@ -73,10 +75,10 @@ pub(super) struct Arrivals<'a> {
 /// installed there.
 pub(super) type Install = (Entity, Entity, Entity, Standing);
 
-/// What came since the rules of `layer` last ran, which it reads again to
-/// run: `rows` and `dated` are as those of [`Arrivals`].
+/// What came since the rules `own` of a layer last ran, which it reads again
+/// to run: `rows` and `dated` are as those of [`Arrivals`].
 pub(super) struct Turn {
-    pub(super) layer: Entity,
+    pub(super) own: Asleep,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
 }
@@ -138,12 +140,13 @@ impl Moved<'_> {
         if caught_up && !self.unread {
             return None;
         }
-        let stands: Vec<TreeReference> = claims(self.durable)
-            .into_iter()
-            .map(|claim| claim.tree)
-            .collect();
-        let debt = match caught_up && self.reads {
-            true => Debt::new(self.ran.layer, stands.clone()),
+        let stands = stands(self.durable);
+        let debt = match caught_up {
+            true => {
+                let unread = unread(self.durable).into_iter();
+                let unread = unread.map(|claim| claim.tree.clone()).collect();
+                self.ran.caught_up(stands.clone(), unread)
+            }
             false => self.ran,
         };
         Some(Owing {
@@ -194,7 +197,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         });
     };
     let still = watermark.tree == head.tree;
-    if still && owes.is_empty() && !reads.durables.iter().any(away) {
+    if still && owes.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(Arrivals::default());
     }
     let Owes {
@@ -254,7 +257,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             behind: Vec::new(),
         },
     };
-    if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(away) {
+    if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(arrivals);
     }
 
@@ -267,8 +270,31 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         };
         if away(durable) {
             settled.insert(behind.layer.clone());
+            let behind = behind.away(&watermark, &owed);
             arrivals.owing.behind.push(Lagging::Stays(behind));
-        } else if behind.at.tree != watermark.tree || behind.owed != owed {
+            continue;
+        }
+        // Where they stand at one mark, what came since is the same.
+        let ran_with = |at: &Revision, owes: &[Debt]| at.tree == watermark.tree && owes == owed;
+        let since = behind.since.as_ref();
+        let level = ran_with(&behind.at, &behind.owed)
+            && since.is_none_or(|since| ran_with(&since.at, &since.owed));
+        let stands = stands(durable);
+        if !in_part(durable) {
+            if !level {
+                returning.push((behind, durable));
+            }
+        } else if level
+            || (since.is_none() && stands.iter().all(|tree| behind.stood.contains(tree)))
+        {
+            settled.insert(behind.layer.clone());
+            let behind = Behind {
+                stood: stands,
+                since: None,
+                ..behind
+            };
+            arrivals.owing.behind.push(Lagging::InPart(behind));
+        } else {
             returning.push((behind, durable));
         }
     }
@@ -276,7 +302,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     returning.sort_by_key(|(behind, _)| Reverse(behind.at.edition));
     let turns = returning.into_iter().map(|(behind, durable)| {
         // Boxed, so an ordinary commit does not carry it.
-        Box::pin(turn(
+        Box::pin(turns(
             view, reads, changes, behind, durable, head, &archive, env,
         ))
     });
@@ -287,11 +313,44 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                 settled.insert(behind.layer.clone());
                 arrivals.owing.behind.push(Lagging::Stays(behind));
             }
+            Turned::Sleeps(behind) => {
+                settled.insert(behind.layer.clone());
+                let behind = behind.away(&watermark, &owed);
+                arrivals.owing.behind.push(Lagging::Stays(behind));
+            }
             Turned::Runs {
-                turn,
+                turns,
                 beside,
-                owed: owing,
+                behind,
+                stood,
             } => {
+                let layer = behind.layer.clone();
+                settled.insert(layer.clone());
+                // Rules that ran at two marks go on together, and where the
+                // layer reads in part with the others, so none may be owed
+                // more than those. What else is away has to read first.
+                let elsewhere = |owing: &[Owing]| -> Vec<Owing> {
+                    let owing = owing.iter().filter(|it| it.debt.layer != layer);
+                    owing.cloned().collect()
+                };
+                let level = elsewhere(&arrivals.owing.layers);
+                let together = behind.since.is_some() || stood.is_some();
+                if together && turns.iter().any(|(_, owing)| elsewhere(owing) != level) {
+                    arrivals.owing.behind.push(Lagging::Stays(behind));
+                    continue;
+                }
+                let (turns, mut owed): (Vec<_>, Vec<_>) = turns.into_iter().unzip();
+                let lagging = match stood {
+                    Some(stood) => Lagging::InPart(Behind {
+                        stood,
+                        since: None,
+                        ..behind
+                    }),
+                    None => Lagging::Ran {
+                        layer,
+                        owed: owed.pop().unwrap_or_default(),
+                    },
+                };
                 for (layer, sources) in beside {
                     if !arrivals.beside.iter().any(|(held, _)| *held == layer) {
                         arrivals.rules = None;
@@ -300,22 +359,24 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                         arrivals.beside.extend(named);
                     }
                 }
-                settled.insert(turn.layer.clone());
-                arrivals.owing.behind.push(Lagging::Ran {
-                    layer: turn.layer.clone(),
-                    owed: owing,
-                });
-                arrivals.turns.push(turn);
+                arrivals.owing.behind.push(lagging);
+                arrivals.turns.extend(turns);
             }
         }
     }
-    let mut late: Vec<Lagging> = left_behind(reads.durables, &watermark, &owed).collect();
+    let mut late: Vec<Lagging> = Vec::new();
     for durable in reads.durables {
         if entered.passed.contains(&durable.layer) && runs_rules(durable, env).await? {
-            late.push(lagging(durable, &watermark, &owed));
+            settled.insert(durable.layer.clone());
+            late.push(Lagging::Stays(lagging(durable, &watermark, &owed)));
         }
     }
-    late.retain(|late| !settled.contains(late.layer()));
+    late.retain(|late| {
+        let mut behind = arrivals.owing.behind.iter();
+        !behind.any(|it| it.layer() == late.layer())
+    });
+    let left = left_behind(reads.durables, &watermark, &owed);
+    late.extend(left.filter(|left| !settled.contains(left.layer())));
     arrivals.owing.behind.extend(late);
     Ok(arrivals)
 }
@@ -326,23 +387,46 @@ fn away(durable: &DurableLayer) -> bool {
     durable.revision.is_none() && !unread(durable).is_empty()
 }
 
-/// The layers of `durables` that are away, their rules left at the mark `at`
-/// with `owed` still to run over.
+/// Whether a claim of the pointer of `durable` does not read, so the rules
+/// it alone holds cannot run.
+fn in_part(durable: &DurableLayer) -> bool {
+    !unread(durable).is_empty()
+}
+
+/// The trees the claims of `durable` that read name.
+fn stands(durable: &DurableLayer) -> Vec<TreeReference> {
+    let claims = claims(durable).into_iter();
+    claims.map(|claim| claim.tree).collect()
+}
+
+/// The layers of `durables` that are away, or read in part, the rules that do
+/// not run left at the mark `at` with `owed` still to run over.
 fn left_behind<'d>(
     durables: &'d [DurableLayer],
     at: &'d Revision,
     owed: &'d [Debt],
 ) -> impl Iterator<Item = Lagging> + 'd {
-    let away = durables.iter().filter(|durable| away(durable));
-    away.map(move |durable| lagging(durable, at, owed))
+    let left = durables.iter().filter(|durable| in_part(durable));
+    left.map(move |durable| {
+        let behind = lagging(durable, at, owed);
+        match away(durable) {
+            true => Lagging::Stays(behind),
+            false => Lagging::InPart(Behind {
+                stood: stands(durable),
+                ..behind
+            }),
+        }
+    })
 }
 
-fn lagging(durable: &DurableLayer, at: &Revision, owed: &[Debt]) -> Lagging {
-    Lagging::Stays(Behind {
+fn lagging(durable: &DurableLayer, at: &Revision, owed: &[Debt]) -> Behind {
+    Behind {
         layer: durable.layer.clone(),
         at: at.clone(),
         owed: owed.to_vec(),
-    })
+        stood: Vec::new(),
+        since: None,
+    }
 }
 
 /// Whether the layer `durable`, which reads, holds a rule that runs. One
@@ -362,16 +446,134 @@ enum Turned {
     Joins,
     /// Behind them still.
     Waits(Behind),
-    /// Its rules run over `turn`, and are left with `owed`.
+    /// Behind them still, and none of its rules run: a tree whose rules ran
+    /// is away, so they cannot be told from those that did not.
+    Sleeps(Behind),
+    /// Its rules run over each of `turns`, and are left with what is beside
+    /// it.
     Runs {
-        turn: Turn,
+        turns: Vec<(Turn, Vec<Owing>)>,
         beside: Vec<(Entity, Vec<Source>)>,
-        owed: Vec<Owing>,
+        /// Where it stood.
+        behind: Behind,
+        /// Where a claim of it does not read, the trees whose rules are not
+        /// behind once the turns are taken.
+        stood: Option<Vec<TreeReference>>,
     },
 }
 
-/// What came since the rules of `durable`, a layer that was `behind` the
-/// others and reads again, last ran, up to `head`.
+/// The [`turn`] of a layer that was `behind` the others, or the two of one
+/// whose rules last ran at two marks.
+#[allow(clippy::too_many_arguments)]
+async fn turns<Env: RuleEnv>(
+    view: &View<'_>,
+    reads: Reads<'_>,
+    changes: &Changes,
+    behind: Behind,
+    durable: &DurableLayer,
+    head: &Revision,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<Turned, CommitError> {
+    let turn = |behind: Behind, rules: Rules| {
+        turn(
+            view, reads, changes, behind, rules, durable, head, archive, env,
+        )
+    };
+    if away_since(&behind, durable, archive, env).await? {
+        return Ok(Turned::Sleeps(behind));
+    }
+    let but = Rules::But(behind.stood.clone());
+    let Some(since) = behind.since.clone() else {
+        return turn(behind, but).await;
+    };
+    let later = Behind {
+        at: since.at,
+        owed: since.owed,
+        ..behind.clone()
+    };
+    let of = Rules::Of(behind.stood.clone());
+    let (later, earlier) = try_join(turn(later, of), turn(behind.clone(), but)).await?;
+    Ok(match (later, earlier) {
+        (Turned::Waits(_) | Turned::Sleeps(_), _) | (_, Turned::Waits(_) | Turned::Sleeps(_)) => {
+            Turned::Waits(behind)
+        }
+        (Turned::Joins, Turned::Joins) => Turned::Joins,
+        (
+            Turned::Joins,
+            Turned::Runs {
+                turns,
+                beside,
+                stood,
+                ..
+            },
+        )
+        | (
+            Turned::Runs {
+                turns,
+                beside,
+                stood,
+                ..
+            },
+            Turned::Joins,
+        ) => Turned::Runs {
+            turns,
+            beside,
+            behind,
+            stood,
+        },
+        (
+            Turned::Runs {
+                mut turns,
+                mut beside,
+                stood,
+                ..
+            },
+            Turned::Runs {
+                turns: more,
+                beside: others,
+                ..
+            },
+        ) => {
+            turns.extend(more);
+            beside.extend(others);
+            Turned::Runs {
+                turns,
+                beside,
+                behind,
+                stood,
+            }
+        }
+    })
+}
+
+/// Whether a tree of `durable` whose rules ran while it was `behind` cannot
+/// be read now, and may be later. One that is gone for good is not waited for.
+async fn away_since<Env: RuleEnv>(
+    behind: &Behind,
+    durable: &DurableLayer,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<bool, CommitError> {
+    let store = erased(env);
+    let local = Local(store);
+    let stands = stands(durable);
+    for tree in behind.stood.iter().filter(|tree| !stands.contains(tree)) {
+        let (source, layer) = (source_attr(), &durable.layer);
+        if let Err(error) = on_entity(archive, tree, &source, layer, store).await {
+            let locally = async { Ok(on_entity(archive, tree, &source, layer, &local).await?) };
+            if let Err(why) = judge(error.into(), locally).await?
+                && why.later
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// What came since `rules` of `durable`, a layer that was `behind` the others
+/// and reads again, last ran, up to `head`.
 ///
 /// A tree of the primary or of a layer the rules ran over that is gone tells
 /// nothing of what came since, as in [`layers`].
@@ -381,6 +583,7 @@ async fn turn<Env: RuleEnv>(
     reads: Reads<'_>,
     changes: &Changes,
     behind: Behind,
+    rules: Rules,
     durable: &DurableLayer,
     head: &Revision,
     archive: &ArchiveScope,
@@ -438,14 +641,15 @@ async fn turn<Env: RuleEnv>(
             None => beside.push((layer, vec![source])),
         }
     }
+    let own = Asleep {
+        layer: behind.layer.clone(),
+        rules,
+    };
     Ok(Turned::Runs {
-        turn: Turn {
-            layer: behind.layer,
-            rows,
-            dated,
-        },
+        turns: vec![(Turn { own, rows, dated }, entered.owing)],
         beside,
-        owed: entered.owing,
+        behind,
+        stood: in_part(durable).then(|| stands(durable)),
     })
 }
 
@@ -682,7 +886,7 @@ async fn moved<'d>(
             Debt::new(durable.layer.clone(), before.collect())
         }
     };
-    let news = |claim: &Pointed| !ran.ran.contains(&claim.tree);
+    let news = |claim: &Pointed| !ran.over().any(|tree| *tree == claim.tree);
     let reads = reads.iter().any(news);
     let unread = unread.into_iter().any(news);
     Ok((reads || unread).then_some(Moved {
@@ -710,13 +914,13 @@ async fn received(
     store: &dyn TreeEnv,
     earlier: &dyn Nodes,
 ) -> Result<Received, CommitError> {
-    let before = &ran.ran;
+    let before: Vec<&TreeReference> = ran.over().collect();
     let stands = durable.revision.as_ref().map(|revision| &revision.tree);
     let mut beside = Vec::new();
     let mut after = Vec::new();
     let mut kept = false;
     for claim in claims(durable) {
-        let known = before.contains(&claim.tree);
+        let known = before.contains(&&claim.tree);
         kept |= known;
         if Some(&claim.tree) != stands {
             // A claim that does not read is left as it is, as a merge
@@ -738,7 +942,7 @@ async fn received(
         // A layer pointed nowhere before held nothing.
         let trees: Vec<Option<&TreeReference>> = match before.is_empty() {
             true => vec![None],
-            false => before.iter().map(Some).collect(),
+            false => before.iter().copied().map(Some).collect(),
         };
         let differences = trees
             .into_iter()
