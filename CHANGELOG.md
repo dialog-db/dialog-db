@@ -32,15 +32,38 @@ What this changes for you:
 - A peer that pulls an upgraded branch does not fire the moved rules over what
   it holds either, nor do two replicas that each upgrade and then sync. A rule
   that was edited after the upgrade is another rule, and fires as one.
-- Upgrade before you write. A rule of an earlier release does nothing until it
-  is moved, so what is written between opening the store and the upgrade never
-  fires it. It fired the rule before, along with everything else.
+- What is written between opening the store on this release and the upgrade
+  fires a moved rule at the upgrade, once. The rule does nothing until then.
+- A rule that came by a pull in its old form after this replica first ran its
+  rules is new here when it is moved, and fires over what holds.
+- A rule an earlier release stored in a durable layer is still not moved
+  ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)).
 
 Why: an upgrade moves rules, and nobody asked it to run them.
 
-Compatibility: nothing new is stored. A peer on an older release that pulls an
-upgraded branch still fires the moved rules. What an earlier upgrade wrote back
-is not undone.
+Compatibility: nothing new is synced. A replica records once for each branch, at
+its first commit, where the rules of an earlier release stopped: one write of a
+local cell, and no round trip. A store that a build before this one has already
+committed to has no such record, and there a moved rule goes on from the last
+commit. A peer on an older release that pulls an upgraded branch still fires the
+moved rules. What an earlier upgrade wrote back is not undone.
+
+### A rule received again does not fire over everything
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684).
+
+When a peer wrote a rule this replica holds already, and the two synced, the
+rule counted as newly installed here.
+
+What this changes for you:
+
+- Two replicas that each install one rule and then sync do not fire it again.
+- A rule that derives, received again, no longer fires the rules that read what
+  it derives, unless it changes which rules are set aside.
+- A rule you withdrew and then receive again is new, and fires.
+
+Why: a value a person wrote after the rule fired went back to the rule's own,
+and a count grew by one for each replica.
 
 ### An `unless` hides the same rows however many rows it is asked of
 

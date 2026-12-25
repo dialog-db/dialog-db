@@ -686,13 +686,19 @@ where
                     .collect(),
                 _ => BTreeSet::new(),
             };
-            // The bodies that arrived, each where one of the same rule may have
-            // left: a rule's entity says its body.
-            let bodied: BTreeSet<(&Entity, &Entity)> = match round {
+            // The bodies that arrived, each where the same may have left.
+            let bodied: BTreeSet<(&Entity, &Entity, &Vec<u8>)> = match round {
                 1 => stimulus
                     .placed(arrived)
                     .filter_map(|(layer, row)| match row {
-                        Instruction::Assert(a, _) if a.the == *SOURCE => Some((layer, &a.of)),
+                        Instruction::Assert(
+                            Fact {
+                                the,
+                                of,
+                                is: Value::Bytes(bytes),
+                            },
+                            _,
+                        ) if *the == *SOURCE => Some((layer, of, bytes)),
                         _ => None,
                     })
                     .collect(),
@@ -736,12 +742,14 @@ where
                         the,
                         of,
                         is: Value::Bytes(bytes),
-                    }) if *the == *SOURCE && arriving(&at) => match bodied.contains(&(layer, of)) {
-                        true => {
-                            redated.insert(of.clone());
+                    }) if *the == *SOURCE && arriving(&at) => {
+                        match bodied.contains(&(layer, of, bytes)) {
+                            true => {
+                                redated.insert(of.clone());
+                            }
+                            false => withdrawn.push((of, bytes)),
                         }
-                        false => withdrawn.push((of, bytes)),
-                    },
+                    }
                     _ => {}
                 }
             }
