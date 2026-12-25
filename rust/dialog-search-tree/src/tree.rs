@@ -5,6 +5,7 @@ use std::{marker::PhantomData, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
+use futures_util::future::try_join;
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -357,8 +358,9 @@ where
     /// as one). At most two blocks per level are read, and they are the
     /// blocks a scan of the range reads first and last anyway; a leaf is
     /// counted exactly. The two of a level are asked for together, so the
-    /// estimate waits a round trip a level. Returns `None` for an empty tree that was never
-    /// persisted; a stored empty tree is its zero-entry node and counts 0.
+    /// estimate waits a round trip a level. Returns `None` for an empty tree
+    /// that was never persisted; a stored empty tree is its zero-entry node
+    /// and counts 0.
     ///
     /// Interior scales are estimates, so the whole is an upper bound, not
     /// an exact count: it answers "is this range large or small" for a
@@ -390,7 +392,7 @@ where
             let node = match &other {
                 None => self.reading.node(storage, &hash).await?,
                 Some((beside, from, to)) => {
-                    let (node, beside) = futures_util::future::try_join(
+                    let (node, beside) = try_join(
                         self.reading.node(storage, &hash),
                         self.reading.node(storage, beside),
                     )
@@ -1030,11 +1032,8 @@ mod tests {
             tree.read_shared_route(&one, &other, &holding).await?;
             assert_eq!(storage.get_reads(), shared);
 
-            let (found, beside) = futures_util::future::try_join(
-                tree.get(&one, &holding),
-                tree.get(&other, &holding),
-            )
-            .await?;
+            let (found, beside) =
+                try_join(tree.get(&one, &holding), tree.get(&other, &holding)).await?;
             assert_eq!(found, Some(one.to_vec()));
             assert_eq!(beside, Some(other.to_vec()));
             let read = storage.get_reads();
