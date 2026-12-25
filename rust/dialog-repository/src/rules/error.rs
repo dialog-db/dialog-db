@@ -445,7 +445,7 @@ impl From<&Quarantine> for RuleError {
             } => RuleError::Unkept {
                 concept: quarantine.concept.clone(),
                 relation: relation.clone(),
-                asked: asked.clone(),
+                asked: *asked,
                 cycle: cycle.clone(),
                 by: Vec::new(),
             },
