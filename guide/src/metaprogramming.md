@@ -113,13 +113,15 @@ A rule may also conclude a relation of its own, which other rules about syntax r
 
 Expanding repeats until no form has an expansion left.
 
-Beside each conclusion the compiler says which rule gave it:
+An expansion is a form, so it has facts of its own. Beside its form the compiler says what it came from and which rule gave it:
 
 ```clj
-(?form :syntax/origin* {:concluded ?expansion :kind :expansion :rule ?rule})
+(form:E :syntax/form   (assert (person:ada :app/greeting "Hello")))
+(form:E :syntax/source form:F)
+(form:E :syntax/rule   ?rule)
 ```
 
-A rule or a query can read this. Nobody writes it.
+Following `:syntax/source` leads from any form back to one that was written, which has no source. A rule or a query can read these. Nobody writes them.
 
 ## Variables of the expansion's own
 
@@ -177,6 +179,6 @@ A replica that holds only part of a space fetches the rules for the operators it
 
 <div class="aside">
 
-**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Set patterns, required keys and `:syntax/origin*` are on branches ([#1659](https://github.com/dialog-db/dialog-db/issues/1659), [#1685](https://github.com/dialog-db/dialog-db/issues/1685), [#1481](https://github.com/dialog-db/dialog-db/issues/1481)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)).
+**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Set patterns, required keys and the origin of an expansion are on branches ([#1659](https://github.com/dialog-db/dialog-db/issues/1659), [#1685](https://github.com/dialog-db/dialog-db/issues/1685), [#1481](https://github.com/dialog-db/dialog-db/issues/1481)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)).
 
 </div>
