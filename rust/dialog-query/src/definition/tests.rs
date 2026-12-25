@@ -1,6 +1,7 @@
 use super::*;
 use crate::corpus::{Composite, Type as ValueType};
 use std::collections::BTreeSet;
+use std::mem::take;
 
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
@@ -771,7 +772,7 @@ fn it_refuses_a_fold_in_a_retraction() {
     let Ok(Definition::Induce(mut held)) = Definition::read(&rule(":assert")) else {
         panic!("an effect");
     };
-    held.retract = std::mem::take(&mut held.assert);
+    held.retract = take(&mut held.assert);
     let refused = Definition::Induce(held).write();
     assert!(
         matches!(
