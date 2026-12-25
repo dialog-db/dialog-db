@@ -48,10 +48,15 @@
 //! [`Fs`]: dialog_remote_fs::Fs
 
 pub mod catchup;
+pub mod commit;
 pub mod compare;
+pub mod documents;
 pub mod join;
+pub mod layers;
+pub mod merge;
 #[cfg(test)]
 mod negated_tests;
+pub mod numbers;
 #[cfg(test)]
 mod optional_layer_tests;
 pub mod report;
@@ -68,6 +73,11 @@ pub use sweep::{SweepConfig, sweep};
 
 #[cfg(test)]
 mod rule_lookup_tests;
+
+#[cfg(test)]
+mod derived_reads_tests;
+#[cfg(test)]
+mod joined_reads_tests;
 
 /// Held by each test that counts requests while it counts: the counters are
 /// the whole process's, and `cargo test` runs the tests of a crate at once.

@@ -655,7 +655,7 @@ impl TypeEnv {
                 let Some(first) = iter.next() else {
                     continue;
                 };
-                let Some(meet) = iter.try_fold(first, |acc, next| acc.intersect(&next)) else {
+                let Some(meet) = iter.try_fold(first, |acc, next| Self::shared(&acc, &next)) else {
                     continue;
                 };
                 for &v in members {
@@ -681,6 +681,26 @@ impl TypeEnv {
             Self::settle_signed(ctx, signed)?;
         }
         Ok(())
+    }
+
+    /// What two variables set equal are both read as, or `None` where they
+    /// are read apart, each through its own type.
+    ///
+    /// A sized whole number is read from a number of any type, so what it
+    /// shares with a type that holds floats and no whole number is a float
+    /// read as a whole one, of which no value is. The two are read apart, as
+    /// a `natural:` and a `float:` are, which share nothing: the quotient of
+    /// a `natural:8` is the quotient of its number.
+    fn shared(a: &Kind, b: &Kind) -> Option<Kind> {
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        a.intersect(b).filter(|shared| {
+            shared.sized_view().is_none_or(|view| {
+                let held = Primitive::singleton(view.storage());
+                held.intersect(whole).is_none()
+                    || shared.primitive_part().intersect(whole).is_some()
+            })
+        })
     }
 
     /// The variables an optional attribute read of `premises` binds its
