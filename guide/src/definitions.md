@@ -137,10 +137,10 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
 
 ```clj
 (concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax/form `(app/greet ?who ?text)))
+  (?form :syntax/form `(app/greet ?who ?text) :in :meta))
 ```
 
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. The forms being compiled are facts in a [layer](./layers.md) of their own, `:meta`. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
 
 No order decides between rules about syntax. If two of them turn one form into two different definitions, the form is refused, and the error names both. Definitions that were compiled before stay as they are.
 
@@ -288,7 +288,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1550](https://github.com/dialog-db/dialog-db/issues/1550)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
 
 </div>
 

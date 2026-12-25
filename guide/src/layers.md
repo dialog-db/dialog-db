@@ -22,6 +22,8 @@ A layer's name says what becomes of the facts in it:
 
 There can be more layers of each kind, each with a name after a colon. `session:draft` is another session layer, and `channel:outbox` another channel. Neither has to be declared. Reading one that does not exist reads an empty layer, and writing to one creates it. A named memory layer, such as `memory:holiday`, is stored and synced like the branch, so it does have to be declared.
 
+Dialog has one more layer for itself, `:meta`. While it compiles a text, the forms of that text are facts there, for the [rules about syntax](./definitions.md#expanding) to read. They last for one compile and fire no effect.
+
 A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer.
 
 ## Naming the layer
@@ -56,7 +58,7 @@ Only two spellings read across layers. Both say so:
 
 With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, a relation that holds one value gives one: an election between the layers picks it. A relation that holds many gives them all.
 
-Both include the channel. A read with neither never sees a command.
+Both include the channel, and neither includes `:meta`. A read with neither never sees a command.
 
 ## Commands
 
