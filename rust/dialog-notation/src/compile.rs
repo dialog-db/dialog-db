@@ -1926,7 +1926,7 @@ pub(crate) fn rule_of(
                 // A record the write holds is built of what the premises
                 // bind, the pattern in the write's value.
                 Term::Struct(form) if has_variable(form) => {
-                    let pattern = shape(form, false, &mut |name| match name {
+                    let pattern = concluded(form, &mut |name| match name {
                         Some(name) => Variable::var(scope.name(name)),
                         None => Variable::blank(),
                     })?;
@@ -2110,12 +2110,6 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The word a pattern each item of a run matches was written under,
-/// `[... (each PATTERN)]`, before it was written after `...` itself,
-/// `[... PATTERN]`: kept so that the old spelling is refused saying
-/// what to write.
-const EACH: &str = "each";
-
 /// The pattern a struct or a list is, a list written `[a b]`, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
@@ -2129,6 +2123,41 @@ const EACH: &str = "each";
 fn shape(
     form: &Syntax,
     open: bool,
+    name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+) -> Result<Pattern, Error> {
+    let meant = match open {
+        true => Meant::Open,
+        false => Meant::Closed,
+    };
+    shape_as(form, meant, name)
+}
+
+/// [`shape`] of what a rule concludes or writes: closed, and a set in
+/// it, `#{"pinned" ?tag}`, is the set of what its members are
+/// ([`Pattern::set_of`]) where a set that is read parts a set. Nothing
+/// is parted where a value is built, so no member is checked against
+/// another, and two that come to one value are one member.
+fn concluded(
+    form: &Syntax,
+    name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+) -> Result<Pattern, Error> {
+    shape_as(form, Meant::Built, name)
+}
+
+/// How the pattern [`shape_as`] makes is meant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meant {
+    /// Read: a struct takes the entries it does not name.
+    Open,
+    /// The record of what it says and no more.
+    Closed,
+    /// [`Meant::Closed`], built and never taken apart ([`concluded`]).
+    Built,
+}
+
+fn shape_as(
+    form: &Syntax,
+    open: Meant,
     name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
 ) -> Result<Pattern, Error> {
     fn key(node: &Syntax) -> Result<String, Error> {
@@ -2167,7 +2196,7 @@ fn shape(
         node: &Syntax,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        open: bool,
+        open: Meant,
     ) -> Result<Pattern, Error> {
         let mut last = Vec::new();
         let mut each = None;
@@ -2175,12 +2204,6 @@ fn shape(
             Some(at) => {
                 let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
                     taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
-                    pattern if pattern.applies() == Some(EACH) => {
-                        return Err(Error::Unsupported(format!(
-                            "{node}: `... {pattern}` is written without `each`: the pattern \
-                             each item matches stands after `...` itself, `[... PATTERN]`"
-                        )));
-                    }
                     pattern => {
                         each = Some(walk(pattern, name, open)?);
                         None
@@ -2222,7 +2245,7 @@ fn shape(
     fn walk(
         node: &Syntax,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        open: bool,
+        open: Meant,
     ) -> Result<Pattern, Error> {
         let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
         Ok(match node {
@@ -2265,7 +2288,11 @@ fn shape(
                         None => SetPart::one(walk(member, name, open)?),
                     });
                 }
-                Pattern::set(parts).map_err(|error| Error::SetPattern(node.to_string(), error))?
+                match open {
+                    Meant::Built => Pattern::set_of(parts),
+                    Meant::Open | Meant::Closed => Pattern::set(parts)
+                        .map_err(|error| Error::SetPattern(node.to_string(), error))?,
+                }
             }
             // The entry under `...` is the entries not named, as a
             // struct.
@@ -2280,7 +2307,7 @@ fn shape(
                 .map_err(|error| refused("the struct", error))?;
                 match entries.iter().find(|(at, _)| dots(at)) {
                     Some((_, taken)) => named.with_rest(rest(taken, name)?),
-                    None if open => named.with_rest(name(None)),
+                    None if open == Meant::Open => named.with_rest(name(None)),
                     None => named,
                 }
                 .into()
@@ -2311,7 +2338,7 @@ fn shape(
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
                 // any type, and left out where the column is absent.
-                if let (Syntax::Variable(variable), false) = (inner, open) {
+                if let (Syntax::Variable(variable), false) = (inner, open == Meant::Open) {
                     let Variable::Variable {
                         name: Some(named), ..
                     } = name(Some(variable))
@@ -3874,7 +3901,7 @@ impl Scope {
                 // builds one in a rule that derives too (main's #957), so
                 // a concept's record is one value.
                 Term::Struct(form) if read.domain.starts_with(REPORTED) || has_variable(form) => {
-                    let pattern = shape(form, false, &mut |name| match name {
+                    let pattern = concluded(form, &mut |name| match name {
                         Some(name) => Variable::var(self.name(name)),
                         None => Variable::blank(),
                     })?;
@@ -4332,7 +4359,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                             "a report of a pattern no row builds from one read".into(),
                         )),
                         Some(pattern) => Ok(Slot::Built(pattern)),
-                        None => Ok(Slot::Built(shape(form, false, &mut |name| match name {
+                        None => Ok(Slot::Built(concluded(form, &mut |name| match name {
                             Some(name) => Variable::var(scope.name(name)),
                             None => Variable::blank(),
                         })?)),

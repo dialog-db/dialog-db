@@ -26,6 +26,22 @@ const ORDERS: &str = r#"
 (assert (order:1 :order/effects #{["assert" 1] ["retract" 2] ["assert" 3]}))
 (assert (order:2 :order/effects #{["retract" 2]}))
 (assert (order:3 :order/effects #{["assert" 1] "a note"}))
+(claim (:order/tag any) :app.order/tag)
+(claim (:order/note any) :app.order/note)
+(claim (:order/tags any) :app.order/tags)
+(claim (:order/pair any) :app.order/pair)
+(claim (:order/all any) :app.order/all)
+(assert (order:7 :order/tag "pinned"))
+(assert (order:7 :order/note "pinned"))
+(assert (order:8 :order/tag "other"))
+(assert (order:8 :order/note "n"))
+(deduce (?o :order/tags #{"pinned" ?t})
+  (?o :order/tag ?t))
+(deduce (?o :order/pair #{?t ?n})
+  (?o :order/tag ?t)
+  (?o :order/note ?n))
+(deduce (?o :order/all #{"seen" ... ?a})
+  (?o :order/effects #{... ["assert" ?a] ...}))
 (deduce (?o :order/asserted ?a)
   (?o :order/effects #{... ["assert" ?a] ... [?op ?x]}))
 (deduce (?o :order/kinds ?op)
@@ -139,17 +155,63 @@ async fn a_rule_parts_a_set_by_a_pattern_it_names() -> Result<()> {
     Ok(())
 }
 
+/// In what a rule concludes `#{…}` is the set of what its members are
+/// and no pattern: two members that come to one value are one member,
+/// two variables are the set of the two, a run holds what a run of a
+/// pattern took, and no member is checked against another. A select
+/// that names the set it asks for is answered by it.
+#[dialog_common::test]
+async fn a_rule_concludes_the_set_of_what_its_members_are() -> Result<()> {
+    assert_eq!(
+        rows("(select (?o :order/tags ?tags))").await?,
+        [
+            r#"(order:7 :order/tags #{"pinned"})"#,
+            r#"(order:8 :order/tags #{"other" "pinned"})"#,
+        ]
+    );
+    assert_eq!(
+        rows("(select (?o :order/pair ?pair))").await?,
+        [
+            r#"(order:7 :order/pair #{"pinned"})"#,
+            r#"(order:8 :order/pair #{"n" "other"})"#,
+        ]
+    );
+    assert_eq!(
+        rows("(select (?o :order/all ?all))").await?,
+        [
+            r#"(order:1 :order/all #{"seen" 1 3})"#,
+            r#"(order:2 :order/all #{"seen"})"#,
+            r#"(order:3 :order/all #{"seen" 1})"#,
+        ]
+    );
+    assert_eq!(
+        rows(r#"(select (?o :order/tags #{"pinned"}))"#).await?,
+        [r#"(order:7 :order/tags #{"pinned"})"#]
+    );
+    Ok(())
+}
+
 /// A set pattern whose parts do not say which of them holds a member is
 /// refused where the rule is checked, with the engine's own reason, and
 /// nothing of the rule is kept: two parts that take any member, a first
-/// member beside the rest, and two open records one member can fit.
+/// member beside the rest, two open records one member can fit, two
+/// open records written alike in either order, and a variable a part
+/// written alone and a run both name.
 #[dialog_common::test]
 fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> {
-    for (pattern, equal) in [
-        ("#{?p ?q}", true),
-        ("#{... {:a ?a ...} ... {:b ?b ...}}", true),
-        ("#{?first ... ?rest}", false),
-        ("#{... ?rest ?first}", false),
+    type Told = fn(&SetPatternError) -> bool;
+    let equal: Told = |why| matches!(why, SetPatternError::EqualSpecificity { .. });
+    let first: Told = |why| matches!(why, SetPatternError::PartAndRun { .. });
+    let shared: Told = |why| matches!(why, SetPatternError::SharedVariable { .. });
+    for (pattern, told) in [
+        ("#{?p ?q}", equal),
+        ("#{... {:a ?a ...} ... {:b ?b ...}}", equal),
+        ("#{... {:a ?a ...} ... {:a ?b ...}}", equal),
+        ("#{... {:a ?b ...} ... {:a ?a ...}}", equal),
+        ("#{?first ... ?rest}", first),
+        ("#{... ?rest ?first}", first),
+        (r#"#{["assert" ?a] ... ["retract" ?a]}"#, shared),
+        (r#"#{... ["retract" ?a] ["assert" ?a]}"#, shared),
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
@@ -163,19 +225,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
             .filter_map(|refused| refused.refusal.clone())
             .collect();
         assert!(
-            matches!(
-                (refused.as_slice(), equal),
-                (
-                    [Error::SetPattern(
-                        _,
-                        SetPatternError::EqualSpecificity { .. }
-                    )],
-                    true
-                ) | (
-                    [Error::SetPattern(_, SetPatternError::PartAndRun { .. })],
-                    false
-                )
-            ),
+            matches!(refused.as_slice(), [Error::SetPattern(_, why)] if told(why)),
             "{pattern}: {refused:?}"
         );
         assert!(
