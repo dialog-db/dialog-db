@@ -570,7 +570,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(concept (?t :t/loud ?x) (?t :t/name ?x)";
         let path = |of: &str| {
             data::list(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -583,7 +583,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(deduce (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(concept (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

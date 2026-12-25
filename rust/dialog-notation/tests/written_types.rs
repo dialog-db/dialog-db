@@ -76,14 +76,14 @@ fn it_reads_the_claim_of_the_type_written() -> Result<()> {
             let claims = claims(one, other);
             for (bare, typed, named) in [
                 (
-                    "(deduce (?t :out/v* ?v) (?t :c/v* ?v))".to_string(),
-                    format!("(deduce (?t :out/v* ?v) (?t :c/v* ({one} ?v)))"),
-                    "(deduce (?t :out/v* ?v) (?t :one/v* ?v))",
+                    "(concept (?t :out/v* ?v) (?t :c/v* ?v))".to_string(),
+                    format!("(concept (?t :out/v* ?v) (?t :c/v* ({one} ?v)))"),
+                    "(concept (?t :out/v* ?v) (?t :one/v* ?v))",
                 ),
                 (
-                    "(deduce (?t :out/v* ?v) (?t :c/r* {:m ?v}))".to_string(),
-                    format!("(deduce (?t :out/v* ?v) (?t :c/r* {{:m ({one} ?v)}}))"),
-                    "(deduce (?t :out/v* ?v) (?t :one/r* {:m ?v}))",
+                    "(concept (?t :out/v* ?v) (?t :c/r* {:m ?v}))".to_string(),
+                    format!("(concept (?t :out/v* ?v) (?t :c/r* {{:m ({one} ?v)}}))"),
+                    "(concept (?t :out/v* ?v) (?t :one/r* {:m ?v}))",
                 ),
             ] {
                 let refused = rules(&claims, &bare)?;
@@ -114,7 +114,7 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
             notebook
                 .submit(&format!(
                     "(concept (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
-                     (deduce (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
+                     (concept (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
                      (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
                 ))
                 .await
@@ -199,7 +199,7 @@ fn it_says_the_type_as_written() -> Result<()> {
         rules(
             claims,
             &format!(
-                "(deduce (?t :o/r* {{:n ?n :v (option {value})}}) (?t :s/q* {{:n ?n :v ?v}}))"
+                "(concept (?t :o/r* {{:n ?n :v (option {value})}}) (?t :s/q* {{:n ?n :v ?v}}))"
             ),
         )
     };
@@ -208,7 +208,7 @@ fn it_says_the_type_as_written() -> Result<()> {
     let entry = |value: &str| {
         said(
             claims,
-            &format!("(deduce (?t :out/v* ?v) (?t :s/k* {{?k (option {value})}}))"),
+            &format!("(concept (?t :out/v* ?v) (?t :s/k* {{?k (option {value})}}))"),
         )
     };
     assert_eq!(entry("(any ?v)")?, entry("?v")?);
@@ -220,7 +220,7 @@ fn it_says_the_type_as_written() -> Result<()> {
 /// and the text written again is a second rule beside it.
 #[dialog_common::test]
 async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
-    let rule = "(deduce (?t :out/v* ?v) (?t :s/v* (text ?v)))";
+    let rule = "(concept (?t :out/v* ?v) (?t :s/v* (text ?v)))";
     let read = "(select (?t :out/v* ?v))";
     let mut notebook = Notebook::open().await?;
     notebook
@@ -257,10 +257,10 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
         |text: &str| -> Result<Option<Error>> { Ok(rules(CONCEPTS, text)?.err().flatten()) };
     for read in ["(?t :k/v VALUE)", "(?t :k/r {:m VALUE})"] {
         for write in [
-            "(deduce (?t :out/any* ?v) READ)",
-            "(deduce (?t :out/text* ?v) READ)",
-            "(deduce (?t :out/done* ?v) READ)",
-            "(deduce (?t :out/key {?k ?v}) (?t :c/t ?k) READ)",
+            "(concept (?t :out/any* ?v) READ)",
+            "(concept (?t :out/text* ?v) READ)",
+            "(concept (?t :out/done* ?v) READ)",
+            "(concept (?t :out/key {?k ?v}) (?t :c/t ?k) READ)",
             "(effect (?t :c/t ?k) @name :app/e READ (retract (?t :out/done* ?v)))",
             "(effect (?t :c/t ?k) @name :app/e READ (assert (?t :out/key {?k ?v})))",
             "(concept (?t :k/new {:m ?v}) READ)",
@@ -284,7 +284,7 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
                 assert_eq!(keyword, entity, "{}", text("(keyword ?v)"));
             }
         }
-        let into = format!("(deduce (?t :out/text* ?v) {read})").replace("VALUE", "(keyword ?v)");
+        let into = format!("(concept (?t :out/text* ?v) {read})").replace("VALUE", "(keyword ?v)");
         assert!(
             matches!(refusal(&into)?, Some(Error::Mistyped(_))),
             "{into}"
@@ -318,7 +318,7 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
     ] {
         for (write, select, row) in [
             (
-                "(deduce (?x :out/k* ?v) READ)",
+                "(concept (?x :out/k* ?v) READ)",
                 "(select (?x :out/k* ?v))",
                 "(c:1 :out/k* :done)",
             ),

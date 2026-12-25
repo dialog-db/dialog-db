@@ -77,8 +77,8 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
         let titles = "(assert (z:1 :a/t \"one\")) (assert (z:2 :a/t \"two\"))";
         let stored = format!("{titles} (assert (z:1 :a/v {value}))");
         let derived =
-            format!("{titles} (assert (z:1 :s/v {value})) (deduce (?p :a/v ?v) (?p :s/v ?v))");
-        let readers = "(deduce (?p :r/t ?t) (?p :c/o {:t ?t}))
+            format!("{titles} (assert (z:1 :s/v {value})) (concept (?p :a/v ?v) (?p :s/v ?v))");
+        let readers = "(concept (?p :r/t ?t) (?p :c/o {:t ?t}))
              (view/html (?p :pg/x [:li ?t]) (?p :c/o {:t ?t}))";
         let want = vec![
             vec![
@@ -130,9 +130,9 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
          (claim (:tg/v* text) :xyz.tg/v)";
     let fact = "(assert (p:1 :a/t \"q\"))";
     let rules = [
-        "(deduce (?p :tf/v* ?x) (?p :a/t ?x))",
-        "(deduce (?p :tg/v* ?x) (?p :tf/v* ?x))",
-        "(deduce (?p :tf/v* ?x) (?p :tg/v* ?x))",
+        "(concept (?p :tf/v* ?x) (?p :a/t ?x))",
+        "(concept (?p :tg/v* ?x) (?p :tf/v* ?x))",
+        "(concept (?p :tf/v* ?x) (?p :tg/v* ?x))",
     ];
     let (first, second) = (
         ("(select (?p :tf/v* ?y))", "(p:1 :tf/v* \"q\")"),
@@ -171,7 +171,7 @@ async fn it_reads_derived_entries_through_a_concept_of_several_fields() -> Resul
         "(assert (e:1 :o/name \"n1\" :o/src \"d1\"))
          (assert (e:2 :o/name \"n2\" :o/src \"d2\"))
          (assert (e:1 :l/meta* {\"stored\" \"s\"}))",
-        "(deduce (?e :l/meta* {\"made\" ?v}) (?e :o/src ?v))",
+        "(concept (?e :l/meta* {\"made\" ?v}) (?e :o/src ?v))",
     ] {
         notebook.submit(text).await?;
     }

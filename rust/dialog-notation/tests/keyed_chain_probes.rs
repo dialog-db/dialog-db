@@ -53,7 +53,7 @@ fn keyed_chain(depth: usize) -> String {
     text.push_str("(assert (list:a :k0/item* {\"x\" \"one\"}))\n");
     for at in 1..depth {
         text.push_str(&format!(
-            "(deduce (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
+            "(concept (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
             at - 1
         ));
     }
@@ -115,10 +115,10 @@ fn mixed_chain(depth: usize) -> String {
         match at % 3 {
             0 => text.push_str(&format!("(concept (?x :m/c{at}* {{:v ?v}})\n  {premise})\n")),
             1 => text.push_str(&format!(
-                "(claim (:m/a{at}* text) :xyz.m/a{at})\n(deduce (?x :m/a{at}* ?v)\n  {premise})\n"
+                "(claim (:m/a{at}* text) :xyz.m/a{at})\n(concept (?x :m/a{at}* ?v)\n  {premise})\n"
             )),
             _ => text.push_str(&format!(
-                "(claim (:m{at}/item* {{text text}}) :xyz.m{at}.item)\n(deduce (?x :m{at}/item* {{\"k\" ?v}})\n  {premise})\n"
+                "(claim (:m{at}/item* {{text text}}) :xyz.m{at}.item)\n(concept (?x :m{at}/item* {{\"k\" ?v}})\n  {premise})\n"
             )),
         }
     }
@@ -268,7 +268,7 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
 /// of `depth` concepts.
 fn recursion_under_chain(edges: usize, depth: usize) -> String {
     let mut text = String::from(
-        "(claim (:r/edge entity) :xyz.r/edge)\n(concept (?x :r/reach* {:to ?y})\n  (?x :r/edge ?y))\n(deduce (?x :r/reach* {:to ?z})\n  (?x :r/reach* {:to ?y})\n  (?y :r/edge ?z))\n",
+        "(claim (:r/edge entity) :xyz.r/edge)\n(concept (?x :r/reach* {:to ?y})\n  (?x :r/edge ?y))\n(concept (?x :r/reach* {:to ?z})\n  (?x :r/reach* {:to ?y})\n  (?y :r/edge ?z))\n",
     );
     for at in 0..edges {
         text.push_str(&format!("(assert (n:{at} :r/edge n:{}))\n", at + 1));
@@ -306,7 +306,7 @@ fn keyed_recursion(depth: usize) -> String {
     );
     for at in 1..depth {
         text.push_str(&format!(
-            "(deduce (?l :q/item* {{\"k{at}\" ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))\n",
+            "(concept (?l :q/item* {{\"k{at}\" ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))\n",
             at - 1
         ));
     }
@@ -337,11 +337,11 @@ async fn a_recursion_of_keys_through_one_collection_answers() -> Result<()> {
 /// before does not: every link reads the one before through `unless`.
 fn negation_chain(depth: usize) -> String {
     let mut text = String::from(
-        "(claim (:n/base text) :xyz.n/base)\n(assert (node:a :n/base \"one\"))\n(claim (:n/p0 text) :xyz.n/p0)\n(deduce (?x :n/p0 ?v)\n  (?x :n/base ?v))\n",
+        "(claim (:n/base text) :xyz.n/base)\n(assert (node:a :n/base \"one\"))\n(claim (:n/p0 text) :xyz.n/p0)\n(concept (?x :n/p0 ?v)\n  (?x :n/base ?v))\n",
     );
     for at in 1..depth {
         text.push_str(&format!(
-            "(claim (:n/p{at} text) :xyz.n/p{at})\n(deduce (?x :n/p{at} ?v)\n  (?x :n/base ?v)\n  (unless (?x :n/p{} _)))\n",
+            "(claim (:n/p{at} text) :xyz.n/p{at})\n(concept (?x :n/p{at} ?v)\n  (?x :n/base ?v)\n  (unless (?x :n/p{} _)))\n",
             at - 1
         ));
     }
@@ -370,11 +370,11 @@ async fn a_chain_through_negation_answers() -> Result<()> {
 /// as an option.
 fn option_chain(depth: usize) -> String {
     let mut text = String::from(
-        "(claim (:o/base text) :xyz.o/base)\n(assert (node:a :o/base \"one\"))\n(claim (:o/a0 text) :xyz.o/a0)\n(deduce (?x :o/a0 ?v)\n  (?x :o/base ?v))\n",
+        "(claim (:o/base text) :xyz.o/base)\n(assert (node:a :o/base \"one\"))\n(claim (:o/a0 text) :xyz.o/a0)\n(concept (?x :o/a0 ?v)\n  (?x :o/base ?v))\n",
     );
     for at in 1..depth {
         text.push_str(&format!(
-            "(claim (:o/a{at} text) :xyz.o/a{at})\n(deduce (?x :o/a{at} ?v)\n  (?x :o/base ?v)\n  (?x :o/a{} (option ?v)))\n",
+            "(claim (:o/a{at} text) :xyz.o/a{at})\n(concept (?x :o/a{at} ?v)\n  (?x :o/base ?v)\n  (?x :o/a{} (option ?v)))\n",
             at - 1
         ));
     }
@@ -552,7 +552,7 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
 /// key maps to, `depth` keys long.
 fn keyed_successor_recursion(depth: usize) -> String {
     let mut text = String::from(
-        "(claim (:s/item* {text text}) :xyz.s.item)\n(claim (:s/next* {text text}) :xyz.s.next)\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(deduce (?l :s/item* {?n ?v})\n  (?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n}))\n",
+        "(claim (:s/item* {text text}) :xyz.s.item)\n(claim (:s/next* {text text}) :xyz.s.next)\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(concept (?l :s/item* {?n ?v})\n  (?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n}))\n",
     );
     for at in 1..depth {
         text.push_str(&format!(

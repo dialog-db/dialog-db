@@ -4,7 +4,7 @@
 (claim (:todo/title text) :xyz.todo/title)
 
 ; A to-do joins the list list:todos under its title, drawn by todo/row.
-(deduce (list:todos :list/item* {?title ?t})
+(concept (list:todos :list/item* {?title ?t})
   (?t :todo/title ?title))
 (assert (list:todos :list/view "todo/row"))
 
@@ -22,7 +22,7 @@
 (claim (:message/body text) :xyz.message/body)
 
 ; A message joins list:messages under its time, drawn by message/row.
-(deduce (list:messages :list/item* {?at ?m})
+(concept (list:messages :list/item* {?at ?m})
   (?m :message/at ?at))
 (assert (list:messages :list/view "message/row"))
 

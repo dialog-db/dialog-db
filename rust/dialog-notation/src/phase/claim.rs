@@ -2418,7 +2418,9 @@ impl Relations {
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
     /// a member that is always there one that may be missing, and a listing
-    /// one of more cases.
+    /// one of more cases. Where none fits and the name has one claim, it is
+    /// that one: what the concept concludes is checked against it as what
+    /// a `deduce` concludes is.
     pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
@@ -2454,7 +2456,15 @@ impl Relations {
         let mut fitting = declared
             .iter()
             .filter(|claim| fits(&claim.value, value, true));
-        fitting.next().filter(|_| fitting.next().is_none())
+        match (fitting.next(), fitting.next()) {
+            (Some(claim), None) => Some(claim),
+            (Some(_), Some(_)) => None,
+            // No other claim could be meant.
+            (None, _) => match declared {
+                [only] => Some(only),
+                _ => None,
+            },
+        }
     }
 }
 

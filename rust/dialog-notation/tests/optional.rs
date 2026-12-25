@@ -130,7 +130,7 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
 
 /// A `deduce` whose head says `?r`, which only an optional premise binds.
 const RETIRED_RULE: &str = "(claim (:account/retired text) :xyz.account/retired)
-     (deduce (?a :account/retired ?r)
+     (concept (?a :account/retired ?r)
        (?a :account/name _)
        (?a :account/retired-at (option ?r)))";
 

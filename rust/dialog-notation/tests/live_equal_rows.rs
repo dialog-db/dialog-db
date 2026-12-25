@@ -26,7 +26,7 @@ const CLAIMED: &str = "
     (claim (:z/on entity) :app.z/on)
     (claim (:z/entries natural) :app.z/entries)
     (claim (:z/view {:html any}) :app.z/view)
-    (deduce (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
+    (concept (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
     (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.

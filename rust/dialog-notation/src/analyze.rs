@@ -1737,7 +1737,7 @@ mod tests {
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
+(concept (?t :seen/text ?x)
   (?t :todo/text ?x)
   (frobnicate ?t))
 ";
@@ -1800,7 +1800,7 @@ mod tests {
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
+(concept (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
         let checked = crate::check(&analyzer, mended);
@@ -1860,7 +1860,7 @@ mod tests {
         let trees = parse(
             "(claim (:memo/text text) :xyz.memo/text)
              (claim (:out/v text) :xyz.out/v)
-             (deduce (?t :out/v ?w) (?t :memo/text ?w))",
+             (concept (?t :out/v ?w) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();

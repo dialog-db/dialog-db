@@ -636,7 +636,7 @@ where
         ("(?x :o/any* ?k :in _)", "app.o/tag"),
     ];
     let derives =
-        "(claim (:o/any* text) :app.o/any)\n(deduce (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
+        "(claim (:o/any* text) :app.o/any)\n(concept (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
     for (head, the) in heads {
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
@@ -738,7 +738,7 @@ where
     use dialog_repository::{LayerDeclaration, LayerType};
     let claims = "(claim (:m/text text) :app.m/v)
         (claim (:o/any text) :app.o/any)
-        (deduce (?t :o/any ?v) (?t :m/text ?v :in _))";
+        (concept (?t :o/any ?v) (?t :m/text ?v :in _))";
     let written = |is: &str| Value::String(is.into());
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
         for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
@@ -824,8 +824,8 @@ where
     Peer<S, Session>: Writer,
 {
     let claims = "(claim (:o/blocked text) :app.o/blocked)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
+    let noted = "(concept (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(concept (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
@@ -876,8 +876,8 @@ where
 {
     let claims = "(claim (:o/blocked text) :app.o/blocked)";
     let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
+    let noted = "(concept (?t :o/blocked ?v) (?t :c/note ?v))";
+    let both = "(concept (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
     // The second rule concludes what the first one did: nothing is new.
     for (held, arrives, fired) in [("", noted, true), ("", both, true), (noted, both, false)] {
         let rules = format!("{claims}\n{held}\n{effect}");
@@ -974,8 +974,8 @@ where
     Peer<S, Session>: Writer,
 {
     let claims = "(claim (:o/blocked text) :app.o/blocked)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
+    let noted = "(concept (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(concept (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";

@@ -42,7 +42,7 @@ fn chain() -> String {
     let mut text = String::new();
     for at in 1..DEPTH {
         text.push_str(&format!(
-            "(claim (:k{at}/item* {{text text}}) :xyz.k{at}.item)\n(deduce (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
+            "(claim (:k{at}/item* {{text text}}) :xyz.k{at}.item)\n(concept (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
             at - 1
         ));
     }

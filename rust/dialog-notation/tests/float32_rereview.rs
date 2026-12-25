@@ -91,7 +91,7 @@ async fn it_answers_unequal_of_a_float32_read_as_not_equal() -> Result<()> {
 async fn it_compares_a_float32_read_under_unless_with_the_nearest_float32() -> Result<()> {
     let mut notebook = notebook(&[
         "(assert (x:1 :dst/f32 0.1 :app/title \"a\")) (assert (x:2 :dst/f32 0.5 :app/title \"b\"))",
-        "(deduce (?p :dst/n 1) (?p :dst/f32 ?v) (unless (?v = 0.1)))",
+        "(concept (?p :dst/n 1) (?p :dst/f32 ?v) (unless (?v = 0.1)))",
         "(view/html (?p :app/page [:b \"kept\"]) (?p :dst/f32 ?v) (unless (?v = 0.1)))",
     ])
     .await?;
@@ -127,7 +127,7 @@ async fn it_keeps_a_number_reaching_a_float32_field_through_a_variable_as_its_ne
 {
     for (rule, literal, kept) in [
         (
-            "(deduce (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
+            "(concept (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
             "0.1",
             ":dst/f32 0.10000000149011612)",
         ),
@@ -139,7 +139,7 @@ async fn it_keeps_a_number_reaching_a_float32_field_through_a_variable_as_its_ne
             ":dst/f32 0.10000000149011612)",
         ),
         (
-            "(deduce (?p :dst/f32 ?j) (?p :app/title ?t) (?k = 16777217) (?j = ?k))",
+            "(concept (?p :dst/f32 ?j) (?p :app/title ?t) (?k = 16777217) (?j = ?k))",
             "16777217",
             ":dst/f32 16777216.0)",
         ),
@@ -197,8 +197,8 @@ async fn it_reads_a_peers_unrounded_float_under_a_float32_claim_one_way() -> Res
     let mut notebook = notebook(&[
         "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\"))",
         "(assert (x:3 :app/title \"c\")) (assert (x:3 :dst/f32 0.5))",
-        "(deduce (?p :hit/a 1) (?p :dst/f32 0.1))",
-        "(deduce (?p :hit/b 1) (?p :dst/f32 ?v) (?v = 0.1))",
+        "(concept (?p :hit/a 1) (?p :dst/f32 0.1))",
+        "(concept (?p :hit/b 1) (?p :dst/f32 ?v) (?v = 0.1))",
     ])
     .await?;
     planted(

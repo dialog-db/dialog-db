@@ -132,8 +132,8 @@ async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_h
     for steps in [
         vec!["(assert (x:1 :dst/f32 16777217)) (assert (x:2 :dst/f32 0.1))"],
         vec![
-            "(deduce (?p :dst/f32 16777217) (?p :src/n 1))",
-            "(deduce (?p :dst/f32 0.1) (?p :src/n 2))",
+            "(concept (?p :dst/f32 16777217) (?p :src/n 1))",
+            "(concept (?p :dst/f32 0.1) (?p :src/n 2))",
             data,
         ],
         vec![
@@ -260,9 +260,9 @@ async fn it_keeps_a_float32_member_or_entry_as_its_nearest_float32() -> Result<(
 async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -> Result<()> {
     let data = "(assert (e:1 :src/n 1)) (assert (e:1 :src/f32 0.1))";
     for rule in [
-        "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
-        "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (0.1 >= ?v))",
-        "(deduce (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f32 ?v) (unless (?v > 0.1)))",
+        "(concept (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
+        "(concept (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (0.1 >= ?v))",
+        "(concept (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f32 ?v) (unless (?v > 0.1)))",
     ] {
         let mut notebook = notebook(&[rule, data]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
@@ -290,12 +290,12 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
 fn it_identifies_a_rule_by_the_float32_its_numbers_are() {
     for (one, other) in [
         (
-            "(deduce (?p :dst/f32 16777217) (?p :src/n ?x))",
-            "(deduce (?p :dst/f32 16777216.0) (?p :src/n ?x))",
+            "(concept (?p :dst/f32 16777217) (?p :src/n ?x))",
+            "(concept (?p :dst/f32 16777216.0) (?p :src/n ?x))",
         ),
         (
-            "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
-            "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.10000000149011612))",
+            "(concept (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
+            "(concept (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.10000000149011612))",
         ),
         (
             "(concept (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f32 ?k))",
@@ -305,7 +305,7 @@ fn it_identifies_a_rule_by_the_float32_its_numbers_are() {
         assert_eq!(identities(one), identities(other), "{one} and {other}");
     }
     for refused in [
-        "(deduce (?p :dst/f32 1e39) (?p :src/n ?x))",
+        "(concept (?p :dst/f32 1e39) (?p :src/n ?x))",
         "(assert (x:1 :dst/f32 1e39))",
     ] {
         let errors = refusals(refused);
@@ -340,7 +340,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     ];
     for premises in natural {
         for document in [
-            format!("(deduce (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
+            format!("(concept (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
             format!(
                 "(induce {{:when   #{{(?p :src/n ?x)
                                           {premises}}}
@@ -363,7 +363,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     // float, which `any` holds. It was `Error::Mistyped` while a quotient
     // of naturals divided naturals.
     for document in [
-        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
+        "(concept (?p :dst/any ?r) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
         "(select (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
     ] {
         let refused = refusals(document);
@@ -381,7 +381,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
             "float",
         ),
     ] {
-        let document = format!("(deduce (?p :dst/any ?r) {premises})");
+        let document = format!("(concept (?p :dst/any ?r) {premises})");
         let refused = refusals(&document);
         assert!(
             matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
@@ -408,7 +408,7 @@ async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Re
             6,
         ),
     ] {
-        let rule = format!("(deduce (?p :dst/n ?r) (?p :src/n ?x) {premises})");
+        let rule = format!("(concept (?p :dst/n ?r) (?p :src/n ?x) {premises})");
         assert!(refusals(&rule).is_empty(), "{rule}: {:?}", refusals(&rule));
         let mut notebook = notebook(&[&rule, "(assert (e:1 :src/n 3))"]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
@@ -422,7 +422,7 @@ async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Re
 #[dialog_common::test]
 async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?k = 1.5) (?j = ?k) \
+    let rule = "(concept (?p :dst/n ?r) (?p :src/n ?x) (?k = 1.5) (?j = ?k) \
                 ({:of ?x :with ?j} math/sum ?r))";
     let refused = notebook.submit(rule).await;
     let error = refused.expect_err("refused");
@@ -561,7 +561,7 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
 /// (`crate::phase::closure`); `1` and `1.0` are one number.
 #[dialog_common::test]
 async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result<()> {
-    let rule = |ties: &str| format!("(deduce (?p :dst/any ?h) (?p :app/title ?t) {ties})");
+    let rule = |ties: &str| format!("(concept (?p :dst/any ?h) (?p :app/title ?t) {ties})");
     let concept = |ties: &str| format!("(concept (?p :dst/any ?h) (?p :app/title ?t) {ties})");
     for make in [rule, concept] {
         let one = identities(&make("(?h = 1) (?h = 1.0)"));

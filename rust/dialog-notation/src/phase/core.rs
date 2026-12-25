@@ -333,7 +333,7 @@ impl Core {
                 )),
             )
         };
-        // `(deduce (item/fresh ?i …) …)` is no core form: a document may
+        // `(concept (item/fresh ?i …) …)` is no core form: a document may
         // define a word of that name by rules about syntax.
         let Some(operand) = tree.operand() else {
             return Ok(None);

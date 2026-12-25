@@ -115,12 +115,12 @@ async fn it_joins_through_a_rule_whose_variable_is_not_named_as_its_field() -> R
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim (:hit/v any) :xyz.hit/v) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim (:hit/v any) :xyz.hit/v) (concept (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?q :r/f32 ?v) (?p :hit/v ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim (:hit/v any) :xyz.hit/v) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim (:hit/v any) :xyz.hit/v) (concept (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?p :hit/v ?v) (?q :r/f32 ?v))",
             vec!["x:2", "x:4"],
         ),

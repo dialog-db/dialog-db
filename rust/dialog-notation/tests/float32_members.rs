@@ -136,7 +136,7 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
             ),
         ] {
             for rule in [
-                format!("(deduce {head} {premises})"),
+                format!("(concept {head} {premises})"),
                 format!("(induce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = notebook(&[&rule, data]).await?;
@@ -160,10 +160,10 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
 #[dialog_common::test]
 async fn it_refuses_a_float_read_written_into_a_float32_member() -> Result<()> {
     for document in [
-        "(deduce (?p :x/rec {:a ?x :b \"t\"}) (?p :src/f ?x))",
+        "(concept (?p :x/rec {:a ?x :b \"t\"}) (?p :src/f ?x))",
         "(induce {:when   #{(?p :src/f ?x)}
                   :assert #{(?p :x/rec {:a ?x :b \"t\"})}})",
-        "(deduce (?p :x/keyed {\"k\" ?x}) (?p :src/f ?x))",
+        "(concept (?p :x/keyed {\"k\" ?x}) (?p :src/f ?x))",
         "(induce {:when   #{(?p :src/f ?x)}
                   :assert #{(?p :x/keyed {\"k\" ?x})}})",
         "(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?x :t \"x\"})} \"go\"]) \
@@ -262,7 +262,7 @@ async fn it_reads_a_peers_unrounded_member_as_its_nearest_float32() -> Result<()
         let mut book = notebook(&[
             "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\")) \
              (assert (x:3 :app/title \"c\"))",
-            &format!("(deduce (?p :hit/a 1) {pattern})"),
+            &format!("(concept (?p :hit/a 1) {pattern})"),
             &format!("(view/html (?p :app/page [:b \"kept\"]) {pattern})"),
         ])
         .await?;

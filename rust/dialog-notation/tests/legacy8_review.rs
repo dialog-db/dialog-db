@@ -169,7 +169,7 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
 /// `deduce` in short, or the core `induce` that asserts or retracts it.
 fn written(kind: &str, head: &str, body: &str) -> String {
     match kind {
-        "deduce" => format!("(deduce {head} {body})"),
+        "deduce" => format!("(concept {head} {body})"),
         write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
     }
 }
@@ -249,10 +249,10 @@ fn it_refuses_a_result_tied_into_another_number_type() {
 fn it_accepts_a_result_tied_into_its_own_number_type() {
     let mut wrong = Vec::new();
     for document in [
-        "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
-        "(deduce (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math/sum ?t))",
-        "(deduce (?p :c/f32 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
-        "(deduce (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
+        "(concept (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
+        "(concept (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math/sum ?t))",
+        "(concept (?p :c/f32 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
+        "(concept (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
         "(select (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math/sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?n = ?s))",
     ] {
@@ -362,7 +362,7 @@ async fn it_concludes_nothing_past_any_sized_width() -> Result<()> {
     ] {
         let read_claim = from.trim_start_matches("xyz.");
         let mut notebook = notebook(&[(from, "x:1", past), (from, "x:2", inside)]).await?;
-        let rule = format!("(deduce (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
+        let rule = format!("(concept (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
         let refused = refusals(&rule);
         if !refused.is_empty() {
             wrong.push(format!("{rule}: refused {refused:?}"));
@@ -409,7 +409,7 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
             "12",
         ),
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?r = ?s))",
+            "(concept (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?r = ?s))",
             vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
             "106",
         ),

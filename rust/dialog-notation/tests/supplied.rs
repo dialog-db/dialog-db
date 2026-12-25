@@ -427,13 +427,13 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
         "(claim (:cell/bad* natural) :xyz.cell/bad) \
-         (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?n}))",
+         (concept (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
          (induce {:when   #{(?c :cell/source ?s)
                             ({:text ?s} syntax/read {:at ?k})}
                   :assert #{(x:3 :cell/source ?k)}})",
         "(claim (:cell/bad* any) :xyz.cell/bad) \
-         (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
+         (concept (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax/read {:tree ?t}) ({:tree ?t} syntax/expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
          (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read ?n)) \

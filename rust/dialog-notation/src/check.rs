@@ -1889,7 +1889,7 @@ mod tests {
                 "(claim (:todo/text text) :xyz.todo/text)",
                 "(claim (:out/n text) :xyz.out/n)",
                 "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
-                "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
+                "(concept (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
             ],
             // A claim a macro's expansion declares, read by a rule and
@@ -1900,7 +1900,7 @@ mod tests {
                           :name :app/memo-claim})",
                 "(app/memo-claim :memo/note :xyz.memo/text)",
                 "(claim (:out/v text) :xyz.out/v)",
-                "(deduce (?t :out/v ?x) (?t :memo/note ?x))",
+                "(concept (?t :out/v ?x) (?t :memo/note ?x))",
                 "(select (?t :memo/note ?x))",
             ],
             // A concept over another concept beside what reads it.
@@ -2004,11 +2004,11 @@ mod tests {
   (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
-(deduce (?t :todo/pending ?x)
+(concept (?t :todo/pending ?x)
   (?t :todo/text ?x)
   (?t :todo/done false))
 
-(deduce (?t :todo/completed ?x)
+(concept (?t :todo/completed ?x)
   (?t :todo/text ?x)
   (?t :todo/done true))
 ",
@@ -2254,7 +2254,7 @@ mod tests {
 (assert (todo:1 :todo/text \"milk\" :todo/list list:1))
 
 ; What is on a list.
-(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
+(concept (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -2284,7 +2284,7 @@ mod tests {
 (nowhere ?t)
 
 ; What is on a list.
-(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
+(concept (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let whole = check(&Analyzer::new()?, &text);

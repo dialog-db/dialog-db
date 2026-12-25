@@ -65,7 +65,7 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         .submit(&format!("(assert (t:1 :c/v {second}))"))
                         .await?;
                     for line in [
-                        format!("(deduce (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
+                        format!("(concept (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
                         format!("(concept (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
                         format!(
                             "(effect (?t :c/go ?g) @name :app/e (?t :c/v ?v) {tie}
@@ -147,7 +147,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 /// entities `:c/go` names.
 fn rules(body: &str) -> [String; 4] {
     [
-        format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
+        format!("(concept (?t :out/rule* true) (?t :c/go ?g) {body})"),
         format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
         format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
@@ -357,7 +357,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
             .await?;
         let body = format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/i ?v))");
         notebook
-            .submit(&format!("(deduce (?t :out/rule* true) {body})"))
+            .submit(&format!("(concept (?t :out/rule* true) {body})"))
             .await?;
         for text in [
             "(select (?t :out/rule* ?v))".to_string(),

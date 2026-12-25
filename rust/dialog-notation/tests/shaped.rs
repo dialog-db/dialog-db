@@ -17,7 +17,7 @@ const BOARDS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/view any) :app.board/view)
 (claim (:board/busy boolean) :app.board/busy)
-(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(concept (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
@@ -130,7 +130,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     checked(&mut analyzer, BOARDS)?;
     let refused = check(
         &analyzer,
-        "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
+        "(concept (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
     );
     let refusal = refused
         .refusals()
@@ -181,7 +181,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     let refused = check(
         &analyzer,
         &boards_with(
-            "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
+            "(concept (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
         ),
     );
     let refusal = refused
@@ -210,7 +210,7 @@ fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> 
     let claims = &BOARDS[..at];
     checked(
         &mut analyzer,
-        &format!("{claims}\n(deduce (?b :board/busy true) (?b :board/view ?v))"),
+        &format!("{claims}\n(concept (?b :board/busy true) (?b :board/view ?v))"),
     )?;
     let refused = check(&analyzer, &BOARDS[at..]);
     analyzer.applied(&refused);
@@ -256,7 +256,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(deduce (?b :board/titles {:titles [... #{{:title ?title}}]})
+        "(concept (?b :board/titles {:titles [... #{{:title ?title}}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -280,7 +280,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let refused = check(
         &analyzer,
-        "(deduce (?b :board/titles {:titles [... {:title ?title}]})
+        "(concept (?b :board/titles {:titles [... {:title ?title}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     );
     analyzer.applied(&refused);
@@ -304,7 +304,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(deduce (?b :board/titles {{:titles {repeat}}})
+                "(concept (?b :board/titles {{:titles {repeat}}})
                    (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -334,7 +334,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
+                "(concept (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
                    (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -361,7 +361,7 @@ fn it_accepts_a_keyed_spread_by_a_value_the_rows_entity_holds() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let accepted = checked(
         &mut analyzer,
-        "(deduce (?b :board/titles {:titles [... {?title {:title ?title}}]})
+        "(concept (?b :board/titles {:titles [... {?title {:title ?title}}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(!accepted.steps().is_empty(), "the rule is installed");
@@ -375,7 +375,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(deduce (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(concept (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

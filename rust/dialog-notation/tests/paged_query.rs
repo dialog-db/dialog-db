@@ -373,7 +373,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
     const STARRED: &str = r#"
-        (deduce (list:starred :list/item* {?title ?t})
+        (concept (list:starred :list/item* {?title ?t})
           (?t :todo/title ?title)
           ("c" <= ?title)
           (?title < "d"))

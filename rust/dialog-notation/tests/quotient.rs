@@ -72,7 +72,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
          ({:of ?q :by 2} math/quotient ?r)",
     ] {
         for rule in [
-            format!("(deduce (?p :dst/f ?r) {premises})"),
+            format!("(concept (?p :dst/f ?r) {premises})"),
             format!(
                 "(induce {{:when   #{{{premises}}}
                               :assert #{{(?p :dst/any ?r)}}}})"
@@ -96,7 +96,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
     ] {
         for (rule, read) in [
             (
-                format!("(deduce (?p :dst/f ?r) {premises})"),
+                format!("(concept (?p :dst/f ?r) {premises})"),
                 "(select (?p :dst/f ?v))",
             ),
             (
@@ -125,7 +125,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
 async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()> {
     for (rule, declared, read) in [
         (
-            "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?r))",
+            "(concept (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?r))",
             "natural",
             "(select (?p :dst/n ?v))",
         ),
@@ -166,7 +166,7 @@ async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()
 /// of `-7 / 2` is `-4`.
 #[dialog_common::test]
 async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
-    let rule = "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :by 2} math/quotient ?q) \
+    let rule = "(concept (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :by 2} math/quotient ?q) \
                 (?q math/floor ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     for (value, floor) in [(7, 3), (-7, -4)] {
@@ -184,7 +184,7 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
 async fn it_keeps_a_quotient_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
     let mut notebook = notebook(&[
         "(claim (:wide/f float) :xyz.dst/f32)",
-        "(deduce (?p :dst/f32 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
+        "(concept (?p :dst/f32 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
@@ -208,14 +208,14 @@ async fn it_keeps_a_quotient_concluded_into_a_float32_field_as_its_nearest() -> 
 /// natural's.
 #[dialog_common::test]
 async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
-    let mixed = "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math/quotient ?r))";
+    let mixed = "(concept (?p :dst/any ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math/quotient ?r))";
     let refused = refusals(mixed);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
         "{mixed}: {refused:?}"
     );
     let mut notebook = notebook(&[
-        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/n ?y) \
+        "(concept (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/n ?y) \
          ({:of ?x :by ?y} math/quotient ?r))",
         "(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/n 0))",
         "(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/n 2))",
@@ -238,22 +238,22 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
 async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()> {
     for (rule, variable, bound) in [
         (
-            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math/quotient ?r))",
+            "(concept (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math/quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math/quotient ?r))",
+            "(concept (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math/quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(deduce (?p :dst/f ?r) (?p :src/t ?t) ({:of ?t :by 2} math/quotient ?r))",
+            "(concept (?p :dst/f ?r) (?p :src/t ?t) ({:of ?t :by 2} math/quotient ?r))",
             "?t",
             "text",
         ),
         (
-            "(deduce (?p :dst/f ?r) (?p :src/e ?e) ({:of 2 :by ?e} math/quotient ?r))",
+            "(concept (?p :dst/f ?r) (?p :src/e ?e) ({:of 2 :by ?e} math/quotient ?r))",
             "?e",
             "entity",
         ),

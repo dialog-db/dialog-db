@@ -20,7 +20,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const LISTED: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
-(deduce (list:todos :list/item* {?title ?t})
+(concept (list:todos :list/item* {?title ?t})
   (?t :todo/title ?title))
 
 (concept (?l :list/keyed* {:key ?k :member ?r})
@@ -33,7 +33,7 @@ const LISTED: &str = r#"
   (?k < "c"))
 
 (claim (:todo/listed* text) :xyz.todo/listed)
-(deduce (?r :todo/listed* ?k)
+(concept (?r :todo/listed* ?k)
   (?l :list/item* {?k ?r}))
 "#;
 
@@ -123,7 +123,7 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
         .submit(
             r#"(claim (:list/lead {text entity}) {:the :xyz.list.lead :cardinality :one})
                (claim (:todo/title text) :xyz.todo/title)
-               (deduce (list:todos :list/lead {"b" todo:b})
+               (concept (list:todos :list/lead {"b" todo:b})
                  (todo:b :todo/title "b"))
                (concept (?l :list/led* {:key ?k :member ?r})
                  (?l :list/lead {?k ?r}))
@@ -156,7 +156,7 @@ async fn a_recursion_through_a_keyed_read_reaches_its_fixpoint() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             r#"(claim (:list/next entity) :xyz.list/next)
-               (deduce (?after :list/item* {?k ?r})
+               (concept (?after :list/item* {?k ?r})
                  (?l :list/item* {?k ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -188,7 +188,7 @@ async fn a_recursion_through_a_read_at_a_key_reaches_its_fixpoint() -> Result<()
     let (_, diagnostics) = notebook
         .submit(
             r#"(claim (:list/next entity) :xyz.list/next)
-               (deduce (?after :list/item* {"b" ?r})
+               (concept (?after :list/item* {"b" ?r})
                  (?l :list/item* {"b" ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -311,7 +311,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
 
     let (_, diagnostics) = notebook
         .submit(
-            r#"(deduce (list:todos :list/item* {?title ?t})
+            r#"(concept (list:todos :list/item* {?title ?t})
                  (?t :todo/title ?title))"#,
         )
         .await?;
@@ -353,7 +353,7 @@ async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Res
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"b" todo:a}))
                (assert (todo:b :todo/title "b"))
-               (deduce (list:todos :list/lead {"b" todo:b})
+               (concept (list:todos :list/lead {"b" todo:b})
                  (todo:b :todo/title "b"))"#,
         )
         .await?;
@@ -393,7 +393,7 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
                (claim (:todo/title text) :xyz.todo/title)
                (concept (?l :list/keyed* {:key ?k :member ?r})
                  (?l :list/item* {?k ?r}))
-               (deduce (list:todos :list/item* {?title ?t})
+               (concept (list:todos :list/item* {?title ?t})
                  (?t :todo/title ?title))
                (assert (todo:e :todo/title ""))
                (assert (todo:d :todo/title "1"))
@@ -450,7 +450,7 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
                (claim (:todo/on entity) :xyz.todo/on)
                (concept (?l :list/placed* {:at ?at :member ?r})
                  (?l :list/item* {?at ?r}))
-               (deduce (?l :list/item* {?at ?t})
+               (concept (?l :list/item* {?at ?t})
                  (?t :todo/on ?l)
                  ({:member ?t :after "" :before ""} dialog/position ?at))
                (assert (todo:a :todo/on list:todos))

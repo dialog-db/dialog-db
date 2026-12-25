@@ -14,7 +14,7 @@
 //! another rule:
 //!
 //! ```clj
-//! (deduce (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
+//! (concept (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
 //! ```
 //!
 //! and the premise reads that relation in its place. Where another
@@ -845,7 +845,7 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// ?v))` lays
 ///
 /// ```clj
-/// (deduce (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
+/// (concept (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
 /// ```
 ///
 /// and reads `(?t :fold-<hash>/max* (max ?m))`, an election over the
@@ -1098,7 +1098,7 @@ fn lift_head(
         let tree = placed(tree, "s[head]", subject);
         placed(tree, "o[head]", &Syntax::Variable(out.clone()))
     };
-    let mut rule = author(parsed(&format!("(deduce (?s :{folded}* ?o))")).map_err(refuse)?);
+    let mut rule = author(parsed(&format!("(concept (?s :{folded}* ?o))")).map_err(refuse)?);
     if let Syntax::Application(_, operand) = &mut rule {
         operand.items.extend(rest.iter().cloned());
     }
@@ -1511,7 +1511,7 @@ fn folding(
     let attribute = folded;
     let folded = short(&attribute);
     let claim = parsed(&format!("(claim (:{folded} {identity}) :{attribute})"))?;
-    let rule = parsed(&format!("(deduce (?s :{folded} ({word} ?v)) {read})"))?;
+    let rule = parsed(&format!("(concept (?s :{folded} ({word} ?v)) {read})"))?;
     if !lifted.claims.contains(&claim) {
         lifted.claims.push(claim);
         lifted.rules.push(rule);

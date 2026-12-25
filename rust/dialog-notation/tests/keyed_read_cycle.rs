@@ -25,14 +25,14 @@ const READER: &str = r#"
   (?l :list/item* {?k ?r}))
 (claim (:todo/done text) :xyz.todo/done)
 (assert (todo:b :todo/title "b"))
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?l :list/item* {?k ?t}))
 "#;
 
 /// The rule concluding entries of the collection from what `todo/done`
 /// does not hold, which closes the cycle through the negation.
 const CONCLUDER: &str = r#"
-(deduce (list:todos :list/item* {?x ?t})
+(concept (list:todos :list/item* {?x ?t})
   (?t :todo/title ?x)
   (unless (?t :todo/done _)))
 "#;
@@ -45,7 +45,7 @@ const READER_AT_KEY: &str = r#"
   (?l :list/item* {?k ?r}))
 (claim (:todo/done text) :xyz.todo/done)
 (assert (todo:b :todo/title "b"))
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?l :list/item* {"b" ?t}))
 "#;
 
@@ -59,7 +59,7 @@ const READER_OPTIONAL: &str = r#"
 (claim (:todo/seen text) :xyz.todo/seen)
 (assert (todo:b :todo/title "b"))
 (assert (todo:b :todo/seen "s"))
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?t :todo/seen _)
   (list:todos :list/item* {"b" (option ?t)}))
 "#;
@@ -253,13 +253,13 @@ async fn a_negation_cycle_through_a_named_relation_is_set_aside() -> Result<()> 
              (?l :list/item* {?k ?r}))
            (claim (:todo/done text) :xyz.todo/done)
            (assert (todo:b :todo/title "b"))
-           (deduce (?t :todo/done "y")
+           (concept (?t :todo/done "y")
              (?l :list/next* ?t))"#,
     )
     .await?;
     submitted(
         &mut notebook,
-        r#"(deduce (list:todos :list/next* ?t)
+        r#"(concept (list:todos :list/next* ?t)
              (?t :todo/title ?x)
              (unless (?t :todo/done _)))"#,
     )
@@ -285,7 +285,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     .await?;
     submitted(
         &mut notebook,
-        r#"(deduce (?after :list/member* ?r)
+        r#"(concept (?after :list/member* ?r)
              (?l :list/member* ?r)
              (?l :list/next ?after))"#,
     )
@@ -341,13 +341,13 @@ async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
 (claim (:doc/seen* text) {:the :xyz.doc/seen :cardinality :many})
 "#;
     const A: &str = r#"
-(deduce (?d :doc/tags* {?key ?label})
+(concept (?d :doc/tags* {?key ?label})
   (?d :doc/label ?label)
   (?d :doc/key ?key)
   (unless (?d :doc/seen* ?label)))
 "#;
     const B: &str = r#"
-(deduce (?d :doc/seen* ?tag)
+(concept (?d :doc/seen* ?tag)
   (?d :doc/tags* {"a" ?tag}))
 "#;
     for [first, last] in [[A, B], [B, A]] {

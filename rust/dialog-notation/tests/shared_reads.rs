@@ -158,7 +158,7 @@ async fn a_wide_merge_of_reads_through_a_chain_answers() -> Result<()> {
         let mut reads = Vec::new();
         for k in 0..width {
             text.push_str(&format!(
-                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
+                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(concept (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
             ));
             fields.push(format!(":f{k}"));
             reads.push(format!("(?x :chain/f{k}* ?v{k})"));
@@ -271,7 +271,7 @@ async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
 #[dialog_common::test]
 async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
     let flag = r#"(claim (:chain/flag* text) :xyz.chain/flag)
-(deduce (?x :chain/flag* "f") (?x :chain/tag* {:t "nope"}))"#;
+(concept (?x :chain/flag* "f") (?x :chain/tag* {:t "nope"}))"#;
     for depth in [10usize, 60] {
         assert_eq!(
             answers(
@@ -331,7 +331,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
 (assert (todo:a :todo/title "a"))
-(deduce (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
+(concept (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
 (concept (?l :list/keyed* {:key ?k :member ?r}) (?l :list/item* {?k ?r}))
 "#;
     let mut text = String::new();
@@ -395,7 +395,7 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
         let mut reads = Vec::new();
         for k in 0..width {
             text.push_str(&format!(
-                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
+                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(concept (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
             ));
             fields.push(format!(":f{k}"));
             reads.push(format!("(?x :chain/f{k}* ?v{k})"));

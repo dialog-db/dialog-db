@@ -26,7 +26,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "(claim (:todo/title text) :app.todo/title)
      (claim (:todo/loud any) :app.todo/loud)";
-const LOUD: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const LOUD: &str = "(concept (?t :todo/loud ?x) (?t :todo/title ?x))";
 const MILK: &str = "(assert (todo:1 :todo/title \"milk\"))";
 const TITLES: &str = "(select (?t :todo/title ?x))";
 

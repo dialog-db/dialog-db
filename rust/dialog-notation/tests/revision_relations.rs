@@ -114,7 +114,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
     notebook
         .submit(
             "(claim (:rev/late* integer) :app.rev/late)
-             (deduce (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
+             (concept (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;
     let late = values(&mut notebook, "(select (x:1 :rev/late* ?e))").await?;

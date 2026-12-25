@@ -1480,7 +1480,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         (
             format!(
                 "(claim (:x/y text) {{:the :{DERIVED} :cardinality :many}})
-                 (deduce (?e :x/y ?n) (?e :grocery/name ?n))"
+                 (concept (?e :x/y ?n) (?e :grocery/name ?n))"
             ),
             DERIVED,
             "x/y",
@@ -1809,7 +1809,7 @@ fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
         )
     };
     // A `deduce` in its short form is rewritten to the core form.
-    let deduced = |at: usize| format!("(deduce (?x :g/done true) (?x :g/seen {at}))");
+    let deduced = |at: usize| format!("(concept (?x :g/done true) (?x :g/seen {at}))");
     // A write is a core form already, and takes no step of its own.
     let written = |at: usize| format!("(assert (x:{at} :g/done true))");
     assert_eq!(refusals(&concluding(31, &deduced))?, Vec::<Error>::new());

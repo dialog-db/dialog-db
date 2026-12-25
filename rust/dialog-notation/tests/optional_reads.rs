@@ -111,7 +111,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
                 .submit(&format!("(select (?p :w/a 1) {body})"))
                 .await?;
             notebook
-                .submit(&format!("(deduce (?p :w/out* 1) (?p :w/a 1) {body})"))
+                .submit(&format!("(concept (?p :w/out* 1) (?p :w/a 1) {body})"))
                 .await?;
             let deduced = notebook.submit("(select (?p :w/out* 1))").await?;
             for (rows, _) in [selected, deduced] {
@@ -134,7 +134,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
-        for form in ["(select (?p :w/a 1) BODY)", "(deduce (?p :w/out* 1) BODY)"] {
+        for form in ["(select (?p :w/a 1) BODY)", "(concept (?p :w/out* 1) BODY)"] {
             let mut said = BTreeSet::new();
             for order in orders(names) {
                 let text = form.replace("BODY", &reads(&order));

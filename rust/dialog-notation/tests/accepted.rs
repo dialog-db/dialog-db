@@ -57,7 +57,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
              before a shape is laid out",
-            r#"(deduce (?p :app/page {:html [:p ?a]})
+            r#"(concept (?p :app/page {:html [:p ?a]})
                  (?p :app/source ?s)
                  ({:text ?s} syntax/read ?a))"#,
             Then::Refused(
@@ -66,7 +66,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a shown variable no premise binds (was `Error::Refused` at watch)",
-            r#"(deduce (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
+            r#"(concept (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unbound(_)))),
         ),
         (
@@ -76,7 +76,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
-            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
+            r#"(concept (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
@@ -93,33 +93,33 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(deduce (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            r#"(concept (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
             r#"(concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
-               (deduce (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
+               (concept (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
         (
             "election table: a root showing a starred record's value",
-            r#"(deduce (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
+            r#"(concept (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read `:in` a free layer, one value a layer (R45)",
-            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
+            r#"(concept (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read of a blank subject",
-            r#"(deduce (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
+            r#"(concept (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a formula over a starred value",
-            r#"(deduce (?p :app/page {:html [:p ?s]})
+            r#"(concept (?p :app/page {:html [:p ?s]})
                  (?p :app/title _)
                  (?p :app/tag* ?x)
                  (?x text/length ?s))"#,
@@ -135,7 +135,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: `:in (max ?layer)` (not built)",
-            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
+            r#"(concept (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
             ),
@@ -253,7 +253,7 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
 fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()> {
     let page = |markup: &str| {
         format!(
-            "{CLAIMS}\n(deduce (?p :app/page {{:html {markup}}}) (?p :app/title _) \
+            "{CLAIMS}\n(concept (?p :app/page {{:html {markup}}}) (?p :app/title _) \
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
@@ -296,7 +296,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     for rule in [
         "(induce {:when   #{(?m :message/n ?n)}
                   :assert #{(?m :message/t ?n)}})",
-        "(deduce (?m :message/t ?n) (?m :message/n ?n))",
+        "(concept (?m :message/t ?n) (?m :message/n ?n))",
         "(induce {:when   #{(?m :message/n ?n)
                             (?m :message/k ?k)}
                   :assert #{(?m :message/at* {?n ?k})}})",
@@ -399,7 +399,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
             "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
              (claim (:c/t text) :x.c/t)"
         );
-        let rule = "(deduce (?x :b/n ?n) (?x :a/n ?n))";
+        let rule = "(concept (?x :b/n ?n) (?x :a/n ?n))";
         let mut notebook = Notebook::open().await?;
         notebook.submit(&program).await?;
         let submitted = notebook.submit(rule).await;

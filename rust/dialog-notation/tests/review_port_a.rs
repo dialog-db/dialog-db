@@ -198,11 +198,11 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
     let before = notebook.branch.revision();
     for (written, layer) in [
         (
-            "(deduce (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
+            "(concept (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
             Some("memory:x"),
         ),
         (
-            "(deduce (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
+            "(concept (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
             Some(":memory"),
         ),
         (
@@ -218,19 +218,19 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             None,
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in session:x)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:x)}})",
             Some("session:x"),
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in channel:outbox)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
             None,
         ),
         (
-            "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t :in :session)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t) (?d :mail/kept ?t :in :session)}})",
             Some(":session"),
         ),
         (
-            "(deduce (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
+            "(concept (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
             Some("session:x"),
         ),
     ] {

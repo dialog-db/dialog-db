@@ -702,10 +702,10 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     );
     assert_eq!(notebook.branch.revision(), before);
     for written in [
-        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
-        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
-        "(deduce (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
-        "(deduce (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(concept (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(concept (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
+        "(concept (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
+        "(concept (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
     ] {
         let result = notebook.submit(written).await;
         assert!(
@@ -765,10 +765,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         .await?;
     let before = notebook.branch.revision();
     for written in [
-        "(deduce (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
-        "(deduce (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
-        "(deduce (?d :mail/queued! ?t) (?d :doc/title ?t))",
-        "(deduce (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
+        "(concept (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
+        "(concept (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
+        "(concept (?d :mail/queued! ?t) (?d :doc/title ?t))",
+        "(concept (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
         "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
     ] {
         let result = notebook.submit(written).await;
@@ -790,23 +790,23 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     // Each is `Error::Placed`, nothing installed.
     for (written, layer) in [
         (
-            "(deduce (?d :mail/body ?t :in session:draft) (?d :doc/title ?t))",
+            "(concept (?d :mail/body ?t :in session:draft) (?d :doc/title ?t))",
             "session:draft",
         ),
         (
-            "(deduce (?d :mail/body ?t :in :session) (?d :doc/title ?t))",
+            "(concept (?d :mail/body ?t :in :session) (?d :doc/title ?t))",
             ":session",
         ),
         (
-            "(deduce (?d :mail/body ?t :in :memory) (?d :doc/title ?t))",
+            "(concept (?d :mail/body ?t :in :memory) (?d :doc/title ?t))",
             ":memory",
         ),
         (
-            "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
+            "(concept (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
             "?l",
         ),
         (
-            "(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
+            "(concept (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
             ":session",
         ),
         (
@@ -894,7 +894,7 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
             "?l",
             "entity",
         ),
-        ("(deduce (?t :k/d ?l) (?t :k/raw ?l))", "?l", "keyword"),
+        ("(concept (?t :k/d ?l) (?t :k/raw ?l))", "?l", "keyword"),
     ] {
         let refused = notebook
             .submit(text)
@@ -928,7 +928,7 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Tied to a variable read through the listing: taken.
     notebook
-        .submit("(deduce (?t :k/d ?l) (?t :k/lvl ?m) (?l = ?m))")
+        .submit("(concept (?t :k/d ?l) (?t :k/lvl ?m) (?l = ?m))")
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :k/d ?v))").await?,
@@ -1614,7 +1614,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
     elect(&mut notebook, "account/standing", "account/least").await?;
     elect(&mut notebook, "account/topmost", "account/latest").await?;
     let note = "(claim (:account/note text) :xyz.account/note)
-                (deduce (?a :account/note ?s) (?a :account/status* (min ?s)))";
+                (concept (?a :account/note ?s) (?a :account/status* (min ?s)))";
     let refused = notebook.submit(note).await;
     assert!(
         matches!(
@@ -1702,7 +1702,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     let kind = "(deduce {:when #{(expand (app/memo-kind ?name))}
                  :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
                  :name :app/memo-kind})";
-    let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
+    let rule = "(concept (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
     let open = || async {
         let mut notebook = Notebook::open().await?;
@@ -1771,11 +1771,11 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
     assert_eq!(labelled, vec![r#"(list:1 :list/label {:name "real"})"#]);
     for (text, name) in [
         (
-            r#"(deduce (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged") (?l :list/name ?n))"#,
+            r#"(concept (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged") (?l :list/name ?n))"#,
             "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is",
         ),
         (
-            r#"(deduce (?l :dialog.n/x "forged") (?l :list/name ?n))"#,
+            r#"(concept (?l :dialog.n/x "forged") (?l :list/name ?n))"#,
             "dialog.n/x",
         ),
         (
@@ -1947,7 +1947,7 @@ async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
         for text in [
             format!("{claim} (concept (?t :{name} {{:v ?x}}) (?t :a/v ?x))"),
             format!("(claim (:{name} {{:subject entity}}) :xyz.go/subject)"),
-            format!("{claim} (deduce (?t :{name} ?x) (?t :a/v ?x))"),
+            format!("{claim} (concept (?t :{name} ?x) (?t :a/v ?x))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let before = notebook.branch.revision();
@@ -2325,7 +2325,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
 
     // A refusal by the analyzer says where the part it is about is.
     let refused = notebook
-        .submit("(deduce (?a :seen/n ?n)\n  (?a :a/n ?n)\n  (frobnicate ?a))")
+        .submit("(concept (?a :seen/n ?n)\n  (?a :a/n ?n)\n  (frobnicate ?a))")
         .await
         .expect_err("nothing says what frobnicate is");
     assert!(
@@ -2442,7 +2442,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
         .submit(&format!(
             "{MOVE}
              (claim (:todo/moved {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
-             (deduce (?t :todo/moved! {{:todo ?t :to ?to :from ?from}})
+             (concept (?t :todo/moved! {{:todo ?t :to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))"
         ))
@@ -3837,7 +3837,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         ("(select (?x :Xyz.t/name ?n))", ":Xyz.t/name"),
         ("(assert (x:1 :xyz.t/na_me 1))", ":xyz.t/na_me"),
         (
-            "(claim (:t/name text) :xyz.t/name) (deduce (?x :xyz.t/Other ?n) (?x :t/name ?n))",
+            "(claim (:t/name text) :xyz.t/name) (concept (?x :xyz.t/Other ?n) (?x :t/name ?n))",
             ":xyz.t/Other",
         ),
     ] {
@@ -4002,12 +4002,12 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         // A deduction is held to the same: what it concludes every reader
         // of the relation sees, a branch's reports of its rules included.
         (
-            "(deduce (?t :meta/description ?n) (?t :t/n ?n))",
+            "(concept (?t :meta/description ?n) (?t :t/n ?n))",
             "dialog.meta/description",
         ),
         (
             "(claim (:rule/invalid* text) :dialog.rule/invalid)
-             (deduce (?t :rule/invalid* ?n) (?t :t/n ?n))",
+             (concept (?t :rule/invalid* ?n) (?t :t/n ?n))",
             "dialog.rule/invalid",
         ),
         // Into the session, where the engine admits the write, the
@@ -4054,7 +4054,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
-             (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
+             (concept (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
         ),
     );
     let refusals: Vec<_> = placed.refusals().collect();
@@ -4144,7 +4144,7 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
         "(induce {:when   #{(?t :t/n ?n)}
                   :assert #{(?t :rule/source ?n)}})",
         "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
-        "(deduce (?t :rule/source ?n) (?t :t/n ?n))",
+        "(concept (?t :rule/source ?n) (?t :t/n ?n))",
         r#"(claim (:rule/sent {:text text}) :dialog.rule/source)
            (assert (rule:1 :rule/sent {:text "not a rule"} :in :channel))"#,
     ] {
@@ -4973,7 +4973,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     // select of it is, in either layout.
     for other in [
         "(assert (c:9 :c/k 4))",
-        "(deduce (?t :out/m ?x) (?t :c/k ?x))",
+        "(concept (?t :out/m ?x) (?t :c/k ?x))",
     ] {
         for split in [true, false] {
             let mut notebook = Notebook::open().await?;
@@ -5265,7 +5265,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
     // A deduction concluding into the concept's relation is no write: it
     // is accepted, a second derivation of the relation.
     let deduced = notebook
-        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
+        .submit("(concept (?i :item/card {:name ?n}) (?i :item/name ?n))")
         .await;
     assert!(deduced.is_ok(), "{deduced:?}");
     // A primitive retract naming the attribute in full is let through:
@@ -5993,7 +5993,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
          (claim (:d/f* float32) :xyz.d/f)
          (claim (:o/t text) :xyz.o/t)";
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
-        let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
+        let rule = format!("(concept (?c :o/t ?n) {})", order.join(" "));
         let checked = dialog_notation::check(
             &dialog_notation::Analyzer::new()?,
             &format!("{CLAIMS} {rule}"),

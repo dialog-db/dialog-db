@@ -314,7 +314,7 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
             "once: true",
         ),
         (
-            "(deduce (?t :todo/count 1) foo: 2 (?t :todo/list _))",
+            "(concept (?t :todo/count 1) foo: 2 (?t :todo/list _))",
             "foo: 2",
         ),
     ] {
@@ -430,7 +430,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // stands, as the same head with no repeat at all is.
     for markup in ["[:ul (... [:li ?x])]", "[:ul [:li ?x]]"] {
         let case = format!(
-            "(deduce (?l :todo/rows {{:html {markup}}}) (?t :todo/list ?l) (?t :todo/title ?x))"
+            "(concept (?l :todo/rows {{:html {markup}}}) (?t :todo/list ?l) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, "(select (?l :todo/rows ?h))").await?;
         assert!(

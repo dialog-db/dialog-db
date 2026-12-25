@@ -156,7 +156,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(concept (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -171,19 +171,19 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(concept (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
         rules(
             CLAIMS,
-            "(deduce* [(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
+            "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")}})",
         )?,
         both
     );
     let tag = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(concept (?i :grocery/tag* \"done\") (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())

@@ -205,12 +205,12 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
             vec![r#"(x:1 :board/txt "hello")"#],
         ),
         (
-            "(deduce (?p :board/ded ?v) (?p :got/v ?v))",
+            "(concept (?p :board/ded ?v) (?p :got/v ?v))",
             "(select (?p :board/ded ?v))",
             vec![r#"(x:1 :board/ded "hello")"#],
         ),
         (
-            "(deduce (?p :board/num ?v) (?p :got/v ?v))",
+            "(concept (?p :board/num ?v) (?p :got/v ?v))",
             "(select (?p :board/num ?v))",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
@@ -295,7 +295,7 @@ fn it_refuses_two_demands_no_value_meets() {
 async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
     for (rule, read, expected) in [
         (
-            "(deduce (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
+            "(concept (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
             "(select (?p :board/num ?v))",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),

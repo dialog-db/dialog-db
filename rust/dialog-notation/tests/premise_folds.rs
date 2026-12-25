@@ -1210,7 +1210,7 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
 (claim (:p/again {:all any}) :app.p/again)
 (concept (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
 (claim (:p/copy any) :app.p/copy)
-(deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
+(concept (?b :p/copy ?a) (?b :p/body {:all ?a}))
 (claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (distinct ?s))
   (?h = [:p ?m \" \" ?s]))",
@@ -1330,7 +1330,7 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
 (claim (:p/body {:all any}) :app.p/body)
 (concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
 (claim (:p/kept any) :app.p/kept)
-(deduce (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
+(concept (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
         )
         .await?;
     let sets = ["#{1 3}", "#{}", "#{5}"];
@@ -1809,7 +1809,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     );
 
     // Every board counts 99, under each fold's name.
-    let made = "(claim (:p/made integer) :app.p/made) (deduce (?b :p/made 99) (?b :board/name _))";
+    let made = "(claim (:p/made integer) :app.p/made) (concept (?b :p/made 99) (?b :board/name _))";
     let [plain] = rules_of(&here.analyzer, made)?
         .try_into()
         .expect("one rule");
@@ -1976,7 +1976,7 @@ fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
     }
     let name = "fold-y64rgn5s25yjpl7c6upubsbnvq/count";
     for text in [
-        format!("(deduce (?b :{name} 7) (?b :board/name _))"),
+        format!("(concept (?b :{name} 7) (?b :board/name _))"),
         format!("(claim (:{name} integer) :app.z/z)"),
         format!("(select (?b :{name} ?n))"),
         format!("(concept (?b :{name} {{:n ?n}}) (?b :board/score* ?n))"),

@@ -99,7 +99,7 @@ const READERS: [&[&str]; 4] = [
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
     ],
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
@@ -134,12 +134,12 @@ const MEMBERS: [&[&str]; 7] = [
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(deduce (?x :out/a* 1) (?x :k/b* {:m 7}))",
+        "(concept (?x :out/a* 1) (?x :k/b* {:m 7}))",
     ],
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v))",
-        "(deduce (?x :out/t* ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :out/t* ?v) (?x :k/b* {:m ?v}))",
     ],
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
@@ -201,12 +201,12 @@ const CONSTANTS: [&[&str]; 8] = [
     &[
         r#"(concept (?x :k/b* {:m :open}) (?x :c/k _))"#,
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
     ],
     &[
         r#"(concept (?x :k/b* {:m 1}) (?x :c/k _))"#,
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m (natural ?v)}))",
+        "(concept (?x :out/a* ?v) (?x :k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -420,7 +420,7 @@ const SHAPES: [&[&str]; 7] = [
     &[
         "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:n ?v}))",
+        "(concept (?x :out/a* ?v) (?x :k/b* {:n ?v}))",
     ],
     &[
         "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
@@ -711,7 +711,7 @@ async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
 ) -> Result<()> {
     const HELD: &str = "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))";
     const WIDE: &str = "(concept (?x :k/b {:m ?v :n ?v}) (?x :c/k ?v))";
-    const READER: &str = "(deduce (?x :out/a* ?v) (?x :k/b {:n ?v}))";
+    const READER: &str = "(concept (?x :out/a* ?v) (?x :k/b {:n ?v}))";
     const SELECT: &str = "(select (?t :out/a* ?v))";
     let rules = |analyzer: &mut Analyzer, text: &str| -> (Vec<String>, Changes) {
         let checked = landed(analyzer, text);
@@ -873,7 +873,7 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
                    (claim (:raw/w* any) :xyz.out/w)
                    (concept (?x :k/p* ?v) (?x :c/any ?v))
                    (concept (?x :k/m* {{:m ?v}}) (?x :c/any ?v))
-                   (deduce (?x :out/w* ?v) {read}
+                   (concept (?x :out/w* ?v) {read}
                      ({{:source ?u :fallback "none"}} coalesce ?v))"#
             ))
             .await?;
@@ -933,7 +933,7 @@ fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Resul
                     let program = format!(
                         "(claim (:out/w* {into}) :xyz.out/w) {claim}
                          (concept (?x :k/b* {head}) (?x :c/any ?v))
-                         (deduce (?x :out/w* ?v) (?x :k/b* {read}))"
+                         (concept (?x :out/w* ?v) (?x :k/b* {read}))"
                     );
                     let checked = landed(&mut analyzer, &program);
                     let refused: Vec<_> = checked

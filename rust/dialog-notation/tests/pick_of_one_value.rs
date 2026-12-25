@@ -30,12 +30,12 @@ const CLAIMS: &str = "(claim (:k/r integer) :mx.k/r)
 fn forms(premise: &str) -> Vec<String> {
     vec![
         format!("(select {premise})"),
-        format!("(deduce (?x :o/m* ?v) {premise})"),
+        format!("(concept (?x :o/m* ?v) {premise})"),
         format!("(concept (?x :o/held {{:v ?v}}) {premise})"),
         format!("(concept (?x :o/held {{:v (max ?v)}}) {premise})"),
         format!("(effect (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
-        format!("(deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
+        format!("(concept (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
         format!("(select (?x :k/s* ?v) (unless {premise}))"),
     ]
 }
@@ -124,7 +124,7 @@ fn stored_before() -> Result<DeductiveRule> {
         &Analyzer::new()?,
         "(claim (:k/r* integer) :mx.k/r)
          (claim (:o/m* integer) :mx.o/m)
-         (deduce (?x :o/m* ?v) (?x :k/r* (max ?v)))",
+         (concept (?x :o/m* ?v) (?x :k/r* (max ?v)))",
     );
     checked
         .steps()
@@ -205,7 +205,7 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
 fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result<()> {
     let pick = "(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
     let (errors, _) = checked(&format!(
-        "{pick} (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
+        "{pick} (concept (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
     ))?;
     assert!(
         matches!(errors.as_slice(), [Error::Refused(_)]),
@@ -213,8 +213,8 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
     );
     let (errors, kept) = checked(&format!(
         "{pick} (claim (:k/most* integer) :mx.k/most)
-         (deduce (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
-         (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
+         (concept (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
+         (concept (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
     ))?;
     assert!(errors.is_empty() && kept, "{errors:?}");
     Ok(())

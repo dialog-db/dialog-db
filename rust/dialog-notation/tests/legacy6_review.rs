@@ -138,7 +138,7 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
 /// `deduce` in short, or the core `induce` that asserts or retracts it.
 fn written(kind: &str, head: &str, body: &str) -> String {
     match kind {
-        "deduce" => format!("(deduce {head} {body})"),
+        "deduce" => format!("(concept {head} {body})"),
         write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
     }
 }
@@ -217,7 +217,7 @@ fn it_refuses_a_mix_whatever_the_order_of_the_premises() {
     ] {
         for document in [
             format!("(select (?p :dst/any ?p) {body})"),
-            format!("(deduce (?p :dst/any ?p) {body})"),
+            format!("(concept (?p :dst/any ?p) {body})"),
         ] {
             let refused = refusals(&document);
             if !refused_at_check(&refused) {
@@ -270,7 +270,7 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
     }
     for document in [
         "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 1} math/sum ?r)))",
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :times 1} math/product ?r)))",
+        "(concept (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :times 1} math/product ?r)))",
     ] {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Refused(_)]) {
@@ -352,7 +352,7 @@ async fn it_concludes_a_natural8_sum_into_a_natural8_relation() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))";
+    let rule = "(concept (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let found = rows(&mut notebook, "(select (?p :c/n8 ?v))").await;
@@ -550,7 +550,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     notebook
         .submit(
             "(claim (:z/f float) :xyz.z/f) (assert (x:1 :z/f 0.0))
-             (deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math/quotient ?q))",
+             (concept (?p :dst/any ?q) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math/quotient ?q))",
         )
         .await?;
     let found = rows(&mut notebook, "(select (?p :dst/any ?v))")
@@ -580,12 +580,12 @@ async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(deduce (?p :c/i ?r) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))",
+            "(concept (?p :c/i ?r) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))",
             "(select (?p :c/i ?v))",
             "x:2 4",
         ),
         (
-            "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))",
+            "(concept (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))",
             "(select (?p :c/n ?v))",
             "x:2 120",
         ),
@@ -624,7 +624,7 @@ async fn it_reads_a_peers_rule_through_its_own_lenses() -> Result<()> {
     // relation then swapped to a natural one: what a peer of another
     // build, or one bypassing the check, stores.
     let single =
-        "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r))";
+        "(concept (?p :dst/any ?r) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r))";
     let mut relations = phase::Relations::new();
     let refused = phase::declare(
         &phase::read(&format!("{CLAIMS}\n{single}"))?,
@@ -754,7 +754,7 @@ fn stored_as_a_peer(single: &str, swaps: &[(&str, &str)]) -> Result<dialog_query
 #[dialog_common::test]
 async fn it_sums_a_peers_any_read_through_its_natural_lens() -> Result<()> {
     let mixed = stored_as_a_peer(
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(concept (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?y) ({:of ?x :with ?y} math/sum ?r))",
         &[("xyz.r/n", "xyz.a/any")],
     )?;
     let mut notebook = notebook(&[

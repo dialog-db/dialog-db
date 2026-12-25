@@ -70,7 +70,7 @@ fn documents() -> Vec<(&'static str, String)> {
         ("16 names", names().map(uses).collect()),
         (
             "rule and effect",
-            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+            "(concept (?t :k400/loud ?x) (?t :k7/v ?x))
              (claim (:k400/loud text) :app.k400/loud)
              (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
              (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))"

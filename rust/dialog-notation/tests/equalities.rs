@@ -68,7 +68,7 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 
 /// What a rule is written as, its premises at `%`.
 const FORMS: [&str; 4] = [
-    "(deduce (?t :out/v* ?v) %)",
+    "(concept (?t :out/v* ?v) %)",
     "(concept (?t :k/v* {:v ?v}) %)",
     "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
@@ -147,7 +147,7 @@ fn it_holds_an_equality_written_both_ways_once() -> Result<()> {
     for (one, other) in [("?v", "1"), ("?v", "?w"), ("?v", "\"a\"")] {
         let of = |ties: &str| {
             rules(&format!(
-                "(deduce (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
+                "(concept (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
             ))
         };
         let once = of(&format!("(unless ({one} = {other}))"))?;
@@ -175,7 +175,7 @@ fn it_tells_apart_rules_that_compare_other_things() -> Result<()> {
     ];
     let mut found = std::collections::BTreeSet::new();
     for body in bodies {
-        match rules(&format!("(deduce (?t :out/v* [?v ?w ?n]) {body})"))? {
+        match rules(&format!("(concept (?t :out/v* [?v ?w ?n]) {body})"))? {
             Ok(rules) => found.extend(rules),
             Err(why) => panic!("{body}: {why:?}"),
         }

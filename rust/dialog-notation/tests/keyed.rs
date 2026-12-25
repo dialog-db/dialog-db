@@ -220,8 +220,8 @@ const DISPLAY: &str = r#"
     (claim (:display/markup {text text}) :xyz.display)
     (assert (thing:a :thing/name "A"))
     (assert (thing:a :thing/note "note A"))
-    (deduce (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
-    (deduce (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
+    (concept (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
+    (concept (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
 "#;
 
 /// Two rules for one entity, told apart by the key: a key constant reads
@@ -344,7 +344,7 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
         "{written:?}"
     );
     for rule in [
-        "(deduce (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
+        "(concept (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
         "(induce {:when   #{(?l :list/at ?at)
                             (?l :list/member ?i)}
                   :assert #{(?l :list/item {?at ?i})}})",

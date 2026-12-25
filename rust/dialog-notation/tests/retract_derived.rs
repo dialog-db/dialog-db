@@ -18,7 +18,7 @@ mod filesystem;
 const CLAIMS: &str = r#"(claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/loud text) :xyz.todo/loud)
     (assert (todo:1 :todo/title "A"))"#;
-const RULE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const RULE: &str = "(concept (?t :todo/loud ?x) (?t :todo/title ?x))";
 
 /// `text` applied, and what its forms did with facts ([`facts`]): `+` for one
 /// asserted, `-` for one taken, `0` for one not stored.
@@ -228,7 +228,7 @@ async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
     }
     // A value the branch stored, whose place a form takes, is not there,
     // also where a rule derives the relation.
-    let rule = "(deduce (?t :todo/title ?x) (?t :todo/loud ?x))";
+    let rule = "(concept (?t :todo/title ?x) (?t :todo/loud ?x))";
     for (setup, stored, new) in [("", "A", "B"), (rule, "C", "D")] {
         let held = format!(r#"{setup} (assert (todo:1 :todo/title "{stored}"))"#);
         did(&mut analyzer, &branch, env, &held).await?;

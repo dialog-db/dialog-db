@@ -265,7 +265,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
         .await?;
     let rows = notebook
         .submit(&format!(
-            "{claims} (deduce (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
+            "{claims} (concept (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
                (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
              (select (?b :board/view ?v))"
         ))
@@ -325,7 +325,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         ),
         (
             "(claim (:todo/view {:html any}) :app.todo/view)
-             (deduce (?t :todo/view {:html [:p ?x]}) (?t :todo/title ?x :in ?layer))",
+             (concept (?t :todo/view {:html [:p ?x]}) (?t :todo/title ?x :in ?layer))",
             "x",
         ),
         (
@@ -407,7 +407,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
 fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
     let text = "(claim (:todo/title text) :app.todo/title)
          (claim (:todo/seen text) :app.todo/seen)
-         (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
+         (concept (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
     let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
     let errors: Vec<Error> = checked
         .refusals()

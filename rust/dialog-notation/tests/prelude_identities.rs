@@ -96,8 +96,8 @@ const SHAPES: &[Shape] = &[
     (
         "a short deduce",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (?t :n/b ?y))",
-            "(deduce (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
+            "(concept (?t :n/out ?x) (?t :n/a ?x) (?t :n/b ?y))",
+            "(concept (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
             "(deduce {:when #{(?t :n/a ?x) (?t :n/b ?y)} :assert #{(?t :n/out ?x)}})",
         ],
         &["deduce rule:jVb5s4qwJgUj7u3X65maugEzxhbp3nZ2JSTrVNdVVqq"],
@@ -105,8 +105,8 @@ const SHAPES: &[Shape] = &[
     (
         "a short deduce that negates",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
-            "(deduce (?u :n/out ?y) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
+            "(concept (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
+            "(concept (?u :n/out ?y) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
             "(deduce {:when #{(unless (?t :n/b ?x)) (?t :n/a ?x) (unless (?t :n/c ?x))}
                       :assert #{(?t :n/out ?x)}})",
         ],
@@ -115,24 +115,24 @@ const SHAPES: &[Shape] = &[
     (
         "one unless of two premises",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
-            "(deduce (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
+            "(concept (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
+            "(concept (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
         ],
         &["deduce rule:8UEC5QnqXtR5zMHRTNTftPxLG8p4qzUXZqWNLiMAwfr3"],
     ),
     (
         "a deduce* of two facts",
         &[
-            "(deduce* [(?t :n/out ?x) (?t :n/more ?x)] (?t :n/a ?x) (unless (?t :n/b ?x)))",
-            "(deduce* [(?u :n/more ?y) (?u :n/out ?y)] (unless (?u :n/b ?y)) (?u :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x) (unless (?t :n/b ?x))} :assert #{(?t :n/out ?x) (?t :n/more ?x)}})",
+            "(deduce {:when #{(unless (?u :n/b ?y)) (?u :n/a ?y)} :assert #{(?u :n/more ?y) (?u :n/out ?y)}})",
         ],
         &["deduce rule:FPyfX6ZLncJypoS1kEbzwE3kBVrFqdywwMfpZi3S9114"],
     ),
     (
         "a deduce of a fact with no subject, its value a record",
         &[
-            "(deduce (:n/note {:x ?x}) (?t :n/a ?x))",
-            "(deduce (:n/note {:x ?y}) (?invocation :n/a ?y))",
+            "(concept (:n/note {:x ?x}) (?t :n/a ?x))",
+            "(concept (:n/note {:x ?y}) (?invocation :n/a ?y))",
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
         ],
         &["deduce rule:GhviHEx2z8rWiBLzGo4cDEUY9aekeQQ4S5qZwM3uzR19"],
@@ -140,21 +140,21 @@ const SHAPES: &[Shape] = &[
     (
         "a deduce of a fact with no subject, its value a variable",
         &[
-            "(deduce (:n/out ?x) (?t :n/a ?x))",
-            "(deduce (:n/out ?y) (?invocation :n/a ?y))",
+            "(concept (:n/out ?x) (?t :n/a ?x))",
+            "(concept (:n/out ?y) (?invocation :n/a ?y))",
         ],
         &["deduce rule:GnALhXHZCRUyeYnsXT2o8Q5FG1G48WQ8sPQL6jQgVXJq"],
     ),
     (
         "a deduce of a fact with no subject, its value a constant",
-        &["(deduce (:n/out \"some\") (?t :n/a ?x))"],
+        &["(concept (:n/out \"some\") (?t :n/a ?x))"],
         &["deduce rule:A5pUF1ZoVxmJJ53VNDcvFGW1BnAc1Fsf2zy8GQ92zAXv"],
     ),
     (
         "a deduce of two facts with no subject",
         &[
-            "(deduce* [(:n/out ?x) (:n/note {:x ?x})] (?t :n/a ?x))",
-            "(deduce* [(:n/note {:x ?y}) (:n/out ?y)] (?t :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x) (:n/note {:x ?x})}})",
+            "(deduce {:when #{(?t :n/a ?y)} :assert #{(:n/note {:x ?y}) (:n/out ?y)}})",
         ],
         &["deduce rule:A51zcjakg9wWuYJTYnGnn26jtxatSfB8421SkRxGPeEm"],
     ),
@@ -259,11 +259,11 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
     (
-        "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
+        "(concept (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
         "a26472756c65a3647768656e81a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e6566646564756365a1627e30a1637468656978797a2e6e2f6f757466756e6c65737382a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f636b63617264696e616c697479636f6e6566666f726d617406",
     ),
     (
-        "(deduce (:n/note {:x ?x}) (?t :n/a ?x))",
+        "(concept (:n/note {:x ?x}) (?t :n/a ?x))",
         "a26472756c65a2647768656e82a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1636d61708182a165746578743a6178a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6b78797a2e6e2f6e6f74653a666173736572746b656e746974792f66726f6d6664656475636581a3626973a1656d61746368a1636d61708182a165746578743a6178a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a1637468656a78797a2e6e2f6e6f746566666f726d617406",
     ),
     (
