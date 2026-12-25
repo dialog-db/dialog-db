@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A composite reads a scalar once, however often it names it
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
+
 ### A composite costs what its bytes do, however deep it nests
 
 [#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
@@ -28,8 +50,7 @@ What this changes for you:
 
 - Putting the parts of a composite in order, to make, compare or read it, takes
   at most its depth times its parts. Nearly every value takes its parts alone,
-  whatever its depth. A long text that is named many times still costs its
-  length each time ([#1721](https://github.com/dialog-db/dialog-db/issues/1721)).
+  whatever its depth.
 - A set of many composites is made several times as fast.
 - A composite read from JSON is written once, not again for each level.
 - The bytes, the order and the reference of every composite are as before, and
