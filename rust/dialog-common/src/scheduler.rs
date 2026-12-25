@@ -771,11 +771,16 @@ where
         };
         away.sort_by_key(|(number, ..)| *number);
         let mut context = Context::from_waker(Waker::noop());
-        for (_, work, is_wanted) in &mut away {
+        for (number, work, is_wanted) in &mut away {
             let _for_another = (!*is_wanted).then(ForAnother::enter);
             // Its own joiners are told if it ends, and meet its panic if it
             // panics: the rest of the work still needs a keeper.
-            let _ = catch_unwind(AssertUnwindSafe(|| work.poll_unpin(&mut context)));
+            let polled = catch_unwind(AssertUnwindSafe(|| work.poll_unpin(&mut context)));
+            if polled.is_err() {
+                // Polled again it panics before it can take back the note of
+                // a wake it made, so it would be polled for ever.
+                self.stir.lock().woken.remove(number);
+            }
         }
         // Noted work that is gone has nobody left to want it.
         let mut stirred = self.stir.lock();
@@ -1504,6 +1509,43 @@ mod tests {
         assert_eq!(answered, Ok(3));
         assert!(scheduler.stir.lock().kept);
         assert_eq!(poll_once(&mut left), Poll::Ready(2));
+        assert!(catch_unwind(AssertUnwindSafe(|| poll_once(&mut panics))).is_err());
+    }
+
+    /// Work that wakes itself and panics in one poll is polled once: it is not
+    /// found woken again at every turn.
+    ///
+    /// Native only: in a browser a panic ends the whole program.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_polls_work_that_woke_itself_and_panicked_no_more() {
+        let scheduler = Scheduled::new(64);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut panics = Box::pin(scheduler.join("site", 1, Priority::Demand, || {
+            let polls = polls.clone();
+            async move {
+                a_turn().await;
+                std::future::poll_fn(|context| -> Poll<u8> {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    context.waker().wake_by_ref();
+                    panic!("as this test asks")
+                })
+                .await
+            }
+        }));
+        let gate = Gate::default();
+        let mut other = Box::pin(scheduler.join("site", 2, Priority::Demand, || gate.work(2)));
+        assert!(poll_once(&mut panics).is_pending());
+        assert!(poll_once(&mut other).is_pending());
+        assert!(scheduler.stir.lock().kept);
+
+        for _ in 0..TURNS {
+            a_turn().await;
+        }
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert!(scheduler.stir.lock().woken.is_empty());
+        gate.open();
+        assert_eq!(poll_once(&mut other), Poll::Ready(2));
         assert!(catch_unwind(AssertUnwindSafe(|| poll_once(&mut panics))).is_err());
     }
 
