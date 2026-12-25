@@ -485,10 +485,9 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
 /// read would match the number as its own claim holds it while the join
 /// compares in the type the reads share, so the rows would be wrong. One
 /// number type, and the same tie under `unless` or as `!=` (which
-/// compare through the join), are accepted. A variable read as `any` too is
-/// refused alike, and beside a natural, tied to a number that is none, `0.1`,
-/// as matching nothing; where the read of `any` says `float`, `(?p :src/any
-/// (float ?x))`, the two reads are one type and it is accepted.
+/// compare through the join), are accepted, and so is a variable read as
+/// `any` beside `float`. One read as `any` beside a natural is refused, and,
+/// tied to a number that is none, `0.1`, as matching nothing.
 #[dialog_common::test]
 async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types() -> Result<()> {
     let mut wrong = Vec::new();
@@ -507,8 +506,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     };
     for reads in [
         "(?p :src/n ?x) (?p :src/f ?x)",
-        "(?p :src/any ?x) (?p :src/f2 ?x)",
-        "(?p :src/f2 ?x) (?p :src/any ?x)",
+        "(?p :src/f ?x) (?p :src/n ?x)",
     ] {
         for tie in ties {
             for document in forms(reads, tie) {
@@ -524,8 +522,8 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     }
     for reads in [
         "(?p :src/f ?x) (?p :src/f2 ?x)",
-        "(?p :src/any (float ?x)) (?p :src/f2 ?x)",
-        "(?p :src/f2 ?x) (?p :src/any (float ?x))",
+        "(?p :src/any ?x) (?p :src/f2 ?x)",
+        "(?p :src/f2 ?x) (?p :src/any ?x)",
     ] {
         for tie in ties {
             for document in forms(reads, tie) {
@@ -600,20 +598,21 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     )
     .await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1))")
+        .submit("(deduce (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f ?x) (?x = 0.1))")
         .await;
+    let refused = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Refused(_));
     let refused = match &submitted {
         Ok((_, said)) => said
             .iter()
-            .any(|said| matches!(said.refusal, Some(Error::Unsupported(_)))),
-        Err(error) => matches!(error.downcast_ref::<Error>(), Some(Error::Unsupported(_))),
+            .any(|said| said.refusal.as_ref().is_some_and(refused)),
+        Err(error) => error.downcast_ref::<Error>().is_some_and(refused),
     };
     assert!(refused, "{submitted:?}");
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert!(rows.is_empty(), "{rows:?}");
-    // Read as `float` in both, it concludes x:1.
+    // Read as `any` and as `float`, it concludes x:1.
     notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/any (float ?x)) (?p :src/f2 ?x) (?x = 0.1))")
+        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1))")
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");

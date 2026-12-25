@@ -1340,7 +1340,7 @@ enum Read {
 /// 2026-12-16, "Approve narrowing"): in milestone 1 Dialog-DB computes
 /// arithmetic exactly only within one number type, and exactness across
 /// number types is milestone 1.2's (`design/notation-requirements.md`).
-/// A term read as `any`, or as two number types (`(?p :a/any ?x) (?p
+/// A term read as `any`, or as two number types (`(?p :a/n ?x) (?p
 /// :a/f ?x)`), is no one type, so it is refused too. Two exceptions
 /// are what the formula is: a quotient is a float whatever it divides
 /// (the maintainer, 2026-12-15), so its operands are of one type and
@@ -1370,15 +1370,16 @@ fn mixed(
     // member or a concept's field, or that `unless` reads too, which
     // Dialog-DB does not narrow, keeps `any` beside its other types.
     let plain = super::resolve::plain_holes(premises, relations);
-    // One declared type does not narrow a hole for arithmetic, as it does
-    // not a number tied to one (`super::resolve::tied_across_number_types`):
-    // a stored fraction is not read through it as the number the arithmetic
-    // compares, so `0` would equal `0.1`. Beside one the hole keeps `any`
-    // and is refused; beside two declared types `any` adds nothing, and the
-    // two are refused as such.
+    // Only `float` narrows a hole for arithmetic, as it does a number tied
+    // to one (`super::resolve::tied_across_number_types`). Beside another
+    // type the hole keeps `any` and is refused; beside two declared types
+    // `any` adds nothing, and the two are refused as such.
     let narrowed = |kinds: Vec<Type>| -> Option<Vec<Type>> {
         let held = super::resolve::held(kinds);
-        (!matches!(held.as_slice(), [Type::Word(_)])).then_some(held)
+        match held.as_slice() {
+            [Type::Word(word)] if word != "float" => None,
+            _ => Some(held),
+        }
     };
     let mut unnarrowed = unnarrowed.clone();
     for premise in premises {

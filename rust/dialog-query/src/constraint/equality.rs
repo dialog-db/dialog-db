@@ -155,18 +155,18 @@ impl Equality {
     }
 
     /// Whether `this_val` and `is_val`, the values of the terms `this` and
-    /// `is`, are one value as this constraint decides it. Two variables of
-    /// declared types are compared as one variable read by both reads
-    /// them: through the meet of their types ([`Kind::intersect`]), as a
-    /// join of the two reads binds one variable of that type, so a peer's
-    /// `2^53 + 1` read as `any` and a `float:` read of it are one value
-    /// here as they are one in the join, and `!=`, which is the absence
-    /// of this, keeps exactly the rows the join leaves out. A value the
-    /// meet does not read is no value of the joined variable, so it equals
-    /// nothing. Any other pair, a constant among them, is compared as it
-    /// was read ([`Self::holds`]): a literal takes its reading of the
-    /// variable's type at planning (`read_literals`).
+    /// `is`, are one value as this constraint decides it. Two numbers are
+    /// compared as each was read ([`Self::holds`]), as a join of the two
+    /// reads meets them: `4.3` read as `any` is not the natural `4` (#1081),
+    /// and `!=`, the absence of this, keeps exactly the rows the join leaves
+    /// out. Two other values of variables of declared types are compared
+    /// through the meet of their types ([`Kind::intersect`]): one the meet
+    /// does not read is no value of the joined variable, so it equals
+    /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        if this_val.data_type().is_number() && is_val.data_type().is_number() {
+            return Self::holds(this_val, is_val);
+        }
         let meet = match (this, is) {
             (Term::Variable { .. }, Term::Variable { .. }) => this
                 .kind()

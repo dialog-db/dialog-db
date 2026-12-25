@@ -305,21 +305,24 @@ async fn a_join_meets_one_number_in_every_order_its_premises_run_in() -> anyhow:
     let mut wrong = Vec::new();
     for one in DECLARED {
         for other in DECLARED {
-            // A read of no type takes the type of the read it is joined with.
-            let (by, beside) = (one.1.or(other.1), other.1.or(one.1));
+            // Each read gives the number through its own type, and one of no
+            // type the number as it is stored (#1081).
+            let read = |value: &Value, by: Option<Type>| match by {
+                Some(by) => value.clone().viewed_as(by),
+                None => Some(value.clone()),
+            };
             let expected: BTreeSet<Entity> = held
                 .iter()
-                .filter(|(_, first, second)| match (by, beside) {
-                    (Some(by), Some(beside)) => {
+                .filter(|(_, first, second)| match one.1.or(other.1) {
+                    Some(_) => {
                         let numbers = [first, second].map(|it| it.data_type().is_number());
-                        let read = first.clone().viewed_as(by);
-                        let met = second.clone().viewed_as(beside);
+                        let met = read(second, other.1);
                         numbers == [true, true]
-                            && read.is_some_and(|read| {
-                                met.is_some_and(|met| read.number() == met.number())
+                            && read(first, one.1).is_some_and(|first| {
+                                met.is_some_and(|met| first.number() == met.number())
                             })
                     }
-                    _ => match first.data_type().is_number() {
+                    None => match first.data_type().is_number() {
                         true => first.number() == second.number(),
                         false => first == second,
                     },
@@ -880,15 +883,10 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                 let pair = paired(declared, cardinality, picks.then_some(policy))?;
                 let mut reads = Vec::new();
                 for cycle in [Cycle::None, Cycle::Whole, Cycle::Mark, Cycle::Own] {
-                    // A component elects nothing for a field that a rule
-                    // concluding the whole concept gives: under one it
-                    // answers both numbers, whatever type declares them
-                    // (#1292). It does not fold either, so a concept with
-                    // a pick answers nothing where the cycle runs through
+                    // A component does not fold, so a concept with a pick
+                    // answers nothing where the cycle runs through
                     // another of its fields, numbers or not.
-                    if (cycle == Cycle::Whole && policy == "one")
-                        || (picks && matches!(cycle, Cycle::Whole | Cycle::Mark))
-                    {
+                    if picks && matches!(cycle, Cycle::Whole | Cycle::Mark) {
                         continue;
                     }
                     let mut registry = RuleRegistry::new();

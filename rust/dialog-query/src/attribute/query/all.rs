@@ -1443,6 +1443,10 @@ impl AttributeQueryAll {
                 // literals only to their own type; a bound that cannot adapt
                 // pushes nothing (the residual comparison filters every row
                 // of that type anyway).
+                //
+                // A `float` reads many stored numbers as one (2^53 + 1 as
+                // 2^53), so an inclusive bound on what it reads is pushed as
+                // the next float, and the row filter decides.
                 if let Some(kind) = from.is.kind().as_ref()
                     && let Some(interval) = kind
                         .refinement()
@@ -1450,6 +1454,7 @@ impl AttributeQueryAll {
                     && let Some((data_type, across)) =
                         pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
+                    let float = !across && data_type == Type::Float;
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
                         let Some(value) =
@@ -1457,9 +1462,18 @@ impl AttributeQueryAll {
                         else {
                             continue;
                         };
-                        selector = Some(push_bound(selector.take(), value, bound.inclusive, lower));
+                        // A number that reads below a float is itself below
+                        // it, and one that reads above it above.
+                        let pushed = match float && bound.inclusive {
+                            true => widened(&value, lower),
+                            false => Some(value),
+                        };
+                        if let Some(value) = pushed {
+                            selector =
+                                Some(push_bound(selector.take(), value, bound.inclusive, lower));
+                        }
                     }
-                    if across {
+                    if across || float {
                         selector = selector.map(Selector::across_numbers);
                     } else if from.ranged {
                         selector = selector.map(Selector::narrowing_numbers);
@@ -1555,6 +1569,26 @@ pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
         }
         term => term.kind(),
     }
+}
+
+/// The bound on stored numbers an inclusive bound on what a `float` reads
+/// stands for: the float next to `bound` on its far side, admitted. A number
+/// past that one reads as it, or as one past it. `None` where there is no
+/// such float: nothing is pushed, and the row filter decides alone.
+fn widened(bound: &Value, lower: bool) -> Option<Value> {
+    // A whole bound is read as a float first, as the view reads a whole
+    // number.
+    let Value::Float(number) = bound.clone().viewed_as(ValueDataType::Float)? else {
+        return None;
+    };
+    if !number.is_finite() {
+        return None;
+    }
+    let neighbour = match lower {
+        true => number.next_down(),
+        false => number.next_up(),
+    };
+    neighbour.is_finite().then_some(Value::Float(neighbour))
 }
 
 /// Whether a range of the stored number holds each row that a comparison over
@@ -1951,6 +1985,22 @@ mod tests {
         assert_eq!(upper.value, Value::Float(30.0));
         assert!(!upper.inclusive);
         assert!(selector.value_lower().is_none());
+
+        // An inclusive one reaches the next float: a decimal just above 30
+        // reads as `30.0` too.
+        let kind = Kind::from(Type::Float)
+            .with_interval(&Value::UnsignedInt(30), true, false)
+            .expect("numeric admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::from(the!("person/age")),
+            Term::<Entity>::var("e"),
+            Term::var("v").with_kind(kind),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        let upper = selector.value_upper().expect("the bound is pushed");
+        assert_eq!(upper.value, Value::Float(30f64.next_up()));
+        assert!(upper.inclusive);
 
         // Both sides of a two-sided interval push together.
         let kind = Kind::from(Type::UnsignedInt)

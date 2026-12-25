@@ -807,21 +807,15 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         }
     }
     // A number written out tied to a variable read as `any` and as `float`
-    // is refused at the check (the maintainer, 2026-12-16, "Approve
-    // narrowing"), and taken where the read of `any` says `float`.
+    // finds the row that holds it in both (#1211).
     for read in [
         "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
         "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
     ] {
-        let refused = notebook.submit(read).await;
-        if !unsupported(&refused) {
-            wrong.push(format!("{read}: {:?}", refused.map(|(rows, _)| rows)));
-        }
-        let typed = read.replace(":a/any ?x", ":a/any (float ?x)");
-        let (rows, said) = notebook.submit(&typed).await?;
+        let (rows, said) = notebook.submit(read).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();
         if found != ["x:1"] || said.iter().any(|said| said.refusal.is_some()) {
-            wrong.push(format!("{typed}: {found:?} {said:?}"));
+            wrong.push(format!("{read}: {found:?} {said:?}"));
         }
     }
     // A rule concluding such a variable into an `any` field is accepted

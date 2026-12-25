@@ -3615,8 +3615,9 @@ pub(crate) fn any_reads(
 
 /// The first equality of `premises` that must hold and ties a number
 /// written out to a variable that facts of claims of two number types
-/// read, `any` counted as one, with the refusal of it: `(?p :a/any ?x)
-/// (?p :a/f ?x) (?x = 0.1)`. A variable tied to a constant is that
+/// read, `any` counted as one, with the refusal of it: `(?p :a/n ?x)
+/// (?p :a/f ?x) (?x = 1)`. `any` beside `float` is not counted: a number is
+/// found by its value in both (#1081). A variable tied to a constant is that
 /// constant in every read of it (`crate::phase::closure`), and each read
 /// matches the constant as its own claim holds it, while the reads joined
 /// through the variable compare in the type they share
@@ -3666,6 +3667,18 @@ pub(crate) fn tied_across_number_types(
         .filter(|(_, kind, _)| matches!(kind, Type::Any))
         .map(|(name, _, _)| name)
         .collect();
+    // A hole a record's member or a concept's field reads, or `unless`
+    // beside a read that must hold.
+    let mut kept = unless_holes(premises, &[], relations);
+    for premise in premises {
+        let plain = plain_holes(std::slice::from_ref(premise), relations);
+        let read = [Member::at(premise.clone(), Vec::new())];
+        kept.extend(
+            any_reads(&read, relations)
+                .into_iter()
+                .filter(|name| !plain.contains(name)),
+        );
+    }
     let any = Type::Any;
     // The classes the equalities of two variables tie, each by a root.
     let mut root: std::collections::BTreeMap<String, String> = Default::default();
@@ -3731,12 +3744,14 @@ pub(crate) fn tied_across_number_types(
                 )),
             ));
         }
-        // Beside a hole a tied number is of two types, whichever type the
-        // other reads give it: through `integer` or `natural` a stored
-        // fraction reads rounded down while the number matches it exactly,
-        // and through `float` a rule or a concept compares the number
-        // exactly with the hole.
-        if in_class(&holes)
+        // A read of `any` gives each number as it is stored (#1081), so a
+        // number tied to a hole beside a `float` is found by its exact
+        // value in both reads. Beside another type, or where the hole is no
+        // fact's own value, the tied number is of two types.
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if word == "float");
+        if in_class(&holes) && float && !in_class(&kept) {
+            read = narrowed;
+        } else if in_class(&holes)
             && !read.iter().any(|kind| matches!(kind, Type::Any))
             && read.iter().any(|kind| matches!(kind, Type::Word(_)))
         {

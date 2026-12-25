@@ -12,6 +12,7 @@ pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
 pub use plan::*;
+pub(crate) use plan::{field_kind, holds_every_number};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -25,9 +26,9 @@ use crate::rule::types::TypeEnv;
 use crate::schema::{RANGE_SCAN_COST, Requirement};
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
-use crate::{Environment, Premise};
+use crate::types::Any;
+use crate::{Environment, Premise, Term};
 use core::mem;
-use core::ptr;
 use std::sync::Arc;
 
 /// Greedily orders a rule's premises into an execution plan.
@@ -223,6 +224,7 @@ impl Planner {
             // A read that only widens in a layer another premise binds is
             // taken after every premise that can run.
             let mut best: Option<(bool, usize, usize, Environment)> = None;
+            let ranged = Waits::of(&remaining, &asked, &bound, proved, relative);
             for (index, premise) in remaining.iter().enumerate() {
                 let (needs, asked) = &mut asked[index];
                 if matches!(premise, Premise::Unless(_)) {
@@ -246,7 +248,8 @@ impl Planner {
                 let Ok(binds) = needs.feasible(&bound) else {
                     continue;
                 };
-                let narrowed = narrowed_cost(premise, &bound, proved);
+                let narrowed = narrowed_cost(premise, &bound, proved)
+                    .or_else(|| proved.and_then(|_| keyed_cost(premise, &bound)));
                 let relative_cost = relative_cost(premise, &bound, relative);
                 // A read that a constant also narrows keeps that cost where
                 // it is lower: the run-time range only adds to it.
@@ -259,7 +262,9 @@ impl Planner {
                     .or(narrowed)
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
-                let cost = ranging_cost(cost, premise, &binds, &bound, &remaining, relative);
+                let cost = ranged
+                    .as_ref()
+                    .map_or(cost, |waits| waits.cost(index, cost));
                 // Of two premises estimated alike, the one whose bindings
                 // let more of the remaining filters run is taken: the
                 // filters then cut the rows the other is read for. Only
@@ -412,9 +417,13 @@ impl Planner {
             true => tied_to_sized(&self.premises, &types),
             false => None,
         };
+        let keys = match &proved {
+            Some(proved) => entry_keys(&self.premises, proved, &types),
+            None => Vec::new(),
+        };
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
-            match plan::apply_types(premise, &types) {
+            match within_keys(plan::apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()
@@ -425,11 +434,16 @@ impl Planner {
                     ))));
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
                     plan::viewed_outputs(
                         formula,
                         outputs.as_ref().unwrap_or(&*types),
                         &mut premises,
                     );
+                }
+                Premise::Unless(Negation(Proposition::Formula(formula))) => {
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
+                    premises.push(Premise::Unless(Negation(Proposition::Formula(formula))));
                 }
                 premise => premises.push(premise),
             }
@@ -613,6 +627,327 @@ fn narrowed_cost(
     query.narrowed_estimate(bound, proved?)
 }
 
+/// The attribute variable of each read of a collection's entries whose key
+/// `proved` names, with the type of that key: `dialog/attribute-parts` gives
+/// the key of the attribute the read binds, and a comparison of the key with
+/// a constant has put its interval in the key's type.
+fn entry_keys(premises: &[Premise], proved: &Environment, types: &TypeEnv) -> Vec<(String, Kind)> {
+    let mut keys = Vec::new();
+    for premise in premises {
+        let Premise::Assert(Proposition::Formula(FormulaQuery::AttributeParts(_))) = premise else {
+            continue;
+        };
+        let parameters = premise.parameters();
+        let named = |cell: &str| parameters.get(cell).and_then(|term| term.name());
+        if let (Some(attribute), Some(key)) = (named("of"), named("name"))
+            && proved.contains(key)
+            && let Some(kind) = types.get(key)
+        {
+            keys.push((attribute.to_string(), kind.clone()));
+        }
+    }
+    keys
+}
+
+/// `premise`, a read of a collection's entries narrowed to those whose key is
+/// in the range `keys` gives its attribute variable. Any other premise as it
+/// is.
+fn within_keys(premise: Premise, keys: &[(String, Kind)]) -> Premise {
+    if let Premise::Assert(Proposition::Attribute(query)) = &premise
+        && let Some(name) = query.the().name()
+        && let Some((_, key)) = keys.iter().find(|(attribute, _)| attribute == name)
+        && let Some(within) = query.within_keys(key)
+    {
+        return Premise::Assert(Proposition::Attribute(Box::new(within)));
+    }
+    premise
+}
+
+/// The cost of an attribute read of a collection's entries that a comparison
+/// of the key with a constant narrows: a scan of a range, or, once its
+/// entity is bound, one below the read of the whole collection it ranges, as
+/// [`relative_cost`] has it. `None` for any other premise.
+fn keyed_cost(premise: &Premise, bound: &Environment) -> Option<usize> {
+    let Premise::Assert(Proposition::Attribute(query)) = premise else {
+        return None;
+    };
+    if !query.takes_key_range(bound) {
+        return None;
+    }
+    match query.of().is_bound(bound) {
+        true => Some(premise.estimate(bound)?.saturating_sub(1)),
+        false => Some(RANGE_SCAN_COST),
+    }
+}
+
+/// Which of the premises still to plan are better read after others, by what
+/// those bind, and which are those others.
+///
+/// A read of a collection's entries under a range of their keys reads the
+/// range alone, and of one entity alone, only where both are known when it is
+/// read. So it waits:
+///
+/// - for a bound another premise can bind, now or once others have: a bound
+///   may be computed from facts, by any number of formulas. Not for one that
+///   is read of the entries' own values: there is one of those for each
+///   entry, and the list has to be read for them;
+/// - for its entity, where another premise can bind it that does not read
+///   the entries' own values. Where a variable holds the bound, that premise
+///   is also itself of something known, or shares a variable with what binds
+///   the bound: the page a window is of names the list and holds the bounds.
+///   One that has nothing to do with the bound is not waited for: the read
+///   would be made once for each pair of an entity and a bound, where the
+///   range of every entity's collection is read once for each bound. One that
+///   reads the values is about the members here too.
+///
+/// Where nothing else can come to bind either, it waits for nothing. Nor does
+/// it once the entries' value is bound, as it is a lookup of that value then,
+/// nor for a premise that waits for it: two lists whose keys are compared
+/// with each other, or that are of one entity, are read one after the other.
+///
+/// Where another premise can come to bind the values, the premises it waits for
+/// cost no more than a ranged scan, so that one is not planned before them: a
+/// window is a few facts that range a long list, and the estimate has no count
+/// of either. They cost less than one where its list is known once they are
+/// read, as nothing is better planned before them then, not even what a
+/// comparison of its own narrows. Where no premise can bind the values, they
+/// cost what they do: one planned after them is read again for each bound.
+struct Waits {
+    /// The premises that wait.
+    reads: Vec<Waiting>,
+    /// The premises that can be read now.
+    feasible: Vec<usize>,
+}
+
+/// A read of [`Waits`].
+struct Waiting {
+    /// The premise that waits.
+    reader: usize,
+    /// Those that lead to what it waits for.
+    suppliers: Vec<usize>,
+    /// The most one of those costs, where another premise can come to bind
+    /// the values this one reads ([`rivalled`]).
+    most: Option<usize>,
+}
+
+impl Waits {
+    /// `None` where nothing waits.
+    fn of(
+        remaining: &[Premise],
+        asked: &[(Needs, Option<Option<usize>>)],
+        bound: &Environment,
+        proved: Option<&Environment>,
+        relative: Option<&[RelativeBound]>,
+    ) -> Option<Self> {
+        // Only a comparison gives a key a range.
+        if proved.is_none() && relative.is_none() {
+            return None;
+        }
+        let relative = relative.unwrap_or(&[]);
+        let mut reads = Vec::new();
+        for (index, premise) in remaining.iter().enumerate() {
+            let awaits = awaits_relative_bound(premise, bound, relative);
+            let ranged = awaits
+                || relative_cost(premise, bound, Some(relative)).is_some()
+                || match premise {
+                    Premise::Assert(Proposition::Attribute(query)) => query.takes_key_range(bound),
+                    Premise::Assert(Proposition::Concept(query)) => {
+                        proved.is_some_and(|proved| query.takes_key_range(bound, proved))
+                    }
+                    _ => false,
+                };
+            if !ranged {
+                continue;
+            }
+            let (entity, values) = members(premise).unwrap_or_default();
+            if !values.is_empty() && values.iter().all(|value| bound.contains(value)) {
+                continue;
+            }
+            let mut suppliers = Vec::new();
+            if awaits {
+                for range in relative {
+                    if !bound.contains(&range.other) && compares_key_with(premise, range) {
+                        suppliers.extend(supplying(&range.other, index, &values, asked, bound));
+                    }
+                }
+            }
+            let mut listed = true;
+            if let Some(entity) = entity
+                && !bound.contains(&entity)
+            {
+                let entities = supplying(&entity, index, &values, asked, bound);
+                let shared = |name: &str| {
+                    let mut others = suppliers.iter().flat_map(|at: &usize| asked[*at].0.joins());
+                    name != entity && (bound.contains(name) || others.any(|other| other == name))
+                };
+                let narrows =
+                    |at: &usize| of_one_entity(&remaining[*at]) || asked[*at].0.joins().any(shared);
+                // A bound no variable holds is known of every list alike.
+                let written = !relative
+                    .iter()
+                    .any(|range| compares_key_with(premise, range));
+                listed = !entities.is_empty() && (written || entities.iter().any(narrows));
+                if listed {
+                    suppliers.extend(entities);
+                }
+            }
+            if !suppliers.is_empty() {
+                let rivalled = rivalled(index, &values, &suppliers, remaining, asked, bound);
+                let most = match listed {
+                    true => RANGE_SCAN_COST - 1,
+                    false => RANGE_SCAN_COST,
+                };
+                reads.push(Waiting {
+                    reader: index,
+                    suppliers,
+                    most: rivalled.then_some(most),
+                });
+            }
+        }
+        if reads.is_empty() {
+            return None;
+        }
+        let feasible = (0..asked.len())
+            .filter(|index| asked[*index].0.feasible(bound).is_ok())
+            .collect();
+        Some(Waits { reads, feasible })
+    }
+
+    /// Whether the premise at `index` waits for the one at `other`.
+    fn waits_for(&self, index: usize, other: usize) -> bool {
+        self.reads
+            .iter()
+            .any(|read| read.reader == index && read.suppliers.contains(&other))
+    }
+
+    /// `cost`, that of the premise at `index`, moved for what waits.
+    fn cost(&self, index: usize, cost: usize) -> usize {
+        let waits = self
+            .feasible
+            .iter()
+            .any(|other| self.waits_for(index, *other) && !self.waits_for(*other, index));
+        if waits {
+            return cost.saturating_add(AWAITED_RANGE_COST);
+        }
+        self.reads
+            .iter()
+            .filter(|read| read.suppliers.contains(&index))
+            .filter_map(|read| read.most)
+            .fold(cost, usize::min)
+    }
+}
+
+/// Whether `premise` reads of an entity, or for a value, written out.
+fn of_one_entity(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.of().is_constant() || query.is().is_constant()
+        }
+        Premise::Assert(Proposition::Concept(query)) => {
+            let mut fields = query.predicate.with().iter().map(|(name, _)| name);
+            query.terms.get("this").is_some_and(Term::is_constant)
+                || fields.any(|name| query.terms.get(name).is_some_and(Term::is_constant))
+        }
+        _ => false,
+    }
+}
+
+/// The premises, other than the one at `reader` and any that reads one of
+/// `values`, that lead to `name` being bound, by any number of steps: what
+/// binds it, each where more than one can, what binds that premise's needs,
+/// and so on. None where they cannot come to bind it.
+fn supplying(
+    name: &str,
+    reader: usize,
+    values: &[String],
+    asked: &[(Needs, Option<Option<usize>>)],
+    bound: &Environment,
+) -> Vec<usize> {
+    let mut known = bound.clone();
+    let mut binders: Vec<(usize, Environment)> = Vec::new();
+    let mut open: Vec<usize> = (0..asked.len())
+        .filter(|index| {
+            let mut names = asked[*index].0.names();
+            *index != reader && !names.any(|name| values.iter().any(|value| value == name))
+        })
+        .collect();
+    loop {
+        // What can be read now, asked of the same variables each, and `name`
+        // left unknown: so whatever can bind it is found, whichever is
+        // written first and however many steps lead to it.
+        let now = known.clone();
+        let before = open.len();
+        open.retain(|index| match asked[*index].0.feasible(&now) {
+            Ok(binds) => {
+                known.absorb(&binds);
+                known.remove(name);
+                binders.push((*index, binds));
+                false
+            }
+            Err(_) => true,
+        });
+        if open.len() == before {
+            break;
+        }
+    }
+    let mut supplying = Vec::new();
+    let mut wanted = vec![name.to_string()];
+    while let Some(name) = wanted.pop() {
+        for (index, binds) in binders.iter().filter(|(_, binds)| binds.contains(&name)) {
+            if !supplying.contains(index) {
+                supplying.push(*index);
+                let reads = asked[*index].0.names();
+                wanted.extend(reads.filter(|name| !binds.contains(name)).map(String::from));
+            }
+        }
+    }
+    supplying
+}
+
+/// Whether a read of facts that is none of `suppliers` can come to bind one of
+/// `values`, those the premise at `reader` reads. Planned before what that one
+/// waits for, it has the collection read whole, once for each of its rows.
+fn rivalled(
+    reader: usize,
+    values: &[String],
+    suppliers: &[usize],
+    remaining: &[Premise],
+    asked: &[(Needs, Option<Option<usize>>)],
+    bound: &Environment,
+) -> bool {
+    asked.iter().enumerate().any(|(index, (needs, _))| {
+        index != reader
+            && !suppliers.contains(&index)
+            && members(&remaining[index]).is_some()
+            && needs
+                .joins()
+                .any(|name| !bound.contains(name) && values.iter().any(|value| value == name))
+    })
+}
+
+/// The variable of the entity whose collection `premise` reads, if it is one,
+/// and those of the values it reads there. `None` for a premise that reads no
+/// facts.
+fn members(premise: &Premise) -> Option<(Option<String>, Vec<String>)> {
+    let named = |term: Option<&Term<Any>>| term.and_then(|term| term.name()).map(String::from);
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => Some((
+            query.of().name().map(String::from),
+            named(Some(query.is())).into_iter().collect(),
+        )),
+        Premise::Assert(Proposition::Concept(query)) => Some((
+            named(query.terms.get("this")),
+            query
+                .predicate
+                .with()
+                .iter()
+                .filter_map(|(name, _)| named(query.terms.get(name)))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
 /// The variables that a comparison with a constant filters, among `premises`,
 /// or `None` when no comparison does. A comparison under `unless` filters
 /// nothing of the sort, so it does not count.
@@ -778,69 +1113,9 @@ fn compares_key_with(premise: &Premise, range: &RelativeBound) -> bool {
     }
 }
 
-/// `cost`, the estimate of `premise` with `bound` bound, moved for the key
-/// ranges of comparisons of two variables ([`RelativeBound`]):
-///
-/// - A collection read whose key range waits on a variable not yet bound,
-///   which another premise can bind now, costs [`AWAITED_RANGE_COST`] more,
-///   so that premise is planned first. A read whose key is bound, or whose
-///   awaited variable nothing else can bind yet (a key compared with another
-///   field of the same read, a join of two collections' keys), costs its
-///   estimate. Read now, it would scan the whole
-///   collection; read after, it scans the range.
-/// - A premise that binds such a variable for a collection read still to
-///   plan costs no more than a ranged scan, [`RANGE_SCAN_COST`]. A window
-///   is a few facts that range a long list, and the estimate has no count of
-///   either: without this, a read of every member of the list, which costs
-///   the same, is planned before the window and reads the whole list.
-///
-/// Neither applies to a rule that compares no two variables, which plans as
-/// before.
-fn ranging_cost(
-    cost: usize,
-    premise: &Premise,
-    binds: &Environment,
-    bound: &Environment,
-    remaining: &[Premise],
-    relative: Option<&[RelativeBound]>,
-) -> usize {
-    let Some(relative) = relative else {
-        return cost;
-    };
-    // Another premise, feasible now, that binds a variable this read's key
-    // range waits on: only then can waiting give the read its range.
-    let bound_by_another = || {
-        remaining.iter().any(|other| {
-            !ptr::eq(other, premise)
-                && other.feasible(bound).is_ok_and(|binds| {
-                    relative.iter().any(|range| {
-                        binds.contains(&range.other)
-                            && !bound.contains(&range.other)
-                            && compares_key_with(premise, range)
-                    })
-                })
-        })
-    };
-    if awaits_relative_bound(premise, bound, relative) && bound_by_another() {
-        return cost.saturating_add(AWAITED_RANGE_COST);
-    }
-    let supplies = remaining.iter().any(|other| {
-        !ptr::eq(other, premise)
-            && awaits_relative_bound(other, bound, relative)
-            && relative
-                .iter()
-                .any(|range| binds.contains(&range.other) && compares_key_with(other, range))
-    });
-    if supplies {
-        cost.min(RANGE_SCAN_COST)
-    } else {
-        cost
-    }
-}
-
-/// What [`ranging_cost`] adds to a collection read whose key range waits on
-/// a variable not yet bound: more than any estimate of a concept read with
-/// nothing bound, so the premise that binds the variable comes first.
+/// What [`Waits`] adds to a collection read that waits: more than any
+/// estimate of a concept read with nothing bound, so the premises it waits
+/// for come first.
 const AWAITED_RANGE_COST: usize = 10 * RANGE_SCAN_COST;
 
 /// The variables whose scan states an interval of its own in its term. That interval
@@ -1178,6 +1453,7 @@ mod plan_ordering {
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
         Value,
     };
+    use core::ptr;
     use dialog_corpus::Entity;
     use std::collections::BTreeSet;
 
@@ -1924,6 +2200,21 @@ mod plan_ordering {
             .expect("a log read")
     }
 
+    /// What the read `log` costs of an estimate of 1,200, moved for what it
+    /// waits for among `premises` with `bound` bound.
+    fn waited_cost(
+        log: &Premise,
+        bound: &Environment,
+        premises: &[Premise],
+        relative: &[RelativeBound],
+    ) -> usize {
+        let asked: Vec<_> = premises.iter().map(|one| (Needs::of(one), None)).collect();
+        let at = premises.iter().position(|one| ptr::eq(one, log));
+        let at = at.expect("the read is one of the premises");
+        Waits::of(premises, &asked, bound, None, Some(relative))
+            .map_or(1_200, |waits| waits.cost(at, 1_200))
+    }
+
     /// A read of a collection whose key range waits on a bound another
     /// premise can bind costs more until that premise is planned, so the
     /// window is read first. Once the key is bound, the read is a lookup of
@@ -1934,21 +2225,15 @@ mod plan_ordering {
         let relative = relative_ranges(&premises).expect("the rule compares two variables");
         let log = log_read(&premises);
         let nothing = Environment::new();
-        let binds = log
-            .feasible(&nothing)
-            .expect("the log reads with nothing bound");
         assert_eq!(
-            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            waited_cost(log, &nothing, &premises, &relative),
             1_200 + AWAITED_RANGE_COST,
             "with nothing bound, the read waits for the window that binds its bound"
         );
         let mut bound = Environment::new();
         bound.add(log_key(log));
-        let binds = log
-            .feasible(&bound)
-            .expect("the log reads with its key bound");
         assert_eq!(
-            ranging_cost(1_200, log, &binds, &bound, &premises, Some(&relative)),
+            waited_cost(log, &bound, &premises, &relative),
             1_200,
             "with the key bound, the read costs its estimate"
         );
@@ -2081,11 +2366,8 @@ mod plan_ordering {
         let relative = relative_ranges(&premises).expect("the rule compares two variables");
         let (log, attribute) = entries_read(&premises);
         let nothing = Environment::new();
-        let binds = log
-            .feasible(&nothing)
-            .expect("the entries read with nothing bound");
         assert_eq!(
-            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            waited_cost(log, &nothing, &premises, &relative),
             1_200 + AWAITED_RANGE_COST,
             "with nothing bound, the read waits for the window that binds its bound"
         );
@@ -2099,11 +2381,8 @@ mod plan_ordering {
         );
         let mut bound = Environment::new();
         bound.add(attribute);
-        let binds = log
-            .feasible(&bound)
-            .expect("the entries read with the attribute bound");
         assert_eq!(
-            ranging_cost(1_200, log, &binds, &bound, &premises, Some(&relative)),
+            waited_cost(log, &bound, &premises, &relative),
             1_200,
             "with the attribute bound, the read costs its estimate"
         );
@@ -2118,13 +2397,7 @@ mod plan_ordering {
         let relative = relative_ranges(&premises).expect("the rule compares two variables");
         let (log, _) = entries_read(&premises);
         let nothing = Environment::new();
-        let binds = log
-            .feasible(&nothing)
-            .expect("the entries read with nothing bound");
-        assert_eq!(
-            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
-            1_200
-        );
+        assert_eq!(waited_cost(log, &nothing, &premises, &relative), 1_200);
     }
 
     /// The window that binds the bound of the entries' key range is planned
@@ -2163,13 +2436,7 @@ mod plan_ordering {
         let relative = relative_ranges(&premises).expect("the rule compares two variables");
         let log = log_read(&premises);
         let nothing = Environment::new();
-        let binds = log
-            .feasible(&nothing)
-            .expect("the log reads with nothing bound");
-        assert_eq!(
-            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
-            1_200
-        );
+        assert_eq!(waited_cost(log, &nothing, &premises, &relative), 1_200);
     }
 
     /// A keyed collection whose key a comparison with a constant narrows is
