@@ -776,22 +776,20 @@ impl Rules {
             .map(|rule| rule.reads().any(lower::reads_concluded))
             .collect();
         let reads = later.contains(&true);
-        while reads {
+        let mut more = reads;
+        while more {
+            more = false;
             let concluded: BTreeSet<&str> = read
                 .iter()
                 .zip(&later)
                 .filter(|(_, later)| **later)
                 .flat_map(|(rule, _)| rule.concludes.iter().map(String::as_str))
                 .collect();
-            let mut more = false;
             for (rule, later) in read.iter().zip(later.iter_mut()) {
                 if !*later && rule.reads().any(|relation| concluded.contains(relation)) {
                     *later = true;
                     more = true;
                 }
-            }
-            if !more {
-                break;
             }
         }
         let mut lowered = Vec::new();
