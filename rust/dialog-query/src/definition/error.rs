@@ -356,3 +356,24 @@ pub enum Unsayable {
     #[error("it fires on {0}, which is no relation")]
     Trigger(String),
 }
+
+/// Why a rule has no canonical value.
+#[derive(Debug, PartialEq, Error)]
+pub enum CanonicalError {
+    /// It holds what no value says.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// Telling its variables apart takes more than is done for one rule: it
+    /// is very large, or many of them do the same.
+    #[error(
+        "it takes too much to number the variables of the rule: split it, or remove premises \
+         that say again what others say"
+    )]
+    Alike,
+}
+
+impl From<CompositeError> for CanonicalError {
+    fn from(error: CompositeError) -> Self {
+        CanonicalError::Write(error.into())
+    }
+}
