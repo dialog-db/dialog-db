@@ -4,7 +4,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
+use crate::corpus::{CompositeError, CompositeKind, Value};
 
 /// A part of the grammar, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,14 +95,22 @@ pub enum ReadError {
         /// The key.
         key: String,
     },
-    /// The value says a definition, in another way than the one it is written
-    /// in.
-    #[error("{found} is written {written} in a definition")]
+    /// A part is written in another way than the one a definition has for it.
+    #[error("{found} is written another way in a definition: {instead}")]
     Spelling {
-        /// The first part that differs.
+        /// The part, cut short where it is long.
         found: String,
-        /// What stands there in the definition's own value.
-        written: String,
+        /// How it is written.
+        instead: &'static str,
+    },
+    /// A part the grammar is to have and this release does not read: one a
+    /// newer release wrote. The rule is not malformed.
+    #[error("{found} has {what}, which a newer release writes and this one does not read")]
+    Newer {
+        /// The part, cut short where it is long.
+        found: String,
+        /// What it has.
+        what: &'static str,
     },
     /// A struct of the grammar lacks a key.
     #[error("{form} has no `:{key}`")]
@@ -131,36 +139,19 @@ impl ReadError {
             found: shown(found),
         }
     }
-}
 
-/// The first part in which `found` differs from `written`: the least one that
-/// holds the whole difference, but for a set, whose members do not answer to
-/// each other.
-pub(super) fn differing(found: &Value, written: &Value) -> ReadError {
-    if let (Value::Composite(one), Value::Composite(other)) = (found, written)
-        && one.kind() == other.kind()
-        && !one.is_set()
-    {
-        let parts = |held: &Composite| -> Vec<(Option<Value>, Value)> {
-            if held.is_map() {
-                let entries = held.entries();
-                entries.map(|(key, value)| (Some(key), value)).collect()
-            } else {
-                held.items().map(|item| (None, item)).collect()
-            }
-        };
-        let (ones, others) = (parts(one), parts(other));
-        let mut differ = ones.iter().zip(&others).filter(|(one, other)| one != other);
-        if ones.len() == others.len()
-            && let (Some((one, other)), None) = (differ.next(), differ.next())
-            && one.0 == other.0
-        {
-            return differing(&one.1, &other.1);
+    pub(super) fn newer(found: &Value, what: &'static str) -> Self {
+        ReadError::Newer {
+            found: shown(found),
+            what,
         }
     }
-    ReadError::Spelling {
-        found: shown(found),
-        written: shown(written),
+
+    pub(super) fn spelling(found: &Value, instead: &'static str) -> Self {
+        ReadError::Spelling {
+            found: shown(found),
+            instead,
+        }
     }
 }
 
@@ -235,6 +226,29 @@ pub enum WriteError {
         /// What the definition holds there.
         found: String,
     },
+    /// A list with a variable in it holds what has no spelling there. Under a
+    /// backtick `?0`, `_` and `...` are a variable, a blank and the rest, and
+    /// any other part is data.
+    #[error(
+        "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, and no part is \
+         optional"
+    )]
+    Quoted(String),
+    /// A list with a variable in it holds one with a type, which is data under
+    /// a backtick.
+    #[error(
+        "{0} cannot stand under a backtick: name the variable there, `?0`, and say its type in a \
+         premise beside it, `(text ?0)`"
+    )]
+    QuotedType(String),
+    /// [`WriteError::QuotedType`] under `unless`. It holds one premise, and
+    /// outside it the type would say something else.
+    #[error(
+        "{0} cannot stand under a backtick, and `unless` has no room for a premise of its type: \
+         conclude the list and the type in a rule of their own, and say `unless` of what that \
+         concludes"
+    )]
+    AbsentQuotedType(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]
@@ -248,4 +262,25 @@ pub enum WriteError {
     /// The value is one the store does not hold.
     #[error(transparent)]
     Composite(#[from] CompositeError),
+}
+
+/// Why a rule has no canonical value.
+#[derive(Debug, PartialEq, Error)]
+pub enum CanonicalError {
+    /// It holds what no value says.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// Telling its variables apart takes more than is done for one rule: it
+    /// is very large, or many of them do the same.
+    #[error(
+        "it takes too much to number the variables of the rule: split it, or remove premises \
+         that say again what others say"
+    )]
+    Alike,
+}
+
+impl From<CompositeError> for CanonicalError {
+    fn from(error: CompositeError) -> Self {
+        CanonicalError::Write(error.into())
+    }
 }

@@ -72,6 +72,24 @@ fn every(the: &str, cardinality: &str) -> Result<ConceptQuery> {
     asking(the, None, cardinality, Term::var("this"), Term::var("x"))
 }
 
+/// A concept that holds one `l/x` and one `l/y`.
+fn pair() -> Json {
+    json!({ "with": {
+        "x": { "the": "l/x", "cardinality": "one" },
+        "y": { "the": "l/y", "cardinality": "one" }
+    } })
+}
+
+/// The pairs, with the term `this` asks for.
+fn pairs(this: Term<Any>) -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), this);
+    terms.insert("x".into(), Term::var("x"));
+    terms.insert("y".into(), Term::var("y"));
+    let predicate = serde_json::from_value(pair())?;
+    Ok(ConceptQuery { predicate, terms })
+}
+
 fn thing(at: usize) -> Entity {
     format!("t:{at}").parse().expect("an entity")
 }
@@ -88,7 +106,7 @@ fn whole(rows: &[ConceptConclusion]) -> Vec<String> {
 fn told(rows: &[ConceptConclusion]) -> Vec<String> {
     let held = |row: &ConceptConclusion| {
         // One number of several types is one fact, whichever it is told by.
-        let held = row.source().value_of("x").map(Value::identity_key);
+        let held = ["x", "y"].map(|field| row.source().value_of(field).map(Value::identity_key));
         format!("{} {held:?}", row.entity())
     };
     let mut told: Vec<String> = rows.iter().map(held).collect();
@@ -207,6 +225,24 @@ fn programs() -> Result<Vec<Program>> {
             asked: asked("l/above")?,
         },
     ];
+    // Each field of a pair is concluded from the other field of another pair,
+    // so the one value a pair holds is elected among rows of its own cycle.
+    let crossed = |the: &str, field: &str| {
+        let mut held = json!({ "this": var("b") });
+        held[field] = var("z");
+        let other = json!({ "assert": pair(), "where": held });
+        rule(the, None, vec![parent("a", "b"), other])
+    };
+    programs.push(Program {
+        name: "fields of one value on the cycle",
+        rules: vec![crossed("l/x", "y"), crossed("l/y", "x")],
+        facts: vec![("l/x", false), ("l/y", false), ("l/parent", false)],
+        asked: vec![
+            pairs(Term::var("this"))?,
+            pairs(Term::Constant(Value::Entity(thing(0))))?,
+            every("l/x", "one")?,
+        ],
+    });
     for declared in [None, Some("natural:"), Some("float:")] {
         let mut asked = Vec::new();
         for cardinality in ["many", "one"] {

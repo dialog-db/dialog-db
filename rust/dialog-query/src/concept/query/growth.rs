@@ -28,10 +28,17 @@
 //! again beyond one for each pair of places: the cost of a path put together
 //! from two shorter ones is not counted, however many there are.
 //!
-//! All three are read off the rows, a set the facts and the rules decide.
+//! Neither counts how large a value is, and one that holds the value before it
+//! twice is twice its size: thirty of them are more than there is memory. So
+//! the text and composites a recursion makes may weigh [`MAX_WEIGHT`] bytes
+//! in all, and one that would be made of more, or
+//! nested deeper than a value may be, stops the recursion before it is made.
+//!
+//! The first four are read off the rows, a set the facts and the rules decide.
 //! Neither the order they are read in nor whether the rows were derived at
-//! once or kept up as the facts changed can matter. And all three only grow
-//! with the rows.
+//! once or kept up as the facts changed can matter. And all of them only grow
+//! with the rows. What one row is joined with on the way weighs no more than
+//! [`MAX_WEIGHT`] either.
 
 use super::fixpoint::{Row, key_of};
 use super::turn::Turn;
@@ -44,7 +51,7 @@ use crate::proposition::shaped::Shaped;
 use crate::session::dependencies::components;
 use crate::term::Term;
 use crate::types::Any;
-use crate::{Entity, Value};
+use crate::{Entity, EvaluationError, Value};
 use core::mem;
 #[cfg(any(test, feature = "set-limits"))]
 use std::cell::Cell;
@@ -75,7 +82,23 @@ pub const MAX_MADE_OF_ONE: usize = 25_000;
 /// 999 by a rule that joins every two of its counts.
 pub const MAX_JOINED: usize = 1_000_000;
 
-/// The three limits, as a test may set them.
+/// How many bytes of text and composites a recursion may make before it is
+/// stopped.
+///
+/// They are held some thirty times over while a round is worked out. The way
+/// along 1,800 links, gathered into a list at each, weighs as much.
+pub const MAX_WEIGHT: usize = 32 << 20;
+
+/// How many bytes of text and composites one value may be made of. One that is
+/// written or read is not made, and may be larger.
+///
+/// On a cycle [`MAX_WEIGHT`] ends the recursion. Elsewhere the row that would
+/// hold the value is no row, as where a value would nest too deep: forty rules,
+/// each making its value of the one before twice, would else make one larger
+/// than any memory.
+pub const MAX_WEIGHT_OF_ONE: usize = 32 << 20;
+
+/// The limits, as a test may set them.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// In place of [`MAX_MADE`].
@@ -84,6 +107,10 @@ pub struct Limits {
     pub of_one: usize,
     /// In place of [`MAX_JOINED`].
     pub joined: usize,
+    /// In place of [`MAX_WEIGHT`].
+    pub weight: usize,
+    /// In place of [`MAX_WEIGHT_OF_ONE`].
+    pub weight_of_one: usize,
 }
 
 impl Limits {
@@ -92,6 +119,8 @@ impl Limits {
         made: MAX_MADE,
         of_one: MAX_MADE_OF_ONE,
         joined: MAX_JOINED,
+        weight: MAX_WEIGHT,
+        weight_of_one: MAX_WEIGHT_OF_ONE,
     };
 
     /// Those in force: the released ones, but in a test that set others.
@@ -136,24 +165,110 @@ impl Drop for SetLimits {
 pub(super) struct Limit {
     made: usize,
     joined: usize,
+    pub(super) weight: usize,
 }
 
 impl Limit {
     /// What a read may do.
     pub(super) fn large() -> Limit {
-        let Limits { made, joined, .. } = Limits::in_force();
-        Limit { made, joined }
+        let Limits {
+            made,
+            joined,
+            weight,
+            ..
+        } = Limits::in_force();
+        Limit {
+            made,
+            joined,
+            weight,
+        }
     }
 
     /// What the rules that make values may do together before each is tried
     /// by itself. Where several have no end, each derives every row of the
     /// others again.
     pub(super) fn together() -> Limit {
-        let Limits { made, joined, .. } = Limits::in_force();
+        let Limits {
+            made,
+            joined,
+            weight,
+            ..
+        } = Limits::in_force();
         Limit {
             made: made / 5 * 2,
             joined: joined / 2,
+            weight: weight / 5 * 2,
         }
+    }
+}
+
+/// The bytes of `value`, where it is of a kind that may be of any size: one
+/// value weighs the same wherever it was read or made.
+pub(crate) fn weight(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Bytes(bytes) | Value::Record(bytes) => bytes.len(),
+        Value::Composite(composite) => composite.to_bytes().len(),
+        _ => 0,
+    }
+}
+
+/// How much one value may be made of: on a cycle, where it is `bounded`, no
+/// more than all of them together.
+pub(crate) fn largest(bounded: bool) -> usize {
+    let limits = Limits::in_force();
+    match bounded {
+        true => limits.weight_of_one.min(limits.weight),
+        false => limits.weight_of_one,
+    }
+}
+
+/// What a rule on a cycle answers that would make too large a value: that its
+/// recursion has no end, for the recursion to name itself.
+pub(crate) fn outgrown() -> EvaluationError {
+    EvaluationError::FixpointDivergence {
+        concept: String::new(),
+        rounds: 0,
+    }
+}
+
+/// The bytes of text and composites a recursion made.
+#[derive(Clone, Debug)]
+pub(super) struct Weight {
+    growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
+    pub(super) bytes: usize,
+}
+
+impl Weight {
+    pub(super) fn new(counting: Counting) -> Self {
+        Weight {
+            growing: counting.growing,
+            bytes: 0,
+        }
+    }
+
+    /// Whether the rows are weighed by `counting`.
+    pub(super) fn is_by(&self, counting: &Counting) -> bool {
+        self.growing == counting.growing
+    }
+
+    /// What grows of `row` weighs.
+    pub(super) fn of(&self, concept: &Entity, row: &Row) -> usize {
+        let Some(growing) = self.growing.get(concept) else {
+            return 0;
+        };
+        row.iter()
+            .filter(|(operand, _)| growing.contains(*operand))
+            .map(|(_, value)| weight(value))
+            .sum()
+    }
+
+    pub(super) fn holds(&mut self, concept: &Entity, row: &Row) {
+        self.bytes += self.of(concept, row);
+    }
+
+    pub(super) fn drops(&mut self, concept: &Entity, row: &Row) {
+        self.bytes = self.bytes.saturating_sub(self.of(concept, row));
     }
 }
 

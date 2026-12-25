@@ -71,24 +71,27 @@
 mod check;
 mod encode;
 mod layout;
+mod walk;
+
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) use self::encode::{scalar_bytes, steps};
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::hash::{Hash, Hasher};
 use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
 
-use merkle_reference::{Reference, Type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
-use self::encode::{Node, TOKEN_REF, canonical, node, scalar};
+use self::encode::{Atom, Node, TOKEN_REF, canonical, node, scalar};
 use self::layout::{
     LAYOUT, LIST, MAP, SET, Seq, TABLE, TUPLE, layout_of, read_varint, seq, slot_end,
 };
-use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
 use crate::{
     DialogCorpusError, Relation, Value, ValueDataType, ValueView, decode_value, decode_value_view,
 };
@@ -166,6 +169,49 @@ impl CompositeKind {
     }
 }
 
+/// A value described with the values nested in it, to be made at once.
+///
+/// [`Composite::tuple`] and its like take values that are made already, and
+/// write each nested composite again into the one around it. So a value made
+/// from the inside out is written once for each level it has. A `Draft` is
+/// written once.
+#[derive(Clone, Debug)]
+pub enum Draft {
+    /// A value as it is.
+    Value(Value),
+    /// What [`Composite::map`] makes.
+    Map(Vec<(Value, Draft)>),
+    /// What [`Composite::tuple`] makes.
+    Tuple(Vec<Draft>),
+    /// What [`Composite::list`] makes.
+    List(Vec<Draft>),
+    /// What [`Composite::set`] makes.
+    Set(Vec<Draft>),
+}
+
+impl Draft {
+    /// The value this describes.
+    pub fn value(&self) -> Result<Value, CompositeError> {
+        Composite::drafted(self)
+    }
+
+    fn node(&self) -> Result<Node, CompositeError> {
+        let nodes = |items: &[Draft]| items.iter().map(Draft::node).collect::<Result<_, _>>();
+        Ok(match self {
+            Draft::Value(value) => node(value)?,
+            Draft::Map(entries) => Node::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((scalar(key)?.into(), value.node()?)))
+                    .collect::<Result<_, CompositeError>>()?,
+            ),
+            Draft::Tuple(items) => Node::Tuple(nodes(items)?),
+            Draft::List(items) => Node::List(nodes(items)?),
+            Draft::Set(members) => Node::Set(nodes(members)?),
+        })
+    }
+}
+
 /// A map, a tuple, a list or a set of values: a view over the buffer that holds
 /// it.
 #[derive(Clone)]
@@ -183,12 +229,29 @@ thread_local! {
     /// How many scalars this thread has decoded out of composites, so a test
     /// can say that a read decoded only what it returned.
     static DECODED: Cell<usize> = const { Cell::new(0) };
+    /// How many bytes this thread has encoded composites into, so a test can
+    /// say that a write encoded each part once.
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many scalars this thread has decoded out of composites so far.
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) fn decoded() -> usize {
     DECODED.with(Cell::get)
+}
+
+/// How many bytes this thread has encoded composites into so far.
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) fn encoded() -> usize {
+    ENCODED.with(Cell::get)
+}
+
+/// Counts `bytes` as encoded.
+fn written(bytes: &[u8]) {
+    #[cfg(any(test, feature = "helpers"))]
+    ENCODED.with(|count| count.set(count.get() + bytes.len()));
+    #[cfg(not(any(test, feature = "helpers")))]
+    let _ = bytes;
 }
 
 fn counted() {
@@ -207,7 +270,7 @@ impl Composite {
     {
         let mut held = Vec::new();
         for (key, value) in entries {
-            held.push((scalar(&key)?, node(&value)?));
+            held.push((scalar(&key)?.into(), node(&value)?));
         }
         Self::of(&Node::Map(held))
     }
@@ -269,8 +332,18 @@ impl Composite {
         Self::of(&Node::Set(members))
     }
 
+    /// The value `draft` describes.
+    fn drafted(draft: &Draft) -> Result<Value, CompositeError> {
+        match draft {
+            Draft::Value(value) => Ok(value.clone()),
+            draft => Self::of(&draft.node()?).map(Value::Composite),
+        }
+    }
+
     fn of(node: &Node) -> Result<Self, CompositeError> {
-        Ok(Self::root(canonical(node)?.into()))
+        let bytes = canonical(node)?;
+        written(&bytes);
+        Ok(Self::root(bytes.into()))
     }
 
     /// The composite at the root of `buffer`, which holds one.
@@ -467,6 +540,11 @@ impl Composite {
 
     /// The slot bytes of the key at `index` in the table.
     fn key_bytes(&self, index: usize) -> Option<&[u8]> {
+        self.buffer.get(self.key_range(index)?)
+    }
+
+    /// Where the atom at `index` of the table is in the buffer.
+    fn key_range(&self, index: usize) -> Option<Range<usize>> {
         let table = self.table()?;
         let start = match table.offset(&self.buffer, index) {
             Some(start) => start,
@@ -480,17 +558,23 @@ impl Composite {
             None => return None,
         };
         let end = slot_end(&self.buffer, start, table.end)?;
-        self.buffer.get(start..end)
+        (end <= self.buffer.len()).then_some(start..end)
     }
 
     /// The atom a scalar slot at `slot..end` refers to: its bytes in the
     /// table. `None` for a slot that is not a reference.
     fn atom_at(&self, slot: usize, end: usize) -> Option<&[u8]> {
+        self.key_bytes(self.atom_index(slot, end)?)
+    }
+
+    /// The place in the table of the atom a scalar slot at `slot..end` refers
+    /// to. `None` for a slot that is not a reference.
+    fn atom_index(&self, slot: usize, end: usize) -> Option<usize> {
         if self.buffer.get(slot) != Some(&TOKEN_REF) {
             return None;
         }
         let (index, after) = read_varint(&self.buffer, slot + 1)?;
-        (after == end).then(|| self.key_bytes(index)).flatten()
+        (after == end).then_some(index)
     }
 
     /// The place of `key` (a slot's bytes) in the table: by halving where
@@ -749,7 +833,7 @@ impl Composite {
         // Its buffer was checked by `from_bytes` or written by `canonical`,
         // which refuses one past `u32::MAX` bytes, the most a varint here
         // reads: every part of it reads back.
-        self.read_node(self.body)
+        self.read_node(self.body, &mut Atoms::of(self))
             .expect("a composite reads back as the content it was written from")
     }
 
@@ -774,7 +858,7 @@ impl Composite {
         if at != table.end {
             return Err(CompositeError::Malformed);
         }
-        self.read_node_checked(self.body, 0)
+        self.read_node_checked(self.body, 0, &mut Atoms::of(self))
     }
 
     fn check_scalar(&self, slot: usize, end: usize) -> Result<(), CompositeError> {
@@ -797,7 +881,12 @@ impl Composite {
         }
     }
 
-    fn read_node_checked(&self, at: usize, depth: usize) -> Result<Node, CompositeError> {
+    fn read_node_checked(
+        &self,
+        at: usize,
+        depth: usize,
+        atoms: &mut Atoms<'_>,
+    ) -> Result<Node, CompositeError> {
         if depth >= MAX_DEPTH {
             return Err(CompositeError::TooDeep);
         }
@@ -826,13 +915,11 @@ impl Composite {
             let end = slot_end(&self.buffer, slot, body.end).ok_or(CompositeError::Malformed)?;
             // A slot is a nested composite or a reference to an atom.
             let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node_checked(slot + 1, depth + 1)?
+                self.read_node_checked(slot + 1, depth + 1, atoms)?
             } else {
-                Node::Slot(
-                    self.atom_at(slot, end)
-                        .ok_or(CompositeError::Malformed)?
-                        .to_vec(),
-                )
+                let index = self.atom_index(slot, end);
+                let atom = index.and_then(|index| atoms.at(index));
+                Node::Slot(atom.ok_or(CompositeError::Malformed)?)
             };
             parts.push((key, value));
             cursor = end;
@@ -845,7 +932,7 @@ impl Composite {
                 parts
                     .into_iter()
                     .map(|(key, value)| {
-                        let key = key.and_then(|key| self.key_bytes(key)).map(<[u8]>::to_vec);
+                        let key = key.and_then(|key| atoms.at(key));
                         key.map(|key| (key, value)).ok_or(CompositeError::Malformed)
                     })
                     .collect::<Result<_, _>>()?,
@@ -857,7 +944,7 @@ impl Composite {
         })
     }
 
-    fn read_node(&self, at: usize) -> Option<Node> {
+    fn read_node(&self, at: usize, atoms: &mut Atoms<'_>) -> Option<Node> {
         let body = seq(&self.buffer, at)?;
         let mut cursor = body.items;
         let mut entries = Vec::new();
@@ -871,12 +958,12 @@ impl Composite {
             };
             let end = slot_end(&self.buffer, slot, body.end)?;
             let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node(slot + 1)?
+                self.read_node(slot + 1, atoms)?
             } else {
-                Node::Slot(self.atom_at(slot, end)?.to_vec())
+                Node::Slot(atoms.at(self.atom_index(slot, end)?)?)
             };
             match key {
-                Some(key) => entries.push((self.key_bytes(key)?.to_vec(), value)),
+                Some(key) => entries.push((atoms.at(key)?, value)),
                 None => items.push(value),
             }
             cursor = end;
@@ -889,138 +976,12 @@ impl Composite {
         })
     }
 
-    /// Its identity: for a map, a map under `composite:` from each key's
-    /// reference to its value's, or to the `set:` of its values' when it
-    /// holds several; for a tuple, the `list:` of its items' references;
-    /// for a list, the [`LIST`](crate::identity::LIST) of its items';
-    /// for a set, the [`SET`](crate::identity::SET) of its members'.
-    pub fn reference(&self) -> Reference {
-        match self.kind() {
-            CompositeKind::Tuple => Type::LIST.list(self.items().map(|item| item.reference())),
-            CompositeKind::List => LIST_TYPE.list(self.items().map(|item| item.reference())),
-            CompositeKind::Set => SET_TYPE.set(self.items().map(|member| member.reference())),
-            CompositeKind::Map => {
-                let mut grouped: Vec<(Reference, Vec<Reference>)> = Vec::new();
-                let mut last: Option<Value> = None;
-                for (key, value) in self.entries() {
-                    let value = value.reference();
-                    match (&last, grouped.last_mut()) {
-                        (Some(previous), Some((_, values))) if *previous == key => {
-                            values.push(value)
-                        }
-                        _ => {
-                            grouped.push((key.reference(), vec![value]));
-                            last = Some(key);
-                        }
-                    }
-                }
-                COMPOSITE.map(grouped.into_iter().map(|(key, values)| {
-                    let value = match values.as_slice() {
-                        [one] => *one,
-                        _ => Type::SET.set(values),
-                    };
-                    (key, value)
-                }))
-            }
-        }
-    }
-
-    /// Walks the content, keys and scalars as their bytes, so two views over
-    /// different tables are compared and hashed alike.
-    fn walk(&self, visit: &mut dyn FnMut(&[u8])) {
-        let Some(body) = self.seq() else { return };
-        visit(&[body.kind, 0xff]);
-        visit(&body.count.to_be_bytes());
-        let mut at = body.items;
-        while at < body.end {
-            let (key, slot) = if body.kind == MAP {
-                let Some((key, slot)) = read_varint(&self.buffer, at) else {
-                    return;
-                };
-                (self.key_bytes(key), slot)
-            } else {
-                (None, at)
-            };
-            let Some(end) = slot_end(&self.buffer, slot, body.end) else {
-                return;
-            };
-            if let Some(key) = key {
-                visit(key);
-            }
-            if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.nested(slot).walk(visit);
-            } else if let Some(atom) = self.atom_at(slot, end) {
-                visit(atom);
-            } else {
-                return;
-            }
-            at = end;
-        }
-    }
-
     /// The composite nested in the slot at `slot`, a view of this buffer.
     fn nested(&self, slot: usize) -> Composite {
         Composite {
             buffer: self.buffer.clone(),
             body: slot + 1,
         }
-    }
-
-    /// The part of a sequence at `at`: a map entry's key bytes, and where
-    /// its slot starts and ends.
-    fn part(&self, seq: &Seq, at: usize) -> Option<(Option<&[u8]>, usize, usize)> {
-        let (key, slot) = if seq.kind == MAP {
-            let (key, slot) = read_varint(&self.buffer, at)?;
-            (Some(self.key_bytes(key)?), slot)
-        } else {
-            (None, at)
-        };
-        Some((key, slot, slot_end(&self.buffer, slot, seq.end)?))
-    }
-
-    /// Whether two composites hold the same content, whatever buffers hold
-    /// them: compared part by part, never written again.
-    fn same(&self, other: &Self) -> bool {
-        if self.is_root() && other.is_root() {
-            return self.buffer == other.buffer;
-        }
-        let (Some(left), Some(right)) = (self.seq(), other.seq()) else {
-            return false;
-        };
-        if left.kind != right.kind || left.count != right.count {
-            return false;
-        }
-        let (mut a, mut b) = (left.items, right.items);
-        while a < left.end && b < right.end {
-            let (Some((key_a, slot_a, end_a)), Some((key_b, slot_b, end_b))) =
-                (self.part(&left, a), other.part(&right, b))
-            else {
-                return false;
-            };
-            if key_a != key_b {
-                return false;
-            }
-            let nested = ValueDataType::Composite.byte();
-            match (
-                self.buffer[slot_a] == nested,
-                other.buffer[slot_b] == nested,
-            ) {
-                (true, true) => {
-                    if !self.nested(slot_a).same(&other.nested(slot_b)) {
-                        return false;
-                    }
-                }
-                (false, false) => {
-                    if self.atom_at(slot_a, end_a) != other.atom_at(slot_b, end_b) {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-            a = end_a;
-            b = end_b;
-        }
-        a == left.end && b == right.end
     }
 }
 
@@ -1034,10 +995,7 @@ impl Eq for Composite {}
 
 impl Hash for Composite {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.walk(&mut |bytes| {
-            state.write_usize(bytes.len());
-            state.write(bytes);
-        })
+        self.hash_into(state)
     }
 }
 
@@ -1120,25 +1078,120 @@ impl Serialize for Composite {
 
 impl<'de> Deserialize<'de> for Composite {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Body(read) = Body::deserialize(deserializer)?;
+        match read.value() {
+            Ok(Value::Composite(composite)) => Ok(composite),
+            Ok(_) => Err(de::Error::custom(CompositeError::Malformed)),
+            Err(error) => Err(de::Error::custom(error)),
+        }
+    }
+}
+
+/// The atoms of a composite's table as they are named, each found once: to
+/// find where one ends reads it.
+struct Atoms<'a> {
+    composite: &'a Composite,
+    found: BTreeMap<usize, Atom>,
+}
+
+impl<'a> Atoms<'a> {
+    fn of(composite: &'a Composite) -> Self {
+        Atoms {
+            composite,
+            found: BTreeMap::new(),
+        }
+    }
+
+    /// The atom at `index` of the table, sharing the composite's buffer.
+    fn at(&mut self, index: usize) -> Option<Atom> {
+        if let Some(atom) = self.found.get(&index) {
+            return Some(atom.clone());
+        }
+        let range = self.composite.key_range(index)?;
+        let atom = Atom::Held(self.composite.buffer.clone(), range);
+        // Finding its end is a look at its bytes.
+        atom.bytes();
+        self.found.insert(index, atom.clone());
+        Some(atom)
+    }
+}
+
+/// A value read from a format. A composite read part by part is kept as its
+/// content until all that holds it is read, so it is written once and not
+/// again for each composite around it.
+pub(crate) enum Read {
+    /// A value as it is.
+    Value(Value),
+    /// The content of a composite.
+    Content(Node),
+}
+
+impl Read {
+    /// The value read.
+    pub(crate) fn value(self) -> Result<Value, CompositeError> {
+        match self {
+            Read::Value(value) => Ok(value),
+            Read::Content(node) => Composite::of(&node).map(Value::Composite),
+        }
+    }
+
+    /// Whether a value of the type `kind`, one of the composite types, was
+    /// read.
+    pub(crate) fn holds(&self, kind: ValueDataType) -> bool {
+        match self {
+            Read::Value(value) => kind.holds(value),
+            Read::Content(node) => node.is(kind),
+        }
+    }
+
+    fn node(self) -> Result<Node, CompositeError> {
+        match self {
+            Read::Value(value) => node(&value),
+            Read::Content(node) => Ok(node),
+        }
+    }
+
+    fn key(self) -> Result<Atom, CompositeError> {
+        match self {
+            Read::Value(value) => scalar(&value).map(Atom::from),
+            Read::Content(_) => Err(CompositeError::CompositeKey),
+        }
+    }
+}
+
+/// A composite read as its type entity names it: the reverse of what
+/// [`Composite`] is serialized as.
+pub(crate) struct Body(pub(crate) Read);
+
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !deserializer.is_human_readable() {
             let bytes = serde_bytes::ByteBuf::deserialize(deserializer)?;
-            return Composite::from_bytes(&bytes).map_err(de::Error::custom);
+            return Composite::from_bytes(&bytes)
+                .map(|composite| Body(Read::Value(Value::Composite(composite))))
+                .map_err(de::Error::custom);
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "lowercase")]
         enum Form {
-            Map(Vec<(Value, Value)>),
-            Tuple(Vec<Value>),
-            List(Vec<Value>),
-            Set(Vec<Value>),
+            Map(Vec<(Read, Read)>),
+            Tuple(Vec<Read>),
+            List(Vec<Read>),
+            Set(Vec<Read>),
         }
-        match Form::deserialize(deserializer)? {
-            Form::Map(entries) => Composite::map(entries),
-            Form::Tuple(items) => Composite::tuple(items),
-            Form::List(items) => Composite::list(items),
-            Form::Set(members) => Composite::set(members),
-        }
-        .map_err(de::Error::custom)
+        let nodes = |items: Vec<Read>| items.into_iter().map(Read::node).collect::<Result<_, _>>();
+        let node = match Form::deserialize(deserializer)? {
+            Form::Map(entries) => entries
+                .into_iter()
+                .map(|(key, value)| Ok((key.key()?, value.node()?)))
+                .collect::<Result<_, _>>()
+                .map(Node::Map),
+            Form::Tuple(items) => nodes(items).map(Node::Tuple),
+            Form::List(items) => nodes(items).map(Node::List),
+            Form::Set(members) => nodes(members).map(Node::Set),
+        };
+        node.map(|node| Body(Read::Content(node)))
+            .map_err(de::Error::custom)
     }
 }
 

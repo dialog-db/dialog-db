@@ -17,7 +17,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::Branch;
 use anyhow::Result;
 use dialog_common::time::{Duration, Instant, sleep};
-use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Composite, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::growth::{Limits, SetLimits};
@@ -38,6 +38,8 @@ const SMALL: Limits = Limits {
     made: Limits::RELEASED.made / 25,
     of_one: Limits::RELEASED.of_one / 25,
     joined: Limits::RELEASED.joined / 25,
+    weight: Limits::RELEASED.weight / 25,
+    weight_of_one: Limits::RELEASED.weight_of_one,
 };
 
 /// Sets [`SMALL`] for the rest of a test.
@@ -990,6 +992,390 @@ async fn weeks_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     main.refresh(session).await?;
     assert_eq!(counted(&main, session).await?.len(), 53_000);
     assert_left_out(&main, session, &[]).await
+}
+
+/// A rule writing `s/holds` of `?t` as what `is` makes of the `?n` it holds.
+fn wrapping(is: Json, when: Vec<Json>) -> Result<DeductiveRule> {
+    let mut premises = vec![read("s/holds", "t", "n")];
+    premises.extend(when);
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "s/holds", "cardinality": "many" },
+            "of": var("t"),
+            "is": is
+        }],
+        "when": premises
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A map of each key to the variable beside it.
+fn map(entries: &[(&str, &str)]) -> Json {
+    let entries: Vec<Json> = entries
+        .iter()
+        .map(|(key, name)| json!([{ "text:": key }, var(name)]))
+        .collect();
+    json!({ "match": { "map": entries } })
+}
+
+/// `?n` with itself after it, as text.
+fn twice() -> Json {
+    joined("n")
+}
+
+/// `?n` with the variable `after` after it, as text.
+fn joined(after: &str) -> Json {
+    json!({
+        "assert": "text/concatenate",
+        "where": { "first": var("n"), "second": var(after), "is": var("m") }
+    })
+}
+
+/// What `branch` answers for `s/holds`.
+async fn holding<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<Value>> {
+    let found = branch
+        .query()
+        .select(asking("s/holds", None)?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let held = found.iter().filter_map(|row| row.source().value_of("x"));
+    Ok(held.cloned().collect())
+}
+
+/// A rule whose value holds the one before it ends no read, whether it grows
+/// by one, by twice or by a thousand times: a peer's is left out and
+/// reported, live and asked anew, and what is stored answers.
+/// Of the rules below, those `only` names, or each where it names none.
+async fn wrapped_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    only: &[&str],
+) -> Result<()> {
+    let wide: Vec<String> = (0..1000).map(|at| format!("k{at}")).collect();
+    let wide: Vec<(&str, &str)> = wide.iter().map(|key| (key.as_str(), "n")).collect();
+    let rules = [
+        ("one", wrapping(map(&[("left", "n")]), vec![])?),
+        (
+            "two",
+            wrapping(map(&[("left", "n"), ("right", "n")]), vec![])?,
+        ),
+        ("a thousand", wrapping(map(&wide), vec![])?),
+        (
+            "a list",
+            wrapping(json!({ "match": { "list": [var("n"), var("n")] } }), vec![])?,
+        ),
+        ("a text", wrapping(var("m"), vec![twice()])?),
+        (
+            "every two texts",
+            wrapping(var("m"), vec![read("s/holds", "t", "k"), joined("k")])?,
+        ),
+        (
+            "every two",
+            wrapping(
+                map(&[("left", "n"), ("right", "k")]),
+                vec![read("s/holds", "t", "k")],
+            )?,
+        ),
+        (
+            "for each fact",
+            wrapping(
+                map(&[("left", "n"), ("right", "n"), ("with", "w")]),
+                vec![read("s/with", "t", "w")],
+            )?,
+        ),
+    ];
+    let held = vec![Value::String("a".into())];
+    for (name, rule) in rules {
+        if !only.is_empty() && !only.contains(&name) {
+            continue;
+        }
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let other = repo.branch("other").open().perform(session).await?;
+        let mut facts = Changes::new();
+        facts.associate(
+            "s/holds".parse()?,
+            "t:1".parse()?,
+            held[0].clone(),
+            Cardinality::Many,
+        );
+        for with in 0..300 {
+            number(&mut facts, "s/with", "t:1", with)?;
+        }
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+        let mut subscription = main.subscribe(asking("s/holds", None)?);
+        let first = subscription.poll(session).await?.expect("an answer");
+        assert_eq!(first.asserted.len(), 1, "{name}");
+
+        arrive(&other, session, installing(&rule)).await?;
+        main.pull(Download::MinimalRanges)
+            .from(&other)
+            .perform(session)
+            .await?;
+        assert_eq!(holding(&main, session).await?, held, "{name}");
+        if let Some(next) = subscription.poll(session).await? {
+            assert!(
+                next.asserted.is_empty() && next.retracted.is_empty(),
+                "{name}"
+            );
+        }
+        assert_left_out(&main, session, &[rule.this()]).await?;
+        let mut more = Changes::new();
+        number(&mut more, "s/holds", "t:2", 2)?;
+        let commit = main.transaction().assert(more);
+        commit.commit().publish().perform(session).await?;
+        let next = subscription.poll(session).await?.expect("an answer");
+        assert_eq!(next.asserted.len(), 1, "{name}");
+        assert_eq!(holding(&main, session).await?.len(), 2, "{name}");
+        assert_left_out(&main, session, &[rule.this()]).await?;
+    }
+    Ok(())
+}
+
+/// The fields of a concept of several: the count holds one value or many.
+fn whole(count: &str) -> Json {
+    json!({ "with": {
+        "mark": { "the": "w/mark", "cardinality": "many" },
+        "name": { "the": "w/name", "cardinality": "one" },
+        "count": { "the": "w/count", "cardinality": count }
+    } })
+}
+
+/// A rule concluding the concept of `count` whole, from what it holds of
+/// `from` with a count one lower.
+fn whole_from(count: &str, from: &str, when: Vec<Json>) -> Result<DeductiveRule> {
+    let mut premises = vec![
+        json!({
+            "assert": whole(count),
+            "where": {
+                "this": var(from), "mark": var("mark"), "name": var("name"), "count": var("m")
+            }
+        }),
+        more("m", "count"),
+    ];
+    premises.extend(when);
+    let rule = json!({ "deduce": whole(count), "when": premises });
+    Ok(serde_json::from_value(rule)?)
+}
+
+/// A rule that concludes a concept of several fields whole from itself, one
+/// higher each time, is left out and reported, whether the count holds one
+/// value or many. One that ends, along links, answers what each thing holds.
+///
+/// Each field is read as its own relation: a read of the concept leaves out
+/// the rows a stored rule concludes of it from itself (#1635).
+async fn whole_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for count in ["one", "many"] {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let other = repo.branch("other").open().perform(session).await?;
+        let mut facts = Changes::new();
+        for mark in 1..=3 {
+            number(&mut facts, "w/mark", "t:0", mark)?;
+        }
+        number(&mut facts, "w/name", "t:0", 9)?;
+        number(&mut facts, "w/count", "t:0", 0)?;
+        for at in 1..=50 {
+            facts.associate(
+                "w/next".parse()?,
+                format!("t:{at}").parse()?,
+                Value::Entity(format!("t:{}", at - 1).parse()?),
+                Cardinality::Many,
+            );
+        }
+        let along = whole_from(count, "from", vec![read("w/next", "this", "from")])?;
+        along.assert(&mut facts);
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+
+        let mut reads = Vec::new();
+        for the in ["w/count", "w/mark", "w/name"] {
+            let mut query = asking(the, None)?;
+            if the == "w/count" {
+                let field = json!({ "the": the, "cardinality": count });
+                query.predicate = serde_json::from_value(json!({ "with": { "x": field } }))?;
+            }
+            let expected: Rows = (0..=50u128)
+                .flat_map(|at| match the {
+                    "w/count" => vec![(at, at)],
+                    "w/mark" => vec![(at, 1), (at, 2), (at, 3)],
+                    _ => vec![(at, 9)],
+                })
+                .map(|(at, is)| (format!("t:{at}"), is))
+                .collect();
+            let mut subscription = main.subscribe(query.clone());
+            let first = subscription.poll(session).await?.expect("an answer");
+            assert_eq!(rows(&first.asserted), expected, "{the}, {count}");
+            reads.push((the, query, expected, subscription));
+        }
+        assert_left_out(&main, session, &[]).await?;
+
+        let endless = whole_from(count, "this", vec![])?;
+        arrive(&other, session, installing(&endless)).await?;
+        main.pull(Download::MinimalRanges)
+            .from(&other)
+            .perform(session)
+            .await?;
+        for (the, query, expected, mut subscription) in reads {
+            assert_eq!(
+                answered(&main, session, query).await?,
+                expected,
+                "{the}, {count}"
+            );
+            if let Some(next) = subscription.poll(session).await? {
+                assert!(
+                    next.asserted.is_empty() && next.retracted.is_empty(),
+                    "{the}, {count}"
+                );
+            }
+        }
+        assert_left_out(&main, session, &[endless.this()]).await?;
+    }
+    Ok(())
+}
+
+/// Rules that read no relation of their own, each doubling what the one before
+/// it concludes, end no read either: a value is made up to the limit of one
+/// and no further, and every other relation answers.
+async fn chained_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for text in [false, true] {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let mut facts = Changes::new();
+        for the in ["c/v0", "s/holds"] {
+            facts.associate(
+                the.parse()?,
+                "t:1".parse()?,
+                Value::String("a".into()),
+                Cardinality::Many,
+            );
+        }
+        for at in 1..=40 {
+            let mut when = vec![read(&format!("c/v{}", at - 1), "t", "n")];
+            let is = match text {
+                true => var("m"),
+                false => map(&[("left", "n"), ("right", "n")]),
+            };
+            when.extend(text.then(twice));
+            let rule: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [{
+                    "attribute": { "the": format!("c/v{at}"), "cardinality": "many" },
+                    "of": var("t"),
+                    "is": is
+                }],
+                "when": when
+            }))?;
+            rule.compile()?.assert(&mut facts);
+        }
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+        for (at, rows) in [(1, 1), (10, 1), (40, 0)] {
+            let found = main
+                .query()
+                .select(asking(&format!("c/v{at}"), None)?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            assert_eq!(found.len(), rows, "text: {text}, after {at}");
+        }
+        assert_eq!(holding(&main, session).await?.len(), 1);
+    }
+    Ok(())
+}
+
+/// A rule that gathers the way it came into a list makes a value on a cycle,
+/// and ends where the links end: it answers.
+async fn way_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let gathering: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "s/holds", "cardinality": "many" },
+            "of": var("a"),
+            "is": { "match": { "list": [var("b")], "...": var("n") } }
+        }],
+        "when": [read("s/next", "a", "b"), read("s/holds", "b", "n")]
+    }))?;
+    let gathering = gathering.compile()?;
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut facts = installing(&gathering);
+    facts.associate(
+        "s/holds".parse()?,
+        "t:0".parse()?,
+        Value::Composite(Composite::list(vec![])?),
+        Cardinality::Many,
+    );
+    const LONG: usize = 400;
+    for at in 1..=LONG {
+        facts.associate(
+            "s/next".parse()?,
+            format!("t:{at}").parse()?,
+            Value::Entity(format!("t:{}", at - 1).parse()?),
+            Cardinality::Many,
+        );
+    }
+    arrive(&main, session, facts).await?;
+    main.refresh(session).await?;
+    let mut long: Vec<usize> = holding(&main, session)
+        .await?
+        .iter()
+        .map(|value| match value {
+            Value::Composite(way) => way.len(),
+            other => panic!("no list: {other:?}"),
+        })
+        .collect();
+    long.sort();
+    assert_eq!(long, (0..=LONG).collect::<Vec<_>>());
+    assert_left_out(&main, session, &[]).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_a_pulled_rule_whose_values_hold_each_other_on_a_volatile_branch()
+-> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(wrapped_scenario(&session, &peer, &[])).await
+}
+
+/// The filesystem provider is native only: the volatile test above covers the
+/// web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_out_a_pulled_rule_whose_values_hold_each_other_on_a_filesystem_branch()
+-> Result<()> {
+    let _small = small();
+    let directory = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(directory.path()).await?;
+    Box::pin(wrapped_scenario(&session, &peer, &[])).await
+}
+
+/// The same within the limits of a release, for a value of each kind that is
+/// weighed.
+#[dialog_common::test]
+async fn it_leaves_out_a_rule_whose_values_hold_each_other_within_the_limits_of_a_release()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(wrapped_scenario(&session, &peer, &["two", "a text"])).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_a_rule_that_counts_in_a_whole_concept() -> Result<()> {
+    let _limits = small();
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(whole_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_makes_no_value_too_large_of_rules_that_double_one_another() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(chained_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_answers_a_rule_that_gathers_its_way_into_a_list() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(way_scenario(&session, &peer)).await
 }
 
 #[dialog_common::test]
