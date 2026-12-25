@@ -59,7 +59,7 @@ A relation is a name and nothing more. It does not say what type its values have
 - the **value type**, such as `text:` or `boolean:`;
 - a **cardinality**: how many of an entity's facts in the relation the attribute holds.
 
-The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read that ranks facts, the greatest, the least or the best of a list, is a rule (see [Queries](./queries.md)).
+The cardinality an attribute gets unless it says otherwise is one: a read returns the newest fact, so the attribute reads one value. Cardinality many reads every fact, so the attribute reads many. A grocery item has one name and one done flag, and any number of tags: the name and the done flag have cardinality one, the tags cardinality many. A read can also pick by rank, the greatest or the least (see [Queries](./queries.md#cardinality)).
 
 Two apps can declare different attributes over the same relation, one reading a quantity as a whole number and another as it is. The facts do not change. Most of this guide can say attribute for both, since the grocery list reads each relation one way. The indexes in the next chapter do too: the relation's place in a key is called the attribute, which is where EAV, AEV and VAE get their A.
 
@@ -69,7 +69,7 @@ Domains that start with `dialog.` are reserved. An app must not assert or retrac
 
 ## Values
 
-A value is one of seven types. Each type has a number, and that number is written into every key that holds the value (see [Keys](./keys.md)):
+A value is one of eight types. Each type has a number, and that number is written into every key that holds the value (see [Keys](./keys.md)):
 
 | Type byte | Type | Example |
 |---|---|---|
@@ -80,8 +80,11 @@ A value is one of seven types. Each type has a number, and that number is writte
 | `07` | `record:` | opaque structured bytes |
 | `08` | `symbol:` | a relation name used as a value |
 | `09` | `number:` | `2`, `-3`, `1.5` |
+| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a list or a set of values |
 
-The types are themselves identified by entities. `text:` is a URI like `item:1`, one that happens to have nothing after its scheme, and it names the type everywhere a type is written down: in an attribute's declaration, in a rule, and in the hash that gives an attribute its identity. So a type is something facts can be about, like anything else.
+The types are themselves identified by entities. `text:` is a URI like `item:1`, one that happens to have nothing after its scheme, and it names the type everywhere a type is written down: in an attribute's declaration, in a rule, and in the hash that gives an attribute its identity. So a type is something facts can be about, like anything else. In Dialog's notation a type is written as a word, `text` for `text:` and `natural8` for `natural:8` (see [Definitions](./definitions.md)).
+
+Composite values are new in 0.6, and a replica on an older release cannot read a fact that holds one.
 
 An entity value is how facts link things together. If Bob adds `the demo.grocery/store of item:2 is store:corner-shop`, the item now points at a store, and the store can have facts of its own.
 
@@ -89,7 +92,7 @@ An entity value is how facts link things together. If Bob adds `the demo.grocery
 
 Numbers in Dialog have one universal representation, and it can hold a number of any precision. There is no stored integer `2` next to a stored float `2.0`. There is the number two, and `2`, `2.0` and `+2` are three ways of writing it. NaN is not a number, and Dialog refuses it wherever a value comes in.
 
-Types like `integer:`, `decimal:` and `float:` say how an attribute reads the numbers in its relation.
+A calculation is meant to be exact in the same way: the types of its inputs and its result decide what is read and what is kept, not how it is computed. Types like `integer:`, `decimal:` and `float:` say how an attribute reads the numbers in its relation.
 
 | Type | How it interprets a number |
 |---|---|
@@ -99,7 +102,9 @@ Types like `integer:`, `decimal:` and `float:` say how an attribute reads the nu
 | `integer:` | as a whole number |
 | `natural:` | as a whole number that is not negative |
 | `float:` | as the nearest 64-bit float |
-| `natural:8` to `natural:128`, `integer:8` to `integer:128`, `float:32`, `float:64` | the same, fitted to a width |
+| `natural:8` to `natural:128`, `integer:8` to `integer:128` | the same, fitted to a width |
+
+> ℹ️ `float:32` and `float:64` still work, and this chapter still uses them in an example. They will be removed before 0.6 ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)). Use `float:`, or a decimal with the places you need. Sums of floats are also still rounded along the way, which is to change too ([#1506](https://github.com/dialog-db/dialog-db/issues/1506)).
 
 A type has a range, and a number outside it does not fit the attribute's definition. For that attribute the number does not exist, even though it exists in the relation and another attribute over the same relation may read it. Through `natural:8`, a stored `300` or `-1` is simply not there.
 
@@ -107,11 +112,11 @@ A number inside the range is viewed at the precision of the type. A relation hol
 
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
 
-A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce (?p :total/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division of a whole number by zero has none.
+A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division of a whole number by zero has none.
 
-A rule reads a variable through one lens, whichever relations it reads the variable from. An attribute whose type is not declared, read as `any`, has no lens of its own: it takes the lens the rule's other uses of the variable give. If `?v` is read from such an attribute and from a `float:32` one, as in `(?p :a/any ?v) (?q :r/f32 ?v)`, both reads see `?v` as a `float:32`, so a stored `0.1` in each matches, and `(?v + 1)` is computed as a `float:32`. A variable tied to another by `=` is read through the same lens as the other. The order the premises are written in does not matter. Arithmetic of such a variable, and a number written out tied to it, are accepted only where that lens is a sized float, `float:32` or `float:64`: through an `integer:`, a `natural:` or an unsized `float:` lens they are refused when the rule is checked, since a fraction stored under `any` would be compared as the lens reads it. A variable that nothing gives a lens reads values as they are stored. Uses that cannot share a lens, such as a variable read through `float:32` and through `integer:` in one arithmetic formula, or `0.5` added to a variable read as an `integer:`, are refused when the rule is checked, before anything is stored.
+A rule reads a variable through one lens, whichever relations it reads the variable from. An attribute whose type is not declared, read as `any`, has no lens of its own: it takes the lens the rule's other uses of the variable give. If `?v` is read from such an attribute and from a `float:32` one, as in `(?p :a/any ?v) (?q :r/f32 ?v)`, both reads see `?v` as a `float:32`, so a stored `0.1` in each matches, and `({:of ?v :with 1} math/sum ?w)` is computed as a `float:32`. A variable tied to another by `=` is read through the same lens as the other. The order the premises are written in does not matter. Arithmetic of such a variable, and a number written out tied to it, are accepted only where that lens is a sized float, `float:32` or `float:64`: through an `integer:`, a `natural:` or an unsized `float:` lens they are refused when the rule is checked, since a fraction stored under `any` would be compared as the lens reads it. A variable that nothing gives a lens reads values as they are stored. Uses that cannot share a lens, such as a variable read through `float:32` and through `integer:` in one arithmetic formula, or `0.5` added to a variable read as an `integer:`, are refused when the rule is checked, before anything is stored.
 
-The type belongs to the variable, not to the premise it is written in. It chooses among the values an attribute holds before one of them is elected, wherever the rule reads the variable, except on the other side of an `unless`. Say `:c/one`, a one-valued attribute typed `any`, was given `"x"` and then `5`. `(?t :c/one ?v)` alone reads `5`. In `(deduce (?t :out/v* ?v) (?t :c/any (text ?v)) (?t :c/one ?v))` the variable is text, so `:c/one` is read as text too and answers `"x"`, whichever premise comes first. Another variable tied by `(?v = ?w)` is the same value, so it is text as well. A premise within `unless` asks about facts of its own: a type written outside it does not reach inside, and one written inside does not reach out. A value does reach inside: `(?v = :a)` says which value `?v` is, so with it `(unless (?t :c/one ?v))` asks what `(unless (?t :c/one :a))` asks. To ask whether the current value is text, read the current value in a rule of its own, where nothing gives it a type, and read what that rule concludes: with `(deduce (?t :out/current* ?v) (?t :c/one ?v))`, the premises `(?t :c/any (text ?v)) (?t :out/current* ?v)` answer nothing for `t`.
+The type belongs to the variable, not to the premise it is written in. It chooses among the values an attribute holds before one of them is elected, wherever the rule reads the variable, except on the other side of an `unless`. Say `:c/one`, a one-valued attribute typed `any`, was given `"x"` and then `5`. `(?t :c/one ?v)` alone reads `5`. In `(deduce {:when #{(?t :c/any (text ?v)) (?t :c/one ?v)} :assert #{(?t :out/v* ?v)}})` the variable is text, so `:c/one` is read as text too and answers `"x"`, whichever premise comes first. Another variable tied by `(?v = ?w)` is the same value, so it is text as well. A premise within `unless` asks about facts of its own: a type written outside it does not reach inside, and one written inside does not reach out. A value does reach inside: `(?v = :a)` says which value `?v` is, so with it `(unless (?t :c/one ?v))` asks what `(unless (?t :c/one :a))` asks. To ask whether the current value is text, read the current value in a rule of its own, where nothing gives it a type, and read what that rule concludes: with `(deduce {:when #{(?t :c/one ?v)} :assert #{(?t :out/current* ?v)}})`, the premises `(?t :c/any (text ?v)) (?t :out/current* ?v)` answer nothing for `t`.
 
 A variable can also be typed by the cases it may be, `(?t :todo/state ([:done :todo] ?state))`. This is a type like any other: the value is chosen among the listed cases before one is elected, and the cases mean the same in any order. A value written out is different: it has a type too, and is compared with the value elected among those of its type. If two replicas each set the state of a card, one to `:draft` and one to `:published`, and `:published` is elected, then `(?t :x/state ([:draft] ?v))` answers `:draft`, while `(?t :x/state :draft)` answers nothing. Had the other been the text `"draft"` instead, under an attribute typed `any`, each written out would be found, since a text and a keyword do not compete there. A type or a listing on a member of a record does not choose yet: `(?t :x/card {:state ([:draft] ?v)})` elects the record first, and answers nothing where the elected one's state is `:published`. The listing is part of the rule that is stored, so the rule answers only those cases on every replica, whatever another claim stores under the attribute.
 
@@ -139,7 +144,7 @@ Say the shop sells eight eggs for a dollar. A [rule](./queries.md#rules) that wo
 
 Now say the shop sells three eggs for a dollar. However many places the rule keeps, there is always another `3`. And if the rule reads the number of eggs from a fact, Dialog cannot tell ahead of time which division it will have to do. In either case, as with the half cent above, Dialog refuses to compile the rule until it says how to round.
 
-Here is the part of a rule that works out the price of an egg when three cost two dollars. The rule declares `price` as `decimal:2`, so it already says *where* to round. The division says *how*.
+Here is the part of a rule that works out the price of an egg when three cost two dollars. It is written in JSON, since the notation has no spelling for decimals yet. The rule declares `price` as `decimal:2`, so it already says *where* to round. The division says *how*.
 
 ```json
 {

@@ -492,11 +492,12 @@ impl Bases {
     /// if the record is of `tree` and of the revision `version`.
     ///
     /// Our head after a sync holds the base: it is the base's revision, or
-    /// observes it, except for a head kept against a rival merge, which
-    /// holds the rival's data without its revision. Only a push uses this,
-    /// to move such a head onto the rival's when the rival has not moved;
-    /// a merge must not, since it would take the rival's own record as
-    /// already in our head.
+    /// observes it, except for a head kept against a rival merge, or taken
+    /// in place of ours (see [`replace`](Self::replace)), which holds the
+    /// rival's data without its revision. Only a push uses this, to move
+    /// such a head onto the rival's when the rival has not moved; a merge
+    /// must not, since it would take the rival's own record as already in
+    /// our head.
     pub(crate) fn held(
         &self,
         target: &Target,
@@ -532,23 +533,43 @@ impl Bases {
             }),
         }
     }
+
+    /// Record that `head` holds every sync base that `dropped` held.
+    ///
+    /// For a merge of ours that a pull drops for its rival `head`: the two
+    /// hold the same facts, and `head` does not observe `dropped`. An
+    /// upstream we pushed `dropped` to still stands at it, and without this
+    /// our next push there would be refused although the upstream holds
+    /// nothing we lack.
+    pub(crate) fn replace(&mut self, dropped: &Version, head: Version) {
+        for base in &mut self.bases {
+            if base.held == *dropped {
+                base.held = head;
+            }
+        }
+    }
 }
 
 impl Branch {
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`, once the tracking cell records that tree. Written after the tracking
-    /// cell and not atomically with it: a crash between the two, or an older
-    /// release moving the tracking cell, leaves this record naming another
-    /// tree, which reads as an unknown revision, and a pull then merges from
-    /// no base once. A mismatch is folded in again, as the tracking write
-    /// does, until it lands, unless a concurrent sync has since moved the
-    /// tracking cell's tree for `target`: that sync records its own base.
+    /// held by our head `held`, once the tracking cell records that tree.
+    /// `held` also holds every base that `dropped` did, where a pull dropped
+    /// that merge of ours for it (see [`Bases::replace`]).
+    ///
+    /// Written after the tracking cell and not atomically with it: a crash
+    /// between the two, or an older release moving the tracking cell, leaves
+    /// this record naming another tree, which reads as an unknown revision,
+    /// and a pull then merges from no base once. A mismatch is folded in
+    /// again, as the tracking write does, until it lands, unless a
+    /// concurrent sync has since moved the tracking cell's tree for
+    /// `target`: that sync records its own base.
     pub(crate) async fn record_base<Env, E>(
         &self,
         target: Target,
         tree: TreeReference,
         version: Version,
         held: Version,
+        dropped: Option<&Version>,
         env: &Env,
     ) -> Result<(), E>
     where
@@ -562,6 +583,9 @@ impl Branch {
             let marker = self.bases.checkpoint();
             let mut bases = self.based();
             bases.record(target.clone(), tree.clone(), version, held);
+            if let Some(dropped) = dropped {
+                bases.replace(dropped, held);
+            }
             match marker.publish(bases, env).await {
                 Ok(_) => return Ok(()),
                 Err(PublishError::VersionMismatch { .. }) => {
