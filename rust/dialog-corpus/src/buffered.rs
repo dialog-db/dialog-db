@@ -46,12 +46,14 @@ use dialog_search_tree::{
 };
 use futures_util::Stream;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
+use std::future::Future;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::history::{RecordEntries, Version};
 use crate::tree::{Corpus, Stamp, Told, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
+use tracing::{Instrument as _, info_span};
 
 /// The buffered counterpart of [`Corpus`].
 ///
@@ -531,16 +533,15 @@ impl BufferedBatch {
     /// the same history key, exactly as two writes within one batch fold. So
     /// applying a stream in two amending passes records what applying it in
     /// one pass records.
-    #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
-    pub async fn apply_telling<S, I>(
+    pub fn apply_telling<'a, S, I>(
         slot: &SpineSlot,
-        tree: &Corpus,
-        store: &S,
+        tree: &'a Corpus,
+        store: &'a S,
         stamp: Stamp,
         instructions: I,
         scope: WriteScope,
-        told: Told<'_>,
-    ) -> Result<Self, DialogCorpusError>
+        told: Told<'a>,
+    ) -> impl Future<Output = Result<Self, DialogCorpusError>> + use<'a, S, I>
     where
         S: Provider<nodes::Read<CorpusNode>>
             + Provider<nodes::Preload<CorpusNode>>
@@ -558,7 +559,7 @@ impl BufferedBatch {
             Some(slot.clone()),
             told,
         )
-        .await
+        .instrument(info_span!("apply_batch_reusing"))
     }
 
     async fn open_batch<S, I>(

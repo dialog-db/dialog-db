@@ -2096,7 +2096,7 @@ where
     };
     let rule_cache = view.rule_cache();
     // Kept where something may be set aside: the view goes with the write.
-    let reporting = (deferred.is_some() || !aside.is_empty()).then(|| view.to_source());
+    let reporting = (deferred.is_some() || !aside.is_empty()).then(|| Box::new(view.to_source()));
     let rule_edits = if touches_rule_facts {
         RuleEdit::of(&changes, &rule_cache, own_rules.get_or_insert_default())
     } else {
