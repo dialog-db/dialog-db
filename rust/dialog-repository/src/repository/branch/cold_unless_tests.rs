@@ -33,6 +33,12 @@ fn held(at: usize) -> (u8, u8) {
     (5 + (at % 2) as u8, c)
 }
 
+/// Whether `at` is one of the handful that `aside/few` holds of, the first
+/// of the entities asked among them.
+fn is_few(at: usize) -> bool {
+    at.is_multiple_of(CARDS / 4)
+}
+
 /// Whether `at` is one of `asked` entities, which lie apart and are of both
 /// values of `card/a`.
 fn is_asked(at: usize, asked: usize) -> bool {
@@ -72,6 +78,9 @@ async fn upstream(layers: &[Entity]) -> Result<Upstream> {
     for at in 0..CARDS {
         let (a, c) = held(at);
         let mut facts = vec![("card/a".to_string(), a), ("card/c".to_string(), c)];
+        if is_few(at) {
+            facts.push(("aside/few".to_string(), 1));
+        }
         for asked in ASKED {
             if is_asked(at, asked) {
                 facts.push((format!("card/go{asked}"), 1));
@@ -144,13 +153,15 @@ enum Asked {
     Any,
     /// A value of the second few entities hold.
     Rare,
+    /// A relation that holds of a handful, before one that holds of all.
+    Few,
 }
 
 /// One negated fact takes no more round trips than a negation of each of its
 /// relations, nor than the read of a concept of both took before
 /// (`concept`, for each of [`ASKED`], on demand and ahead, as [`Asked`]
 /// lists them), and leaves out exactly what holds both.
-async fn no_dearer(layers: &[&str], concept: [[[u64; 3]; 2]; 4]) -> Result<()> {
+async fn no_dearer(layers: &[&str], concept: [[[u64; 4]; 2]; 4]) -> Result<()> {
     let layers: Vec<Entity> = layers
         .iter()
         .map(|layer| layer.parse())
@@ -160,23 +171,25 @@ async fn no_dearer(layers: &[&str], concept: [[[u64; 3]; 2]; 4]) -> Result<()> {
     let mut dearer = Vec::new();
     for (asked, concept) in ASKED.into_iter().zip(concept) {
         for (ahead, concept) in [false, true].into_iter().zip(concept) {
-            let kinds = [Asked::Given, Asked::Any, Asked::Rare];
+            let kinds = [Asked::Given, Asked::Any, Asked::Rare, Asked::Few];
             for (kind, before) in kinds.into_iter().zip(concept) {
-                let c = match kind {
-                    Asked::Given => json!(3),
-                    Asked::Any => json!({ "?": {} }),
-                    Asked::Rare => json!(9),
+                let any = || json!({ "?": {} });
+                let (a, c) = match kind {
+                    Asked::Given => (("card/a", json!(5)), ("card/c", json!(3))),
+                    Asked::Any => (("card/a", json!(5)), ("card/c", any())),
+                    Asked::Rare => (("card/a", json!(5)), ("card/c", json!(9))),
+                    Asked::Few => (("aside/few", json!(1)), ("card/c", any())),
                 };
                 let matches = |at: usize| match (held(at), kind) {
                     ((a, c), Asked::Given) => (a == 5, c == 3),
                     ((a, _), Asked::Any) => (a == 5, true),
                     ((a, c), Asked::Rare) => (a == 5, c == 9),
+                    (_, Asked::Few) => (is_few(at), true),
                 };
                 let candidates = || (0..CARDS).filter(|at| is_asked(*at, asked));
                 let both = candidates().filter(|at| matches(*at) != (true, true));
                 let either = candidates().filter(|at| matches(*at) == (false, false));
 
-                let (a, c) = (("card/a", json!(5)), ("card/c", c));
                 let together = [read(&[a.clone(), c.clone()])?];
                 let apart = [read(&[a])?, read(&[c])?];
                 let (one, trips) = cold(&upstream, layered, asked, ahead, &together).await?;

@@ -28,8 +28,12 @@ use auto_enums::auto_enum;
 use core::pin::Pin;
 use futures::channel::oneshot;
 use futures_util::TryStreamExt;
-use futures_util::future::{Either, select, try_join_all};
-use futures_util::stream;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
+use futures_util::future::{Either, select};
+use futures_util::stream::{self, FuturesUnordered};
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::mem;
@@ -515,19 +519,48 @@ where
                     Arc::new(candidate)
                 })
                 .collect();
-            let asked = relations.into_iter().map(|relation| {
-                let seeds = candidates
-                    .iter()
-                    .map(|candidate| (**candidate).clone().within(candidate.clone()))
-                    .collect();
-                negate_beside(relation, seeds, env, descent.clone())
-            });
             let mut passed: HashSet<usize> = HashSet::new();
-            for mut candidate in try_join_all(asked).await?.into_iter().flatten() {
-                if let Some(caller) = candidate.take_caller() {
-                    passed.insert(Arc::as_ptr(&caller) as usize);
+            let address = |candidate: &Arc<Match>| Arc::as_ptr(candidate) as usize;
+            let seeds = |of: &[Arc<Match>]| -> Vec<Match> {
+                of.iter()
+                    .map(|candidate| (**candidate).clone().within(candidate.clone()))
+                    .collect()
+            };
+            // The candidates every relation that has answered holds of. Each
+            // relation is asked about all of them at once, and those still
+            // out once more about the few that are left, whichever ends
+            // first: a relation that holds of few saves the others the rest.
+            let mut open: Vec<Arc<Match>> = candidates.clone();
+            let mut waiting: Vec<bool> = vec![true; relations.len()];
+            let mut asked: FuturesUnordered<Asked<'_>> = FuturesUnordered::new();
+            for (at, relation) in relations.iter().enumerate() {
+                let passing =
+                    negate_beside(relation.clone(), seeds(&open), env, descent.clone());
+                asked.push(Box::pin(async move { Ok((at, passing.await?)) }));
+            }
+            while let Some((at, passing)) = asked.try_next().await? {
+                if !mem::take(&mut waiting[at]) {
+                    continue;
+                }
+                for mut candidate in passing {
+                    if let Some(caller) = candidate.take_caller() {
+                        passed.insert(address(&caller));
+                    }
+                }
+                let before = open.len();
+                open.retain(|candidate| !passed.contains(&address(candidate)));
+                if open.is_empty() || !waiting.contains(&true) {
+                    break;
+                }
+                if open.len() == before {
+                    continue;
+                }
+                for (at, relation) in relations.iter().enumerate().filter(|(at, _)| waiting[*at]) {
+                    let passing = negate_each(relation.clone(), seeds(&open), env, descent.clone());
+                    asked.push(Box::pin(async move { Ok((at, passing.await?)) }));
                 }
             }
+            drop(asked);
             for candidate in candidates {
                 if passed.contains(&(Arc::as_ptr(&candidate) as usize)) {
                     yield Arc::try_unwrap(candidate).unwrap_or_else(|shared| (*shared).clone());
@@ -552,6 +585,13 @@ where
         }
     }
 }
+
+/// A relation of a negated concept being asked: which it is, and the
+/// candidates that pass its negation.
+#[cfg(not(target_arch = "wasm32"))]
+type Asked<'a> = BoxFuture<'a, Result<(usize, Vec<Match>), EvaluationError>>;
+#[cfg(target_arch = "wasm32")]
+type Asked<'a> = LocalBoxFuture<'a, Result<(usize, Vec<Match>), EvaluationError>>;
 
 /// The candidates that pass `inner`'s negation, each asked on its own
 /// behalf, all of them at once.
