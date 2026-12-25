@@ -23,7 +23,6 @@ use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
 use dialog_query::query::Application;
 use futures_util::lock::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
-use futures_util::try_join;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, Weak};
@@ -874,16 +873,15 @@ impl Branch {
     /// the commit to try again on, with the records that writer kept of the
     /// merges it dropped: it may write under this handle's own identity from
     /// another process, and then this handle's next revision has them to
-    /// carry. It saved them before the head that won, so both are there to
-    /// be read at once.
+    /// carry. It saved them before the head that won, so they are read after
+    /// the head: read before it, they could miss those of a head that moved
+    /// in between. Both reads are of this replica's own storage.
     pub(crate) async fn catch_up<Env>(&self, env: &Env) -> Result<(), ResolveError>
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        try_join!(
-            resolve_readable(&self.revision, env),
-            self.bases.resolve().perform(env)
-        )?;
+        resolve_readable(&self.revision, env).await?;
+        self.bases.resolve().perform(env).await?;
         self.load_dropped();
         Ok(())
     }

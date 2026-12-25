@@ -4,11 +4,16 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_capability::Subject;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use dialog_capability::{Capability, Provider, Subject};
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::Origin;
 use dialog_effects::authority::{Identify, OperatorExt as _};
+use dialog_effects::memory::prelude::*;
+use dialog_effects::memory::{Edition, MemoryError, Resolve};
 use dialog_peer::helpers::unique_name;
+use futures_util::{pending, pin_mut, poll};
 
 use super::*;
 use crate::{CommitError, PublishError, RepositoryExt as _};
@@ -349,12 +354,66 @@ async fn it_carries_the_record_after_a_lost_race() -> Result<()> {
     carries_after_a_lost_race(env, &profile).await
 }
 
+/// An environment that answers no read of a branch's head while `shut`.
+struct Gated<'a, Env> {
+    inner: &'a Env,
+    shut: AtomicBool,
+}
+
+#[dialog_capability::provider]
+impl<Env> Provider<Resolve> for Gated<'_, Env>
+where
+    Env: Provider<Resolve> + ConditionalSync,
+{
+    async fn execute(
+        &self,
+        effect: Capability<Resolve>,
+    ) -> Result<Option<Edition<Vec<u8>>>, MemoryError> {
+        while effect.cell() == "revision" && self.shut.load(Ordering::SeqCst) {
+            pending!();
+        }
+        effect.perform(self.inner).await
+    }
+}
+
+/// The same, where the other process drops the merge while this one reads
+/// where the branch stands: at the head it finds, it has the record.
+async fn carries_after_a_head_moved_while_read<S: PeerSpace>(
+    env: Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let lines = lines(profile, env, Stands::Other).await?;
+    lines.carrying().await?;
+    let again = Line::open(session!(profile, b"one"), &lines.repo, "a", profile).await?;
+    let gated = Gated {
+        inner: &again.env,
+        shut: AtomicBool::new(true),
+    };
+    {
+        let catching = again.branch.catch_up(&gated);
+        pin_mut!(catching);
+        assert!(poll!(&mut catching).is_pending(), "it waits for the head");
+        lines.one.pull(&lines.x).await?;
+        gated.shut.store(false, Ordering::SeqCst);
+        catching.await?;
+    }
+    assert_eq!(again.head(), lines.one.head());
+    again.write("post:again").await?;
+    lines.meet(&again).await
+}
+
+#[dialog_common::test]
+async fn it_carries_the_record_of_a_merge_dropped_while_it_read_the_head() -> Result<()> {
+    let (env, profile) = test_session_with_peer().await;
+    carries_after_a_head_moved_while_read(env, &profile).await
+}
+
 /// The cases above on the filesystem provider. Native only: the filesystem
 /// provider is the native one; the browser runs the other.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_keeps_the_records_on_the_filesystem() -> Result<()> {
-    for case in 0..5 {
+    for case in 0..6 {
         let seed = Seed::new(20 + case);
         let root = tempfile::tempdir()?;
         let (env, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
@@ -363,7 +422,8 @@ async fn it_keeps_the_records_on_the_filesystem() -> Result<()> {
             1 => settles_in_one_round(env, &profile, Stands::Other).await?,
             2 => keeps_what_another_process_keeps(env, &profile).await?,
             3 => merges_past_a_dropped_base(env, &profile).await?,
-            _ => carries_after_a_lost_race(env, &profile).await?,
+            4 => carries_after_a_lost_race(env, &profile).await?,
+            _ => carries_after_a_head_moved_while_read(env, &profile).await?,
         }
     }
     Ok(())
