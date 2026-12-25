@@ -1700,13 +1700,17 @@ where
 }
 
 /// The local head's record, if the local head and the upstream head are
-/// rival merges of one history: each is the one revision the other side has not seen, and
-/// both are merges. Their parents then summarize the same ancestry, so
-/// the two hold the same data.
+/// rival merges of one history: neither side has seen the other's head, both
+/// heads are merges, and each side has seen all the other's was made of. The
+/// two then hold the same data.
 ///
-/// The contexts decide most pulls at no reads; only a pair that passes
-/// them reads the two revision records, to tell a merge from a commit of
-/// its own claims, which two concurrent commits on a shared base would be.
+/// A record a head carries of a merge its writer dropped is no part of what
+/// the head was made of, so a head that carries some is as much a rival as
+/// one that carries none.
+///
+/// The contexts and editions decide most pulls at no reads: two merges of one
+/// history have one edition, and are each ahead in their own line alone. Only
+/// a pair that passes reads the two revision records, the local one first.
 async fn rival_merges(
     subject: &Subject,
     store: &dyn TreeEnv,
@@ -1714,20 +1718,34 @@ async fn rival_merges(
     (upstream, theirs): (&Revision, &Context),
 ) -> Result<Option<RevisionRecord>, PullError> {
     let (local_version, upstream_version) = (local.version(), upstream.version());
-    let one_apart = ours.divergence(theirs) == 1
-        && theirs.divergence(ours) == 1
-        && !theirs.observes(&local_version)
-        && !ours.observes(&upstream_version);
-    if !one_apart {
+    let ahead_alone = |head: &Version, own: &Context, other: &Context| {
+        !other.observes(head)
+            && own.iter().all(|(origin, watermark)| {
+                *origin == head.origin
+                    || other
+                        .get(origin)
+                        .is_some_and(|seen| seen.edition >= watermark.edition)
+            })
+    };
+    if local.edition != upstream.edition
+        || !ahead_alone(&local_version, ours, theirs)
+        || !ahead_alone(&upstream_version, theirs, ours)
+    {
         return Ok(None);
     }
+    let sides = [
+        (local, local_version, theirs),
+        (upstream, upstream_version, ours),
+    ];
     let mut records = Vec::with_capacity(2);
-    for (revision, version) in [(local, local_version), (upstream, upstream_version)] {
+    for (revision, version, other) in sides {
         let record = TreeHistory::from_root(subject.clone(), revision.tree.hash(), store)
             .revision_record(&version)
             .await?;
+        let of_seen =
+            |record: &RevisionRecord| record.parents.iter().all(|parent| other.observes(parent));
         match record {
-            Some(record) if record.parents.len() > 1 => records.push(record),
+            Some(record) if record.parents.len() > 1 && of_seen(&record) => records.push(record),
             _ => return Ok(None),
         }
     }

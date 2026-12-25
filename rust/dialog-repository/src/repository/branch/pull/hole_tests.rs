@@ -26,6 +26,8 @@ use crate::stack::merge_history_tests::Choices;
 use crate::stack::merge_history_tests::seeded_on_the_filesystem;
 use crate::{Branch, Download, HeldCaches, Index, NewRevision, PullError};
 
+mod records;
+
 /// Write a title of `of` on `branch`.
 async fn write<S: PeerSpace>(branch: &Branch, env: &Peer<S, Session>, of: &str) -> Result<()> {
     let title = Fact {
