@@ -889,6 +889,27 @@ read in, and a reader asking where a claim is held was not told.
   layer elsewhere, answers by layer from the upgrade on. One that uses
   the layer variable nowhere else answers as before.
 
+### A commit reads for the layers it writes to together
+
+[#1651](https://github.com/dialog-db/dialog-db/pull/1651), for [#1620](https://github.com/dialog-db/dialog-db/issues/1620).
+
+A commit that writes to several durable layers read each layer's tree in turn,
+so a replica that holds little of them waited for the remote once more for
+each. The layers are read together now, up to 16 at once.
+
+What this changes for you:
+
+- A cold commit of ten facts, one in each of ten layers, takes 4 round trips
+  where it took 40; a hundred facts over three layers take 8 where they took 21. It
+  fetches the same blocks.
+- A commit stays all or nothing: refused for one layer, it moves no layer and
+  not the primary, and the error is that of the first layer that fails, in the
+  order of the writes. That layer alone is then set aside; what was found out
+  about the layers behind it is dropped, and they read as before.
+
+Why: what one layer's writes read does not depend on what another's do, so
+nothing has to wait.
+
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246).
