@@ -543,7 +543,9 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
 
 /// What checking a document on a branch asks a remote for: nothing where it
 /// has no form of an author's, or where the replica holds what it needs, and
-/// the operators of one step together where it does not.
+/// the operators of one step together where it does not: down the tree to their
+/// index and down it again to the rules it lists, the root shared. How many
+/// levels the tree has differs from run to run, since who wrote it does.
 #[dialog_common::test]
 async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
     let origin = Origin::new().await?;
@@ -568,7 +570,7 @@ async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
     let one = format!("{NAMES}\n{}", FORMS[0]);
     let several = format!("{one}\n{}\n(app/w7 person:3 \"seven\")", FORMS[1]);
     for order in Order::ALL {
-        for (text, most) in [(&none, 0), (&one, 3), (&several, 3)] {
+        for (text, asks) in [(&none, false), (&one, true), (&several, true)] {
             let (reader, branch) = origin.replica().await?;
             let env = Counting::new(reader);
             let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -576,7 +578,12 @@ async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
                 .rounds(order, check_on(&analyzer, &branch, text, &env))
                 .await;
             assert!(checked?.refusals().next().is_none());
-            assert!(rounds.len() <= most, "{order:?} {text}: {rounds:?}");
+            let levels = helpers::levels(&origin.branch, &origin.writer).await?;
+            let most = if asks { 2 * levels - 1 } else { 0 };
+            assert!(
+                rounds.len() <= most,
+                "{order:?} {text}: {rounds:?}, {levels} levels"
+            );
             let (checked, rounds) = env
                 .rounds(order, check_on(&analyzer, &branch, text, &env))
                 .await;

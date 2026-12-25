@@ -195,17 +195,28 @@ Asked by the review thread. The tests are in
 - **A peer wrote an index and no rule, or a rule and no index.** The first is
   set aside, on every replica at that revision alike. The second is found by no
   lookup. `dialog.rule/invalid` lists it, since that report reads every rule.
-- **Round trips on a cold replica.** Measured with 1500 other rules stored: one
-  operator costs three round trips and three of the tree's 31 blocks. Two rules
-  of that operator cost three as well. Each further step through a relation of
-  an author's costs two at most: a lookup, then the rules found. Held by
+- **Round trips on a cold replica.** At most `2 × levels - 1`, for a tree of so
+  many levels: down it to the operator index, then down it again to the rules
+  the index lists, which are not known before. The two ways share the root, and
+  may share more. Several rules of one operator cost what one does. Each further
+  step through a relation of an author's costs `2 × (levels - 1)` at most.
+  Measured: with 30, 300 and 1500 other rules the tree has two levels and one
+  operator costs three round trips and three blocks. With 5000 it has three
+  levels and costs five. An earlier version of this note said three, whatever
+  the size. That was the two-level tree and no bound: it grows with the tree, as
+  the logarithm of what the branch holds, its facts too and not its rules alone.
+  Not taken: the rule kept in the index beside its entity, which would save the
+  second way and store each rule once more for each operator it reads. Held by
   `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
 - **Round trips of checking a document.** Measured with 300 other rules stored.
   A document whose operators are all Dialog's own: none, held or cold
   (`table.clj` with its views). A form of one operator, held: none. The same on
-  a cold replica: three, a block each, which are the levels of the tree. Three
-  operators at once on a cold replica: three as well, since those of one step
-  are looked up together. What a form expands to can name an operator not asked
+  a cold replica: three, a block each, the root and a leaf for each of the two
+  ways. Of 160 such trees written afresh two had a third level, since a tree's
+  shape depends on who wrote it, and cost four. The test allowed three and
+  failed on those, so it now allows what the tree's own levels give. Three
+  operators at once cost what one does, since those of one step are looked up
+  together. What a form expands to can name an operator not asked
   about yet, which is a further step. Two rules that disagree about a form cost
   a lookup of their approvals. Held by
   `it_looks_up_the_forms_of_a_document_together`.

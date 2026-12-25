@@ -1441,6 +1441,37 @@ where
     .await
 }
 
+/// How many levels the tree `branch` stands at has, from its root to its
+/// leaves, every one of which lies equally deep: what a bound on the round
+/// trips of a lookup is stated by. `env` holds a whole path of the tree, as
+/// one that wrote it does, or one that looked something up in it.
+pub async fn levels<Env>(branch: &crate::Branch, env: &Env) -> Result<usize, DialogSearchTreeError>
+where
+    Env: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
+{
+    let revision = branch.revision().expect("the branch has a revision");
+    let mut open = vec![Blake3Hash::from(*revision.tree.hash())];
+    let mut levels = 0;
+    loop {
+        let mut held = None;
+        for at in open {
+            let read = nodes::Read::<CorpusNode>::new(branch.subject(), at);
+            held = read.perform(env).await?;
+            if held.is_some() {
+                break;
+            }
+        }
+        let node = held.expect("a whole path of the tree is held");
+        levels += 1;
+        open = match node.body() {
+            NodeBody::Index(index) if !index.is_empty() => {
+                index.links()?.into_iter().map(|link| link.node).collect()
+            }
+            _ => return Ok(levels),
+        };
+    }
+}
+
 /// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
 /// program analysis, as the analysis would not see a cycle a peer's rules
 /// close through an edge it does not model. Evaluation still follows

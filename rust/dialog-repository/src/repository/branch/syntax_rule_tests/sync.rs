@@ -3,20 +3,25 @@
 
 use super::*;
 use crate::Download;
-use crate::helpers::Order;
+use crate::helpers::{Order, levels};
 use crate::repository::branch::cold_lookup_tests::{Env, replica_of};
 
 /// How many rules of other operators the branch stores.
 const OTHERS: usize = 1500;
 
 /// The round trips to find the rules of one operator on a replica that holds
-/// no block: the root of the tree, the way to the index and its leaf, and the
-/// way to the rules and their leaf, the two sharing the root.
-const TRIPS: usize = 3;
+/// no block, at most: down a tree of so many `levels` to the index, and down it
+/// again to the rules the index lists, which are known only then. The two ways
+/// share the root, and may share more.
+const fn trips(levels: usize) -> usize {
+    2 * levels - 1
+}
 
 /// The most trips each further step through a relation takes, a lookup and
-/// the rules it finds.
-const STEP: usize = 2;
+/// the rules it finds, the root being held.
+const fn step(levels: usize) -> usize {
+    2 * (levels - 1)
+}
 
 /// The rules `operators` take part by, read by a replica that holds nothing,
 /// with the blocks fetched in each round trip.
@@ -70,12 +75,13 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         .await?;
         let (used, one) = cold(&env, &branch, order, &["app/greet"]).await?;
         assert_eq!(used, entities([&greet]));
-        assert!(one.len() <= TRIPS, "{order:?}: {one:?}");
         let first = env.fetched_blocks().0;
 
         // Held now: nothing is fetched for it again.
         let (used, again) = cold(&env, &branch, order, &["app/greet"]).await?;
         assert_eq!((used, again), (entities([&greet]), vec![]));
+        let levels = levels(&branch, &env).await?;
+        assert!(one.len() <= trips(levels), "{order:?}, {levels}: {one:?}");
 
         // The rules of the others stayed where they were.
         let others: Vec<String> = (0..OTHERS).map(|at| format!("other/w{at}")).collect();
@@ -95,10 +101,12 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         .await?;
         let (used, two) = cold(&env, &branch, order, &["app/twice"]).await?;
         assert_eq!(used, entities(&twice));
-        assert!(two.len() <= TRIPS, "{order:?}: {two:?}");
+        let levels = levels(&branch, &env).await?;
+        assert!(two.len() <= trips(levels), "{order:?}, {levels}: {two:?}");
         let (used, steps) = cold(&env, &branch, order, &["app/do"]).await?;
         assert_eq!(used, entities([&does, &tells, &why]));
-        assert!(steps.len() <= TRIPS + 2 * STEP, "{order:?}: {steps:?}");
+        let most = trips(levels) + 2 * step(levels);
+        assert!(steps.len() <= most, "{order:?}, {levels}: {steps:?}");
     }
     Ok(())
 }
