@@ -290,3 +290,56 @@ not become four: compare with the rounds of one plain lookup on the same tree.
 
 Not run: the rest of the branch's suites, wasm, the filesystem store, an
 approval written on the second replica and pushed back.
+
+## Either expansion, at `7adbde327`
+
+`probes/either.rs` writes 581 rules with a premise that two or three rules about
+syntax expand: concepts, `deduce` in both spellings, effects with and without a
+name, `induce` and views, with the premise held, denied, twice, nested in
+another, beside others, and with variables that meet the outer rule's. Each is
+answered on a branch beside the same rule reading a relation that two ordinary
+rules conclude, which is what "like a concept defined twice" says. Where both
+answer, they answer the same, but for E2, E3 and the recursion below. No variable
+was caught, no effect fired twice, no premise was found in the wrong place. The
+521 rules whose expansions can be stored (E4) end the same when the rules about
+syntax are read from the store by another session.
+
+- **E1** (ran): a view with such a premise is always refused, as "kept as a shape by
+  two rules of one document", of which its author wrote one. The parts are two
+  rules for one `:html`, which a view cannot have. The refusal is safe and says
+  the wrong thing: it belongs with the one for folds, with the way around it, a
+  concept that holds the premise and a view that reads the concept. Under
+  `unless` a view works. This limit is not among the recorded ones.
+- **E2** (ran): splitting gets past the check that a relation of one value is given
+  one. `(deduce (?t :todo/rank ?v) (app/val ?t ?v))`, with `?v` from one relation
+  in one expansion and from another in the other, is accepted, and a task with
+  both gets one of the two, with nothing said. As one rule over a relation
+  defined twice it is refused, "?v can take several for one subject". The same
+  holds of a concept's field. Two rules written out by hand are accepted too, so
+  this is a choice, but here the author wrote one rule. A head whose values come
+  from outside the premise is fine and should stay accepted.
+- **E3** (ran): with the expansion `(?t :todo/done true :todo/rank 1)`, a task that is
+  done with rank 3 passes neither `(app/one ?t)` nor `(unless (app/one ?t))`. The
+  cause is older and recorded (question 9 of the handover: each relation is
+  denied apart), but the decision of 15:58Z says `(unless …)` means neither
+  expansion holds, and here neither holds and the task does not pass. An
+  expansion that names a variable twice, `(?t :todo/tag* ?x :todo/note* ?x)`, is
+  refused under `unless` by a name its author did not write, `?x-fcc57c7815f5`.
+- **E4** (ran, not of this change): a rule whose expansion is one fact of several
+  relations is taken by `check` and refused by `check_on`, "a pattern of a set,
+  which a newer release writes and this one does not read". This release wrote
+  it, and only the storing is not built.
+
+Outside this work, found by the comparison and run on integration at `040416ba0`
+with no rule about syntax (`probes/recursion-one-value.rs`):
+
+    (deduce (?t :t/over* true) (?t :t/done true))
+    (deduce (?t :t/over* true) (?t :t/drop true))
+    (deduce (?t :t/done true) (?t :t/over* true))
+
+With `(t:1 :t/done true)` and `(t:2 :t/drop true)` stored, `:t/over*` holds of both
+and `:t/done` of `t:1` only. With `:t/done*`, many values, it holds of both. No
+issue found by that description; the integration head has moved since.
+
+Not run: wasm, the filesystem store, subscriptions, origins, approved pairs, and
+the branch's own suites.
