@@ -191,7 +191,8 @@ fn unread(row: &FactView) -> bool {
 /// is read off the key, so a row of a type the lens lists is admitted
 /// without decoding it, and a number is admitted without decoding it by
 /// a lens that reads every number (`float:`, `number:`). Any other row,
-/// a number under `natural:`, `integer:` or a sized type among them,
+/// a number under `natural:`, `integer:` or a sized type among them, and
+/// a composite under a lens that reads one kind of them and not another,
 /// decodes its value to ask the lens, and one whose value does not
 /// decode is admitted, to contend as it does with no type.
 #[inline(always)]
@@ -204,7 +205,7 @@ fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
             if primitive.contains(ValueDataType::Float) {
                 return true;
             }
-        } else if primitive.contains(stored) {
+        } else if primitive.includes(stored.into()) {
             return true;
         }
     }
@@ -1946,6 +1947,82 @@ mod tests {
             "Should use sliding window and yield one winner when entity is pre-bound"
         );
 
+        Ok(())
+    }
+
+    /// A key records that a value is a composite, not whether it is a map, a
+    /// tuple or a list. A read typed by one of them finds that one alone:
+    /// every value of it for `many`, and the newest among those for `one`,
+    /// though a newer value of another kind stands in the same cell.
+    #[dialog_common::test]
+    async fn it_reads_one_kind_of_composite_by_the_type_of_its_term() -> anyhow::Result<()> {
+        use crate::attribute::query::AttributeQuery;
+        use crate::corpus::{Composite, Type as ValueType};
+        use crate::planner::Planner;
+        use crate::{AttributeStatement, Cardinality, Environment, Premise, Proposition};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc = Entity::new()?;
+        let items = || [Value::UnsignedInt(1), Value::UnsignedInt(2)];
+        let map = Value::Composite(Composite::map([(
+            Value::String("a".into()),
+            Value::UnsignedInt(1),
+        )])?);
+        let tuple = Value::Composite(Composite::tuple(items())?);
+        let list = Value::Composite(Composite::list(items())?);
+        for value in [&map, &tuple, &list] {
+            branch
+                .transaction()
+                .assert(AttributeStatement {
+                    the: the!("doc/body"),
+                    of: doc.clone(),
+                    is: value.clone(),
+                    cardinality: Some(Cardinality::Many),
+                })
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        let any = Kind::from(ValueType::Composite);
+        let cases = [
+            (Kind::from(ValueType::Map), vec![&map], &map),
+            (Kind::from(ValueType::Tuple), vec![&tuple], &tuple),
+            (Kind::from(ValueType::List), vec![&list], &list),
+            (any, vec![&map, &tuple, &list], &list),
+        ];
+        for (kind, held, newest) in cases {
+            for (cardinality, expected) in
+                [(Cardinality::Many, held), (Cardinality::One, vec![newest])]
+            {
+                for of in [Term::from(doc.clone()), Term::var("doc")] {
+                    let label = format!("{kind} {cardinality:?} {of:?}");
+                    let query = AttributeQuery::new(
+                        Term::from(the!("doc/body")),
+                        of,
+                        Term::<Any>::typed_var("body", kind.clone()),
+                        Term::blank(),
+                        Some(cardinality),
+                    );
+                    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+                    let plan = Planner::from(vec![Premise::Assert(Proposition::Attribute(
+                        Box::new(query),
+                    ))])
+                    .plan(&Environment::new())?;
+                    let rows =
+                        Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+                    let mut found = Vec::new();
+                    for row in &rows {
+                        found.push(row.lookup(&Term::<Any>::var("body"))?.content()?);
+                    }
+                    assert_eq!(found.len(), expected.len(), "{label}: {found:?}");
+                    for value in &expected {
+                        assert!(found.contains(value), "{label}: {found:?}");
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

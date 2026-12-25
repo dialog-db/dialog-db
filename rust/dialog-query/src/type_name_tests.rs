@@ -523,6 +523,28 @@ fn it_reads_an_infinite_bound_by_the_end_of_its_side() {
     }
 }
 
+/// Every type but one is a type of its own, a tuple's and a list's as any
+/// other, and is stored and read back as written.
+#[dialog_common::test]
+fn it_reads_back_every_type_but_one() {
+    let mut seen = vec![
+        demanding_kind(Kind::from(Primitive::ALL))
+            .expect("compiles")
+            .this(),
+    ];
+    for without in Primitive::ALL.iter() {
+        let mut kept = Primitive::EMPTY;
+        for kind in Primitive::ALL.iter().filter(|kind| *kind != without) {
+            kept = kept.union(Primitive::from(kind));
+        }
+        let rule = demanding_kind(Kind::from(kept)).expect("compiles");
+        let read = DeductiveRule::decode(&rule.encode()).expect("reads back");
+        assert_eq!(read.this(), rule.this(), "every type but {without:?}");
+        assert!(!seen.contains(&rule.this()), "every type but {without:?}");
+        seen.push(rule.this());
+    }
+}
+
 /// An infinity at the end of its side beside a finite bound leaves the
 /// finite one: `{int} >= 5 <= inf` is `{int} >= 5`.
 #[dialog_common::test]

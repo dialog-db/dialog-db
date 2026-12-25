@@ -1446,11 +1446,13 @@ where
         + 'static,
 {
     use futures_util::stream::iter;
-    branch
-        .commit(iter(changes.into_instructions()))
-        .machinery()
-        .perform(env)
-        .await
+    Box::pin(
+        branch
+            .commit(iter(changes.into_instructions()))
+            .machinery()
+            .perform(env),
+    )
+    .await
 }
 
 /// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
