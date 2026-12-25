@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a commit reads the cells it writes to together
+
+[#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
+
+A write reads the cell it goes to, to find what it replaces. A commit read
+the cell of one fact before it asked for that of the next, so on a replica
+that holds part of a space it waited about once for each block. Where a cell
+is not held, it now reads what up to 256 facts need together, level by level.
+
+What this changes for you:
+
+- A commit of many facts takes far fewer round trips on a cold replica. One
+  fact costs what it did.
+- `CorpusWriter` has a new method, `open_ahead`, which does nothing unless a
+  writer gives it a body, and `write_instructions` asks for a writer that is
+  `ConditionalSync`.
+- `HitchhikerTree::open_ahead` reads the nodes that some ranges need together.
+- The facts, the stored tree and the errors are the same.
+
+Why: over a network the time of a commit is its round trips, and these reads
+do not depend on one another.
+
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -71,6 +93,40 @@ What this changes for you:
 
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
+
+### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
+
+[#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
+[#1546](https://github.com/dialog-db/dialog-db/issues/1546).
+
+`(?x :k/r (max ?v))` elects among the values a subject holds, and a
+relation whose name has no `*` holds one. Such a premise is refused where
+it is written.
+
+What this changes for you:
+
+- `(max ?v)` or `(min ?v)` in a premise over a relation with no star is
+  refused with the new `Error::ElectsOne`, in a rule, a concept, an
+  effect, a select, a view and under `unless`. Take the `max` away and
+  keep the rest, a layer too, or claim the relation as `:k/r*`.
+- It is refused with any `:in`. In a free layer, `:in ?layer`, it answered
+  each layer's one value, as the plain read does.
+- To elect one among the layers' values, which `:in _` was for, elect in a
+  concept's head,
+  `(concept (?e :my/pick {:v (max ?v)}) (?e :k/r ?v :in ?layer))`. The
+  `unless` of a rule takes no premise that reads a record, so under it read a
+  `deduce` of the concept, `(deduce (?e :my/top* ?v) (?e :my/pick {:v ?v}))`.
+
+Why: the election could answer a value the relation does not hold. Where
+two replicas wrote 5 and 3 at the same time and 3 won the merge, `:k/r`
+read 3 and its `max` read 5, also after 4 was written over it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A rule of this
+  kind that an older release or a peer stored keeps its identity and its
+  answers, and an older release reads what this one writes. A document that
+  holds such a premise is refused when it is submitted again.
 
 ### A fact written with no subject says its layer
 
