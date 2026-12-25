@@ -168,7 +168,7 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
              (assert (t:2 :todo/raw {:x "without"}))
              (deduce (?t :todo/up ?x) (?t :c/opt {:x ?x :y (option ?y)}))
              (deduce (?t :todo/plain (text ?x)) (?t :todo/raw {:x ?x :y (option (text ?y))}))
-             (effect (?t :todo/title ?x) :name :app/seen
+             (effect (?t :todo/title ?x)
                (?t :c/opt {:x ?x :y (option ?y)})
                (assert (?t :todo/seen ?x)))"#,
         )
@@ -488,7 +488,7 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     let installed = r#"
         (claim (:todo/seen any) :app.todo/seen)
         (claim (:todo/other text) :app.todo/other)
-        (effect (?t :todo/title ?x) :name :app/seen
+        (effect (?t :todo/title ?x)
           (?t :c/opt {:x ?x :y (option ?y)})
           (assert (?t :todo/seen {:x ?x :y ?y})))"#;
     let third = r#"(t:3 :todo/seen {:x "new"})"#;
@@ -513,12 +513,12 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     let effect = |field: &str| {
         format!(
-            "(effect (?t :todo/title ?x) :name :app/seen
+            "(effect (?t :todo/title ?x) @name :app/seen
                (?t :c/opt {{:x ?x :y {field}}})
                (assert (?t :todo/seen {{:x ?x :y ?y}})))"
         )
     };
-    let retracted = "(retract (effect :todo/title :name :app/seen))";
+    let retracted = "(retract (effect :todo/title @name :app/seen))";
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;
     for replacement in [None, Some(effect("?y"))] {
         let mut notebook = Notebook::open().await?;

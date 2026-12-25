@@ -484,7 +484,7 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
     assert_eq!(way, "(?t :out/r* ?v)");
     for rule in [
         retract(way),
-        format!("(effect (_ :do/clean! {{:on ?t}}) :name :app.out/clean {way} (retract {way}))"),
+        format!("(effect (_ :do/clean! {{:on ?t}}) @name :app.out/clean {way} (retract {way}))"),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
