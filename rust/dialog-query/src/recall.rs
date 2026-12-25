@@ -23,12 +23,14 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::exit::{Exit, Exiting};
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
 use crate::planner::Conjunction;
 use crate::selection::{Match, Selection};
+use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::try_stream;
 use crate::types::Any;
@@ -46,6 +48,8 @@ pub struct Memo {
     /// path asks this once per evaluation of a concept, and a query
     /// evaluates the same concept many times.
     stored: Mutex<HashMap<Vec<u8>, bool>>,
+    /// What this query read out of each cycle of rules.
+    cycles: Mutex<Vec<Arc<Exit>>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -178,6 +182,26 @@ impl Memo {
         {
             remembered.by.entry(name).rows.insert(this, rows);
         }
+    }
+
+    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
+    /// earlier in this query.
+    pub(crate) fn exit(
+        &self,
+        concept: &ConceptDescriptor,
+        analysis: &Arc<ProgramAnalysis>,
+        reading: &Exiting,
+    ) -> Option<Arc<Exit>> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles
+            .iter()
+            .find(|exit| exit.answers(concept, analysis, reading))
+            .cloned()
+    }
+
+    /// Remember `exit` for the rest of the query.
+    pub(crate) fn remember_exit(&self, exit: Arc<Exit>) {
+        self.cycles.lock().expect("memo lock").push(exit);
     }
 
     /// Whether `attribute` was found to have nothing stored under it
@@ -435,6 +459,27 @@ impl Recall {
 /// shared by several heads is evaluated once per query.
 #[cfg(test)]
 pub(crate) mod evaluations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note one evaluation.
+    pub(crate) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The evaluations noted since the last take.
+    pub(crate) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
+    }
+}
+
+/// How many times a cycle of rules was evaluated for a read outside it: what
+/// a test asserts one query does once.
+#[cfg(test)]
+pub(crate) mod fixpoints {
     use std::cell::Cell;
 
     thread_local! {
