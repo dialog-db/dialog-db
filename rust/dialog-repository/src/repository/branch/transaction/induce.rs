@@ -113,7 +113,6 @@ use crate::Moment;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
-use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -191,7 +190,7 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
-    declarations: &Declarations,
+    staged: &Staged,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
@@ -314,7 +313,7 @@ where
     };
     // Which effects sleep, their triggers revoked: read once a trigger,
     // and only for a rule that has one.
-    let mut dormancy = Dormancy::new(declarations);
+    let mut dormancy = Dormancy::new(staged.declarations());
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -452,6 +451,7 @@ where
         // what it stood over in a cell of one value, comes to hold without
         // it. One this commit retracts itself wakes nothing: it answers
         // until the commit has landed, so what it concludes would fire.
+        // Nor does one an upgrade moves (see `moved` below).
         let on = on_attr();
         let reads = reads_attr();
         let derives = derives_attr();
@@ -459,8 +459,15 @@ where
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
         let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
         let arriving = |at: &usize| round == 1 && arrived.contains(at);
+        // The rules an upgrade moves were installed before it, and met what
+        // was stored then: their own rows install nothing anew, so one
+        // fires for what arrived since and not for being moved.
+        let moved = |at: &usize| round == 1 && staged.restates() && !arrived.contains(at);
         let installable = &stimulus.rows[..stimulus.installable];
         for (at, instruction) in installable.iter().enumerate() {
+            if moved(&at) {
+                continue;
+            }
             match instruction {
                 Instruction::Assert(a, _) if a.the == on => {
                     installed.insert(a.of.clone());
@@ -5483,7 +5490,7 @@ mod tests {
             &mut changes,
             transients,
             None,
-            &super::Declarations::none(),
+            &super::Staged::default(),
             &operator,
         )
         .await?;

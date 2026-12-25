@@ -1881,7 +1881,7 @@ where
             creates: through_stack,
             durable: &durable,
         }),
-        written.declarations(),
+        &written,
         env,
     )
     .await?;

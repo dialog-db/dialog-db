@@ -290,6 +290,8 @@ mod unparsed_key_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]
+mod upgrade_firing_tests;
+#[cfg(test)]
 mod variable_relation_tests;
 
 /// Type alias for the search tree index.
