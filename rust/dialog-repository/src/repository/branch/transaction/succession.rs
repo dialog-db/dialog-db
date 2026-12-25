@@ -62,6 +62,7 @@ use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
 use std::cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::future::ready;
 use std::mem::take;
 use std::pin::pin;
 use std::slice::from_ref;
@@ -430,6 +431,23 @@ impl Deferred<'_> {
             .iter()
             .map(|fact| (fact.the.clone(), fact.of.clone()))
             .collect();
+        // The settlement reads one cell after the other: where there are
+        // several, the rules they all need are asked for together first.
+        if cells.len() > 1 {
+            let line = &line;
+            let rules = cells.iter().map(|(the, of)| {
+                Resume::later(async move {
+                    let derived = Derives::default().at(line, the).await?;
+                    let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
+                    try_join_all(reads.iter().map(|read| rules_of(line, read))).await
+                })
+            });
+            // What fails here fails the settlement that needs it.
+            stream::iter(rules.collect::<Vec<_>>())
+                .buffer_unordered(AHEAD)
+                .for_each(|_| ready(()))
+                .await;
+        }
         let mut settlement = ReadSettlement::new(line.pending_edition());
         settlement
             .advance(
