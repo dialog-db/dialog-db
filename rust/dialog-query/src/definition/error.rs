@@ -1,0 +1,251 @@
+//! Why a value is no definition, and why a definition has no value.
+
+use std::fmt;
+
+use thiserror::Error;
+
+use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
+
+/// A part of the grammar, as an error names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// `(deduce {…})` or `(induce {…})`.
+    Definition,
+    /// The set under `:when`, `:assert` or `:retract`.
+    Set,
+    /// A premise.
+    Premise,
+    /// What a rule concludes, asserts or retracts.
+    Write,
+    /// The layer of a fact.
+    Layer,
+    /// How a write stands beside other values: `claim/one` or `claim/many`.
+    WritePick,
+    /// The relation of a fact.
+    Relation,
+    /// A relation's name, `:domain/name`.
+    Attribute,
+    /// A variable, a blank or a constant.
+    Term,
+    /// What stands where a value does.
+    Shape,
+    /// A constant that is no composite.
+    Key,
+    /// What stands after `...`, and last.
+    Rest,
+    /// `(count ?0)`.
+    Fold,
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Part::Definition => "a definition, `(deduce {…})` or `(induce {…})`",
+            Part::Set => "a set",
+            Part::Premise => {
+                "a premise: a fact `(layer pick {…})`, `(input name output)` or `(type term)`"
+            }
+            Part::Write => "a fact to write, `(layer pick {:the … :of … :is …})`",
+            Part::Layer => {
+                "a layer: a name such as `:memory`, `_` or a variable. A conclusion of a \
+                 `deduce` has `_`, and a write of an `induce` has not"
+            }
+            Part::WritePick => "`claim/one` or `claim/many`, the two a write has",
+            Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
+            Part::Attribute => "the name of a relation, `:domain/name`",
+            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)` or a constant, a type being a word such as \
+                 `text` or cases such as `[:done :todo]`",
+            Part::Shape => {
+                "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
+            }
+            Part::Key => "a key of a record, a constant that is no composite",
+            Part::Rest => "`...` before the last item, with a variable or `_` after it",
+            Part::Fold => {
+                "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
+                 in a retraction"
+            }
+        })
+    }
+}
+
+/// Why a value is no [`Definition`](super::Definition).
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum ReadError {
+    /// Something else stands where the grammar has `expected`.
+    #[error("{found} is not {expected}")]
+    Expected {
+        /// What the grammar has there.
+        expected: Part,
+        /// What stands there, cut short where it is long.
+        found: String,
+    },
+    /// A struct of the grammar holds a key it does not have.
+    #[error("{form} has no key {key}")]
+    UnknownKey {
+        /// The form whose struct it is.
+        form: &'static str,
+        /// The key.
+        key: String,
+    },
+    /// A struct of the grammar, or a record, holds a key with two values.
+    #[error("{form} has the key {key} more than once")]
+    Twice {
+        /// The form whose struct it is.
+        form: &'static str,
+        /// The key.
+        key: String,
+    },
+    /// The value says a definition, in another way than the one it is written
+    /// in.
+    #[error("{found} is written {written} in a definition")]
+    Spelling {
+        /// The first part that differs.
+        found: String,
+        /// What stands there in the definition's own value.
+        written: String,
+    },
+    /// A struct of the grammar lacks a key.
+    #[error("{form} has no `:{key}`")]
+    Missing {
+        /// The form whose struct it is.
+        form: &'static str,
+        /// The key.
+        key: &'static str,
+    },
+    /// A rule writes nothing, or says so with an empty set.
+    #[error(
+        "{form} has an empty `:{key}`: a rule writes at least one fact, and leaves out a set of none"
+    )]
+    Empty {
+        /// The form whose struct it is.
+        form: &'static str,
+        /// The key.
+        key: &'static str,
+    },
+}
+
+impl ReadError {
+    pub(super) fn expected(expected: Part, found: &Value) -> Self {
+        ReadError::Expected {
+            expected,
+            found: shown(found),
+        }
+    }
+}
+
+/// The first part in which `found` differs from `written`: the least one that
+/// holds the whole difference, but for a set, whose members do not answer to
+/// each other.
+pub(super) fn differing(found: &Value, written: &Value) -> ReadError {
+    if let (Value::Composite(one), Value::Composite(other)) = (found, written)
+        && one.kind() == other.kind()
+        && !one.is_set()
+    {
+        let parts = |held: &Composite| -> Vec<(Option<Value>, Value)> {
+            if held.is_map() {
+                let entries = held.entries();
+                entries.map(|(key, value)| (Some(key), value)).collect()
+            } else {
+                held.items().map(|item| (None, item)).collect()
+            }
+        };
+        let (ones, others) = (parts(one), parts(other));
+        let mut differ = ones.iter().zip(&others).filter(|(one, other)| one != other);
+        if ones.len() == others.len()
+            && let (Some((one, other)), None) = (differ.next(), differ.next())
+            && one.0 == other.0
+        {
+            return differing(&one.1, &other.1);
+        }
+    }
+    ReadError::Spelling {
+        found: shown(found),
+        written: shown(written),
+    }
+}
+
+/// `value` for a message, in the notation's marks and cut short after about
+/// 200 bytes.
+pub(super) fn shown(value: &Value) -> String {
+    let mut text = String::new();
+    show(value, &mut text);
+    text
+}
+
+const LENGTH: usize = 200;
+
+fn show(value: &Value, text: &mut String) {
+    let Value::Composite(composite) = value else {
+        let word = match value {
+            Value::Symbol(symbol) => {
+                let name = symbol.as_str();
+                name.strip_prefix('/').unwrap_or(name).to_string()
+            }
+            Value::Entity(entity) => match super::word::named(entity) {
+                Some(name) if !name.contains(':') => format!(":{name}"),
+                _ => entity.to_string(),
+            },
+            Value::String(held) => {
+                let end = held.char_indices().nth(LENGTH).map(|(end, _)| end);
+                format!("{:?}", &held[..end.unwrap_or(held.len())])
+            }
+            Value::Bytes(_) | Value::Record(_) => "bytes".to_string(),
+            Value::Boolean(held) => held.to_string(),
+            Value::UnsignedInt(held) => held.to_string(),
+            Value::SignedInt(held) => held.to_string(),
+            Value::Float(held) => format!("{held:?}"),
+            other => format!("{other:?}"),
+        };
+        text.push_str(&word);
+        return;
+    };
+    let (open, close) = match composite.kind() {
+        CompositeKind::Map => ("{", "}"),
+        CompositeKind::Set => ("#{", "}"),
+        CompositeKind::Tuple => ("[", "]"),
+        CompositeKind::List => ("(", ")"),
+    };
+    text.push_str(open);
+    let parts: Box<dyn Iterator<Item = Value>> = if composite.is_map() {
+        Box::new(composite.entries().flat_map(|(key, value)| [key, value]))
+    } else {
+        Box::new(composite.items())
+    };
+    for (at, part) in parts.enumerate() {
+        if at > 0 {
+            text.push(' ');
+        }
+        if text.len() > LENGTH {
+            text.push('…');
+            break;
+        }
+        show(&part, text);
+    }
+    text.push_str(close);
+}
+
+/// Why a [`Definition`](super::Definition) has no value.
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum WriteError {
+    /// A part holds what the grammar has no spelling for.
+    #[error("{found} is not {expected}")]
+    Unwritable {
+        /// What the grammar has there.
+        expected: Part,
+        /// What the definition holds there.
+        found: String,
+    },
+    /// A name is too long to be a symbol or an entity, or holds what neither
+    /// does.
+    #[error("{0:?} is no name of a variable, a formula or a relation")]
+    Name(String),
+    /// A record names a key twice.
+    #[error("a record has the key {0} more than once")]
+    Twice(String),
+    /// A rule writes nothing.
+    #[error("a rule writes at least one fact")]
+    Empty,
+    /// The value is one the store does not hold.
+    #[error(transparent)]
+    Composite(#[from] CompositeError),
+}
