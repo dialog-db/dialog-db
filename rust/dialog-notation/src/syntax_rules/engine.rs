@@ -28,6 +28,7 @@ use super::lower::{
 use super::origin::{self as row, ORIGIN_ATTRIBUTE, Origin};
 use super::spelling::Kept;
 use super::{Eval, fit, record, stored};
+use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
@@ -36,7 +37,7 @@ use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
-use crate::{Analyzer, Error, Path, Segment, Step, check, data};
+use crate::{Analyzer, Error, Path, Segment, Step, data};
 
 /// How many characters of what tells a rule from another are said beside
 /// its name.

@@ -1732,8 +1732,9 @@ fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::check;
     use crate::written::{Point, Segment, Span};
-    use crate::{check, parse, parse_written};
+    use crate::{parse, parse_written};
 
     /// A warning says the way to the form it is about, which the
     /// mapping the parser gave turns into a place in the text. An
@@ -1881,7 +1882,7 @@ mod tests {
 (deduce (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
-        let checked = crate::check(&analyzer, mended);
+        let checked = crate::check::check(&analyzer, mended);
         let analysis = analyzer.analyze(&parse(mended)?);
         assert!(
             analysis.diagnostics.is_empty(),
