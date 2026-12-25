@@ -199,7 +199,9 @@ const AHEAD: usize = 16;
 /// Whether what they read is derived is asked beside their bodies too
 /// ([`derives_ahead`]): the `reads` facts of the rule index say what each rule
 /// reads. And what minting a revision takes of the one before it is read beside
-/// the cells ([`QueryEnv::read_parent`]), where a write may land.
+/// the cells ([`QueryEnv::read_parent`]), before it is known whether a write
+/// lands: one that does would wait for it apart, and one that does not does not
+/// wait for it.
 ///
 /// The commit asks for these one after another, each only once it is known to
 /// matter. This runs beside it, so that over a remote they arrive while it
@@ -224,12 +226,9 @@ pub(crate) fn look_ahead<'a>(
                 line.read_parent(origin).await;
             }
         };
-        let parent = &Box::pin(parent).shared();
-        let mut others = false;
         let mut cells = Vec::new();
         for (the, of, change) in staged.log() {
             if !change.elects() {
-                others = true;
                 continue;
             }
             cells.push(Resume::later(async move {
@@ -253,20 +252,10 @@ pub(crate) fn look_ahead<'a>(
                 let cell = async {
                     let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
                     let asks = Cell::over(claims).asks(change, edition);
-                    // A write of what is stored lands only where a rule may
-                    // conclude another value.
-                    let lands = async {
-                        if !asks || !matches!(rules.peek(), Some(None)) {
-                            parent.clone().await;
-                        }
-                    };
-                    let concluded = async {
-                        if asks && let Some(derived) = rules.clone().await {
-                            let known = &mut HashMap::new();
-                            let _ = derived_candidates(line, the, of, derived, known).await;
-                        }
-                    };
-                    join(lands, concluded).await;
+                    if asks && let Some(derived) = rules.clone().await {
+                        let known = &mut HashMap::new();
+                        let _ = derived_candidates(line, the, of, derived, known).await;
+                    }
                     Some(())
                 };
                 // The rules first, so that it is known here where none derive the
@@ -275,12 +264,7 @@ pub(crate) fn look_ahead<'a>(
             }));
         }
         let cells = stream::iter(cells).buffer_unordered(AHEAD).collect::<()>();
-        let others = async {
-            if others {
-                parent.clone().await;
-            }
-        };
-        join(cells, others).await;
+        join(cells, parent).await;
     })
 }
 
