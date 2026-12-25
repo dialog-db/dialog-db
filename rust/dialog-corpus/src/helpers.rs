@@ -1,6 +1,6 @@
 //! Test helpers for generating deterministic test data.
 
-use crate::model::{decoded, steps};
+use crate::model::{decoded, encoded, steps};
 use std::str::FromStr;
 
 mod counting;
@@ -84,4 +84,10 @@ pub fn composite_decodes() -> usize {
 /// reads it before and after to say what making or reading one costs.
 pub fn composite_steps() -> usize {
     steps()
+}
+
+/// How many bytes this thread has encoded composites into so far: a test
+/// reads it before and after a write to say the write encoded each part once.
+pub fn composite_bytes_encoded() -> usize {
+    encoded()
 }

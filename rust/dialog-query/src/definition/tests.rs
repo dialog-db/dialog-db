@@ -1,0 +1,903 @@
+use super::*;
+use crate::corpus::{Composite, Type as ValueType};
+use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
+use std::collections::BTreeSet;
+use std::mem::take;
+
+/// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
+/// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
+/// abbreviate, `:name` is an entity and any other word a symbol.
+fn value(text: &str) -> Value {
+    let mut rest = text;
+    let value = parse(&mut rest);
+    assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");
+    value
+}
+
+fn symbol(name: &str) -> Value {
+    word::symbol(name).expect("a symbol")
+}
+
+fn list(items: Vec<Value>) -> Value {
+    Value::Composite(Composite::list(items).expect("a list"))
+}
+
+fn until(rest: &mut &str, close: char) -> Vec<Value> {
+    let mut items = Vec::new();
+    loop {
+        *rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix(close) {
+            *rest = after;
+            return items;
+        }
+        items.push(parse(rest));
+    }
+}
+
+fn parse(rest: &mut &str) -> Value {
+    *rest = rest.trim_start();
+    for (mark, word) in [("'", "quote"), ("`", "quasiquote"), ("~", "unquote")] {
+        if let Some(after) = rest.strip_prefix(mark) {
+            *rest = after;
+            return list(vec![symbol(word), parse(rest)]);
+        }
+    }
+    if let Some(after) = rest.strip_prefix("#{") {
+        *rest = after;
+        return Value::Composite(Composite::set(until(rest, '}')).expect("a set"));
+    }
+    if let Some(after) = rest.strip_prefix('(') {
+        *rest = after;
+        return list(until(rest, ')'));
+    }
+    if let Some(after) = rest.strip_prefix('[') {
+        *rest = after;
+        return Value::Composite(Composite::tuple(until(rest, ']')).expect("a tuple"));
+    }
+    if let Some(after) = rest.strip_prefix('{') {
+        *rest = after;
+        let items = until(rest, '}');
+        let entries = items.chunks(2).map(|entry| {
+            let key = match &entry[0] {
+                Value::Entity(name) => Value::String(name.as_str().trim_end_matches(':').into()),
+                key => key.clone(),
+            };
+            (key, entry[1].clone())
+        });
+        return Value::Composite(Composite::map(entries.collect::<Vec<_>>()).expect("a map"));
+    }
+    if let Some(after) = rest.strip_prefix('"') {
+        let (text, after) = after.split_once('"').expect("a closed text");
+        *rest = after;
+        return Value::String(text.into());
+    }
+    let end = rest
+        .find(|c: char| c.is_whitespace() || "(){}[]".contains(c))
+        .unwrap_or(rest.len());
+    let (word, after) = rest.split_at(end);
+    *rest = after;
+    if let Some(name) = word.strip_prefix(':') {
+        return word::keyword(name).expect("a keyword");
+    }
+    if let Ok(natural) = word.parse::<u128>() {
+        return Value::UnsignedInt(natural);
+    }
+    match word {
+        "true" => Value::Boolean(true),
+        "false" => Value::Boolean(false),
+        _ if word.contains(':') => Value::Entity(word.parse().expect("an entity")),
+        _ if word.contains('/') => Value::Symbol(word.parse().expect("a symbol")),
+        _ => symbol(word),
+    }
+}
+
+/// A rule that reads `is`.
+fn reading(is: &str) -> Value {
+    value(&format!(
+        "(deduce {{:when #{{(:memory claim/one {{:the :a/b :of ?0 :is {is}}})}}
+                  :assert #{{(_ claim/one {{:the :c/d :of ?0 :is true}})}}}})"
+    ))
+}
+
+/// A rule of the premise `held`.
+fn holding(held: &str) -> Value {
+    value(&format!(
+        "(deduce {{:when #{{{held}}}
+                  :assert #{{(_ claim/one {{:the :c/d :of ?0 :is true}})}}}})"
+    ))
+}
+
+/// A rule that concludes `is`.
+fn concluding(is: &str) -> Value {
+    value(&format!(
+        "(deduce {{:when #{{}} :assert #{{(_ claim/one {{:the :c/d :of ?0 :is {is}}})}}}})"
+    ))
+}
+
+/// The shape a rule reads where it reads one fact.
+fn shape_of(definition: &Definition) -> &Shape {
+    match definition {
+        Definition::Deduce(Deduce { when, .. }) => match when.as_slice() {
+            [Member::Holds(Premise::Fact(fact))] => &fact.is,
+            other => panic!("one fact: {other:?}"),
+        },
+        other => panic!("a deduction: {other:?}"),
+    }
+}
+
+/// The effect of the guide, after its names are resolved and its variables
+/// numbered.
+#[dialog_common::test]
+fn it_reads_the_effect_of_the_guide() {
+    let form = value(
+        "(induce
+           {:when   #{(:channel claim/one
+                        {:the :demo.grocery/toggle :of _ :is {:item (entity ?0)}})
+                      (:memory claim/one
+                        {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
+                      (?1 boolean/not ?2)}
+            :assert #{(:memory claim/one {:the :demo.grocery/done :of ?0 :is ?2})}
+            :on     :demo.grocery/toggle})",
+    );
+    let definition = Definition::read(&form).expect("a definition");
+    let Definition::Induce(rule) = &definition else {
+        panic!("an induction: {definition:?}");
+    };
+    let variable = |name: &str, kind| Term::Variable {
+        name: name.into(),
+        kind,
+    };
+    let done = || The::Relation("demo.grocery/done".parse().expect("a relation"));
+    let memory = || Layer::Named("memory:".parse().expect("a layer"));
+    assert_eq!(rule.when.len(), 3);
+    assert!(rule.when.contains(&Member::Holds(Premise::Fact(Fact {
+        layer: memory(),
+        pick: Pick::One,
+        the: done(),
+        of: variable("0", None),
+        is: Shape::Term(variable(
+            "1",
+            TypeWord::new(ValueType::Boolean).map(Kind::Type)
+        )),
+        deduced: None,
+    }))));
+    assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
+        input: Shape::Term(variable("1", None)),
+        name: "boolean/not".into(),
+        output: Shape::Term(variable("2", None)),
+    }))));
+    assert_eq!(
+        rule.assert,
+        vec![Write {
+            layer: memory(),
+            pick: Pick::One,
+            the: done(),
+            of: variable("0", None),
+            is: Written::Each(Shape::Term(variable("2", None))),
+        }]
+    );
+    assert_eq!(rule.on, "demo.grocery/toggle".parse().ok());
+    assert_eq!(definition.write().expect("a value"), form);
+}
+
+/// Every production of the grammar is read, and written as it was.
+#[dialog_common::test]
+fn it_writes_each_production_as_it_read_it() {
+    let premises = [
+        "(_ claim/one {:the :a/b :of _ :is _})",
+        "(?0 claim/many {:the :a/b :of ?0 :is ?1})",
+        "(session:draft claim/max {:the :a/b :of ?0 :is ?1})",
+        "(_ claim/min {:the :a/b :of a:1 :is ?1})",
+        "(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced true})",
+        "(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced ?2})",
+        "(_ claim/one {:the {:domain :a.list :name ?1} :of ?0 :is ?2})",
+        "(_ claim/one {:the {:domain :a.list :name \"b\"} :of ?0 :is ?2})",
+        "(_ claim/one {:the {:domain :a.list :name _ :by :position} :of ?0 :is ?2})",
+        "(unless (_ claim/one {:the :a/b :of ?0 :is (text _)}))",
+        "(unless (?0 = 3))",
+        "({:of ?0 :with 1} math/sum ?1)",
+        "({:source ?0 :fallback :none} coalesce ?1)",
+        "(?0 text/upper-case \"A\")",
+        "(?0 = [:li ?1])",
+        "(?0 < 10)",
+        "(?0 <= ?1)",
+        "(?0 > ?1)",
+        "(?0 >= ?1)",
+        "(?0 starts-with \"a\")",
+        "(entity ?0)",
+        "([:done :todo] ?0)",
+    ];
+    let shapes = [
+        "?0",
+        "_",
+        "(natural8 ?0)",
+        "(decimal ?0)",
+        "(decimal0 _)",
+        "(decimal2 ?0)",
+        "(decimal271291 ?0)",
+        "([:done :todo] ?0)",
+        "{:a ([:done] _)}",
+        "\"text\"",
+        ":done",
+        "true",
+        "12",
+        "math/add",
+        "option",
+        "{}",
+        "{:a ?0 :b {:c _}}",
+        "{:a 1 ... _}",
+        "{... ?1}",
+        "[]",
+        "[?0 (text ?1) _]",
+        "[1 ... ?1]",
+        "[... (entity _)]",
+        "(option (text ?0))",
+        "(option [?0])",
+        "`(app/greet ?0 ~(text ?1))",
+        "`(1 ... ?1)",
+        "`(1 ... ~(text ?1))",
+        "`()",
+        "`((1 ?0) [2 ?1] {:a (3 _) ... _} ~(option ?2) ~'(4))",
+        "'[1 2]",
+        "'#{1 2}",
+        "'{:a 1}",
+    ];
+    let writes = [
+        "(count ?0)",
+        "(distinct (text ?0))",
+        "(list ?0 by ?1)",
+        "{:a ?0}",
+    ];
+    let whole = [
+        "(induce {:when #{} :retract #{(:memory claim/many {:the :a/b :of a:1 :is _})}})",
+        "(induce {:when #{} :assert #{(?0 claim/one {:the :a/b :of a:1 :is 1})}
+                  :retract #{(:memory claim/one {:the :a/b :of a:1 :is 2})} :on :a/go})",
+    ];
+    let forms = premises
+        .iter()
+        .map(|text| holding(text))
+        .chain(shapes.iter().map(|text| reading(text)))
+        .chain(shapes.iter().chain(&writes).map(|text| concluding(text)))
+        .chain(whole.iter().map(|text| value(text)));
+    for form in forms {
+        let definition =
+            Definition::read(&form).unwrap_or_else(|error| panic!("{form:?}: {error}"));
+        assert_eq!(definition.write().as_ref(), Ok(&form), "{definition:?}");
+    }
+}
+
+/// Any value is a constant under a quote, one that opens as a form of the
+/// grammar does or reads as a variable too, and is held in a form that has
+/// variables beside it.
+#[dialog_common::test]
+fn it_holds_every_value_as_a_constant() {
+    for text in [
+        "()",
+        "(f 1)",
+        "([1 2] 3)",
+        "(text ?0)",
+        "(count ?0)",
+        "(option _)",
+        "(quote a)",
+        "(quasiquote (unquote a))",
+        "(unquote a)",
+        "(unless (deduce {}))",
+        "[?0 ... _]",
+        "{:a ?0 ... _}",
+        "#{?0 _}",
+        "?0",
+        "?",
+        "_",
+        "...",
+        "unquote",
+        "quote",
+    ] {
+        let held = value(text);
+        let constant = || Shape::Term(Term::Constant(held.clone()));
+        let written = shape_written(constant());
+        assert_eq!(read_back(&written), constant(), "{text}");
+        for beside in [
+            Shape::Tuple(items(vec![constant(), variable("1")])),
+            Shape::List(items(vec![constant(), variable("1")])),
+            Shape::List(items(vec![Shape::Tuple(items(vec![constant()]))])),
+            Shape::Record {
+                entries: vec![(Value::String("a".into()), constant())],
+                rest: None,
+            },
+            Shape::Optional(Box::new(constant())),
+        ] {
+            let written = shape_written(beside.clone());
+            assert_eq!(read_back(&written), beside, "{text} in {written:?}");
+        }
+    }
+}
+
+fn items(first: Vec<Shape>) -> Items {
+    Items { first, rest: None }
+}
+
+fn variable(name: &str) -> Shape {
+    Shape::Term(Term::Variable {
+        name: name.into(),
+        kind: None,
+    })
+}
+
+/// The value of a definition that reads `is`.
+fn shape_written(is: Shape) -> Value {
+    let Ok(Definition::Deduce(mut rule)) = Definition::read(&reading("_")) else {
+        panic!("a deduction");
+    };
+    let Some(Member::Holds(Premise::Fact(fact))) = rule.when.first_mut() else {
+        panic!("a fact");
+    };
+    fact.is = is;
+    Definition::Deduce(rule).write().expect("a value")
+}
+
+fn read_back(value: &Value) -> Shape {
+    shape_of(&Definition::read(value).expect("a definition")).clone()
+}
+
+/// What the grammar does not have is refused where it stands.
+#[dialog_common::test]
+fn it_refuses_what_the_grammar_does_not_have() {
+    let expected = |form: Value, part: Part| {
+        let refused = Definition::read(&form);
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
+            "{form:?}: {refused:?}"
+        );
+    };
+    for text in [
+        "1",
+        "()",
+        "(deduce)",
+        "(rule {:when #{} :assert #{}})",
+        "[deduce {:when #{} :assert #{}}]",
+        "(deduce #{})",
+    ] {
+        expected(value(text), Part::Definition);
+    }
+    for (held, part) in [
+        ("1", Part::Premise),
+        ("(?0)", Part::Premise),
+        ("(?0 ?1)", Part::Premise),
+        ("(?0 ?1 ?2)", Part::Premise),
+        ("(?0 = ?1 ?2)", Part::Premise),
+        ("(unless (unless (?0 = 1)))", Part::Premise),
+        ("(1 claim/one {:the :a/b :of ?0 :is ?1})", Part::Layer),
+        ("(? claim/one {:the :a/b :of ?0 :is ?1})", Part::Layer),
+        ("(_ claim/one [])", Part::Premise),
+        ("(_ claim/one {:the :a :of ?0 :is ?1})", Part::Attribute),
+        ("(_ claim/one {:the ?2 :of ?0 :is ?1})", Part::Relation),
+        ("(_ claim/one {:the :a/b :of [1] :is ?1})", Part::Term),
+        (
+            "(_ claim/one {:the {:domain :a :name ?0 :by :name} :of ?0 :is ?1})",
+            Part::Relation,
+        ),
+    ] {
+        expected(holding(held), part);
+    }
+    for (is, part) in [
+        ("(f 1)", Part::Shape),
+        ("()", Part::Shape),
+        ("(count ?1)", Part::Shape),
+        ("#{1}", Part::Shape),
+        ("(quote)", Part::Shape),
+        ("(unquote ?1)", Part::Shape),
+        ("(text 1)", Part::Term),
+        ("(decimal02 ?1)", Part::Shape),
+        ("(decimal271292 ?1)", Part::Shape),
+        ("(decimal-1 ?1)", Part::Shape),
+        ("(decimal+1 ?1)", Part::Shape),
+        ("(float32 ?1)", Part::Shape),
+        ("([:done] 1)", Part::Term),
+        ("([] ?1)", Part::Shape),
+        ("([1] ?1)", Part::Shape),
+        ("(#{:done} ?1)", Part::Shape),
+        ("(text ?1 ?2)", Part::Term),
+        ("...", Part::Term),
+        ("?", Part::Term),
+        ("[... ?1 2]", Part::Rest),
+        ("[1 ...]", Part::Rest),
+        ("[1 ... 2]", Part::Rest),
+        ("[1 ... [?1]]", Part::Rest),
+        ("{?1 2}", Part::Key),
+        ("`#{1}", Part::Shape),
+        ("`(1 ~(text ?1) ~)", Part::Shape),
+    ] {
+        // `~` alone cannot be typed in the test's own text.
+        let is = is.replace(" ~)", " (unquote))");
+        expected(reading(&is), part);
+    }
+    for (is, part) in [
+        ("(count 1)", Part::Fold),
+        ("(count _)", Part::Fold),
+        ("(count ?0 ?1)", Part::Fold),
+        ("(count ?0 by ?1)", Part::Fold),
+        ("(list ?0 by 1)", Part::Fold),
+        ("(list ?0)", Part::Fold),
+        ("(sum ?0)", Part::Shape),
+    ] {
+        expected(concluding(is), part);
+    }
+    let write =
+        |layer: &str, pick: &str| format!("#{{({layer} {pick} {{:the :a/b :of ?0 :is ?1}})}}");
+    for (opens, layer, pick, part) in [
+        ("deduce", ":memory", "claim/one", Part::Layer),
+        ("induce", "_", "claim/one", Part::Layer),
+        ("deduce", "_", "claim/max", Part::WritePick),
+        ("induce", ":memory", "claim/min", Part::WritePick),
+    ] {
+        let set = write(layer, pick);
+        expected(
+            value(&format!("({opens} {{:when #{{}} :assert {set}}})")),
+            part,
+        );
+    }
+    expected(
+        value(&format!(
+            "(deduce {{:when [] :assert {}}})",
+            write("_", "claim/one")
+        )),
+        Part::Set,
+    );
+}
+
+/// A struct of the grammar holds its keys, each once, and no other.
+#[dialog_common::test]
+fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
+    let head = "(_ claim/one {:the :a/b :of ?0 :is ?1})";
+    for unknown in [
+        format!("(deduce {{:when #{{}} :assert #{{{head}}} :unless #{{}}}})"),
+        format!("(deduce {{:when #{{}} :assert #{{{head}}} :retract #{{}}}})"),
+        "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is ?1 :by ?2})} :assert #{}})".into(),
+        "(deduce {:when #{} :assert #{(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced true})}})"
+            .into(),
+    ] {
+        let refused = Definition::read(&value(&unknown));
+        // An empty `:assert` is met after what stands in `:when`.
+        assert!(
+            matches!(refused, Err(ReadError::UnknownKey { .. })),
+            "{unknown}: {refused:?}"
+        );
+    }
+    for (missing, lacks) in [
+        (format!("(deduce {{:assert #{{{head}}}}})"), "when"),
+        ("(deduce {:when #{}})".into(), "assert"),
+        ("(induce {:when #{}})".into(), "assert"),
+        (
+            "(deduce {:when #{(_ claim/one {:the :a/b :of ?0})} :assert #{}})".into(),
+            "is",
+        ),
+    ] {
+        let refused = Definition::read(&value(&missing));
+        assert!(
+            matches!(refused, Err(ReadError::Missing { key, .. }) if key == lacks),
+            "{missing}: {refused:?}"
+        );
+    }
+    let twice = "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is ?1 :is ?2})} :assert #{}})";
+    let refused = Definition::read(&value(twice));
+    assert!(
+        matches!(&refused, Err(ReadError::Twice { key, .. }) if key == "\"is\""),
+        "{refused:?}"
+    );
+    for (empty, key) in [
+        ("(deduce {:when #{} :assert #{}})", "assert"),
+        (
+            "(induce {:when #{} :assert #{(:memory claim/one {:the :a/b :of ?0 :is ?1})}
+                      :retract #{}})",
+            "retract",
+        ),
+    ] {
+        let refused = Definition::read(&value(empty));
+        assert!(
+            matches!(refused, Err(ReadError::Empty { key: held, .. }) if held == key),
+            "{empty}: {refused:?}"
+        );
+    }
+}
+
+/// What a definition can hold and the grammar cannot say has no value.
+#[dialog_common::test]
+fn it_writes_nothing_the_grammar_cannot_say() {
+    let Ok(Definition::Deduce(rule)) = Definition::read(&reading("?1")) else {
+        panic!("a deduction");
+    };
+    let with = |change: &dyn Fn(&mut Fact, &mut Vec<Write>)| {
+        let mut rule = rule.clone();
+        let Some(Member::Holds(Premise::Fact(fact))) = rule.when.first_mut() else {
+            panic!("a fact");
+        };
+        change(fact, &mut rule.assert);
+        Definition::Deduce(rule).write()
+    };
+    let unwritable = |refused: Result<Value, WriteError>, part: Part| {
+        assert!(
+            matches!(&refused, Err(WriteError::Unwritable { expected, .. }) if *expected == part),
+            "{refused:?}"
+        );
+    };
+    let cases = Kind::Cases(BTreeSet::new());
+    unwritable(
+        with(&|fact, _| {
+            fact.of = Term::Blank {
+                kind: Some(cases.clone()),
+            }
+        }),
+        Part::Term,
+    );
+    unwritable(
+        with(&|_, writes| writes[0].layer = Layer::Named("memory:".parse().expect("a layer"))),
+        Part::Layer,
+    );
+    unwritable(
+        with(&|_, writes| writes[0].pick = Pick::Max),
+        Part::WritePick,
+    );
+    unwritable(
+        with(&|_, writes| writes[0].is = Written::Fold(Fold::Count(Term::Blank { kind: None }))),
+        Part::Fold,
+    );
+    let twice = with(&|fact, _| {
+        let entry = |name: &str| (Value::String("a".into()), variable(name));
+        fact.is = Shape::Record {
+            entries: vec![entry("1"), entry("2")],
+            rest: None,
+        }
+    });
+    assert!(matches!(twice, Err(WriteError::Twice(_))), "{twice:?}");
+    unwritable(
+        with(&|fact, _| {
+            fact.is = Shape::Record {
+                entries: vec![(symbol("..."), variable("1"))],
+                rest: None,
+            }
+        }),
+        Part::Key,
+    );
+    unwritable(
+        with(&|fact, _| {
+            fact.is = Shape::Tuple(Items {
+                first: Vec::new(),
+                rest: Some(Term::Constant(Value::Boolean(true))),
+            })
+        }),
+        Part::Rest,
+    );
+    assert_eq!(with(&|_, writes| writes.clear()), Err(WriteError::Empty));
+    for name in [String::new(), "v".repeat(100), "a\0b".into()] {
+        let refused = with(&|fact, _| fact.is = variable(&name));
+        assert!(matches!(refused, Err(WriteError::Name(_))), "{refused:?}");
+    }
+}
+
+/// A value a peer wrote is read or refused, whatever part of a definition it
+/// puts in the place of another, and what is read is written as it was.
+#[dialog_common::test]
+fn it_reads_or_refuses_any_value_put_in_any_place() {
+    let whole = value(
+        "(induce {:when #{(:memory claim/one {:the {:domain :a.b :name ?0 :by :position} :of ?1
+                                              :is {:a [(text ?2) ... _] ... ?3}})
+                          (unless (?2 = `(f ~(text _) [1])))
+                          ({:of ?2} text/length ?4)}
+                  :assert #{(:memory claim/many {:the :c/d :of ?1 :is (list ?2 by ?0)})}
+                  :retract #{(?5 claim/one {:the :c/d :of ?1 :is (option '(1))})}
+                  :on :c/go})",
+    );
+    let mut parts = Vec::new();
+    collect(&whole, &mut parts);
+    let (mut read, mut refused) = (0, 0);
+    for at in 0..parts.len() {
+        for part in &parts {
+            let mut left = at;
+            let Some(changed) = replaced(&whole, part, &mut left) else {
+                continue;
+            };
+            match Definition::read(&changed) {
+                Ok(definition) => {
+                    assert_eq!(definition.write().as_ref(), Ok(&changed));
+                    read += 1;
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(
+        read > 100 && refused > 1_000,
+        "{read} read, {refused} refused"
+    );
+}
+
+/// Every value in `value`, itself first.
+fn collect(value: &Value, into: &mut Vec<Value>) {
+    into.push(value.clone());
+    if let Value::Composite(composite) = value {
+        if composite.is_map() {
+            for (key, value) in composite.entries() {
+                collect(&key, into);
+                collect(&value, into);
+            }
+        } else {
+            composite.items().for_each(|item| collect(&item, into));
+        }
+    }
+}
+
+/// `value` with `part` in the place [`collect`] gives as the `at`th. `None`
+/// where no composite holds it there.
+fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
+    if *at == 0 {
+        *at = usize::MAX;
+        return Some(part.clone());
+    }
+    *at -= 1;
+    let Value::Composite(composite) = value else {
+        return Some(value.clone());
+    };
+    let made = if composite.is_map() {
+        let entries = composite
+            .entries()
+            .map(|(key, value)| Some((replaced(&key, part, at)?, replaced(&value, part, at)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Composite::map(entries)
+    } else {
+        let items = composite
+            .items()
+            .map(|item| replaced(&item, part, at))
+            .collect::<Option<Vec<_>>>()?;
+        if composite.is_set() {
+            Composite::set(items)
+        } else if composite.is_tuple() {
+            Composite::tuple(items)
+        } else {
+            Composite::list(items)
+        }
+    };
+    made.ok().map(Value::Composite)
+}
+
+/// A refusal shows what it met in the notation's marks, cut short.
+#[dialog_common::test]
+fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
+    let refused = Definition::read(&reading("(f 1 [\"a\" :b] #{?1})"))
+        .expect_err("a list with no quote")
+        .to_string();
+    assert!(
+        refused.starts_with("(f 1 [\"a\" :b] #{?1}) is not "),
+        "{refused}"
+    );
+    let long = list(vec![Value::String("é".repeat(5_000)); 50]);
+    let refused = Definition::read(&long)
+        .expect_err("no definition")
+        .to_string();
+    assert!(refused.len() < 1_000, "{} bytes", refused.len());
+}
+
+/// One definition has one value: what says it in another way is refused where
+/// it stands.
+#[dialog_common::test]
+fn it_refuses_another_way_to_write_a_definition() {
+    for (is, at) in [
+        ("'1", "(quote 1)"),
+        ("[?1 '1]", "(quote 1)"),
+        ("`(1 ~'2)", "(quote 2)"),
+        ("`1", "(quasiquote 1)"),
+        ("`?1", "(quasiquote ?1)"),
+        ("`[?1]", "(quasiquote [?1])"),
+        ("`{:a ?1}", "(quasiquote {\"a\" ?1})"),
+        ("`~(text ?1)", "(quasiquote (unquote (text ?1)))"),
+        ("`(~?1)", "(unquote ?1)"),
+        ("`(~1)", "(unquote 1)"),
+        ("`(~[?1])", "(unquote [?1])"),
+        ("`(~`(?1))", "(unquote (quasiquote (?1)))"),
+        ("`(f unquote)", "unquote"),
+        ("([:todo :done] ?1)", "[:todo :done]"),
+        ("([:done :done] ?1)", "[:done :done]"),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Spelling { found, .. }) if found == at),
+            "{is}: {refused:?}"
+        );
+    }
+    let name = "/f/f".parse().map(Value::Symbol);
+    if let Ok(name) = name {
+        let premise = list(vec![value("?0"), name, value("?1")]);
+        let head = "#{(_ claim/one {:the :c/d :of ?0 :is true})}";
+        let set = Value::Composite(Composite::set([premise]).expect("a set"));
+        let body = Composite::map([
+            (Value::String("when".into()), set),
+            (Value::String("assert".into()), value(head)),
+        ]);
+        let rule = list(vec![
+            symbol("deduce"),
+            Value::Composite(body.expect("a map")),
+        ]);
+        let refused = Definition::read(&rule);
+        assert!(
+            matches!(refused, Err(ReadError::Spelling { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A large value under many levels is read and written as one under a few is:
+/// no level encodes or decodes again what it holds.
+#[dialog_common::test]
+fn it_reads_and_writes_a_deep_value_once() {
+    const HELD: usize = 5_000;
+    let items = |first: Vec<Shape>| Items { first, rest: None };
+    let text = |at: usize| Shape::Term(Term::Constant(Value::String(format!("item {at}"))));
+    let under = |levels: usize| {
+        let mut deep = Shape::Tuple(items((0..HELD).map(text).collect()));
+        for _ in 0..levels {
+            deep = Shape::Tuple(items(vec![deep, variable("1")]));
+        }
+        let encoded = composite_bytes_encoded();
+        let written = shape_written(deep.clone());
+        let encoded = composite_bytes_encoded() - encoded;
+        let decoded = composite_decodes();
+        assert_eq!(read_back(&written), deep);
+        (encoded, composite_decodes() - decoded)
+    };
+    let (few, many) = (under(2), under(100));
+    // What is held is far more than the hundred levels have of their own.
+    assert!(many.0 < 2 * few.0, "encoded: {few:?} and {many:?}");
+    assert!(many.1 < 2 * few.1, "decoded: {few:?} and {many:?}");
+}
+
+/// Definitions are equal where they are one rule's value, whatever order the
+/// parts are held in and however a number is.
+#[dialog_common::test]
+fn it_compares_definitions_by_their_value() {
+    let form = holding("(_ claim/one {:the :a/b :of ?0 :is {:a 1 :b ?1}}) (unless (?0 = 3))");
+    let definition = Definition::read(&form).expect("a definition");
+    let Definition::Deduce(rule) = &definition else {
+        panic!("a deduction");
+    };
+    let mut other = rule.clone();
+    for member in &mut other.when {
+        if let Member::Holds(Premise::Fact(Fact {
+            is: Shape::Record { entries, .. },
+            ..
+        })) = member
+        {
+            entries.reverse();
+            for (_, held) in entries {
+                if let Shape::Term(Term::Constant(one)) = held {
+                    *one = Value::SignedInt(1);
+                }
+            }
+        }
+    }
+    other.when.reverse();
+    other.when.push(other.when[0].clone());
+    assert_ne!(rule, &other);
+    assert_eq!(definition, Definition::Deduce(other.clone()));
+    other.when.clear();
+    assert_ne!(definition, Definition::Deduce(other));
+}
+
+/// A key of a record is named once, whatever it holds.
+#[dialog_common::test]
+fn it_refuses_a_key_of_a_record_said_twice() {
+    let refused = Definition::read(&reading("{:a ?0 :a ?1}"));
+    assert!(
+        matches!(&refused, Err(ReadError::Twice { form: "a record", key }) if key == "\"a\""),
+        "{refused:?}"
+    );
+}
+
+/// A retraction takes each value and folds none.
+#[dialog_common::test]
+fn it_refuses_a_fold_in_a_retraction() {
+    let rule = |key: &str| {
+        value(&format!(
+            "(induce {{:when #{{}} {key} #{{(:memory claim/one {{:the :a/b :of ?0 :is (count ?1)}})}}}})"
+        ))
+    };
+    let refused = Definition::read(&rule(":retract"));
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Fold,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let Ok(Definition::Induce(mut held)) = Definition::read(&rule(":assert")) else {
+        panic!("an effect");
+    };
+    held.retract = take(&mut held.assert);
+    let refused = Definition::Induce(held).write();
+    assert!(
+        matches!(
+            &refused,
+            Err(WriteError::Unwritable {
+                expected: Part::Fold,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A type the grammar has no word for cannot be said of a term.
+#[dialog_common::test]
+fn it_holds_a_type_that_has_a_word() {
+    for (kind, word) in [
+        (ValueType::String, "text"),
+        (ValueType::Decimal, "decimal"),
+        (ValueType::DecimalPlaces(2), "decimal2"),
+        (ValueType::DecimalPlaces(271_291), "decimal271291"),
+    ] {
+        let held = TypeWord::new(kind).expect("a word");
+        assert_eq!((held.to_string().as_str(), held.value_type()), (word, kind));
+    }
+    for kind in [
+        ValueType::DecimalPlaces(271_292),
+        ValueType::F32,
+        ValueType::F64,
+        ValueType::Record,
+        ValueType::Number,
+        ValueType::List,
+    ] {
+        assert_eq!(TypeWord::new(kind), None, "{kind}");
+    }
+}
+
+/// What a rule's identity tells apart since #1621, its form does too: whether
+/// a read of an entry asks for written or concluded facts, and the layer of
+/// each fact the target of a read is checked by. The form has no concept and
+/// so no name of a field: it holds what a concept reads as facts, and a layer
+/// two of them share is one variable.
+#[dialog_common::test]
+fn it_tells_apart_what_a_rules_identity_does() {
+    let entry = |deduced: &str| {
+        format!("(_ claim/one {{:the {{:domain :a.list :name ?1}} :of ?0 :is ?2 {deduced}}})")
+    };
+    let pattern =
+        |deduced: &str| format!("(_ claim/one {{:the :a/b :of ?0 :is {{:c ?1 ... _}} {deduced}}})");
+    let asked = ["", ":deduced true", ":deduced false", ":deduced ?3"];
+    let read = |layer: &str, the: &str, of: &str, is: &str| {
+        format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+    };
+    let checked = |title: &str, body: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read(title, ":doc/title", "?1", "(text _)")
+            + &read(body, ":doc/body", "?1", "(text _)")
+    };
+    let nested = |title: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read("_", ":doc/owner", "?1", "?2")
+            + &read(title, ":doc/title", "?2", "(text _)")
+    };
+    let mut premises: Vec<String> = asked.iter().map(|asked| entry(asked)).collect();
+    premises.extend(asked.iter().map(|asked| pattern(asked)));
+    premises.extend([
+        checked("_", "_"),
+        checked(":memory", "_"),
+        checked("session:tab", "_"),
+        checked("channel:mail", "_"),
+        checked("_", ":memory"),
+        checked("?2", "?2"),
+        checked("?2", "?3"),
+        nested("_"),
+        nested(":memory"),
+        nested("session:tab"),
+    ]);
+    let read: Vec<Definition> = premises
+        .iter()
+        .map(|premises| Definition::read(&holding(premises)).expect("a definition"))
+        .collect();
+    for (at, one) in read.iter().enumerate() {
+        for (other, premises) in read[..at].iter().zip(&premises) {
+            assert_ne!(one, other, "{premises}");
+        }
+    }
+}
