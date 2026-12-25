@@ -205,6 +205,7 @@ impl Planner {
         let costs = Costs {
             planner: &self,
             premises: &premises,
+            awaited: awaited_layers(&premises),
             proved,
             relative,
         };
@@ -432,6 +433,52 @@ impl Planner {
 
         unreachable!("a non-empty remaining set has at least one premise with requirements");
     }
+}
+
+/// The variable naming the layer `premise` reads, where the premise only
+/// widens: an optional read, which gives a row of an entity with no fact.
+fn widened_layer(premise: &Premise) -> Option<&str> {
+    match premise {
+        Premise::Assert(Proposition::OptionalAttribute(optional)) => {
+            optional.query().layer().name()
+        }
+        Premise::Assert(Proposition::Concept(query)) => {
+            // The layer first: most reads name none, and are not asked more.
+            let (_, field) = query.predicate.attribute_field()?;
+            let slot = field.descriptor().layer()?.name()?;
+            query.widens().then(|| query.terms.get(slot)?.name())?
+        }
+        _ => None,
+    }
+}
+
+/// Of each of `premises`, the layer it waits for: that of an optional read,
+/// where another of the premises names it. Empty where none waits.
+///
+/// Run first, the read reads every layer: it binds the variable to the layer
+/// it found a fact in, or to none, and the other premise then agrees with
+/// neither. The entity with no fact in the layer asked for is lost, where
+/// the read is there to keep it.
+fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
+    if premises.len() < 2 || premises.iter().all(|it| widened_layer(it).is_none()) {
+        return Vec::new();
+    }
+    let names = |other: &Premise, layer: &str| {
+        if matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer) {
+            return false;
+        }
+        let (binds, requires) = categorize(
+            &other.schema(),
+            &other.parameters(),
+            false,
+            &Environment::new(),
+        );
+        binds.contains(layer) || requires.contains(layer)
+    };
+    let layers = premises.iter().map(widened_layer);
+    layers
+        .map(|layer| layer.filter(|layer| premises.iter().any(|other| names(other, layer))))
+        .collect()
 }
 
 /// How many comparisons among `remaining`, other than the premise at

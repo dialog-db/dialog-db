@@ -36,8 +36,19 @@ const FEW: usize = 4;
 pub(super) struct Costs<'a> {
     pub planner: &'a Planner,
     pub premises: &'a [Premise],
+    /// The layer each premise waits for, or empty where none does
+    /// ([`awaited_layers`](super::awaited_layers)).
+    pub awaited: Vec<Option<&'a str>>,
     pub proved: Option<&'a Environment>,
     pub relative: Option<&'a [RelativeBound]>,
+}
+
+/// What a premise costs. One that waits for its layer is taken after every
+/// other that can run, whatever either costs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Price {
+    waits: bool,
+    cost: usize,
 }
 
 impl Costs<'_> {
@@ -50,7 +61,7 @@ impl Costs<'_> {
         };
         if matches!(premise, Premise::Unless(_)) {
             let cost = premise.estimate(bound).unwrap_or(usize::MAX);
-            return Offer::Costs(cost, binds);
+            return Offer::Costs(Price { waits: false, cost }, binds);
         }
         let narrowed = narrowed_cost(premise, bound, self.proved);
         // A read that a constant also narrows keeps that cost where it is
@@ -65,7 +76,9 @@ impl Costs<'_> {
             .or_else(|| premise.estimate(bound))
             .unwrap_or(usize::MAX);
         let cost = ranging_cost(cost, premise, &binds, bound, self.premises, self.relative);
-        Offer::Costs(cost, binds)
+        let awaited = self.awaited.get(index).copied().flatten();
+        let waits = awaited.is_some_and(|layer| !bound.contains(layer));
+        Offer::Costs(Price { waits, cost }, binds)
     }
 }
 
@@ -86,7 +99,7 @@ enum Offer {
     /// It needs a variable nothing binds yet.
     Waiting,
     /// It can run, at this cost, and binds these variables.
-    Costs(usize, Environment),
+    Costs(Price, Environment),
 }
 
 /// A plan under way: what each premise costs now, and what is bound.
@@ -99,8 +112,8 @@ struct Way {
 impl Way {
     /// The least any premise costs, the first listed that costs it, and
     /// whether others do.
-    fn least(&self) -> Option<(usize, usize, bool)> {
-        let mut found: Option<(usize, usize, bool)> = None;
+    fn least(&self) -> Option<(Price, usize, bool)> {
+        let mut found: Option<(Price, usize, bool)> = None;
         for (at, offer) in self.offers.iter().enumerate() {
             let Offer::Costs(cost, _) = offer else {
                 continue;
@@ -115,7 +128,7 @@ impl Way {
     }
 
     /// The premises that cost `least`.
-    fn tied(&self, least: usize) -> Vec<usize> {
+    fn tied(&self, least: Price) -> Vec<usize> {
         let ties = |offer: &Offer| matches!(offer, Offer::Costs(cost, _) if *cost == least);
         let offers = self.offers.iter().enumerate();
         offers
@@ -180,12 +193,12 @@ impl<'a> Order<'a> {
             bound: scope.clone(),
         };
         let mut order = Vec::with_capacity(self.needs.len());
-        while let Some((index, cost)) = self.next(&way) {
+        while let Some((index, price)) = self.next(&way) {
             let scope = way.bound.clone();
             let binds = self.plan(&mut way, index);
             order.push(Taken {
                 index,
-                cost,
+                cost: price.cost,
                 scope,
                 binds,
             });
@@ -213,7 +226,7 @@ impl<'a> Order<'a> {
     ///    [`AHEAD`] lets it be followed;
     /// 3. the one that sorts first by what it is, its variables told apart
     ///    by where they occur and not by name ([`compare`](Self::compare)).
-    fn next(&self, way: &Way) -> Option<(usize, usize)> {
+    fn next(&self, way: &Way) -> Option<(usize, Price)> {
         let (cost, only, tie) = way.least()?;
         if !tie {
             return Some((only, cost));
@@ -275,7 +288,7 @@ impl<'a> Order<'a> {
                     index = first.unwrap_or(index);
                 }
             }
-            rest = rest.saturating_add(cost as u128);
+            rest = rest.saturating_add(cost.cost as u128);
             self.plan(&mut way, index);
         }
         rest
@@ -299,7 +312,7 @@ impl<'a> Order<'a> {
         }
         // What each group binds for the others, and of the group the one
         // kept, with what it would cost later.
-        let mut groups: Vec<(Environment, usize, usize)> = Vec::new();
+        let mut groups: Vec<(Environment, usize, Price)> = Vec::new();
         for at in tied.iter().copied() {
             let mut shared = Environment::new();
             for name in self.binds(way, at).iter() {
