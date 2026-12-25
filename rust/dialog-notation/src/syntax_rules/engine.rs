@@ -27,7 +27,7 @@ use super::lower::{
 };
 use super::origin::{self as row, ORIGIN_ATTRIBUTE, Origin};
 use super::spelling::Kept;
-use super::{Eval, fit, record};
+use super::{Eval, fit, record, stored};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
@@ -80,8 +80,8 @@ pub struct Rules {
     /// `lowered`: see [`Rules::told`].
     told: OnceLock<Vec<Entity>>,
     /// The rules as they were read and the claims written beside them:
-    /// what tells a rule from another is the ordinary rules it is on the
-    /// engine alone, and those are compiled when it is first asked.
+    /// what tells a rule from another is what it is stored as, and that is
+    /// worked out when it is first asked.
     written: Written,
     /// The query of what the rules conclude about a form, every
     /// relation at once and each row with its rule ([`origin`]); `None`
@@ -139,14 +139,11 @@ struct Compiled {
 #[derive(Debug)]
 struct Written {
     read: Vec<lower::Read>,
-    survey: Survey,
     /// Each rule in the one spelling it has ([`lower::Read::canonical`]).
     spelled: Vec<String>,
     /// The claims the text writes, each as its text.
     claims: Vec<String>,
-    /// Whether a rule reads what other rules concluded about a form.
-    reads: bool,
-    /// Whether one of them reads which rule concluded.
+    /// Whether a rule reads which rule concluded.
     reads_origin: bool,
 }
 
@@ -170,8 +167,8 @@ struct Laid {
 
 impl Laid {
     /// Submit the ordinary rules `rule`, the rule about syntax at
-    /// `index`, is lowered to. Where `copies` says how the rules are
-    /// evaluated and which rule `rule` is said to be, each that
+    /// `index`, is lowered to. The rules are evaluated by `eval` and
+    /// `rule` is said to be `said`: each that
     /// concludes something about a form is submitted as the copy that
     /// also says which rule concluded it ([`lower::origin`]), and not as
     /// itself: the driver asks the copies alone (a premise that reads
@@ -188,7 +185,7 @@ impl Laid {
         index: usize,
         rule: &Lowered,
         prelude: &phase::Rules,
-        copies: Option<(Eval, &str, bool)>,
+        (eval, said, later): (Eval, &str, bool),
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) -> Result<(), Error> {
         for (form, needs) in rule.rules.iter().zip(&rule.needs) {
@@ -200,14 +197,12 @@ impl Laid {
                     rule.relations.first().map_or("nothing", String::as_str)
                 ),
             };
-            let copy = copies.and_then(|(eval, said, later)| {
-                let relation = match later {
-                    true => LATER,
-                    false => ORIGIN,
-                };
-                lower::origin(form, said, eval, relation)
-            });
-            if copies.is_some() && copy.is_none() && lower::concludes(form) {
+            let relation = match later {
+                true => LATER,
+                false => ORIGIN,
+            };
+            let copy = lower::origin(form, said, eval, relation);
+            if copy.is_none() && lower::concludes(form) {
                 return Err(Error::Read(format!(
                     "{what} concludes something about a form and was given no copy that says \
                      which rule concluded it: its conclusions would be lost"
@@ -218,7 +213,7 @@ impl Laid {
             self.owners.insert(at, index);
             if copy.is_some() {
                 self.copies.insert(at);
-                if copies.is_some_and(|(_, _, later)| later) {
+                if later {
                     self.later.insert(at);
                 }
             }
@@ -245,8 +240,7 @@ impl Laid {
 /// is analysed once and not once a rule over everything before it. A
 /// document is refused whole, so when it is, each text is checked on its
 /// own after the ones before it, which says which is refused and why.
-/// The first text refused refuses them all; where `refused` is given,
-/// the place of each text refused is noted there and the others stand.
+/// The first text refused refuses them all.
 ///
 /// The check keeps a rule once, so a lowered rule that is the rule an
 /// earlier text is, in another spelling or the same, is given no rule
@@ -257,10 +251,8 @@ fn compile(
     analyzer: &mut Analyzer,
     submitted: &[(String, Cow<'_, str>)],
     laid: &Laid,
-    mut refused: Option<&mut Vec<usize>>,
 ) -> Result<Vec<(usize, DeductiveRule)>, Error> {
     let cores = &laid.cores;
-    let mut skipped: BTreeSet<usize> = BTreeSet::new();
     // Each compiled rule with the text it was compiled of, by its place
     // in `submitted`.
     let mut rules: Vec<(usize, DeductiveRule)> = Vec::new();
@@ -292,19 +284,10 @@ fn compile(
             let checked = check(analyzer, text);
             analyzer.applied(&checked);
             if let Some(refusal) = checked.refusals().next() {
-                match &mut refused {
-                    Some(refused) => {
-                        refused.push(at);
-                        skipped.insert(at);
-                        continue;
-                    }
-                    None => {
-                        return Err(Error::Refused(format!(
-                            "{what} is refused: {}",
-                            refusal.message
-                        )));
-                    }
-                }
+                return Err(Error::Refused(format!(
+                    "{what} is refused: {}",
+                    refusal.message
+                )));
             }
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
@@ -330,7 +313,7 @@ fn compile(
         .owners
         .keys()
         .copied()
-        .filter(|at| !given.contains(at) && !skipped.contains(at))
+        .filter(|at| !given.contains(at))
         .collect();
     again.sort_unstable();
     if !again.is_empty() {
@@ -368,23 +351,11 @@ fn test_claims<'a>(rules: impl IntoIterator<Item = &'a Lowered>) -> Vec<String> 
 }
 
 /// Whether the engine may leave one of `read` out where it takes them all
-/// ([`together`]): some of them read what they conclude in a circle, or
-/// two give one relation values of different types, which counts on such a
-/// circle. No other set has a
-/// rule left out of it, and asking the engine costs a good part of what
-/// reading the rules does. `rules` are the ordinary rules they are
-/// compiled to.
-fn may_part(rules: &[(usize, DeductiveRule)], read: &[lower::Read], kept: &Kept) -> bool {
-    let mut typed = BTreeMap::new();
-    for (_, rule) in rules {
-        for field in rule.concluded() {
-            if let Some(found) = field.content_type()
-                && *typed.entry(field.the().to_string()).or_insert(found) != found
-            {
-                return true;
-            }
-        }
-    }
+/// ([`together`]): some of them read what they conclude in a circle, where
+/// the engine wants one type of each relation too. No other set has a rule
+/// left out of it, and asking the engine costs a good part of what reading
+/// the rules does.
+fn may_part(read: &[lower::Read], kept: &Kept) -> bool {
     // A rule that reads nothing the rules left conclude is on no circle.
     let mut left: Vec<&lower::Read> = read.iter().collect();
     loop {
@@ -422,7 +393,7 @@ fn together(
     kept: &Kept,
     laid: &Laid,
 ) -> Result<Option<(Vec<usize>, String)>, Error> {
-    if !may_part(rules, read, kept) {
+    if !may_part(read, kept) {
         return Ok(None);
     }
     // What the engine leaves out of the rules about syntax `of` alone.
@@ -518,8 +489,8 @@ fn spelled(rule: &Lowered) -> String {
     text
 }
 
-/// The entity that tells from another a rule about syntax the engine
-/// alone cannot say yet: a `rule:` of the reference of the rule as its
+/// The entity that tells from another a rule about syntax that has no
+/// stored form yet: a `rule:` of the reference of the rule as its
 /// author wrote it, in the one spelling every way of writing it has
 /// ([`lower::Read::canonical`]). It is made of what was written and of
 /// nothing either way of evaluating makes of it, so it is the same
@@ -528,26 +499,6 @@ fn told_as_written(spelled: &str) -> Entity {
     format!(
         "rule:{}",
         Value::String(format!("as written\n{spelled}"))
-            .reference()
-            .as_bytes()
-            .to_base58()
-    )
-    .parse()
-    .expect("a scheme and base58 digits make a valid entity URI")
-}
-
-/// The entity that tells a rule about syntax from another, of the
-/// ordinary rules `rules` it is, sorted and each once: the entity of the
-/// one rule where it is one, and where it is several, a `rule:` of the
-/// reference of them all.
-fn told_by(rules: &[Entity]) -> Entity {
-    if let [one] = rules {
-        return one.clone();
-    }
-    let listed: Vec<String> = rules.iter().map(ToString::to_string).collect();
-    format!(
-        "rule:{}",
-        Value::String(listed.join("\n"))
             .reference()
             .as_bytes()
             .to_base58()
@@ -1117,7 +1068,7 @@ impl Rules {
                 index,
                 rule,
                 &prelude,
-                Some((eval, &name, later[index])),
+                (eval, &name, later[index]),
                 &mut submitted,
             )?;
             said.entry(name).or_insert(index);
@@ -1125,7 +1076,7 @@ impl Rules {
 
         // The lowered rules are checked and compiled as any rule is.
         let mut analyzer = Analyzer::for_lowered()?;
-        let rules = compile(&mut analyzer, &submitted, &laid, None)?;
+        let rules = compile(&mut analyzer, &submitted, &laid)?;
 
         // Two rules about syntax that are the same ordinary rules are one
         // rule, whatever each is called and however it is spelled.
@@ -1137,9 +1088,8 @@ impl Rules {
                     .unwrap_or(rule)
             })
             .collect();
-        // What tells a rule from another is the ordinary rules it is on
-        // the engine alone, with no copy in the place of any: they are
-        // compiled when it is first asked.
+        // What tells a rule from another is what it is stored as, which is
+        // worked out when it is first asked.
         let told = OnceLock::new();
 
         // Only a copy the driver made concludes a relation the driver
@@ -1260,10 +1210,8 @@ impl Rules {
             told,
             written: Written {
                 read,
-                survey,
                 spelled: spellings,
                 claims,
-                reads,
                 reads_origin,
             },
             ask,
@@ -1288,79 +1236,37 @@ impl Rules {
     /// rules are written: an entity, and two rules with one entity are
     /// one rule.
     ///
-    /// It is the entity of the ordinary rule the rule is on the engine
-    /// alone ([`Eval::Engine`]), which is the rule's meaning: the
-    /// canonical entity of that rule, the same for every spelling of it,
-    /// whatever its variables are called and whatever order its premises
-    /// are written in. The name of a rule is no part of it. A rule about
-    /// syntax that is several ordinary rules, one a conclusion or one a
-    /// key its pattern may find left out, is told by a `rule:` of the
-    /// reference of all their entities.
+    /// It is the entity the rule is stored under: the reference of its
+    /// [`Definition`](dialog_query::definition::Definition), the same for
+    /// every spelling of it, whatever its variables are called and whatever
+    /// order its premises are written in. The name of a rule is no part of
+    /// it, and nothing the driver makes of a rule is either: an approval
+    /// names two rules by these entities and syncs, so a release that
+    /// evaluates a rule another way must not change them.
     ///
-    /// The rules the driver compiles and asks are not the ones a rule is
-    /// told by: the inversion lowers a rule another way, and either way
-    /// a rule that concludes something about a form is compiled as the
-    /// copy that says which rule concluded ([`lower::origin`]). So the
-    /// rules are lowered and compiled for the engine alone the first
-    /// time this is asked: to say the origin of a conclusion, to name a
-    /// rule that has no name, or the two rules of a warning. A rule the
-    /// engine alone cannot say yet (see `design/macros/engine-gaps.md`)
-    /// has no such rule to be told by: it is told by a `rule:` of the
-    /// reference of the rule as its author wrote it, in the one spelling
-    /// every naming of its variables and its relations and every order
-    /// of its premises has ([`told_as_written`]). That entity too is the same whichever
-    /// way the rules are evaluated, since neither lowering is in it.
+    /// A rule that has no stored form ([`stored`](super::stored())) is told
+    /// by a `rule:` of the reference of the rule as its author wrote it, in
+    /// the one spelling every way of writing it has ([`told_as_written`]).
+    /// Where a later release stores such a rule, it is told by the entity it
+    /// is stored under from then on, and an approval of it is written again.
     pub fn told(&self) -> &[Entity] {
         self.told.get_or_init(|| self.told_whole())
     }
 
+    /// These rules, each told by the entity of `told` at its place: the one
+    /// it is stored under.
+    pub(super) fn told_as(mut self, told: Vec<Entity>) -> Rules {
+        self.told = OnceLock::from(told);
+        self
+    }
+
     /// [`told`](Self::told), worked out.
     fn told_whole(&self) -> Vec<Entity> {
-        let count = self.lowered.len();
         let written = &self.written;
-        let lowered: Vec<Option<Lowered>> = written
-            .read
-            .iter()
-            .map(|rule| lower::whole::lowered(rule, &written.survey).ok())
-            .collect();
-        const CLAIM: &str = "a claim of the rules about syntax";
-        let read_claims = match written.reads {
-            true => READ_CLAIMS,
-            false => "",
-        };
-        let mut submitted: Vec<(String, Cow<'_, str>)> =
-            vec![(format!("{CLAIMS}{read_claims}{FORM_CLAIMS}"), CLAIM.into())];
-        for claim in test_claims(lowered.iter().flatten()) {
-            submitted.push((claim, CLAIM.into()));
-        }
-        for claim in &written.claims {
-            submitted.push((claim.clone(), CLAIM.into()));
-        }
-        let mut laid = Laid::default();
-        for (index, rule) in lowered.iter().enumerate() {
-            // With no copy asked for, nothing of it is refused.
-            if let Some(rule) = rule {
-                let _ = laid.submit(index, rule, &self.prelude, None, &mut submitted);
-            }
-        }
-        let mut refused = Vec::new();
-        let rules = Analyzer::for_lowered()
-            .and_then(|mut analyzer| compile(&mut analyzer, &submitted, &laid, Some(&mut refused)))
-            .unwrap_or_default();
-        let whole = ordinary(count, &rules, &laid);
-        // A rule one of whose ordinary rules the check refuses is not
-        // compiled whole.
-        let refused: BTreeSet<usize> = refused
-            .iter()
-            .filter_map(|at| laid.owners.get(at).copied())
-            .collect();
-        (0..count)
-            .map(
-                |rule| match whole[rule].is_empty() || refused.contains(&rule) {
-                    true => told_as_written(&written.spelled[rule]),
-                    false => told_by(&whole[rule]),
-                },
-            )
+        stored::entities(&written.read, &written.claims)
+            .into_iter()
+            .zip(&written.spelled)
+            .map(|(stored, spelled)| stored.unwrap_or_else(|| told_as_written(spelled)))
             .collect()
     }
 
@@ -1384,7 +1290,7 @@ impl Rules {
         };
         let whole = entity.to_string();
         let segment: String = whole
-            .split_once(':')
+            .rsplit_once(':')
             .map_or(whole.as_str(), |(_, hash)| hash)
             .chars()
             .take(SEGMENT)
@@ -3434,11 +3340,11 @@ fn set(members: Vec<Syntax>) -> Syntax {
 ///
 /// It is the tree [`Syntax::value`] keeps, read leniently in one way:
 /// where a collection of forms stands and the value is the engine's own
-/// set or list of them, which is what a premise that gathers binds, it
+/// set or tuple of them, which is what a premise that gathers binds, it
 /// is read as that collection. So a set node's entries may be the forms
 /// themselves rather than pairs of an empty key and a form, a set of the
 /// engine standing where one form stands is the set of its members, and
-/// a list the list of its items.
+/// a tuple the list of its items.
 fn tree(value: &Value) -> Result<Syntax, Error> {
     let unread = |what: &str| Error::Read(format!("a form a rule concluded has no {what}"));
     let members = |value: &Value| -> Result<Vec<Syntax>, Error> {
@@ -3588,9 +3494,7 @@ mod tests {
     /// A lowered rule that concludes something about a form and that no
     /// copy can be made of is refused where it is submitted, with what it
     /// is: compiled as it stands it would conclude a relation nothing
-    /// asks, and its conclusions would be gone with nothing said. Where
-    /// no copy is asked for, as when the rules are compiled to be told
-    /// apart, it is submitted as it is.
+    /// asks, and its conclusions would be gone with nothing said.
     #[test]
     fn a_rule_that_concludes_and_has_no_copy_is_refused() -> Result<(), Error> {
         // What it concludes is not written as a fact of a form.
@@ -3614,13 +3518,8 @@ mod tests {
         let prelude = phase::Rules::prelude();
         for eval in [Eval::Inverted, Eval::Engine] {
             let mut submitted = Vec::new();
-            let refused = Laid::default().submit(
-                0,
-                &rule,
-                &prelude,
-                Some((eval, "marker", false)),
-                &mut submitted,
-            );
+            let refused =
+                Laid::default().submit(0, &rule, &prelude, (eval, "marker", false), &mut submitted);
             assert!(
                 matches!(&refused, Err(Error::Read(why))
                     if why.contains("app/odd") && why.contains("was given no copy")),
@@ -3628,9 +3527,6 @@ mod tests {
             );
             assert!(submitted.is_empty(), "{eval:?}: nothing is submitted");
         }
-        let mut submitted = Vec::new();
-        Laid::default().submit(0, &rule, &prelude, None, &mut submitted)?;
-        assert_eq!(submitted.len(), 1);
         Ok(())
     }
 

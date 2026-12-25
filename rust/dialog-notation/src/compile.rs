@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -72,6 +73,9 @@ pub enum Step {
     Deduce(Box<DeductiveRule>),
     /// A rule to install, writing when its premises come to hold.
     Induce(Box<InductiveRule>),
+    /// A rule about syntax to store, for the forms its operator is applied
+    /// in: what [`check_on`](crate::syntax_rules::check_on) makes of one.
+    Syntax(Box<SyntaxRule>),
     /// A concept whose facts hold one round: what a rule issues as a
     /// command. The branch is told so beside the rule that issues it.
     Transient(Entity),
@@ -2212,7 +2216,7 @@ fn shape_as(
     }
     /// The tuple `items` are: `... ?run` after the first of them takes
     /// the ones after them, as a tuple, and the items written after that
-    /// are the last of it, `[?first ... ?between ?last]`.
+    /// are the last of the tuple, `[?first ... ?between ?last]`.
     /// `... PATTERN` is a pattern each of those items matches, and each
     /// of its variables takes a tuple, `[?head ... [?id ?quantity]]`.
     fn sequence(

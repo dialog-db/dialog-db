@@ -243,6 +243,31 @@ impl Written {
         about
     }
 
+    /// What this says of the forms rules about syntax made of a text's, each
+    /// by the place of the form it was made of and whether it is that form:
+    /// all of it for one that is, and for any other the comments about the
+    /// form it was made of, which are about what it stands for.
+    #[cfg(feature = "repository")]
+    pub(crate) fn of_made(&self, made: &[(usize, bool)]) -> Written {
+        let mut notes = BTreeMap::new();
+        for (at, (from, as_written)) in made.iter().enumerate() {
+            let from = vec![Segment::Item(*from)];
+            let theirs = self.notes.range(from.clone()..);
+            for (path, note) in theirs.take_while(|(path, _)| path.starts_with(&from)) {
+                if !as_written && path.len() > 1 {
+                    break;
+                }
+                let mut path = path.clone();
+                path[0] = Segment::Item(at);
+                notes.insert(path, note.clone());
+            }
+        }
+        Written {
+            notes,
+            ..Written::default()
+        }
+    }
+
     /// Where the parameter name of the node at `path` is, when it was written
     /// under one.
     fn label(&self, path: &[Segment]) -> Option<Point> {

@@ -69,7 +69,7 @@ fn told(text: &str, eval: Eval) -> Result<Vec<Entity>> {
 /// The first characters of `entity` a rule is said by.
 fn segment(entity: &Entity) -> Result<String> {
     let entity = entity.to_string();
-    let hash = entity.strip_prefix("rule:").context("a rule's entity")?;
+    let (_, hash) = entity.rsplit_once(':').context("a rule's entity")?;
     Ok(hash.chars().take(6).collect())
 }
 

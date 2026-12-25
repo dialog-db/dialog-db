@@ -147,6 +147,7 @@
 mod apart;
 pub mod lower;
 mod origin;
+mod stored;
 
 /// How the rules about syntax of a text are evaluated.
 ///
@@ -200,7 +201,8 @@ mod record;
 mod spelling;
 
 #[doc(hidden)]
-pub use checked::check;
+pub use checked::{check, check_on};
 
 pub use approval::Approvals;
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};
+pub use stored::{Compiled, expand_stored, stored, told};

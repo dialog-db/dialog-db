@@ -1,0 +1,251 @@
+# Rules about syntax, stored and synced
+
+2026-12-25, branch `claude/project-thread-5mnftx`. For review while the build
+goes on. The maintainer asked for this now: "it is pretty fundamental to the
+whole thing so can we please stop deferring this". Calls marked **[mine]** are
+this session's, taken while he was away, each with what was not taken. The
+decisions this rests on are in `design-clauses.md` and
+`design/specification/001-*` on `claude/spec-001-inner-forms`.
+
+## The slice
+
+A rule about syntax is committed on one replica, pushed, and pulled by a second
+that holds none of the blocks. The second compiles a form: it finds the rules
+of the form's operator, reads those and no others, and expands the form as the
+first replica would.
+
+## Which dependencies are real
+
+The order of work on #1189 puts this last, after the stack is on integration
+(#1409) and after the 0.6 side's switch (#1613, #1630).
+
+| Said to come first | Real? |
+|---|---|
+| The switch of every rule to the new form (#1630, the sixth part of #1613) | **No.** A rule about syntax was never stored before, so it has nothing to migrate. It can be the first kind of rule stored in the new form |
+| The type `Definition`, its reader and writer (#1669), its canonical value (#1696) | **Yes.** They are in draft and pushed; this builds on `5f45b209c` |
+| Lowering a `Definition` for the engine (#1663) | **No**, for a rule about syntax: the notation's driver takes the rule as syntax and lowers it |
+| The notation making a `Definition` of every rule (#1664) | **In part.** A rule about syntax uses a small part of the grammar, and the conversion here covers that part |
+| The stack on integration (#1409) | **Only to run a form through the rule**, since the driver and `Definition` stand on two bases. Storing, syncing, finding and setting aside do not need it |
+| The meaning of patterns (#1659, #1685) | **No**, for what is stored: a pattern is stored as written. Yes, for what may be accepted |
+
+One real gap stays: a rule that joins two rules about syntax and names no
+relation of syntax itself, `(?f :app/b* ?x)` of `(?f :app/a* ?x)`, cannot be
+told from an ordinary rule by what it says. Until #1630 it is refused here with
+an error of its own.
+
+## What is stored
+
+```clj
+; deduce:1:‹reference of the value below›
+(deduce
+  {:version "1"
+   :when    #{(_ claim/one  {:the :dialog.syntax/form :of ?0 :is `(app/greet ?1 ?2)})}
+   :assert  #{(_ claim/many {:the :dialog.syntax/expansion :of ?0
+                             :is `(assert (?1 :app/greeting ?2))})}})
+```
+
+| Attribute | Value | One for each |
+|---|---|---|
+| `dialog.rule/source` | the value above, a composite | rule |
+| `dialog.rule/operator` | `operator:app/greet` | operator a pattern that must hold names |
+| `dialog.rule/derives` | `on:app.do/assert` | relation of its author's it concludes |
+| `dialog.rule/reads` | `on:app.do/effect` | relation of its author's it reads |
+
+`derives` and `reads` are the indexes every rule has. `operator` is new.
+
+## A claim is closed
+
+Decided 2026-12-25: a name resolves to one relation. So the relation a premise
+names is known when the rule is stored, and it stands in the value.
+
+## Calls
+
+1. **The same attribute as every rule, `dialog.rule/source`. [mine]** A value
+   that is a composite under a `deduce:` entity is a definition; bytes are a
+   rule body as before. This is what the plan on #1613 stores after the switch.
+   Not taken: a family of attributes for rules about syntax, which he ruled out
+   ("I do not think we should make custom forms for the syntax rules").
+2. **The version stands in the value, `:version "1"`, and in the entity.** Both
+   are his; the key and its spelling were confirmed on 12-24.
+3. **A version counts the newest construct a rule uses. [mine, provisional]**
+   So only a rule that uses an addition gets the higher number. It stands in one
+   function, `Definition::version`. Not taken: one number for the whole grammar,
+   which renames every rule each time.
+4. **A written number carries its lens, `(integer 4)`.** Agreed by him on
+   2026-12-25: the stored rule keeps the relation and not the claim, so the
+   number has to say how it is meant. An author still writes `4`. **Not built
+   here:** it needs a term `(TYPE CONSTANT)` in the grammar of #1669, which has
+   `(TYPE ?0)` alone and belongs to the 0.6 side.
+5. **The grammar gains a set and `... SHAPE`, under a quasiquote alone. [mine]**
+   #1669 lets `...` stand only last and before a variable, and has no set. Most
+   rules about syntax write `#{…}` in what they conclude. In a list `...` and
+   what follows are two items, as #1669 has them; in a set, which has no order,
+   they are one member, `(... SHAPE)`. A list in a set that says `...` and
+   nothing else would be read as that, and is refused. Not taken: the one-node
+   form everywhere, which would change values #1669 already writes.
+6. **Variables inside a set are numbered by what they stand beside. [mine]** A
+   member of a set that holds a variable is given a place of its own in the
+   graph #1696 numbers, and so is the premise that holds the set. Both are left
+   out of the final numbers. No value without such a set changes.
+7. **A name in an expansion is stored as written. [mine]** `:app/greeting` in
+   the template is resolved where the form is used, as it is today for a rule
+   in the same text. A relation the rule itself reads or concludes is resolved
+   when the rule is stored. Not taken: resolving inside the template, which
+   would need the template's meaning before it is compiled.
+8. **The relations of syntax a rule reads are indexed, the ones it concludes are
+   not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
+   found by that read alone, so it is looked up with every form.
+9. **A rule is found by operator, then to a fixpoint: [mine]** for each relation
+   a rule concludes, the rules that conclude it and the rules that read it; for
+   each it reads, the rules that conclude it. The spike did not look up the
+   readers, so it missed a rule with no pattern of its own that turns a relation
+   into an expansion.
+10. **A rule for an operator of Dialog's own is refused at the commit, and a
+    peer's is set aside.** One with no namespace is such an operator
+    (specification 001). So is one under `claim/`, `collection/`, `dialog/`,
+    `math/`, `syntax/`, `text/` or `view/` **[mine]**: a review stored a rule for
+    `view/html`, and every view of every document of the space was gone with
+    nothing said. No rule is looked up for such an operator either. Not taken:
+    reserving `view/` alone, since reserving another later would set aside rules
+    that worked.
+11. **What cannot be read is set aside, a newer version too. [mine, his to
+    decide]** Every other rule keeps working, and the operator's rules that this
+    release can read still apply. `SyntaxRules::unread` says which rules an
+    operator leads to that were set aside, so a compile can warn. The cost: two
+    releases can compile one form two ways. The alternative is to refuse the
+    forms of that operator until the replica is upgraded, by which a peer that
+    can write can stop an operator.
+12. **Of rules that are bad only together, the newest is set aside. [mine]**
+    Such are a cycle of relations of authors' own through an `unless` or a fold,
+    and a rule that reads, under an `unless`, by a pattern or into a fold, what
+    a rule with a fold concludes, which the driver cannot evaluate yet. The
+    newest is the one installed last, by the order `Installed` gives rules over
+    data, so replicas that hold the same rules agree, and a rule that worked
+    keeps working. An author's commit that would set its own rule aside is
+    refused. Not taken: setting aside every rule of the cycle, as this first
+    did. A peer could then turn off a rule that worked by writing one more.
+    A rule is as old as the claim that stores it, and a claim written again is a
+    new one. So a commit of a rule the branch holds writes no claim of it
+    **[mine]**: a document applied again would otherwise make its own rules the
+    newest, and have them set aside for one they were older than. The cost: a
+    rule withdrawn on one replica while another applies its document again stays
+    withdrawn once they sync. Not taken: refusing such a document, since
+    documents are applied again as a matter of course.
+13. **A peer's rule is bounded. [mine]** 64 KiB for the value, and the bound on
+    work that #1696 sets for the numbering.
+14. **A rule only the driver refuses is set aside at the compile. [mine]**
+    `stored` asks the driver before it makes a rule, so an author of the notation
+    is refused at the check. The repository does not depend on the notation, so a
+    `SyntaxRule` made from a value by hand is committed after the checks of its
+    form and its relations alone, and a peer's arrives after none.
+    `expand_stored` asks the driver of each rule by itself, leaves out what it
+    refuses, and names it in `Compiled::unread`. Of rules the driver accepts alone
+    and refuses beside each other it takes the older, as call 12 does: two rules
+    that give a relation on a loop two types are such a pair. Not taken: the driver's checks
+    copied into the repository, two lists that would drift apart.
+15. **`:a` and `"a"` are one key where a rule is stored, and it is the name.
+    [mine]** The driver tells them apart: `(app/in {:a ?x})` is a call with a
+    named part, `(app/in {"a" ?x})` a call of one map. The stored form writes both
+    as text. A key of text that could be a name is refused when the rule is
+    stored. Not taken: a name kept as a symbol, which #1669 keeps for words of
+    the grammar.
+16. **A document is checked on a branch by a call of its own, `check_on`.
+    [mine]** It stores the rules the document defines and reads the stored ones
+    its forms lead to, at the cost told below. A form of an operator with a
+    namespace of an author's is asked about even where no rule takes it, since
+    what a word stands for is known only by asking. A rule of the
+    document is looked up with the first of these, for its age. So it is not put
+    into `check`, which reads nothing. A document's own rule that cannot be stored
+    or used beside the stored ones, or that the driver does not read, is refused
+    at its form, and is no error of the call. A stored rule that
+    takes no part is a warning at each form that leads to it. Not taken: loading
+    every stored rule into the `Analyzer`, which a partial replica would have to
+    fetch whole.
+
+17. **A rule is told by the entity it is stored under, everywhere. [the lead's]**
+    A warning, an origin, an approval and `Rules::told` give that one entity,
+    whether the rule is stored or not. It was the entity of the ordinary rule the
+    driver lowers a rule to, so a release that lowers one another way would have
+    undone every approval, which is a fact that syncs. A rule that has no stored
+    form is told by a reference of how it is written (`rule:…`). Where a later
+    release stores such a rule, its entity changes and its approvals lapse: the
+    warning is given again, with the approval to write. Nothing expands
+    otherwise, and `check_on` accepts no such rule, so only approvals taken from
+    a text checked with `check` can lapse. Not taken: keeping both names for such
+    a rule, which every reader of approvals would have to look up.
+
+## What the review will test, answered first
+
+Asked by the review thread. The tests are in
+`dialog-repository/src/repository/branch/syntax_rule_tests.rs`, its `sync.rs`, and
+`dialog-notation/tests/syntax_rules_synced.rs`.
+
+- **A peer's rule that does not read, or names a relation kept for the
+  driver.** Set aside and listed under `dialog.rule/invalid`, with the reason.
+  Forms compile without it. The commit refuses the same rule from an author.
+- **Two replicas compile one text while holding different rules.** They may
+  differ until they sync, as two replicas answer a query differently. What is
+  held: at one revision both use the same rules or fail, since every rule is
+  read from the tree at that revision and nothing is taken from what a replica
+  happens to hold. What this does not give: a replica that never pulled a
+  rule cannot know that it is missing.
+- **A partial replica lacks a block.** Lacking a block is not lacking a rule.
+  The read fetches it, and where it cannot, the compile fails with the read's
+  error and expands nothing.
+- **A peer wrote an index and no rule, or a rule and no index.** The first is
+  set aside, on every replica at that revision alike. The second is found by no
+  lookup. `dialog.rule/invalid` lists it, since that report reads every rule.
+- **Round trips on a cold replica.** Measured with 1500 other rules stored: one
+  operator costs three round trips and three of the tree's 31 blocks. Two rules
+  of that operator cost three as well. Each further step through a relation of
+  an author's costs two at most: a lookup, then the rules found. Held by
+  `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
+- **Round trips of checking a document.** Measured with 300 other rules stored.
+  A document whose operators are all Dialog's own: none, held or cold
+  (`table.clj` with its views). A form of one operator, held: none. The same on
+  a cold replica: three, a block each, which are the levels of the tree. Three
+  operators at once on a cold replica: three as well, since those of one step
+  are looked up together. What a form expands to can name an operator not asked
+  about yet, which is a further step. Two rules that disagree about a form cost
+  a lookup of their approvals. Held by
+  `it_looks_up_the_forms_of_a_document_together`.
+- **A rule withdrawn here and asserted again there.** Its facts are the same
+  facts each time, since the entity is made from the value. They are written
+  and withdrawn together, in one commit, so they settle as any fact does. A
+  replica that still holds the rule writes no new claim of it (call 12), so the
+  withdrawal stands when the two sync.
+- **Two rules under one entity, one rule under two.** The entity hashes the
+  canonical value with each relation resolved, and the numbering does not
+  depend on the order of a set's members. The fallback name of a rule told as
+  written (origin branch, `3aa3670b`) is never stored and never indexed.
+- **The order rules are asked in.** Not settled here. The driver orders by the
+  names of relations, so an alias can order them wrongly; a stored rule holds
+  resolved relations, which removes the alias from what the driver sees.
+
+## Not done
+
+- **A written number's lens** (call 4), until the grammar has the term.
+- **A claim of a type other than `any`**, a variable key in a map's pattern, a
+  premise in a named layer, a key such as `:doc` beside the body. Each is
+  refused by name when the rule is stored. `:name` is left out of the rule and is
+  the caller's to write as a fact.
+- **A set that is all a conclusion says**, `` `#{... ?facts} ``: the grammar has a
+  quasiquote over a list alone, so `stored` refuses it. Inside a list,
+  `` `(app/all #{... ?facts}) ``, it is stored.
+- **A premise that gathers**, `(?f :app.do/assert* (distinct ?asserts))`: the
+  grammar has `distinct` and `count` in what a rule concludes and in no premise,
+  so `stored` refuses it. A rule of its own that concludes the set is stored,
+  and the rule reads that. The effect form of the old expander gathers so, and
+  needs one of the two before it is a stored rule.
+- **A test of what kind of node a part is**, `(list ?x)`, `(keyword ?x)`: the
+  grammar has the types of values and no kinds of nodes, so `stored` refuses it.
+  `(integer ?x)`, `(text ?x)` and a comparison with a constant, a list or a tuple
+  are stored. One with a whole map or set, and one with a tree after `'`, are
+  refused.
+- **`check` knows of no stored rule.** It takes neither a branch nor what a read
+  goes through, and does not wait. An embedder calls `check_on` (call 16) for a
+  document it applies to a branch. Making it the one way is a step of replacing
+  the old expander.
+- **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
+  rule that reads that relation, so such a rule is set aside alone.
+- **What a newer version does** (call 11) is the maintainer's to decide.

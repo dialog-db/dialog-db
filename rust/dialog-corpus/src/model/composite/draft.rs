@@ -22,7 +22,7 @@ use super::encode::{Node, atom, canonical, node};
 use super::{Composite, CompositeError, MAX_DEPTH};
 use crate::Value;
 
-/// A map, a list or a set that is not written yet: what
+/// A map, a tuple, a list or a set that is not written yet: what
 /// [`CompositeDraft::build`] makes a [`Composite`] of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompositeDraft {
