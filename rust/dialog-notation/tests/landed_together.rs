@@ -803,8 +803,8 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
 
 /// Each link of a chain reads a name its author claimed again later, so
 /// each is read by both claims. All are in force, and a replica with nothing
-/// cached is asked at once which rules stand on each claim, and then for the
-/// rules of every link: a link does not wait for the one it reads.
+/// cached is asked at once which rules conclude what each link does, and then
+/// for those of every link: a link does not wait for the one it reads.
 #[dialog_common::test]
 async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     const LENGTH: usize = 20;
@@ -831,13 +831,14 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     for document in landed(&mut analyzer, &branch, &texts, &counting).await? {
         taken(document)?;
     }
-    let rules = 2 * (LENGTH - 1);
+    // Each link landed one rule, whichever claims it may be read by.
+    let links = LENGTH - 1;
     let together = counting.peak_block_reads_in_flight();
-    assert!(together >= rules, "{together} at once, of {rules} rules");
+    assert!(together >= links, "{together} at once, of {links} links");
     let reads = counting.block_reads();
     assert!(
-        reads <= 3 * rules as u64,
-        "{reads} blocks for {rules} rules"
+        reads <= 4 * links as u64,
+        "{reads} blocks for {links} links"
     );
     Ok(())
 }

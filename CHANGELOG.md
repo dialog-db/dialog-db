@@ -346,9 +346,10 @@ What this changes for you:
 - `landed` asks the branch whether it holds the rules the documents come to,
   and what the effects among them are called, so that a revoke by a name finds
   them. Where a form writes a name with several claims, it asks in the same
-  round which rules stand on each of those claims, and then whether the branch
-  holds the rules the form comes to by them. A round is one trip for each level
-  of the tree, and one where the branch's stack is open.
+  round which rules the form may have come to, and in the next for those rules
+  and the claims they stand on. Any other form than a concept takes a round
+  more for the rules it comes to by them. A round is one trip for each level
+  of the tree not fetched yet, and one where the branch's stack is open.
 - What a peer claims takes no form of yours out of force, however many claims
   of one name it writes: a form is read by the claims that rules on the branch
   stand on, and a claim no rule stands on is not tried.

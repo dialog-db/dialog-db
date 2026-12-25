@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::Entity;
+use dialog_corpus::{Entity, Value};
 use dialog_query::EvaluationError;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::{derives_attr, induces_attr, on_attr, reads_attr, source_attr};
@@ -78,12 +78,12 @@ const ANEW: usize = 4;
 /// Of the branch it asks whether it holds the rules the documents come to,
 /// and beside that what the effects among them are called, which a revoke
 /// finds them by: a text says a name that may be taken since. All is asked
-/// for together, and so is which rules stand on each claim of a name that
-/// has several, where a form writes one. A form not in force as first read is
-/// read by the claims those rules stand on, so a claim that no rule stands on
-/// changes nothing, however many there are, and it asks, in one round more,
-/// whether the branch holds the rules it then comes to. A few rounds may
-/// follow, where what is found changes how others read.
+/// for together, and so is, where a form writes a name with several claims,
+/// which rules it may have come to: those that conclude what a concept does.
+/// One round more asks for those rules, and what they stand on. A form not in
+/// force as first read is then read by the claims they stand on, so a claim
+/// that no rule stands on changes nothing, however many there are. A few
+/// rounds may follow, where what is found changes how others read.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: of a word of the notation, or of a view's shape, that two
@@ -129,13 +129,19 @@ pub async fn landed<E: Reader>(
     let mut from = None;
     loop {
         let settled = settle(&mut readings, &mut aside, &absent(&held), from.take());
-        // Beside the rules, which of them stand on each claim of a name that
-        // has several.
+        // Beside the rules, for each form that writes a name with several
+        // claims, which rules it may have come to, and then what those stand
+        // on.
         let doubted = readings.doubted(&settled);
         let documents = settled.documents.iter();
         let asked = ask(branch, documents, &mut held, &mut names, env);
         let ((), standing) = try_join(asked, standing(branch, doubted, env)).await?;
         readings.standing.extend(standing);
+        let candidates = readings.candidates(&settled, &held);
+        for (rule, holds, on) in stated(branch, candidates, env).await? {
+            held.insert(rule.clone(), holds);
+            readings.stated.insert(rule, on);
+        }
         // Each form that is not in force as it was read may be meant
         // otherwise, and what reads one waits on it. So all are read at once,
         // by what the others come to in some reading, and the branch is
@@ -301,6 +307,33 @@ async fn standing<E: Reader>(
         let rules = found.rows.into_iter();
         let rules = rules.filter(|claim| indexes.contains(&claim.the));
         Ok((attribute, rules.map(|claim| claim.of.clone()).collect()))
+    }))
+    .await
+}
+
+/// Of each of `rules`, whether `branch` holds it and the attributes it is
+/// indexed under, all asked for together: these are facts of the rule itself,
+/// so they lie beside its body.
+async fn stated<E: Reader>(
+    branch: &Branch,
+    rules: BTreeSet<Entity>,
+    env: &E,
+) -> Result<Vec<(Entity, bool, BTreeSet<String>)>, EvaluationError> {
+    try_join_all(rules.into_iter().map(|rule| async move {
+        let facts = AttributeQueryAll::new(
+            Term::var("the"),
+            Term::from(rule.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        );
+        let facts = branch.read(facts, &[], env).await?.rows;
+        let source = Relation::from(source_attr());
+        let holds = facts.iter().any(|fact| fact.the == source);
+        let on = facts.iter().filter_map(|fact| match &fact.is {
+            Value::Entity(on) => on.to_string().strip_prefix("on:").map(str::to_string),
+            _ => None,
+        });
+        Ok((rule, holds, on.collect()))
     }))
     .await
 }
@@ -552,6 +585,8 @@ struct Readings<'a> {
     hidden: Vec<Hidden>,
     /// The rules of the branch indexed under each attribute asked for.
     standing: BTreeMap<String, BTreeSet<Entity>>,
+    /// The attributes that each rule asked for is indexed under.
+    stated: BTreeMap<Entity, BTreeSet<String>>,
     /// Every landing each document gave, once.
     landings: Vec<Vec<Landing>>,
     made: Vec<BTreeMap<Rests, Checked>>,
@@ -593,6 +628,7 @@ impl<'a> Readings<'a> {
             claims: texts.iter().map(|text| claims(text)).collect(),
             hidden: vec![Hidden::new(); texts.len()],
             standing: BTreeMap::new(),
+            stated: BTreeMap::new(),
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
             last: vec![None; texts.len()],
@@ -834,12 +870,15 @@ impl<'a> Readings<'a> {
         })
     }
 
-    /// The attributes to ask the branch about, not asked for before: what a
-    /// rule is indexed under that reads or writes a claim of a name with
-    /// several in `settled`, where a form that defines something writes it.
+    /// The attributes to ask the branch about, not asked for before, of the
+    /// forms that write a name with several claims in `settled`. Of a concept
+    /// what it concludes: few rules do, where any number may read a relation.
+    /// Of any other form what a rule is indexed under that reads or writes a
+    /// claim of the name.
     fn doubted(&self, settled: &Settled) -> BTreeSet<String> {
         let mut doubted = BTreeSet::new();
-        for (name, claims) in settled.analyzer.relations().in_force() {
+        let relations = settled.analyzer.relations();
+        for (name, claims) in relations.in_force() {
             if claims.len() < 2 {
                 continue;
             }
@@ -848,15 +887,42 @@ impl<'a> Readings<'a> {
                     continue;
                 }
                 for (form, names) in self.forms[*at].iter().enumerate() {
-                    if names.contains(bare(name)) && !self.says[*at].contains(&form) {
+                    if !names.contains(bare(name)) || self.says[*at].contains(&form) {
+                        continue;
+                    }
+                    doubted.extend(self.concludes(*at, form, relations));
+                    if !self.whole(*at, form) {
                         doubted.extend(claims.iter().flat_map(|claim| claim.indexed(names)));
-                        doubted.extend(self.concludes(*at, form, settled.analyzer.relations()));
                     }
                 }
             }
         }
         doubted.retain(|attribute| !self.standing.contains_key(attribute));
         doubted
+    }
+
+    /// Whether the form `form` of the document at `at` is a concept whose
+    /// rule is indexed under what it [concludes](Self::concludes).
+    fn whole(&self, at: usize, form: usize) -> bool {
+        matches!(self.heads[at].get(form), Some(Some((_, true))))
+    }
+
+    /// The rules to ask the branch about, not asked for before: those that
+    /// conclude what a concept does that is not in force in `settled`.
+    fn candidates(&self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
+        let relations = settled.analyzer.relations();
+        let mut rules = BTreeSet::new();
+        for (at, document) in settled.documents.iter().enumerate() {
+            for form in self.amiss(at, document, held) {
+                if self.whole(at, form) {
+                    let concludes = self.concludes(at, form, relations);
+                    let found = concludes.iter().filter_map(|the| self.standing.get(the));
+                    rules.extend(found.flatten().cloned());
+                }
+            }
+        }
+        rules.retain(|rule| !self.stated.contains_key(rule));
+        rules
     }
 
     /// What a rule is indexed under that the form `form` of the document at
@@ -937,14 +1003,31 @@ impl<'a> Readings<'a> {
             let concluded: Option<Vec<_>> = asked.collect();
             let concluded: Option<BTreeSet<&Entity>> =
                 concluded.map(|rules| rules.into_iter().flatten().collect());
-            let whole = matches!(self.heads[at].get(*form), Some(Some((_, true))));
-            let concluded = concluded.filter(|_| whole);
+            let concluded = concluded.filter(|_| self.whole(at, *form));
             let standing = |rule: &Entity| held.get(rule) != Some(&false);
             if concluded
                 .as_ref()
                 .is_some_and(|rules| !rules.iter().any(|rule| standing(rule)))
             {
                 continue;
+            }
+            // The rules by what they are indexed under: of a concept, those
+            // that conclude what it does.
+            let mut under: BTreeMap<&str, BTreeSet<&Entity>> = BTreeMap::new();
+            match &concluded {
+                Some(rules) => {
+                    for rule in rules {
+                        for the in self.stated.get(*rule).into_iter().flatten() {
+                            under.entry(the).or_default().insert(rule);
+                        }
+                    }
+                }
+                None => {
+                    let standing = self.standing.iter();
+                    under.extend(
+                        standing.map(|(the, rules)| (the.as_str(), rules.iter().collect())),
+                    );
+                }
             }
             // The claims shown to each rule that stands on one of a name the
             // form writes, and how many names the document claims itself of
@@ -957,7 +1040,8 @@ impl<'a> Readings<'a> {
                 if words.contains(bare(name)) {
                     let indexed = claims.iter().filter(|claim| !claim.concept);
                     let indexed = indexed.flat_map(|claim| claim.indexed(&words));
-                    let found = indexed.filter_map(|the| self.standing.get(&the)).flatten();
+                    let found = indexed.filter_map(|the| under.get(the.as_str())).flatten();
+                    let found = found.copied();
                     let found: BTreeSet<&Entity> = found.filter(|rule| standing(rule)).collect();
                     for rule in found {
                         rules.entry(rule).or_default().0 += 1;
@@ -977,8 +1061,8 @@ impl<'a> Readings<'a> {
                 }
                 for (claim, told) in claims.iter().zip(&told) {
                     let indexed = claim.indexed(&words);
-                    let found = indexed.iter().filter_map(|the| self.standing.get(the));
-                    for rule in found.flatten().filter(|rule| standing(rule)) {
+                    let found = indexed.iter().filter_map(|the| under.get(the.as_str()));
+                    for rule in found.flatten().copied().filter(|rule| standing(rule)) {
                         let (_, shown) = rules.entry(rule).or_default();
                         shown.entry(name.clone()).or_default().insert(told.clone());
                     }
@@ -1001,12 +1085,6 @@ impl<'a> Readings<'a> {
             // Rules that stand on the same claims read a form the same.
             let mut tiers: BTreeMap<_, BTreeMap<Shown, BTreeSet<Entity>>> = BTreeMap::new();
             for (rule, (own, shown)) in rules {
-                if concluded
-                    .as_ref()
-                    .is_some_and(|rules| !rules.contains(rule))
-                {
-                    continue;
-                }
                 let tier = Reverse((own, shown.len()));
                 let same = tiers.entry(tier).or_default().entry(shown);
                 same.or_default().insert(rule.clone());
