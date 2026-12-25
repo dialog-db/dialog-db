@@ -606,3 +606,48 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
     );
     Ok(())
 }
+
+/// A `concept` is called by the relation it defines, so one that gives a
+/// name of its own is refused with what to write.
+#[dialog_common::test]
+fn a_concept_about_syntax_gives_no_name() -> Result<()> {
+    let text = "(concept (?f :syntax/warning* \"W\") :name :app/w (?f :syntax/form `(a/b ?t)))";
+    for eval in [Eval::Inverted, Eval::Engine] {
+        let read = Rules::read_by(text, eval);
+        assert!(
+            matches!(&read, Err(Error::Refused(why)) if why.contains("is written `deduce`")),
+            "{:?}",
+            read.as_ref().map(|_| "read").map_err(ToString::to_string)
+        );
+    }
+    Ok(())
+}
+
+/// A rule over data that holds a backtick is no rule about syntax: the
+/// check of a text that has some gives it to the compiler, which says what
+/// it says of it alone, and it is not passed over.
+#[dialog_common::test]
+async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let data = "(claim (:todo/form* any) :demo.todo/form)
+(claim (:todo/done any) :demo.todo/done)
+(deduce (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
+    let alone = check(&mut Analyzer::new()?, data);
+    let rule = "(deduce (?f :syntax/warning* \"W\") (?f :syntax/form `(a/b ?t)))";
+    let beside = dialog_notation::syntax_rules::check(
+        &mut Analyzer::new()?,
+        &format!("{data}\n{rule}"),
+        &operator,
+    )
+    .await?;
+    let refused = |checked: &dialog_notation::Checked| -> Vec<String> {
+        checked
+            .refusals()
+            .map(|refusal| refusal.message.clone())
+            .collect()
+    };
+    assert_eq!(refused(&beside), refused(&alone));
+    assert_eq!(beside.steps().len(), alone.steps().len());
+    assert!(!refused(&alone).is_empty() || !alone.steps().is_empty());
+    Ok(())
+}

@@ -1399,9 +1399,11 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
     let claims = "(claim (:app/a* any) :demo.app/a)\n(claim (:app/b* any) :demo.app/b)";
     let (mine, theirs) = (without("a", "b"), without("b", "a"));
     let reader = "(deduce (?f :syntax/warning* \"A\") (?f :app/a* _))";
+    // On the cycle's relation and no part of what is wrong with it.
+    let again = "(deduce (?f :app/a* 2) (?f :app/a* 1))";
     for eval in WAYS {
         let read = Rules::read_by(
-            &format!("{claims}\n{mine}\n{OVERDUE}\n{reader}\n{theirs}"),
+            &format!("{claims}\n{mine}\n{OVERDUE}\n{reader}\n{theirs}\n{again}"),
             eval,
         );
         assert!(

@@ -895,6 +895,18 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     if let Some(fact) = names(written, STARLESS) {
         return Err(starless(fact));
     }
+    if written.applies() == Some(CONCEPT)
+        && let Some(operand) = written.operand()
+        && operand
+            .items
+            .iter()
+            .any(|item| item.as_label() == Some("name"))
+    {
+        return Err(Error::Refused(format!(
+            "{written} gives a `concept` a name: it is called by the relation it defines, and a \
+             rule with a name of its own is written `deduce`"
+        )));
+    }
     let mut core = match Core::read(form).map_err(|(_, error)| error)? {
         Some(core) => core,
         // Written with its head first, it is the core form the
@@ -984,21 +996,17 @@ pub(super) struct Said {
     /// The relations its premises read, those under `unless` among
     /// them.
     pub(super) reads: Vec<String>,
-    /// Whether it holds syntax after a backtick, or reads or concludes
-    /// one of the notation's relations of syntax, `:syntax/…`.
+    /// Whether it reads or concludes one of the notation's relations of
+    /// syntax, `:syntax/…`. A backtick alone does not make it one: it may
+    /// be written over data, which the compiler takes or refuses.
     pub(super) syntax: bool,
 }
 
-/// What the `deduce` or `concept` `form` says of relations. One the notation's own
-/// rules cannot bring to its core form says of none, and is about
-/// syntax where it holds a backtick.
+/// What the `deduce` or `concept` `form` says of relations. One the
+/// notation's own rules cannot bring to its core form says of none, and a
+/// `deduce` that is such a one is about syntax where it holds a backtick.
 pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
-    let mut said = Said {
-        // A concept may hold a backtick as its value, so what it says of
-        // relations alone tells whether it is one.
-        syntax: form.applies() != Some(CONCEPT) && quoted(form),
-        ..Said::default()
-    };
+    let mut said = Said::default();
     // Read as [`read`] reads it, the relation of an expansion under a name
     // the expander does not know.
     let expansion = Conclusion::Expansion.written();
@@ -1012,6 +1020,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
         Err(_) => None,
     };
     let Some(core) = core else {
+        said.syntax = form.applies() != Some(CONCEPT) && quoted(form);
         return said;
     };
     let relation = |member: &phase::Member| {
