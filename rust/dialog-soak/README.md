@@ -114,8 +114,15 @@ and repeatable.
   on demand and once ahead (`all-n-ahead`), over four trees. The planner
   estimates the premises of a join, which a relation read alone does not
   need, so what this costs does not show in `layers`.
+- **numbers** (`src/numbers.rs`): a replica that holds only the root reads a
+  concept of two fields with one of them given, a number that one in 16 of
+  16,000 entities holds: of fields of many values and of one (`many-16`,
+  `one-16`), and through a rule (`many-16-rule`), on demand and ahead. The
+  engine can
+  merge the ranges of the two fields or look the second up for each entity,
+  which is a round trip after another.
 
-`merge`, `layers`, `commit` and `documents` run on `none` alone: they exist
+`merge`, `layers`, `commit`, `documents` and `numbers` run on `none` alone: they exist
 for the chain, which no link model changes.
 
 Each module's docs state what its phases read and write against the
@@ -140,7 +147,7 @@ DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobil
 
 The join, catch-up and writer scenarios seed the same space
 (`--entities`, `--commits`, `--members`) before their measured phases;
-`merge`, `layers`, `commit` and `documents` make spaces of their own and take
+`merge`, `layers`, `commit`, `documents` and `numbers` make spaces of their own and take
 none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
@@ -161,8 +168,8 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents`)
-over every profile (`merge`, `layers`, `commit` and `documents` over `none` alone), each
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers`)
+over every profile (`merge`, `layers`, `commit`, `documents` and `numbers` over `none` alone), each
 configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
 and on `none` the same requests, bytes, duplicates, blob opens and chain in
 every phase) or the sweep fails: something the seed does not reach moved the

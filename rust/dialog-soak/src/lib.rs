@@ -47,6 +47,7 @@ pub mod documents;
 pub mod join;
 pub mod layers;
 pub mod merge;
+pub mod numbers;
 pub mod report;
 pub mod scenario;
 pub mod sweep;

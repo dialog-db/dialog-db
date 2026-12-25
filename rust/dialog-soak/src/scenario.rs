@@ -53,11 +53,14 @@ pub enum Kind {
     /// A cold replica joins three relations over a stack
     /// ([`crate::documents`]).
     Documents,
+    /// A cold replica asks for the entities that hold one number
+    /// ([`crate::numbers`]).
+    Numbers,
 }
 
 impl Kind {
     /// Every scenario, in sweep order.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Join,
         Kind::CatchUp,
         Kind::Writer,
@@ -65,16 +68,17 @@ impl Kind {
         Kind::Layers,
         Kind::Commit,
         Kind::Documents,
+        Kind::Numbers,
     ];
 
     /// Whether the scenario runs over shaped links too. The merge, the
-    /// layers, the commit and the documents exist for their exact chains,
-    /// which the unshaped profile counts; a sweep over a shaped one would have
-    /// no baseline to gate.
+    /// layers, the commit, the documents and the numbers exist for their
+    /// exact chains, which the unshaped profile counts; a sweep over a shaped
+    /// one would have no baseline to gate.
     pub fn shaped(&self) -> bool {
         match self {
             Kind::Join | Kind::CatchUp | Kind::Writer => true,
-            Kind::Merge | Kind::Layers | Kind::Commit | Kind::Documents => false,
+            Kind::Merge | Kind::Layers | Kind::Commit | Kind::Documents | Kind::Numbers => false,
         }
     }
 
@@ -88,6 +92,7 @@ impl Kind {
             Kind::Layers => "layers",
             Kind::Commit => "commit",
             Kind::Documents => "documents",
+            Kind::Numbers => "numbers",
         }
     }
 }
@@ -101,7 +106,7 @@ impl FromStr for Kind {
             .find(|kind| kind.label() == name)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit or documents)"
+                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents or numbers)"
                 )
             })
     }
@@ -596,6 +601,7 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
         Kind::Layers => crate::layers::phases(&scenario, &mut phases).await,
         Kind::Commit => crate::commit::phases(&scenario, &mut phases).await,
         Kind::Documents => crate::documents::phases(&scenario, &mut phases).await,
+        Kind::Numbers => crate::numbers::phases(&scenario, &mut phases).await,
     };
     unlink();
     let space = outcome?;
