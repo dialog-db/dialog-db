@@ -442,7 +442,7 @@ async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> R
                                    :{write} #{{(l:1 {listing} {{{written} ?t}})}}}})"
                     ),
                     format!(
-                        "(effect (_ :e/add! {{:item ?t}}) :name :app.l/file
+                        "(effect (_ :e/add! {{:item ?t}}) @name :app.l/file
                            {tie} ({write} (l:1 {listing} {{{written} ?t}})))"
                     ),
                 ] {
