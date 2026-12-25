@@ -2058,12 +2058,13 @@ mod tests {
             // The newest stands last, and is what a read returns. Over two
             // claims a batch may leave the older, which no read returns.
             assert_eq!(batch.last(), each.last(), "{writes:?} over {held:?}");
-            if held.len() == 1 {
+            if held.len() < 2 {
                 assert_eq!(batch, each, "{writes:?} over {held:?}");
             }
         };
         for one in &writes {
             for two in &writes {
+                agree(&[], &[*one, *two]);
                 for older in &numbers {
                     for newer in numbers.iter().filter(|newer| *newer != older) {
                         agree(&[older.clone(), newer.clone()], &[*one, *two]);

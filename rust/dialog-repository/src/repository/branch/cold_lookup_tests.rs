@@ -527,8 +527,8 @@ async fn number_trips(
 
 /// A number is compared through the type it is written through with the
 /// claims the write reads anyway. Replacing a 4.3 with a 5 takes the round
-/// trips it took when a write was compared by the number stored, and so did
-/// writing a 4, which now changes nothing and takes fewer.
+/// trips it took when a write was compared by the number stored. A 4, which
+/// replaced it then, changes nothing and takes fewer.
 #[dialog_common::test]
 async fn it_writes_a_number_through_its_type_in_no_more_trips() -> Result<()> {
     // The writes, the layers, and the trips of a 4 and of a 5.

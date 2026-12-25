@@ -359,29 +359,35 @@ async fn it_records_nothing_for_a_number_its_type_reads_already() -> Result<()> 
 
 /// Two numbers one commit writes into a cell come out as they would in a
 /// commit each, the first compared with what the cell held and the second
-/// with what the first left.
+/// with what the first left, in a cell that held nothing too.
 #[dialog_common::test]
 async fn it_compares_each_of_two_numbers_one_commit_writes() -> Result<()> {
     let peers = test_session_with_peer().await;
     let env = &peers.0;
-    for (writes, after) in [
+    let four_three = || vec![float(4.3)];
+    let int = |number| (integer(number), "integer:");
+    for (held_before, writes, after) in [
         // 4 leaves the 4.3, and 5 replaces it.
-        (vec![integer(4), integer(5)], natural(5)),
+        (four_three(), [int(4), int(5)], natural(5)),
         // 5 replaces the 4.3, and 4 the 5.
-        (vec![integer(5), integer(4)], natural(4)),
-        (vec![integer(4), integer(4)], float(4.3)),
+        (four_three(), [int(5), int(4)], natural(4)),
+        (four_three(), [int(4), int(4)], float(4.3)),
+        // The 4.3 the commit itself writes is what the 4 is compared with.
+        (vec![], [(float(4.3), "float:"), int(4)], float(4.3)),
+        (vec![], [(float(4.3), "float:"), int(5)], natural(5)),
+        (vec![], [int(4), (float(4.3), "float:")], float(4.3)),
     ] {
         for layer in LAYERS {
-            let stack = holding(&peers, &[float(4.3)], layer).await?;
+            let stack = holding(&peers, &held_before, layer).await?;
             let mut changes = Changes::new();
-            for value in &writes {
+            for (value, lens) in &writes {
                 changes.associate_through_in(
                     entity(layer),
                     "p/x".parse()?,
                     entity("t:0"),
                     value.clone(),
                     Cardinality::One,
-                    kind(Some("integer:")),
+                    kind(Some(lens)),
                 );
             }
             stack.assert(changes).perform(env).await?;
@@ -389,8 +395,44 @@ async fn it_compares_each_of_two_numbers_one_commit_writes() -> Result<()> {
             let found = held(&stack, env, layer).await?;
             assert!(
                 alike(&found, from_ref(&after)),
-                "{writes:?} in {layer}: {found:?}, not {after:?}"
+                "{writes:?} over {held_before:?} in {layer}: {found:?}, not {after:?}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A backup carries the rows a session layer holds, each already compared
+/// through its type, and no write still to be compared. So the restored
+/// layer holds the 4.3 a 4 left, and a 4 written there leaves it again.
+#[dialog_common::test]
+async fn it_restores_the_number_a_typed_write_left() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let lens = Some("integer:");
+    for layer in ["session:", "session:state"] {
+        for (written, after) in [(integer(4), float(4.3)), (integer(5), natural(5))] {
+            let stack = holding(&peers, &[float(4.3)], layer).await?;
+            write(&stack, env, Writer::Changes, lens, &written, layer).await?;
+            stack.settle(env).await?;
+            let bytes = serde_json::to_vec(&stack.backup())?;
+            let restored = stack
+                .primary()
+                .stack()
+                .restore(serde_json::from_slice(&bytes)?)
+                .perform(env)
+                .await?;
+            for again in [false, true] {
+                if again {
+                    write(&restored, env, Writer::Changes, lens, &written, layer).await?;
+                    restored.settle(env).await?;
+                }
+                let found = held(&restored, env, layer).await?;
+                assert!(
+                    alike(&found, from_ref(&after)),
+                    "{written:?} in {layer}, again {again}: {found:?}, not {after:?}"
+                );
+            }
         }
     }
     Ok(())
