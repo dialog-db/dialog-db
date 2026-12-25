@@ -158,4 +158,4 @@ mod record;
 pub use checked::check;
 
 #[cfg(feature = "repository")]
-pub use engine::{Answers, Expanded, Held, Outcome, Rules};
+pub use engine::{Answers, Expanded, Held, ORIGIN_ATTRIBUTE, Origin, Outcome, Rules};

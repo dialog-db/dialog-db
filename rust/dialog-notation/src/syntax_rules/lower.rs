@@ -42,8 +42,14 @@
 //! is a part a pattern took and that only such templates name beside it
 //! is not kept at all: the driver takes it from the way the form was
 //! matched. Nothing a rule concludes says which rule it is: its name is
-//! no part of it, and the driver is told which rule a conclusion came
-//! through by the engine.
+//! no part of it, and the driver is told which rule concluded by a copy
+//! of the rule it compiles in its place ([`origin`]).
+//!
+//! A run the rule reads only member by member,
+//! `(?facts collection/member ?fact)`, is kept as a fact a member and
+//! not as a list, and that premise is a read of those facts
+//! ([`Pattern::members`]): the matcher has the members in hand, and the
+//! engine takes no list apart.
 //!
 //! A template of a relation of the author's own is the value its form
 //! is kept as, built by the engine from what the premises bind: a
@@ -96,7 +102,78 @@ pub const CLAIMS: &str = r#"
 (claim (:syntax-rule/deduction* any) :syntax.rule/deduction)
 (claim (:syntax-rule/error* any) :syntax.rule/error)
 (claim (:syntax-rule/warning* any) :syntax.rule/warning)
+(claim (:syntax-rule/origin* any) :syntax.rule/origin)
 "#;
+
+/// The relation the copy of a lowered rule compiled in its place concludes
+/// ([`origin`]): about a form, what the rule concluded, by which
+/// relation, and which rule it is.
+pub const ORIGIN: &str = "syntax-rule/origin*";
+
+/// The field of what [`ORIGIN`] holds that says what was concluded.
+pub const ORIGIN_CONCLUDED: &str = "concluded";
+/// The field that says by which relation: [`Conclusion::kind`].
+pub const ORIGIN_KIND: &str = "kind";
+/// The field that says which rule: what the copy was made with.
+pub const ORIGIN_RULE: &str = "rule";
+
+/// The copy of the lowered rule `rule` that says which rule concluded:
+/// the same premises, and in place of `(?f :syntax-rule/expansion*
+/// value)` the conclusion `(?f :syntax-rule/origin* {concluded: value,
+/// kind: "expansion", rule: marker})`; where `value` is the record the
+/// inversion's lowering writes, `{by: … is: … of: …}`, `kind` and `rule`
+/// are fields of it and there is no `concluded`. `None` for a rule that concludes
+/// no relation of the notation's own about a form.
+///
+/// A rule cannot say which rule it is, its entity being of its own
+/// form, so the driver compiles this copy in its place and asks the
+/// copy: one query answers every relation the rules conclude, each row
+/// with its rule. The copy is no part of what tells a rule from another.
+pub(super) fn origin(rule: &Syntax, marker: &str, eval: super::Eval) -> Option<Syntax> {
+    let operand = rule
+        .operand()
+        .filter(|_| rule.applies() == Some(Kind::Deduce.word()))?;
+    let (head, premises) = operand.items.split_first()?;
+    let (subject, relation, value) = phase::fact_parts(head)?;
+    let label = relation.as_label()?;
+    let conclusion = Conclusion::ALL
+        .into_iter()
+        .find(|conclusion| conclusion.concluded() == label)?;
+    let kind = Syntax::Constant(Value::String(conclusion.kind().into()));
+    let marker = Syntax::Constant(Value::String(marker.into()));
+    // Where the rule concludes a record of its own, what fills a
+    // template, the two fields are written into it: one record is built
+    // for a row and not two.
+    let said = match value {
+        Syntax::Map(mut entries)
+            if eval == super::Eval::Inverted
+                && entries.iter().all(|(key, _)| {
+                    matches!(key, Syntax::Reference(name) if ["by", "is", "of"].contains(&name.as_str()))
+                }) =>
+        {
+            entries.push((phase::member_key(ORIGIN_KIND), kind));
+            entries.push((phase::member_key(ORIGIN_RULE), marker));
+            Syntax::Map(entries)
+        }
+        value => record(
+            vec![
+                (ORIGIN_CONCLUDED, value),
+                (ORIGIN_KIND, kind),
+                (ORIGIN_RULE, marker),
+            ],
+            None,
+        ),
+    };
+    let mut items = vec![fact(subject?, ORIGIN, said)];
+    items.extend(premises.iter().cloned());
+    Some(Syntax::Application(
+        Box::new(Syntax::Reference(Kind::Deduce.word().to_string())),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
 
 /// What a rule about syntax may conclude about a form by a relation of
 /// the notation's own.
@@ -153,6 +230,26 @@ impl Conclusion {
         }
     }
 
+    /// What the origin of a conclusion calls its kind: the name of the
+    /// relation with no namespace and no star.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Conclusion::Expansion => "expansion",
+            Conclusion::Claim => "claim",
+            Conclusion::Induction => "induction",
+            Conclusion::Deduction => "deduction",
+            Conclusion::Error => "error",
+            Conclusion::Warning => "warning",
+        }
+    }
+
+    /// The conclusion of the kind `kind` ([`Conclusion::kind`]).
+    pub fn of_kind(kind: &str) -> Option<Conclusion> {
+        Conclusion::ALL
+            .into_iter()
+            .find(|conclusion| conclusion.kind() == kind)
+    }
+
     /// The conclusion an author's relation `label` is.
     fn of(label: &str) -> Option<Conclusion> {
         Conclusion::ALL
@@ -172,6 +269,9 @@ pub const FRESH: &str = "fresh";
 /// one rewrite a rule. A rule on the engine concludes one form in the
 /// form's place, by [`Conclusion::Expansion`].
 const REWRITE: &str = "syntax/expansion*";
+
+/// The formula that reads each member of a collection.
+const MEMBER: &str = "collection/member";
 
 /// The words a premise gathers the values of a relation by.
 const FOLDS: [&str; 2] = ["distinct", "count"];
@@ -624,6 +724,20 @@ pub struct Pattern {
     /// which the parts are facts of; otherwise they are facts of the
     /// form.
     pub each: bool,
+    /// Those of [`Pattern::kept`] the rule reads only member by member:
+    /// a run, named once in the pattern and elsewhere only as what a
+    /// premise outside `unless` reads a member of,
+    /// `(?facts collection/member ?fact)`. The matcher holds its
+    /// members already, so each is kept as a fact of its own under the
+    /// variable's relation, the list is not kept, and the premise is
+    /// lowered to a read of that relation: the engine is asked for no
+    /// member of a list.
+    ///
+    /// Where such a run took no member the rule concludes nothing of
+    /// the form, since the premise finds none: nothing at all is kept
+    /// of that way. A pattern another rule reads another way is another
+    /// pattern.
+    pub members: Vec<String>,
 }
 
 impl Pattern {
@@ -782,6 +896,20 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     })
 }
 
+/// Whether `premise` reads a member of what the variable `name` holds:
+/// `(?name collection/member anything)`.
+fn reads_member_of(premise: &Syntax, name: &str) -> bool {
+    let Syntax::Application(input, operand) = premise else {
+        return false;
+    };
+    matches!(&**input, Syntax::Variable(held) if held == name)
+        && operand.terms.is_empty()
+        && matches!(
+            operand.items.as_slice(),
+            [Syntax::Reference(word), _] if word == MEMBER
+        )
+}
+
 /// The pattern a premise reads a form by, `(?f :syntax/form `pattern)`,
 /// with the form's variable.
 fn form_premise(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
@@ -814,6 +942,10 @@ struct Lowering {
     /// The variable that holds the way a form fits, for each pattern
     /// that keeps one.
     ways: BTreeMap<String, Syntax>,
+    /// The runs kept member by member ([`Pattern::members`]): for each
+    /// variable, what its members are facts of and the relation they
+    /// are kept under.
+    members: BTreeMap<String, (Syntax, String)>,
     patterns: Vec<Pattern>,
     heads: Vec<Head>,
     holds: BTreeMap<String, Holds>,
@@ -869,6 +1001,7 @@ impl Lowering {
             filled_about,
             carried: BTreeMap::new(),
             ways: BTreeMap::new(),
+            members: BTreeMap::new(),
             patterns: Vec::new(),
             heads: Vec::new(),
             holds: BTreeMap::new(),
@@ -909,6 +1042,28 @@ impl Lowering {
         };
         self.holds.insert(name.to_string(), Reads::Part(both));
         Ok(())
+    }
+
+    /// Where `premise` reads a member of a run kept member by member
+    /// ([`Pattern::members`]): what the members are facts of, the
+    /// relation they are kept under, and what the premise reads the
+    /// member as.
+    fn member_kept(&self, premise: &Syntax) -> Option<(Syntax, String, Syntax)> {
+        let Syntax::Application(input, operand) = premise else {
+            return None;
+        };
+        let Syntax::Variable(name) = &**input else {
+            return None;
+        };
+        let (holder, relation) = self.members.get(name)?;
+        if !reads_member_of(premise, name) {
+            return None;
+        }
+        Some((
+            holder.clone(),
+            relation.clone(),
+            operand.items.get(1)?.clone(),
+        ))
     }
 
     /// The ordinary rules the rule `rule` is, one a conclusion, each
@@ -1005,14 +1160,40 @@ impl Lowering {
                 !kept.iter().chain(&carried).any(|held| held == name)
                     && inside.iter().filter(|other| *other == name).count() == 1
             });
+            // A run the rule names once here and otherwise only as what
+            // a premise reads a member of.
+            let members: Vec<String> = kept
+                .iter()
+                .zip(&takes)
+                .filter(|(name, takes)| {
+                    let here = inside.iter().filter(|other| other == name).count();
+                    let read = rule
+                        .when
+                        .iter()
+                        .filter(|member| reads_member_of(&member.form, name))
+                        .count();
+                    **takes == Takes::Many
+                        && here == 1
+                        && read > 0
+                        && self.uses.get(*name).copied().unwrap_or(0) == here + read
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
             let said = Pattern {
-                id: named_by('p', format!("{pattern}\n{read}\n{kept:?}\n{each}")),
+                id: named_by(
+                    'p',
+                    match members.is_empty() {
+                        true => format!("{pattern}\n{read}\n{kept:?}\n{each}"),
+                        false => format!("{pattern}\n{read}\n{kept:?}\n{each}\n{members:?}"),
+                    },
+                ),
                 word: word.to_string(),
                 tree: pattern.clone(),
                 read,
                 kept,
                 takes,
                 each,
+                members,
             };
             let mut reads = Vec::new();
             let holder = match said.each {
@@ -1032,6 +1213,13 @@ impl Lowering {
                 ));
             }
             for (at, name) in said.kept.iter().enumerate() {
+                // A run read member by member is read where the premise
+                // that reads a member stands.
+                if said.members.contains(name) {
+                    self.members
+                        .insert(name.clone(), (holder.clone(), said.part(at)));
+                    continue;
+                }
                 reads.push(fact(
                     &holder,
                     &said.part(at),
@@ -1055,6 +1243,16 @@ impl Lowering {
                 continue;
             }
             self.premise(&member.form)?;
+            // A member of a run kept member by member is a fact of the
+            // form.
+            if let Some((holder, relation, member)) = self.member_kept(&member.form) {
+                let read = fact(&holder, &relation, member);
+                premises.push(match folds {
+                    true => placed(&read, session.clone()),
+                    false => read,
+                });
+                continue;
+            }
             // The relation a premise reads, where it is a fact, and
             // whether a rule that gathers concludes it: such a relation
             // answers in a layer that depends on the rule.

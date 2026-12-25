@@ -17,7 +17,10 @@ use super::lower::whole::{
     AFTER_ATTRIBUTE, FORM_CLAIMS, KEY_ATTRIBUTE, KEYED_ATTRIBUTE, OPERATOR_ATTRIBUTE,
     VALUE_ATTRIBUTE, keyed,
 };
-use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Survey, Takes};
+use super::lower::{
+    self, CLAIMS, Conclusion, FRESH, Head, Lowered, ORIGIN, ORIGIN_CONCLUDED, ORIGIN_KIND,
+    ORIGIN_RULE, Pattern, Reads, Survey, Takes,
+};
 use super::{Eval, fit, record};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
@@ -62,21 +65,20 @@ pub struct Rules {
     /// but for a rule written again. Two rules that are the same
     /// ordinary rules are one rule, whatever each is called.
     same: Vec<usize>,
+    /// The first rule about syntax of each name a copy says its rule by
+    /// ([`lower::origin`]), by its place in `lowered`.
+    said: HashMap<String, usize>,
     /// What tells each rule about syntax from another, by its place in
     /// `lowered`: see [`Rules::told`].
     told: OnceLock<Vec<Entity>>,
-    /// The rules as they were read and the claims written beside them,
-    /// kept where the inversion evaluates them: what tells a rule from
-    /// another is the ordinary rules it is on the engine alone, and
-    /// those are compiled when it is first asked.
-    written: Option<Written>,
-    /// For each relation a rule concludes about a form: the query of
-    /// it over every form.
-    asks: Vec<Ask>,
-    /// The rule about syntax each compiled rule that concludes
-    /// something about a form is of, as [`Rules::same`] names it, by
-    /// the entity the engine says a row came through.
-    through: HashMap<Entity, usize>,
+    /// The rules as they were read and the claims written beside them:
+    /// what tells a rule from another is the ordinary rules it is on the
+    /// engine alone, and those are compiled when it is first asked.
+    written: Written,
+    /// The query of what the rules conclude about a form, every
+    /// relation at once and each row with its rule ([`origin`]); `None`
+    /// where no rule concludes anything about a form.
+    ask: Option<PremiseQuery>,
     /// What is asked of a round, by the words its forms apply that some
     /// pattern applies: see [`Asked`]. The rules do not change between
     /// two rounds, so what the forms of one word are asked is built
@@ -101,12 +103,13 @@ struct Compiled {
     /// ([`Lowered::needs`]); `None` for a rule laid over every round,
     /// whatever its forms apply.
     needs: Option<Vec<String>>,
-    /// The relation of the notation's own it concludes about a form,
-    /// where it concludes one.
-    concludes: Option<Conclusion>,
     /// The rule about syntax it is compiled of, as [`Rules::same`] names
     /// it; `None` for a rule that is of none.
     of: Option<usize>,
+    /// Whether it is the copy of a rule that says which rule concluded
+    /// ([`lower::origin`]): the driver asks these, and no rule is told
+    /// from another by one.
+    origin: bool,
 }
 
 /// What the rules about syntax of a text were read from.
@@ -129,16 +132,26 @@ struct Laid {
     /// The rule about syntax a lowered rule is of, by its place among
     /// the rules read.
     owners: HashMap<usize, usize>,
+    /// The lowered rules submitted as the copy that says which rule
+    /// concluded ([`lower::origin`]).
+    copies: BTreeSet<usize>,
 }
 
 impl Laid {
     /// Submit the ordinary rules `rule`, the rule about syntax at
-    /// `index`, is lowered to.
+    /// `index`, is lowered to. Where `copies` says how the rules are
+    /// evaluated and which rule `rule` is said to be, each that
+    /// concludes something about a form is submitted as the copy that
+    /// also says which rule concluded it ([`lower::origin`]), and not as
+    /// itself: the driver asks the copies alone (a premise that reads
+    /// what the rules conclude is refused), and a rule nothing asks is
+    /// not checked and compiled.
     fn submit<'a>(
         &mut self,
         index: usize,
         rule: &Lowered,
         prelude: &phase::Rules,
+        copies: Option<(Eval, &str)>,
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) {
         for (form, needs) in rule.rules.iter().zip(&rule.needs) {
@@ -150,12 +163,21 @@ impl Laid {
                     rule.relations.first().map_or("nothing", String::as_str)
                 ),
             };
-            self.needed.insert(submitted.len(), needs.clone());
-            self.owners.insert(submitted.len(), index);
+            let copy = copies.and_then(|(eval, said)| lower::origin(form, said, eval));
+            let at = submitted.len();
+            self.needed.insert(at, needs.clone());
+            self.owners.insert(at, index);
+            if copy.is_some() {
+                self.copies.insert(at);
+            }
+            let (form, text) = match &copy {
+                Some(copy) => (copy, copy.to_string()),
+                None => (form, text),
+            };
             if let Ok(steps) = prelude.steps(form)
                 && let Some(last) = steps.last()
             {
-                self.cores.insert(submitted.len(), last.form.to_string());
+                self.cores.insert(at, last.form.to_string());
             }
             submitted.push((text, what.into()));
         }
@@ -294,6 +316,57 @@ fn beside(rule: &DeductiveRule) -> bool {
     })
 }
 
+/// `rule` as it is written, whatever its variables are called: each
+/// ordinary rule it is lowered to, its variables named by the order
+/// they are first met in.
+fn spelled(rule: &Lowered) -> String {
+    fn renamed(node: &Syntax, names: &mut Vec<String>) -> Syntax {
+        match node {
+            Syntax::Variable(name) => {
+                let at = names
+                    .iter()
+                    .position(|known| known == name)
+                    .unwrap_or_else(|| {
+                        names.push(name.clone());
+                        names.len() - 1
+                    });
+                Syntax::Variable(at.to_string())
+            }
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(renamed(operator, names)),
+                Parameters {
+                    items: operand
+                        .items
+                        .iter()
+                        .map(|item| renamed(item, names))
+                        .collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(name, term)| (name.clone(), renamed(term, names)))
+                        .collect(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (renamed(key, names), renamed(value, names)))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| renamed(item, names)).collect())
+            }
+            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => node.clone(),
+        }
+    }
+    let mut text = String::new();
+    for form in &rule.rules {
+        text.push_str(&renamed(form, &mut Vec::new()).to_string());
+        text.push('\n');
+    }
+    text
+}
+
 /// The entity that tells a rule about syntax from another, of the
 /// ordinary rules `rules` it is, sorted and each once: the entity of the
 /// one rule where it is one, and where it is several, a `rule:` of the
@@ -334,26 +407,17 @@ fn ordinary(count: usize, rules: &[(usize, DeductiveRule)], laid: &Laid) -> Vec<
     ordinary
 }
 
-/// The query of one relation the rules conclude about a form: each
-/// form, what is concluded about it, and the rule it came through.
-#[derive(Debug)]
-struct Ask {
-    conclusion: Conclusion,
-    select: PremiseQuery,
-}
-
-/// The variable of [`Ask::select`] a row's form is bound to.
+/// The variable of the query of [`origin`] a row's form is bound to.
 const FORM: &str = "form";
-/// The variable what is concluded about the form is bound to.
+/// The variable what the copy of a rule concluded about the form is bound
+/// to: what the rule concluded, by which relation, and which rule.
 const CONCLUDED: &str = "concluded";
-/// The variable the rule a row came through is bound to.
-const THROUGH: &str = "through";
 
-/// The query of the relation `select` reads that asks, beside what it
-/// reads, which rule each row came through (`by`, in `dialog-query`).
-/// What is concluded is deduced and never written, so asking leaves no
-/// row out. The query names its layer by a variable, as `select` does.
-fn through(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
+/// The query of what the copies of the rules conclude, the relation
+/// `select` reads: each form and, as one record, what a rule concluded
+/// about it, by which relation, and which rule. The query names its
+/// layer by a variable, as `select` does.
+fn origin(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
     let fields = select.predicate.with();
     let mut fields = fields.iter();
     let (Some((_, field)), None) = (fields.next(), fields.next()) else {
@@ -374,9 +438,8 @@ fn through(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
         Term::blank(),
         Some(descriptor.cardinality()),
     )
-    .with_layer(Term::var("layer"))
-    .with_by(Term::var(THROUGH));
-    PremiseQuery::new(vec![read.into()], [FORM, CONCLUDED, THROUGH])
+    .with_layer(Term::var("layer"));
+    PremiseQuery::new(vec![read.into()], [FORM, CONCLUDED])
         .map_err(|error| refused("the query of what the rules conclude", error))
 }
 
@@ -394,8 +457,9 @@ fn through(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
 /// the text does.
 #[derive(Debug)]
 struct Asked {
-    /// Each relation some rule laid here concludes, with its query.
-    asks: Vec<Asking>,
+    /// The query of what the rules laid here conclude about a form;
+    /// `None` where none of them concludes anything about one.
+    ask: Option<PremiseQuery>,
     /// The rules laid here, as the layer every query reads them
     /// through: built once, it keeps the store its first query builds
     /// of them.
@@ -404,10 +468,6 @@ struct Asked {
     /// next and from one text of forms to the next.
     kept: KeptRules,
 }
-
-/// One query of [`Asked`]: a relation the rules conclude about a form,
-/// and its query.
-type Asking = (Conclusion, PremiseQuery);
 
 /// The most sets of words [`Rules`] keeps what is asked of: past it the
 /// sets kept are let go, and a round builds its own again.
@@ -490,6 +550,106 @@ impl Answers {
         self.rows.is_empty()
     }
 }
+
+/// The relation the origin of a conclusion is held under where a query
+/// reads it ([`Origin::held`]), written `:syntax/origin*`. It is under
+/// the notation's own namespace, so no claim and no write of an app can
+/// name it.
+pub const ORIGIN_ATTRIBUTE: &str = "dialog.syntax/origin";
+
+/// A row of `:syntax/origin*`: about a form that was compiled, what a
+/// rule about syntax concluded and which rule it was,
+/// `(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind
+/// ?kind})`.
+///
+/// A rule cannot conclude it, its entity being of its own form, so the
+/// driver gives it beside each conclusion as it evaluates the rules.
+/// The same rows are given whichever way the rules are evaluated
+/// ([`Eval`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    /// The form the conclusion is about, as it was asked about.
+    pub form: Syntax,
+    /// The relation the rule concluded by. One relation holds the
+    /// origin of every kind of conclusion, so each row says its kind.
+    pub kind: Conclusion,
+    /// What was concluded: a form, or the text of an error or a warning.
+    pub concluded: Syntax,
+    /// The entity that tells the rule from another ([`Rules::told`]).
+    pub rule: Entity,
+}
+
+impl Origin {
+    /// `rows` as facts in a store in memory, for a query to read:
+    /// each under [`ORIGIN_ATTRIBUTE`] of the entity of its form, the
+    /// reference of the form's value, holding a record of `concluded`,
+    /// `rule` and `kind`, the kind a keyword. Nothing is committed, and
+    /// no branch holds it.
+    pub fn held(rows: &[Origin]) -> Result<Ephemeral, Error> {
+        let attribute: AttributeDescriptor =
+            serde_json::from_value(json!({ "the": ORIGIN_ATTRIBUTE, "cardinality": "many" }))
+                .map_err(|error| refused("the attribute an origin is held under", error))?;
+        let memory = Ephemeral::new();
+        for row in rows {
+            let kind = crate::syntax::entity(&format!("{}:", row.kind.kind()))?;
+            let said = data::record([
+                (ORIGIN_CONCLUDED, row.concluded.value()?),
+                (ORIGIN_RULE, Value::Entity(row.rule.clone())),
+                (ORIGIN_KIND, kind),
+            ])?;
+            let fact = ConceptStatement {
+                this: Syntax::entity_of(&row.form.value()?)?,
+                with: vec![
+                    attribute
+                        .resolve(said)
+                        .map_err(|error| refused("a fact of an origin", error))?,
+                ],
+            };
+            memory
+                .assert(fact)
+                .map_err(|error| refused("holding an origin in memory", error))?;
+        }
+        Ok(memory)
+    }
+}
+
+/// What a rule concluded about a form, as the driver reads it back.
+#[derive(Clone, Debug)]
+enum Said {
+    /// What an error or a warning says.
+    Text(String),
+    /// A form.
+    Form(Syntax),
+}
+
+/// A row of the origin of one form as the driver holds it: the rule by
+/// its place ([`Rules::same`]), and what it concluded read back, or why
+/// it cannot be.
+#[derive(Clone, Debug)]
+struct Row {
+    kind: Conclusion,
+    rule: usize,
+    said: Result<Said, Error>,
+}
+
+/// What the rows of a form's origin come to, each form by the place of
+/// its row: see [`Rules::outcome`].
+#[derive(Debug)]
+enum Settled {
+    /// No rule concludes anything about the form.
+    Nothing,
+    /// The row of the form compiled in its place, and the rule that says
+    /// so.
+    Expansion { row: usize, rule: String },
+    /// The rows of the core forms it stands for, in order.
+    Results(Vec<usize>),
+    /// The form is refused.
+    Refused(Error),
+}
+
+/// The rows of the origin of the forms of some rounds, each with its
+/// form, as the driver gathers them: see [`Rules::origin`].
+type Gathered = Vec<(Syntax, Row)>;
 
 /// What the rules conclude about one form in one round.
 #[derive(Clone, Debug, PartialEq)]
@@ -656,9 +816,20 @@ impl Rules {
             submitted.push((claim.clone(), claim.clone().into()));
         }
         // What is known of each lowered rule, by its place in `submitted`.
+        // A copy says which rule it is of by a name made of the rule as
+        // it is written, whatever its variables are called. The copies
+        // of one rule written twice are then one rule, compiled and
+        // asked once, and a copy is the same rule wherever among the
+        // rules its rule is written.
+        let mut said: HashMap<String, usize> = HashMap::new();
         let mut laid = Laid::default();
         for (index, rule) in lowered.iter().enumerate() {
-            laid.submit(index, rule, &prelude, &mut submitted);
+            let name = Value::String(spelled(rule))
+                .reference()
+                .as_bytes()
+                .to_base58();
+            laid.submit(index, rule, &prelude, Some((eval, &name)), &mut submitted);
+            said.entry(name).or_insert(index);
         }
 
         // The lowered rules are checked and compiled as any rule is.
@@ -676,12 +847,9 @@ impl Rules {
             })
             .collect();
         // What tells a rule from another is the ordinary rules it is on
-        // the engine alone: these, where the engine evaluates the rules
-        // whole, and compiled when first asked where it does not.
+        // the engine alone, with no copy in the place of any: they are
+        // compiled when it is first asked.
         let told = OnceLock::new();
-        if eval == Eval::Engine {
-            told.get_or_init(|| ordinary.iter().map(|rules| told_by(rules)).collect());
-        }
 
         // A rule a lowered rule compiles to is laid over a round whose
         // forms apply the words it needs. A rule the notation makes
@@ -703,43 +871,23 @@ impl Rules {
                     true => None,
                     false => laid.needed.get(&at).cloned(),
                 };
-                let concludes = Conclusion::ALL.into_iter().find(|conclusion| {
-                    let the = Pattern::attribute(&conclusion.concluded().replacen(
-                        "syntax-rule",
-                        "syntax.rule",
-                        1,
-                    ));
-                    rule.concluded()
-                        .iter()
-                        .any(|field| field.descriptor().the().to_string() == the)
-                });
-                let of = laid.owners.get(&at).map(|owner| same[*owner]);
                 Compiled {
                     rule,
                     needs,
-                    concludes,
-                    of,
+                    of: laid.owners.get(&at).map(|owner| same[*owner]),
+                    origin: laid.copies.contains(&at),
                 }
             })
             .collect();
 
-        // One query a relation the rules conclude about a form. It names
-        // a layer by a variable: a rule that gathers answers in no layer
-        // of its own and one that does not answers in the layer the
-        // forms are held in, and a read that binds its layer is answered
-        // by both.
-        let mut asks = Vec::new();
-        for conclusion in Conclusion::ALL {
-            if !lowered
-                .iter()
-                .any(|rule| rule.concludes.contains(&conclusion))
-            {
-                continue;
-            }
-            let select = format!(
-                "(select (?form :{} ?concluded :in ?layer))",
-                conclusion.concluded()
-            );
+        // One query of what the rules conclude about a form, by the
+        // copies that say which rule concluded. It names a layer by a
+        // variable: a rule that gathers answers in no layer of its own
+        // and one that does not answers in the layer the forms are held
+        // in, and a read that binds its layer is answered by both.
+        let mut ask = None;
+        if lowered.iter().any(|rule| !rule.concludes.is_empty()) {
+            let select = format!("(select (?form :{ORIGIN} ?concluded :in ?layer))");
             let checked = check(&mut analyzer, &select);
             if let Some(refusal) = checked.refusals().next() {
                 return Err(Error::Refused(format!(
@@ -749,20 +897,10 @@ impl Rules {
             }
             for step in checked.steps() {
                 if let Step::Query(query) = step {
-                    asks.push(Ask {
-                        conclusion,
-                        select: through(&query.select)?,
-                    });
+                    ask = Some(origin(&query.select)?);
                 }
             }
         }
-        // The engine says the rule a row came through by the entity of
-        // the rule as it was laid, which is how `compiled` holds it.
-        let through = compiled
-            .iter()
-            .filter(|rule| rule.concludes.is_some())
-            .filter_map(|rule| Some((rule.rule.this(), rule.of?)))
-            .collect();
 
         let words = lowered
             .iter()
@@ -787,17 +925,14 @@ impl Rules {
             prelude,
             compiled,
             same,
+            said,
             told,
-            written: match eval {
-                Eval::Engine => None,
-                Eval::Inverted => Some(Written {
-                    read,
-                    survey,
-                    claims,
-                }),
+            written: Written {
+                read,
+                survey,
+                claims,
             },
-            asks,
-            through,
+            ask,
             asked: Mutex::default(),
             patterns,
             by_word,
@@ -812,7 +947,10 @@ impl Rules {
     }
 
     /// Each ordinary rule the rules about syntax were compiled to, in
-    /// the order compiled.
+    /// the order compiled. A rule that concludes something about a form
+    /// is compiled as the copy the driver asks, which also concludes
+    /// which rule it is ([`lower::origin`]), and not as the rule alone:
+    /// what tells a rule from another is [`told`](Self::told).
     pub fn compiled(&self) -> impl Iterator<Item = &DeductiveRule> {
         self.compiled.iter().map(|compiled| &compiled.rule)
     }
@@ -830,19 +968,21 @@ impl Rules {
     /// key its pattern may find left out, is told by a `rule:` of the
     /// reference of all their entities.
     ///
-    /// Where the inversion evaluates the rules ([`Eval::Inverted`]) the
-    /// rules it compiles are not the ones a rule is told by, so the rules
-    /// are lowered and compiled for the engine alone the first time this
-    /// is asked: to name a rule that has no name, or the rules of a
-    /// conflict. A rule the engine alone cannot say yet (see
-    /// `design/macros/engine-gaps.md`) is told by the rules the inversion
-    /// compiled it to, which are not the same for every spelling of it.
+    /// The rules the driver compiles and asks are not the ones a rule is
+    /// told by: the inversion lowers a rule another way, and either way
+    /// a rule that concludes something about a form is compiled as the
+    /// copy that says which rule concluded ([`lower::origin`]). So the
+    /// rules are lowered and compiled for the engine alone the first
+    /// time this is asked: to say the origin of a conclusion, to name a
+    /// rule that has no name, or the rules of a conflict. A rule the
+    /// engine alone cannot say yet (see `design/macros/engine-gaps.md`)
+    /// is told by the rules the inversion compiled it to, which are not
+    /// the same for every spelling of it.
     pub fn told(&self) -> &[Entity] {
         self.told.get_or_init(|| self.told_whole())
     }
 
-    /// [`told`](Self::told), worked out where the inversion evaluates
-    /// the rules.
+    /// [`told`](Self::told), worked out.
     fn told_whole(&self) -> Vec<Entity> {
         let count = self.lowered.len();
         // What the inversion compiled a rule to.
@@ -857,9 +997,7 @@ impl Rules {
             entities.dedup();
             told_by(&entities)
         };
-        let Some(written) = &self.written else {
-            return (0..count).map(inverted).collect();
-        };
+        let written = &self.written;
         let lowered: Vec<Option<Lowered>> = written
             .read
             .iter()
@@ -874,7 +1012,7 @@ impl Rules {
         let mut laid = Laid::default();
         for (index, rule) in lowered.iter().enumerate() {
             if let Some(rule) = rule {
-                laid.submit(index, rule, &self.prelude, &mut submitted);
+                laid.submit(index, rule, &self.prelude, None, &mut submitted);
             }
         }
         let mut refused = Vec::new();
@@ -1088,6 +1226,21 @@ impl Rules {
             let mut each = Vec::new();
             for (index, ways) in matched {
                 let read = &self.patterns[index];
+                // A way in which a run the rule reads member by member
+                // took no member is one the rule concludes nothing of:
+                // nothing is kept of it, and the engine is asked nothing
+                // about it.
+                let ways: Vec<Bindings<'f>> = match read.said.members.is_empty() {
+                    true => ways,
+                    false => ways
+                        .into_iter()
+                        .filter(|way| {
+                            !read.said.members.iter().any(|name| {
+                                matches!(way.get(name), Some(Binding::Many(none)) if none.is_empty())
+                            })
+                        })
+                        .collect(),
+                };
                 if ways.is_empty() {
                     continue;
                 }
@@ -1099,6 +1252,16 @@ impl Rules {
                         for ((attribute, name), takes) in
                             read.parts.iter().zip(&read.said.kept).zip(&read.said.takes)
                         {
+                            // A run the rule reads member by member is
+                            // kept so: a fact a member, and no list.
+                            if read.said.members.contains(name) {
+                                if let Some(Binding::Many(members)) = way.get(name) {
+                                    for member in members {
+                                        parts.push(resolved(attribute, member.value()?)?);
+                                    }
+                                }
+                                continue;
+                            }
                             // A variable under a key the form leaves out
                             // took nothing: no fact says its part.
                             if let Some(part) = kept(way, name, *takes)? {
@@ -1160,19 +1323,12 @@ impl Rules {
         }
         let applied = |needs: &[String]| needs.iter().all(|word| words.contains(word));
         let laid = |rule: &Compiled| rule.needs.as_deref().is_none_or(applied);
-        // One query a relation some rule laid here concludes. The rules
-        // that conclude one relation are asked together: the engine says
-        // which of them each row came through.
-        let asks = self
-            .asks
-            .iter()
-            .filter(|ask| {
-                self.compiled.iter().any(|rule| {
-                    rule.concludes == Some(ask.conclusion) && rule.of.is_some() && laid(rule)
-                })
-            })
-            .map(|ask| (ask.conclusion, ask.select.clone()))
-            .collect();
+        // One query where some rule laid here concludes something about
+        // a form: its copy says what, and which rule.
+        let ask = self
+            .ask
+            .clone()
+            .filter(|_| self.compiled.iter().any(|rule| rule.origin && laid(rule)));
         let mut layer = QueryLayer::new();
         for rule in &self.compiled {
             if laid(rule) {
@@ -1180,7 +1336,7 @@ impl Rules {
             }
         }
         let asked = Arc::new(Asked {
-            asks,
+            ask,
             laid: layer,
             kept: KeptRules::new(),
         });
@@ -1204,7 +1360,7 @@ impl Rules {
     ) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         let asking = self.asking(&forms.words);
-        for (conclusion, select) in &asking.asks {
+        if let Some(select) = &asking.ask {
             let (answered, report) = QueryLayer::from(memory)
                 .join(asking.laid.clone())
                 .keeping(&asking.kept)
@@ -1220,22 +1376,45 @@ impl Rules {
                     "the engine left a rule about syntax out of its answer: {left:?}"
                 )));
             }
+            let unread = |what: &str| {
+                Error::Read(format!(
+                    "what the copy of a rule about syntax concluded has no {what}"
+                ))
+            };
             for row in answered {
-                let (Some(Value::Entity(form)), Some(concluded), Some(Value::Entity(through))) =
-                    (row.get(FORM), row.get(CONCLUDED), row.get(THROUGH))
+                let (Some(Value::Entity(form)), Some(said)) = (row.get(FORM), row.get(CONCLUDED))
                 else {
                     continue;
                 };
-                // The engine answers through the rules laid over the
-                // query, and each of those that concludes is here.
-                let Some(by) = self.through.get(through) else {
-                    return Err(Error::Refused(format!(
-                        "the engine concluded {} through {through}, which is no rule about \
-                         syntax laid here",
-                        conclusion.written()
-                    )));
+                let Value::Composite(fields) = said else {
+                    return Err(unread("fields"));
                 };
-                rows.push((*conclusion, form.clone(), concluded.clone(), *by));
+                let (mut concluded, mut conclusion, mut rule) = (None, None, None);
+                for (key, value) in fields.entries() {
+                    match (key, value) {
+                        (Value::String(key), value) if key == ORIGIN_CONCLUDED => {
+                            concluded = Some(value);
+                        }
+                        (Value::String(key), Value::String(kind)) if key == ORIGIN_KIND => {
+                            conclusion = Conclusion::of_kind(&kind);
+                        }
+                        // The copy says its rule by a name, and a rule
+                        // written again is its first.
+                        (Value::String(key), Value::String(name)) if key == ORIGIN_RULE => {
+                            rule = self
+                                .said
+                                .get(&name)
+                                .and_then(|rule| self.same.get(*rule).copied());
+                        }
+                        _ => {}
+                    }
+                }
+                // A record with no `concluded` is the rule's own record
+                // with the two fields written into it.
+                let concluded = concluded.unwrap_or_else(|| said.clone());
+                let conclusion = conclusion.ok_or_else(|| unread("kind"))?;
+                let rule = rule.ok_or_else(|| unread("rule"))?;
+                rows.push((conclusion, form.clone(), concluded, rule));
             }
         }
         Ok(Answers { rows })
@@ -1250,6 +1429,23 @@ impl Rules {
         forms: &[&Syntax],
         held: &Forms<'_>,
         answers: Answers,
+    ) -> Vec<(Outcome, Vec<String>)> {
+        self.concluded_into(forms, held, answers, None)
+    }
+
+    /// [`concluded`](Self::concluded), the rows of each form's origin
+    /// gathered into `gathered` where it is given.
+    ///
+    /// What the engine answered is first read back as the rows of each
+    /// form's origin: what each rule concluded about it, by which
+    /// relation. What becomes of the form is decided from those rows
+    /// and from nothing else ([`outcome`](Self::outcome)).
+    fn concluded_into(
+        &self,
+        forms: &[&Syntax],
+        held: &Forms<'_>,
+        answers: Answers,
+        mut gathered: Option<&mut Gathered>,
     ) -> Vec<(Outcome, Vec<String>)> {
         let mut by_form: HashMap<Entity, Vec<(Conclusion, Value, usize)>> = HashMap::new();
         for (conclusion, entity, value, rule) in answers.rows {
@@ -1266,12 +1462,99 @@ impl Rules {
                 if let Some(error) = held.refused.get(first) {
                     return (Outcome::Refused(error.clone()), Vec::new());
                 }
-                match by_form.get(entity) {
-                    None => (Outcome::Nothing, Vec::new()),
-                    Some(said) => self.outcome(form, (*first, held), said),
+                let Some(said) = by_form.get(entity) else {
+                    return (Outcome::Nothing, Vec::new());
+                };
+                let mut rows: Vec<Row> = said
+                    .iter()
+                    .map(|(kind, value, rule)| Row {
+                        kind: *kind,
+                        rule: *rule,
+                        said: self.said_of(form, (*first, held), *kind, value),
+                    })
+                    .collect();
+                let (settled, warnings) = self.outcome(form, &rows);
+                // The rows are gathered whole where they are asked for;
+                // where they are not, the forms the outcome holds are
+                // taken out of them.
+                if let Some(gathered) = &mut gathered {
+                    gathered.extend(rows.iter().map(|row| ((*form).clone(), row.clone())));
                 }
+                let mut taken = |at: usize| match std::mem::replace(
+                    &mut rows[at].said,
+                    Ok(Said::Text(String::new())),
+                ) {
+                    Ok(Said::Form(made)) => made,
+                    Ok(Said::Text(text)) => Syntax::Constant(Value::String(text)),
+                    Err(_) => Syntax::Blank,
+                };
+                let outcome = match settled {
+                    Settled::Nothing => Outcome::Nothing,
+                    Settled::Refused(error) => Outcome::Refused(error),
+                    Settled::Expansion { row, rule } => Outcome::Expansion {
+                        form: taken(row),
+                        rule,
+                    },
+                    Settled::Results(places) => {
+                        Outcome::Results(places.into_iter().map(&mut taken).collect())
+                    }
+                };
+                (outcome, warnings)
             })
             .collect()
+    }
+
+    /// What a rule concluded about `form` by `kind`, `concluded` as the
+    /// engine gave it, read back: the text of an error or a warning, and
+    /// otherwise the form ([`made`](Self::made)).
+    fn said_of(
+        &self,
+        form: &Syntax,
+        held: (usize, &Forms<'_>),
+        kind: Conclusion,
+        concluded: &Value,
+    ) -> Result<Said, Error> {
+        if !matches!(kind, Conclusion::Error | Conclusion::Warning) {
+            return self.made(form, held, concluded).map(Said::Form);
+        }
+        Ok(match self.text(concluded) {
+            Some(text) => Said::Text(text),
+            None => match self.made(form, held, concluded) {
+                Ok(form) => Said::Form(form),
+                Err(_) => Said::Text(format!("{concluded:?}")),
+            },
+        })
+    }
+
+    /// `gathered` as rows of `:syntax/origin*`, each once, in the order
+    /// of the text of their forms: the rule of each by the entity that
+    /// tells it from another ([`told`](Self::told)), so one rule written
+    /// twice, or in two spellings, gives one row. A conclusion that
+    /// could not be read back as a form is none.
+    fn origins(&self, gathered: Gathered) -> Vec<Origin> {
+        let told = self.told();
+        let mut rows: BTreeMap<(String, Conclusion, String, String), Origin> = BTreeMap::new();
+        for (form, row) in gathered {
+            let concluded = match row.said {
+                Ok(Said::Form(form)) => form,
+                Ok(Said::Text(text)) => Syntax::Constant(Value::String(text)),
+                Err(_) => continue,
+            };
+            let rule = told[row.rule].clone();
+            let key = (
+                form.to_string(),
+                row.kind,
+                concluded.to_string(),
+                rule.to_string(),
+            );
+            rows.entry(key).or_insert(Origin {
+                form,
+                kind: row.kind,
+                concluded,
+                rule,
+            });
+        }
+        rows.into_values().collect()
     }
 
     /// The refusal of `form`, which the pattern `read` gave up matching.
@@ -1288,9 +1571,46 @@ impl Rules {
         forms: &[&Syntax],
         env: &E,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
+        self.round_into(forms, env, None).await
+    }
+
+    /// [`round`](Self::round), the rows of each form's origin gathered
+    /// into `gathered` where it is given.
+    async fn round_into<E: Reader>(
+        &self,
+        forms: &[&Syntax],
+        env: &E,
+        gathered: Option<&mut Gathered>,
+    ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
         let (memory, held) = self.stored(self.held(forms)?)?;
         let answers = self.asked(&memory, &held, env).await?;
-        Ok(self.concluded(forms, &held, answers))
+        Ok(self.concluded_into(forms, &held, answers, gathered))
+    }
+
+    /// The origin of what one round concludes about `forms`: for each
+    /// conclusion, the form it is about, what was concluded, and the
+    /// rule that concluded it, a form refused as ambiguous included.
+    pub async fn origin<E: Reader>(
+        &self,
+        forms: &[&Syntax],
+        env: &E,
+    ) -> Result<Vec<Origin>, Error> {
+        let mut gathered = Vec::new();
+        self.round_into(forms, env, Some(&mut gathered)).await?;
+        Ok(self.origins(gathered))
+    }
+
+    /// [`expand`](Self::expand), with the origin of every conclusion
+    /// reached on the way: about each written form, each form it was
+    /// expanded to, and each form inside one that a rule takes.
+    pub async fn expand_with_origin<E: Reader>(
+        &self,
+        forms: &[Syntax],
+        env: &E,
+    ) -> Result<(Vec<Result<Expanded, Error>>, Vec<Origin>), Error> {
+        let mut gathered = Vec::new();
+        let expanded = self.expand_into(forms, env, Some(&mut gathered)).await?;
+        Ok((expanded, self.origins(gathered)))
     }
 
     /// What each of `forms` comes to: the forms it stands for, or why
@@ -1313,6 +1633,17 @@ impl Rules {
         &self,
         forms: &[Syntax],
         env: &E,
+    ) -> Result<Vec<Result<Expanded, Error>>, Error> {
+        self.expand_into(forms, env, None).await
+    }
+
+    /// [`expand`](Self::expand), the rows of the origin of every form
+    /// asked about gathered into `gathered` where it is given.
+    async fn expand_into<E: Reader>(
+        &self,
+        forms: &[Syntax],
+        env: &E,
+        mut gathered: Option<&mut Gathered>,
     ) -> Result<Vec<Result<Expanded, Error>>, Error> {
         if let Some(source) = &self.source {
             record::note(source, forms);
@@ -1376,7 +1707,10 @@ impl Rules {
                 }
             }
             let references: Vec<&Syntax> = asked.iter().collect();
-            let mut outcomes = self.round(&references, env).await?.into_iter();
+            let mut outcomes = self
+                .round_into(&references, env, gathered.as_deref_mut())
+                .await?
+                .into_iter();
             open = Vec::new();
             for mut walk in asking {
                 let written = &forms[walk.slot];
@@ -1667,8 +2001,9 @@ impl Rules {
         }
     }
 
-    /// What the conclusions `said` about `form` come to, each with the
-    /// rule it came through, and the warnings among them.
+    /// What the rows of the origin of `form` come to, and the warnings
+    /// among them. Nothing else is read: what each rule concluded about
+    /// the form, and which rule, is all an ambiguity is told by.
     ///
     /// For one form and one relation, every rule that concludes anything
     /// concludes the same forms, or the rules disagree and the form is
@@ -1677,32 +2012,25 @@ impl Rules {
     /// entity are one rule, so a rule written twice, or under two names,
     /// disagrees with nothing, and a refusal names each rule once, by
     /// its name and its entity ([`said`](Self::said)).
-    fn outcome(
-        &self,
-        form: &Syntax,
-        held: (usize, &Forms<'_>),
-        said: &[(Conclusion, Value, usize)],
-    ) -> (Outcome, Vec<String>) {
-        // Each value concluded, by the relation and then by the rule.
-        let mut by: BTreeMap<Conclusion, BTreeMap<usize, Vec<&Value>>> = BTreeMap::new();
-        for (conclusion, value, rule) in said {
-            by.entry(*conclusion)
+    fn outcome(&self, form: &Syntax, rows: &[Row]) -> (Settled, Vec<String>) {
+        // The rows, by the relation and then by the rule.
+        let mut by: BTreeMap<Conclusion, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
+        for (at, row) in rows.iter().enumerate() {
+            by.entry(row.kind)
                 .or_default()
-                .entry(*rule)
+                .entry(row.rule)
                 .or_default()
-                .push(value);
+                .push(at);
         }
         let texts = |conclusion: Conclusion| -> Vec<String> {
             let mut texts: Vec<String> = by
                 .get(&conclusion)
                 .into_iter()
                 .flat_map(|rules| rules.values().flatten())
-                .map(|value| match self.text(value) {
-                    Some(text) => text,
-                    None => match self.made(form, held, value) {
-                        Ok(form) => form.to_string(),
-                        Err(_) => format!("{value:?}"),
-                    },
+                .filter_map(|at| match &rows[*at].said {
+                    Ok(Said::Text(text)) => Some(text.clone()),
+                    Ok(Said::Form(form)) => Some(form.to_string()),
+                    Err(_) => None,
                 })
                 .collect();
             texts.sort();
@@ -1713,45 +2041,54 @@ impl Rules {
         let errors = texts(Conclusion::Error);
         if !errors.is_empty() {
             return (
-                Outcome::Refused(Error::Refused(format!("{form}: {}", errors.join("; ")))),
+                Settled::Refused(Error::Refused(format!("{form}: {}", errors.join("; ")))),
                 warnings,
             );
         }
+        let form_at = |at: usize| -> Result<&Syntax, Error> {
+            match &rows[at].said {
+                Ok(Said::Form(made)) => Ok(made),
+                Ok(Said::Text(text)) => Err(Error::Read(format!(
+                    "a rule concluded the text {text:?} where it concludes a form"
+                ))),
+                Err(error) => Err(error.clone()),
+            }
+        };
 
-        // The forms each rule concluded by `conclusion`, each with the
-        // entity that names it: two values that say one form are one.
-        // `one` says which rules are one rule.
+        // The forms each rule concluded by `conclusion`, each the place
+        // of its row under the entity that names the form: two rows that
+        // say one form are one. `one` says which rules are one rule.
         //
         // The name tells a form from another concluded by the same
         // relation, and one form alone has no other to be told from: it
         // is not written as a value, and is refused all the same where it
         // is a tree that is no form (a key or a member written twice, a
         // name too long).
-        type Concluded = BTreeMap<usize, BTreeMap<String, Syntax>>;
+        type Concluded = BTreeMap<usize, BTreeMap<String, usize>>;
         let forms_of =
             |conclusion: Conclusion, one: &dyn Fn(usize) -> usize| -> Result<Concluded, Error> {
                 let mut concluded: Concluded = BTreeMap::new();
                 let alone = by
                     .get(&conclusion)
                     .is_some_and(|rules| rules.values().map(Vec::len).sum::<usize>() == 1);
-                for (rule, values) in by.get(&conclusion).into_iter().flatten() {
-                    for value in values {
-                        let made = self.made(form, held, value)?;
+                for (rule, places) in by.get(&conclusion).into_iter().flatten() {
+                    for at in places {
+                        let made = form_at(*at)?;
                         let named = match alone {
                             true => {
-                                if !fit::valid(&made) {
+                                if !fit::valid(made) {
                                     made.value()?;
                                 }
                                 String::new()
                             }
                             false => Syntax::entity_of(&made.value()?)?.to_string(),
                         };
-                        concluded.entry(one(*rule)).or_default().insert(named, made);
+                        concluded.entry(one(*rule)).or_default().insert(named, *at);
                     }
                 }
                 Ok(concluded)
             };
-        let settle = |one: &dyn Fn(usize) -> usize| -> Result<Outcome, Error> {
+        let settle = |one: &dyn Fn(usize) -> usize| -> Result<Settled, Error> {
             let expansions = forms_of(Conclusion::Expansion, one)?;
             let mut results = Vec::new();
             let mut concluding: Vec<usize> = Vec::new();
@@ -1777,18 +2114,29 @@ impl Rules {
                     ));
                 }
                 concluding.extend(concluded.keys().copied());
-                let mut forms: Vec<Syntax> = concluded
+                let mut places: Vec<usize> = concluded
                     .into_values()
                     .next()
                     .map(|forms| forms.into_values().collect())
                     .unwrap_or_default();
-                forms.sort_by_key(|form| form.to_string());
-                results.extend(forms);
+                if places.len() > 1 {
+                    let mut texts: Vec<(String, usize)> = places
+                        .into_iter()
+                        .map(|at| Ok((form_at(at)?.to_string(), at)))
+                        .collect::<Result<_, Error>>()?;
+                    texts.sort();
+                    places = texts.into_iter().map(|(_, at)| at).collect();
+                }
+                results.extend(places);
             }
-            let distinct: BTreeMap<&String, &Syntax> = expansions.values().flatten().collect();
+            let distinct: BTreeMap<&String, usize> = expansions
+                .values()
+                .flatten()
+                .map(|(name, at)| (name, *at))
+                .collect();
             match (distinct.len(), results.is_empty()) {
-                (0, true) => Ok(Outcome::Nothing),
-                (0, false) => Ok(Outcome::Results(results)),
+                (0, true) => Ok(Settled::Nothing),
+                (0, false) => Ok(Settled::Results(results)),
                 (_, false) => Err(Error::Refused(format!(
                     "{form} is given an expansion by {} and a result by {}: a form is expanded \
                      to another form or stands for its results, not both",
@@ -1801,8 +2149,8 @@ impl Rules {
                         .map(|rule| self.called(*rule))
                         .min()
                         .expect("an expansion");
-                    let form = distinct.into_values().next().expect("an expansion").clone();
-                    Ok(Outcome::Expansion { form, rule })
+                    let row = distinct.into_values().next().expect("an expansion");
+                    Ok(Settled::Expansion { row, rule })
                 }
                 (count, true) if expansions.len() == 1 => Err(Error::Refused(format!(
                     "{form} is given {count} expansions by the rule {}: a form has one expansion, \
@@ -1828,7 +2176,7 @@ impl Rules {
         };
         match settled {
             Ok(outcome) => (outcome, warnings),
-            Err(error) => (Outcome::Refused(error), warnings),
+            Err(error) => (Settled::Refused(error), warnings),
         }
     }
 

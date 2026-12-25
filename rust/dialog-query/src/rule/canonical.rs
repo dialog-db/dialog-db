@@ -58,7 +58,6 @@ use crate::negation::Negation;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
-use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
@@ -226,7 +225,7 @@ pub(crate) fn canonicalize(
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let mut once = once_used(conclusion, current, reduce, &named);
-        once.retain(|name| !reads_each_layer(current, name) && !asks_rule(current, name));
+        once.retain(|name| !reads_each_layer(current, name));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -473,11 +472,7 @@ pub(crate) fn canonicalize_writes(
         let named = variables(current);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| {
-                !in_head.contains(name.as_str())
-                    && !reads_each_layer(current, name)
-                    && !asks_rule(current, name)
-            })
+            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -2122,31 +2117,6 @@ fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
             query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
         }
         _ => false,
-    })
-}
-
-/// Whether a premise of `premises` asks which rule its facts came through
-/// by the variable `name` (`by:`): such a read reads the facts a rule
-/// deduced and no written one, where a blank in its place does not ask
-/// and reads both, so the variable is not spelled as a blank though used
-/// once. Under `unless` as well: what must not hold is then a fact some
-/// rule deduced, and with a blank any fact.
-fn asks_rule(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| {
-        let query = match premise {
-            Premise::Assert(Proposition::Attribute(query))
-            | Premise::Unless(Negation(Proposition::Attribute(query))) => &**query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
-            Premise::Assert(Proposition::Shaped(shaped))
-            | Premise::Unless(Negation(Proposition::Shaped(shaped))) => {
-                return matches!(
-                    &**shaped,
-                    Shaped::Read(read) if read.by.name() == Some(name)
-                );
-            }
-            _ => return false,
-        };
-        query.by().name() == Some(name)
     })
 }
 

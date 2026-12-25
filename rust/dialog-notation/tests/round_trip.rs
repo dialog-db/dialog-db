@@ -2,8 +2,8 @@
 //! and `induce` a fixture resolves to compiles to one engine rule, whose
 //! stored body, read back and shown as a primitive form
 //! (`phase::engine::shown`), is the form written, compared whole: every
-//! member, and in each every cell, record, type, `... _`, layer,
-//! `:deduced` and `:by`. A form that stands for several rules, a view whose markup
+//! member, and in each every cell, record, type, `... _`, layer and
+//! `:deduced`. A form that stands for several rules, a view whose markup
 //! repeats a part, resolves to a primitive form for each, and each is
 //! compared once.
 //!
@@ -122,17 +122,6 @@ const SCHEDULE: &str = r#"(claim (:todo/due text) {:the :app.todo/due :cardinali
          :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
          :assert #{(?todo :todo/scheduled* ?task)}})"#;
-
-/// Reads that ask of their facts: whether each was deduced, which rule
-/// each came through, and the facts of one rule.
-const ASKED: &str = "(claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})
-(claim (:grocery/through* entity) {:the :demo.grocery/through :cardinality :many})
-(claim (:grocery/made* text) {:the :demo.grocery/made :cardinality :many})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is _ :deduced true :by ?rule})}
-         :assert #{(:memory claim/many {:the :demo.grocery/through :of ?i :is ?rule})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n
-                                  :by rule:2dK3MnXUamtyEgco8PMqsPVBkqX9rEGdQqgGpvkPzzna})}
-         :assert #{(:memory claim/many {:the :demo.grocery/made :of ?i :is ?n})}})";
 
 /// What the round trip found of one fixture: for each rule, a line
 /// naming what it holds.
@@ -512,7 +501,6 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         // Its view repeats, and is kept as a shape: no rule of it is stored.
         ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
         ("records", RECORDS, 2),
-        ("asked", ASKED, 2),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;
         println!("{name}:");

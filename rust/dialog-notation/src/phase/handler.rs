@@ -98,7 +98,6 @@ pub fn fact(written: &Syntax) -> Option<Fact> {
         of: get("of")?.clone(),
         is: get("is")?.clone(),
         deduced: None,
-        by: None,
     })
 }
 

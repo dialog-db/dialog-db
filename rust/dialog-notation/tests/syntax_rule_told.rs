@@ -15,8 +15,9 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Entity;
-use dialog_notation::syntax_rules::{Eval, Expanded, Rules};
-use dialog_notation::{Error, Syntax, read};
+use dialog_notation::syntax_rules::lower::whole::FORM_CLAIMS;
+use dialog_notation::syntax_rules::{CLAIMS, Eval, Expanded, Rules};
+use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
 #[cfg(target_arch = "wasm32")]
@@ -185,8 +186,23 @@ fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
         ANOTHER,
     )?;
     for spelling in [SMALLEST, SMALLEST_OTHER_NAME, SMALLEST_NO_NAME] {
+        // The ordinary rule it is lowered to, compiled here as any rule
+        // is and not by the driver, which compiles a copy of it that
+        // also says which rule concluded.
         let rules = Rules::read_by(spelling, Eval::Engine)?;
-        let compiled: Vec<Entity> = rules.compiled().map(|rule| rule.this()).collect();
+        let mut text = format!("{CLAIMS}{FORM_CLAIMS}");
+        for rule in rules.lowered() {
+            text.push_str(&rule.text());
+        }
+        let checked = check(&mut Analyzer::new()?, &text);
+        let compiled: Vec<Entity> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(compiled, std::slice::from_ref(&entity), "{spelling}");
     }
     Ok(())

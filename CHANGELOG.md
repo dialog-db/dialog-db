@@ -14,60 +14,69 @@ says how to cut a release.
 
 ## Unreleased
 
-### A read asks which rule a deduced fact came through
+### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
-An attribute read (`dialog-query`, `AttributeQuery`, the wire form's
-`where.by`) has a slot `by` beside `in` and `deduced`. A variable there is
-bound to the entity of the rule that deduced each fact
-(`DeductiveRule::this` of the rule as it was installed), and an entity
-there reads the facts that rule deduced. It is a slot of every attribute
-read, so a query and the body of any rule may ask it; nothing in it is
-about the notation.
+Design: `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`,
+"Which rule concluded it is a separate relation" (the maintainer,
+2026-12-25).
+
+When the compiler evaluates rules about syntax
+(`dialog_notation::syntax_rules`), it gives beside each conclusion a row on
+the form that was compiled: what was concluded, the entity of the rule that
+concluded it, and by which relation,
+``(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind ?kind})``.
+A fact has no slot for the rule it came through.
 
 What this changes for you:
 
-- New: `AttributeQuery::with_by` and `by`, `OptionalAttributeQuery::with_by`,
-  `where.by` in a stored attribute premise (a variable, or an `entity:`; any
-  other constant is refused when the body is read), and
-  `DeductiveRule::source`, the entity a read is told for the rule.
-- A read that asks reads deduced facts alone: a written fact came through
-  no rule and is not answered, so a read of a relation no rule deduces
-  into, or one that also asks `deduced: false`, answers nothing. An optional
-  read answers such an entity once, with no value and no rule.
-- A fact two rules deduce is answered once for each. A relation holding one
-  value of an entity elects one value for each rule; a read that does not
-  ask still elects one among them all.
-- A rule that concludes several attributes, and a rule that folds, are told
-  by the entity of the rule as written, not by the rule each attribute is
-  split into. A rule read within a layer is told by the rule it was
-  installed as.
-- A read of a relation on a cycle of rules that asks is refused at
-  evaluation (`EvaluationError::Store`), as one asking `deduced`, a layer
-  or a cause is: a fixpoint's rows keep none of them.
-- `by` is part of a rule's identity. A variable in it is not spelled as a
-  blank when nothing else reads it, unlike a variable in `deduced`: asking
-  changes what is read.
-- In the notation a fact asks it by `:by`, beside `:deduced`:
-  `(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :by ?rule})` in a
-  rule's `:when` or a `select`, and `:by rule:…` for one rule's facts. A
-  stored rule that asks shows back with its `:by`. Anything else there is
-  refused where the form is compiled, and so is a write that says `:by`
-  (`Error::Refused`); a gathered read that asks is `Error::Unsupported`.
-- `proposition::shaped::Read` has a new public field `by`,
-  `rule::analyzer::AnalyzedRule` a new public field `source`, and in
-  `dialog-notation` `phase::primitive::Fact` and `primitive::Field` a new
-  public field `by`: code that builds any of them by its fields no longer
-  compiles.
-- A read that does not ask is spelled, stored and evaluated as before.
+- Removed before any release shipped it: the slot `by` of an attribute read
+  (`AttributeQuery::with_by` and `by`, `OptionalAttributeQuery::with_by`,
+  `where.by` in a stored attribute premise, `DeductiveRule::source`, the
+  field `by` of `proposition::shaped::Read`, `source` of
+  `rule::analyzer::AnalyzedRule`, and in `dialog-notation` the field `by` of
+  `phase::primitive::Fact` and `primitive::Field`), and `:by` among the keys
+  of a primitive fact. A fact says `:the`, `:of`, `:is` and, where it is
+  asked, `:deduced`; one that says `:by` is refused where it is read
+  (`Error::Refused` in a rule, `Error::Unknown` in a `select`).
+- New: `syntax_rules::Origin`, a row of the relation, with
+  `Rules::origin` (the rows of one round) and `Rules::expand_with_origin`
+  (the rows of every conclusion reached while forms are expanded: about each
+  written form, each form it was expanded to, and each form inside one).
+  `Origin::held` holds rows as facts under `dialog.syntax/origin`
+  (`syntax_rules::ORIGIN_ATTRIBUTE`) of each form's entity, for a query to
+  read. The relation is under the notation's own namespace, so an
+  assertion, a retraction, a deduction or an induction into it by an app is
+  refused (`Error::DialogOwned`); a read of it is accepted.
+- One relation holds the origin of every kind of conclusion
+  (`:syntax/expansion`, `:syntax/claim*`, `:syntax/deduction*`,
+  `:syntax/induction*`, `:syntax/error*`, `:syntax/warning*`), so each row
+  says its kind under `:kind`, a keyword: `:expansion`, `:claim`,
+  `:deduction`, `:induction`, `:error` or `:warning`.
+- `:rule` is the entity that tells a rule about syntax from another
+  (`Rules::told`), the same whichever way the rules are evaluated. One rule
+  written twice, or in two spellings, gives one row.
+- Two rules that give one form two different expansions are refused as
+  before, naming both rules. The refusal is now told by the rows of the
+  form's origin and by nothing else.
+- A rule about syntax cannot conclude the relation and does not read it: the
+  compiler gives it, and a query that runs a rule about syntax outside the
+  compiler does not have it.
+- `Rules::compiled` gives a rule that concludes something about a form as
+  the copy the driver asks, which also concludes the rule's kind and a name
+  of the rule, and not as the rule alone. Its entity is not the entity the
+  rule is told by: that is `Rules::told`.
+- A rule about syntax whose set pattern takes a run (`#{... (assert ?a)}`)
+  and reads each member of it by `collection/member` costs the inversion
+  what it did before set patterns: a run read only that way is kept as one
+  fact a member, and a form whose run took no member keeps nothing for that
+  rule. What a rule concludes is unchanged.
 
-Why: a rule about syntax is told from another by its entity and never by
-its name, so the driver that expands a document has to learn which rule
-each expansion came through, and a rule's conclusion may not carry it (a
-rule that concluded its own entity would have another entity). Asking each
-rule by itself costs a query a rule every round; the engine already knows
-the rule of each candidate it merges, and saying it costs nothing a
-measurement shows (`design/macros/engine-gaps.md`). It is in the engine and
-not in the driver so that any rule can ask it.
+Why: which rule concluded a fact is not something the fact says. It is
+said of the form, and not of what was concluded, since one expansion can
+come of two forms in one compile, and an error about one form would
+otherwise name a rule that fired for the other. A rule cannot conclude its
+own entity (the entity is the hash of its own form), so the compiler
+supplies it.
 
 ### A set pattern parts a set
 
@@ -226,14 +235,11 @@ read it short of a formula for each length.
 
 #### Compatibility and migration
 
-- A rule whose attribute premise asks which rule a fact came through spells
-  `where.by`, a key no release before this one knows. Such a release refuses
-  the key, so there the rule does not decode and is set aside and reported
-  as any rule it cannot read is, and everything else answers as before (not
-  run against an older release; it follows from the strict reading of a
-  stored body). A premise that does not ask spells no `by`: every rule
-  stored before reads as it did, keeps its bytes and its entity, and nothing
-  stored is rewritten. An embedder has nothing to run.
+- `:syntax/origin*` is never stored or synced: its rows last for the compile
+  that gave them. The slot `by` of an attribute read was in no release, so
+  no stored rule spells `where.by`; a build of this branch's predecessor
+  that stored one now sets that rule aside, as any rule it cannot read. An
+  embedder has nothing to run.
 - Nothing stored is rewritten, and every rule stored before reads and is
   named as it was. A rule that names last items, or a pattern for each item
   of a run, is new on the wire: a release before this one does not decode

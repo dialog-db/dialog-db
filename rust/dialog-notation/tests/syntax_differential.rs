@@ -66,6 +66,65 @@ struct Case {
 /// smallest rule and form that shows it, and beside each a case the
 /// engine does say, so that a gap is seen to be the one thing.
 const OWN: &[(&str, &str, &[&str])] = &[
+    // Which rule concluded: the same rows of `:syntax/origin*` both
+    // ways. Two rules that give one form two expansions, two that give
+    // it one, one expansion of two forms, and one rule written twice.
+    (
+        "origin/two-expansions",
+        "(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+           (?f :syntax/form `(app/overdue ?t)))
+         (deduce (?f :syntax/expansion `(?t :todo/late true)) :name :app/late
+           (?f :syntax/form `(app/overdue ?t)))",
+        &["(app/overdue todo:1)"],
+    ),
+    (
+        "origin/one-expansion-of-two-rules",
+        "(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+           (?f :syntax/form `(app/overdue ?t)))
+         (deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/narrowed
+           (?f :syntax/form `(app/overdue ?t))
+           (unless (?f :syntax/form `(app/overdue :never))))",
+        &["(app/overdue todo:1)", "(app/overdue :never)"],
+    ),
+    (
+        "origin/one-expansion-of-two-forms",
+        "(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+           (?f :syntax/form `(app/overdue ?t)))
+         (deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/behind
+           (?f :syntax/form `(app/behind ?t)))",
+        &["(app/overdue todo:1)", "(app/behind todo:1)"],
+    ),
+    (
+        "origin/one-rule-written-twice",
+        "(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+           (?f :syntax/form `(app/overdue ?t)))
+         (deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/behind
+           (?form :syntax/form `(app/overdue ?todo)))",
+        &["(app/overdue todo:1)"],
+    ),
+    (
+        "origin/every-kind",
+        "(deduce (?f :syntax/claim* `(claim (?name text) ?the)) :name :app/claim
+           (?f :syntax/form `(app/text ?name ?the)))
+         (deduce (?f :syntax/induction* `(induce {:when #{?when} :assert #{?then}}))
+           :name :app/induce
+           (?f :syntax/form `(app/when ?when ?then)))
+         (deduce (?f :syntax/deduction* `(deduce {:when #{?when} :assert #{?then}}))
+           :name :app/deduce
+           (?f :syntax/form `(app/when ?when ?then)))
+         (deduce (?f :syntax/error* \"app/no is refused\") :name :app/no
+           (?f :syntax/form `(app/no ?x)))
+         (deduce (?f :syntax/warning* \"app/old is old\") :name :app/old
+           (?f :syntax/form `(app/old ?x)))
+         (deduce (?f :syntax/expansion `(app/text ?x :demo.item/name)) :name :app/old-expand
+           (?f :syntax/form `(app/old ?x)))",
+        &[
+            "(app/text :item/name :demo.item/name)",
+            "(app/when (?i :item/name ?n) (?i :item/label ?n))",
+            "(app/no 1)",
+            "(app/old :item/name)",
+        ],
+    ),
     (
         "rest/last",
         "(deduce (?f :syntax/expansion `(app/list ?first ... ?rest))
@@ -899,6 +958,101 @@ async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<(
             );
         }
     }
+    Ok(())
+}
+
+/// The rows of `:syntax/origin*` `eval` gives for `case`, each as it is
+/// compared and as it is shown: the form, the kind, what was concluded
+/// and the entity of the rule. `None` where the rules are refused or
+/// the engine fails.
+async fn origin(case: &Case, eval: Eval) -> Result<Option<BTreeMap<String, String>>> {
+    let written = trees(&case.rules).with_context(|| format!("the rules of {}", case.name))?;
+    let Ok(read) = Rules::of_by(&written, eval) else {
+        return Ok(None);
+    };
+    let mut forms = Vec::new();
+    for form in &case.forms {
+        forms.extend(trees(form).with_context(|| format!("a form of {}", case.name))?);
+    }
+    let (operator, _profile) = test_session_with_peer().await;
+    let Ok((_, rows)) = read.expand_with_origin(&forms, &operator).await else {
+        return Ok(None);
+    };
+    Ok(Some(
+        rows.iter()
+            .map(|row| {
+                (
+                    format!(
+                        "{} {} {} {}",
+                        said(&row.form),
+                        row.kind.kind(),
+                        said(&row.concluded),
+                        row.rule
+                    ),
+                    format!(
+                        "{} {} {} {}",
+                        row.form,
+                        row.kind.kind(),
+                        row.concluded,
+                        row.rule
+                    ),
+                )
+            })
+            .collect(),
+    ))
+}
+
+/// Which rule concluded is the same both ways: for every case the two
+/// ways expand alike, each gives the same rows of `:syntax/origin*`,
+/// about each written form, each form it was expanded to and each form
+/// inside one, with the same entity for the rule. A case [`GAPS`] lists
+/// a part of is left out: there the two ways do not conclude the same,
+/// so neither do they say the same of what they concluded.
+#[dialog_common::test]
+async fn the_origin_of_every_conclusion_is_the_same_both_ways() -> Result<()> {
+    let cases = cases()?;
+    let listed: BTreeSet<&str> = GAPS
+        .iter()
+        .map(
+            |(name, _)| match cases.iter().any(|case| case.name == *name) {
+                true => *name,
+                false => name.rsplit_once('/').map_or(*name, |(case, _)| case),
+            },
+        )
+        .collect();
+    let (mut compared, mut rows) = (0, 0);
+    let mut wrong = Vec::new();
+    for case in &cases {
+        if case.forms.is_empty() || listed.contains(case.name.as_str()) {
+            continue;
+        }
+        let (Some(inverted), Some(engine)) = (
+            origin(case, Eval::Inverted).await?,
+            origin(case, Eval::Engine).await?,
+        ) else {
+            continue;
+        };
+        compared += 1;
+        rows += engine.len();
+        if inverted.keys().ne(engine.keys()) {
+            let only = |one: &BTreeMap<String, String>, other: &BTreeMap<String, String>| {
+                one.iter()
+                    .filter(|(key, _)| !other.contains_key(*key))
+                    .map(|(_, shown)| format!("    {shown}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            wrong.push(format!(
+                "{}\n  the inversion alone:\n{}\n  the engine alone:\n{}",
+                case.name,
+                only(&inverted, &engine),
+                only(&engine, &inverted)
+            ));
+        }
+    }
+    println!("{compared} cases compared, {rows} rows of origin");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    assert!(rows > 0, "some case concludes something");
     Ok(())
 }
 

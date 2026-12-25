@@ -174,7 +174,7 @@ impl DeductiveRule {
                     // memo; a reducing head folds its own.
                     heads.push(Head {
                         field: field.clone(),
-                        rule: rule.split_from(self.source()),
+                        rule,
                     })
                 }
                 Err(TypeError::RequiredHeadFromOptional { .. }) if field.is_optional() => {}

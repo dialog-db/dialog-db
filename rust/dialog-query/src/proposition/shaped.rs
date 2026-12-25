@@ -108,9 +108,6 @@ pub struct Read {
     pub layer: Term<Entity>,
     /// Whether the claims read were deduced.
     pub deduced: Term<bool>,
-    /// The rule the claims read came through. Boxed: few reads ask, and
-    /// a read is then no larger than it was.
-    pub by: Box<Term<Entity>>,
 }
 
 /// A formula whose cells hold patterns: the formula with the whole of
@@ -143,8 +140,7 @@ impl Read {
                 Some(self.cardinality),
             )
             .with_layer(self.layer.clone())
-            .with_deduced(self.deduced.clone())
-            .with_by((*self.by).clone());
+            .with_deduced(self.deduced.clone());
             Proposition::OptionalAttribute(Box::new(match &self.pick {
                 Some(ranking) => query.ranked(ranking.clone()),
                 None => query,
@@ -158,8 +154,7 @@ impl Read {
                 Some(self.cardinality),
             )
             .with_layer(self.layer.clone())
-            .with_deduced(self.deduced.clone())
-            .with_by((*self.by).clone());
+            .with_deduced(self.deduced.clone());
             Proposition::Attribute(Box::new(match &self.pick {
                 Some(ranking) => query.ranked(ranking.clone()),
                 None => query,
@@ -227,9 +222,6 @@ impl Read {
         if self.deduced.name().is_some() {
             parameters.insert("deduced".to_string(), Term::<Any>::from(&self.deduced));
         }
-        if self.by.name().is_some() {
-            parameters.insert("by".to_string(), Term::<Any>::from(&*self.by));
-        }
         parameters
     }
 
@@ -259,7 +251,6 @@ impl Read {
             deduced: change(&Term::<Any>::from(&self.deduced))
                 .narrow::<bool>()
                 .unwrap_or_else(|_| self.deduced.clone()),
-            by: Box::new(entity(&self.by)),
             ..self.clone()
         }
     }
@@ -572,8 +563,6 @@ struct ReadTerms {
     layer: Term<Entity>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]
     deduced: Term<bool>,
-    #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]
-    by: Term<Entity>,
 }
 
 fn plain_blank<T: Typed>(term: &Term<T>) -> bool
@@ -634,7 +623,6 @@ impl Read {
                 cause: self.cause.clone(),
                 layer: self.layer.clone(),
                 deduced: self.deduced.clone(),
-                by: (*self.by).clone(),
             },
         }
     }
@@ -655,7 +643,6 @@ impl Read {
             cause: terms.cause,
             layer: terms.layer,
             deduced: terms.deduced,
-            by: Box::new(terms.by),
         }
     }
 }
