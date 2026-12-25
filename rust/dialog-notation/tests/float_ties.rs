@@ -577,12 +577,12 @@ async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> 
     Ok(())
 }
 
-/// Where a literal is not taken as the float nearest it, yet: a concept that
-/// ties it to a `float` read concludes the number as written, and a
-/// `coalesce` falls back to it so, and neither is then the 2^53 stored
-/// (named with #1281). A `deduce` of the concept's body concludes the float.
+/// A concept that ties a literal to a `float` read concludes the float the
+/// read gives, the 2^53 stored, as a `deduce` of its body does (#1281). A
+/// `coalesce` that falls back to the literal is not taken so, yet: it gives
+/// the number as written, which is not the 2^53 stored.
 #[dialog_common::test]
-async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Result<()> {
+async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/f", "y:1", Value::Float(9_007_199_254_740_992.0)),
         ("xyz.a/t", "y:2", Value::String("q".into())),
@@ -603,9 +603,12 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
     for (body, expected) in [
         ("(?p :h/v* 9007199254740992)".to_string(), set(&["y:1"])),
         ("(?p :h/v* ?n) (?q :a/f ?n)".to_string(), set(&["y:1"])),
-        (format!("(?p :k/d {{:v {k}}})"), set(&["y:1"])),
-        ("(?p :k/d {:v 9007199254740992})".to_string(), set(&[])),
-        ("(?p :k/d {:v ?n}) (?q :a/f ?n)".to_string(), set(&[])),
+        (format!("(?p :k/d {{:v {k}}})"), set(&[])),
+        (
+            "(?p :k/d {:v 9007199254740992})".to_string(),
+            set(&["y:1"]),
+        ),
+        ("(?p :k/d {:v ?n}) (?q :a/f ?n)".to_string(), set(&["y:1"])),
         (fallback.clone(), set(&["y:2"])),
         (format!("{fallback} (?q :a/f ?x)"), set(&[])),
     ] {

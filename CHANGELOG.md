@@ -37,6 +37,9 @@ What this changes for you:
   `unless` by a claim that cannot hold it, is accepted, as in a select and a
   `deduce`: `(?p :a/any ?v) (unless (?p :a/i ?v)) (?v = 4.3)`. The `unless`
   hides nothing.
+- **What a concept concludes** of a number tied to a `float` read is the float
+  read, as in a `deduce`: `(concept (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`, where it gave the number as written.
 - **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
   that holds a `4.3` where the claim says `integer`: such a record does not fit
   its claim, and a variable in the member does not find it either.
@@ -55,7 +58,8 @@ variable that is `4` found different rows was a surprise in every form.
   body finds the numbers that are that number.
 - **The same text submitted again** is another rule, for its body names the
   type. The older one stays and answers beside it until it is retracted. Under
-  `any` it is the rule it was.
+  `any` a number written in the read makes the rule it was, and a concept that
+  ties a number by `=` is another rule there too.
 
 ### Breaking: a float has no size
 
@@ -1354,7 +1358,7 @@ What this changes for you:
 - **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
 - **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is read by a variable as `4`, and found by a written `4` (#1592). A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
 - **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is found by either literal, and a variable reads it as 2^53 (#1592). A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
-- **A literal not covered, yet.** A concept that ties a literal to a `float` read, `(concept (?p :k/d {:x ?p :v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`, concludes the number as written, and so does a `coalesce` that falls back to one. Neither is the float 2^53, so neither joins a stored one. A `deduce` of the same body concludes the float. This is as before; changing it moves identities (#1281).
+- **A literal not covered, yet.** A `coalesce` that falls back to `9007199254740993` where a `float` stands gives the number as written. It is not the float 2^53, so it joins no stored one.
 - **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it does too (#1592).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
