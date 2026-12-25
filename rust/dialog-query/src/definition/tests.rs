@@ -404,7 +404,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("[1 ... [?1]]", Part::Rest),
         ("{?1 2}", Part::Key),
         ("`#{1}", Part::Shape),
-        ("`(1 ~?1 ~)", Part::Shape),
+        ("`(1 ~(text ?1) ~)", Part::Shape),
     ] {
         // `~` alone cannot be typed in the test's own text.
         let is = is.replace(" ~)", " (unquote))");
@@ -675,37 +675,67 @@ fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
     assert!(refused.len() < 1_000, "{} bytes", refused.len());
 }
 
-/// One definition has one value: what says it in another way is refused, and
-/// the refusal says how it is written.
+/// One definition has one value: what says it in another way is refused where
+/// it stands.
 #[dialog_common::test]
 fn it_refuses_another_way_to_write_a_definition() {
-    for (is, found, written) in [
-        ("'1", "(quote 1)", "1"),
-        ("`1", "(quasiquote 1)", "1"),
-        ("`?1", "(quasiquote ?1)", "?1"),
-        ("`[?1]", "(quasiquote [?1])", "[?1]"),
-        ("`{:a ?1}", "(quasiquote {\"a\" ?1})", "{\"a\" ?1}"),
-        ("`~?1", "(quasiquote (unquote ?1))", "?1"),
-        ("`(~?1)", "(unquote ?1)", "?1"),
-        ("`(~[?1])", "(unquote [?1])", "[?1]"),
-        ("`(~`(?1))", "(unquote (quasiquote (?1)))", "(?1)"),
-        ("([:todo :done] ?1)", ":todo", ":done"),
-        ("([:done :done] ?1)", "[:done :done]", "[:done]"),
+    for (is, at) in [
+        ("'1", "(quote 1)"),
+        ("[?1 '1]", "(quote 1)"),
+        ("`(1 ~'2)", "(quote 2)"),
+        ("`1", "(quasiquote 1)"),
+        ("`?1", "(quasiquote ?1)"),
+        ("`[?1]", "(quasiquote [?1])"),
+        ("`{:a ?1}", "(quasiquote {\"a\" ?1})"),
+        ("`~(text ?1)", "(quasiquote (unquote (text ?1)))"),
+        ("`(~?1)", "(unquote ?1)"),
+        ("`(~1)", "(unquote 1)"),
+        ("`(~[?1])", "(unquote [?1])"),
+        ("`(~`(?1))", "(unquote (quasiquote (?1)))"),
+        ("`(f unquote)", "unquote"),
+        ("([:todo :done] ?1)", "[:todo :done]"),
+        ("([:done :done] ?1)", "[:done :done]"),
     ] {
         let refused = Definition::read(&reading(is));
-        let Err(ReadError::Spelling {
-            found: at,
-            written: other,
-        }) = &refused
-        else {
-            panic!("{is}: {refused:?}");
-        };
-        // Where the difference is under a set, the whole set is shown.
         assert!(
-            at.contains(found) && other.contains(written),
+            matches!(&refused, Err(ReadError::Spelling { found, .. }) if found == at),
             "{is}: {refused:?}"
         );
     }
+    let name = "/f/f".parse().map(Value::Symbol);
+    if let Ok(name) = name {
+        let premise = list(vec![value("?0"), name, value("?1")]);
+        let head = "#{(_ claim/one {:the :c/d :of ?0 :is true})}";
+        let set = Value::Composite(Composite::set([premise]).expect("a set"));
+        let body = Composite::map([
+            (Value::String("when".into()), set),
+            (Value::String("assert".into()), value(head)),
+        ]);
+        let rule = list(vec![
+            symbol("deduce"),
+            Value::Composite(body.expect("a map")),
+        ]);
+        let refused = Definition::read(&rule);
+        assert!(
+            matches!(refused, Err(ReadError::Spelling { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A large value under many levels is read and written as any other is. Where
+/// each level reads or writes what it holds again, this takes a hundred times
+/// as long.
+#[dialog_common::test]
+fn it_reads_and_writes_a_deep_value_once() {
+    let items = |first: Vec<Shape>| Items { first, rest: None };
+    let text = |at: usize| Shape::Term(Term::Constant(Value::String(format!("item {at}"))));
+    let mut deep = Shape::Tuple(items((0..40_000).map(text).collect()));
+    for _ in 0..100 {
+        deep = Shape::Tuple(items(vec![deep, variable("1")]));
+    }
+    let written = shape_written(deep.clone());
+    assert_eq!(read_back(&written), deep);
 }
 
 /// Definitions are equal where they are one rule's value, whatever order the
