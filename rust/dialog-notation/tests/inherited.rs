@@ -234,3 +234,30 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
     }
     Ok(())
 }
+
+/// A concept of one record a thing whose rule reads the record it writes makes
+/// no value and decides on none: it is kept, and answers.
+#[dialog_common::test]
+async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
+    let base = "(concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
+    let again = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
+    let claims = "(claim (:k/o integer) :app.k/o) (claim (:rule/error text) :dialog.rule/error)";
+    for rules in [[base, again], [again, base]] {
+        let together = rules.join("\n");
+        for documents in [rules.to_vec(), vec![&*together]] {
+            // A rule that reads a concept nothing defines yet is refused.
+            if documents[0] == again {
+                continue;
+            }
+            let mut notebook = opened(&[claims, "(assert (t:1 :k/o 4))"]).await?;
+            for document in &documents {
+                notebook.submit(document).await?;
+            }
+            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
+            assert_eq!(rows, ["(t:1 :k/n {:left 4})"], "{documents:?}");
+            let (errors, _) = notebook.submit(ERRORS).await?;
+            assert!(errors.is_empty(), "{documents:?}: {errors:?}");
+        }
+    }
+    Ok(())
+}

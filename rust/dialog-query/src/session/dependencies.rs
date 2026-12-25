@@ -691,14 +691,13 @@ fn makes_another<'a>(
                 }
                 Premise::Assert(
                     Proposition::Formula(_) | Proposition::Resolver(_) | Proposition::Shaped(_),
-                ) if other != index => {
-                    if premise
+                ) if other != index
+                    && premise
                         .parameters()
                         .iter()
-                        .any(|(_, term)| depth(term).is_some())
-                    {
-                        return true;
-                    }
+                        .any(|(_, term)| depth(term).is_some()) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
