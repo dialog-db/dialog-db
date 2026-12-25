@@ -14,6 +14,278 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value prefix holding a zero byte finds the strings beginning with it
+
+[#999](https://github.com/dialog-db/dialog-db/pull/999).
+
+A selector or query
+constraining a string value by a prefix that holds a zero byte, such as
+`A\0`, now returns the strings beginning with it. It used to return none
+of them, and to return a string the prefix extends: over `A`, `A\0` and
+`A\0b`, the prefix `A\0` found only `A`, and `A\0b` found nothing.
+
+What this changes for you:
+
+- `is_starting_with` with a prefix holding `\0` returns the strings that
+  begin with it, and no others. A prefix without a zero byte returns what
+  it did.
+- Nothing stored changes, and no signature moves.
+
+Why: a key holds a string with each zero byte escaped as `00 FF`, and the
+scan bounded its range and matched each entry with the prefix's raw
+bytes. The raw `A 00` sorts below the stored `A 00 FF`, so the strings
+beginning with `A\0` lay above the range's upper edge, and `A 00` is the
+whole encoding of `A`, so `A` matched.
+
+### A value prefix on a named attribute finds every match
+
+[#995](https://github.com/dialog-db/dialog-db/pull/995).
+
+A selector that names an attribute and constrains the value by a string
+prefix, such as `person/name` beginning with `Al`, now returns every value of
+that attribute with the prefix. It used to miss the value equal to the
+prefix and every value whose next byte sorts below the attribute's first: over
+`Al`, `Alice` and `Alzbeta` it returned only `Alzbeta`.
+
+What this changes for you:
+
+- A query or a `Selector` with `the` set and `is_starting_with` returns
+  rows it used to drop. A prefix with no attribute named was not affected.
+- Nothing stored changes, and no signature moves.
+
+Why: the scan's lower edge wrote the attribute after the prefix, which is
+an unterminated fragment of the value, so the edge sorted above values it
+should have included and the scan began past them.
+
+### A pull does not bring back a fact that was retracted elsewhere
+
+[#1033](https://github.com/dialog-db/dialog-db/pull/1033).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. The scan of a tree that is
+being edited skipped those buffers. A pull that merges two long divergences
+looks for the facts a retraction takes out with that scan, in the tree it is
+putting together. A fact whose write still waited there was not found, and it
+stood again on the replica that pulled, although the retraction had arrived.
+
+What this changes for you:
+
+- A pull takes out every fact that a retraction it brings covers.
+- `TransientTree::stream_range` returns what `get` and
+  `PersistentTree::stream_range` return. It also finds keys stored below the
+  leftmost separator of a tree, as `HitchhikerTree::stream_range` now does.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still brings such a
+  fact back when it pulls.
+- A fact that is already back stays: retract it again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+
+### Retracting one value leaves the other values its commit wrote
+
+[#1455](https://github.com/dialog-db/dialog-db/pull/1455), for
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses the
+  other value, and passes the loss on to replicas that are upgraded.
+- Replacing a value is not covered. When one commit wrote two values of an
+  attribute that both stand and a cardinality one write then replaces one of
+  them, a merge can still take out both. The record of a replacement does not
+  say which value it replaced. Written in two commits, both are safe.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- `BufferedBatch::amend_carrying` is `amend_reusing` told what the batches that
+  wrote the version replaced, from the new `BufferedBatch::take_replaced`. Use
+  it to amend a commit whose replacements may not last. A transaction does this
+  for its `amend()`.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for a hundred: they are settled together,
+  up to 256 at once.
+- A value already lost does not come back: assert it again.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten: the
+  retraction a commit now adds is one like any other, which 0.5.0 reads. The
+  retractions already stored are read the new way too.
+- A commit of 0.5.0 that replaced a value and took the new one out again has no
+  such retraction. When one earlier commit had written both values, the
+  replaced one can come back: retract it again.
+
+### Writing the number an attribute already answers with changes nothing, whatever other number stands beside it
+
+[#1444](https://github.com/dialog-db/dialog-db/pull/1444), for
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+An attribute that keeps its last value can hold several claims at once, such
+as a `4` and a `4.3` two replicas wrote. A read answers with one of them, and
+writing the value it answers with is meant to do nothing. The write looked
+for any claim that reads as the written number instead. With `4` as the
+answer it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers.
+- A write that does change the attribute no longer copies the version of
+  another number that reads as the written one. Two values that share a
+  version can be taken for each other when replicas merge, and one of them
+  lost. Upgrade every replica of a space.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
+
+### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
+
+[#1442](https://github.com/dialog-db/dialog-db/pull/1442), for
+[#1431](https://github.com/dialog-db/dialog-db/issues/1431).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. A young branch therefore
+stores one entry, the first fact it ever wrote, and holds the rest in the
+buffer. A pull that took over a retraction of that first fact deleted the
+entry, and the buffer above it was dropped with it: facts nobody had
+retracted, the replica's own among them, and their history. It took a pull
+between two sides that had each made eight commits or more since they last
+met, by the side that had made more.
+
+What this changes for you:
+
+- A deletion inside the tree moves the writes buffered over what it empties
+  to where they still belong, so a pull loses none of them.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses facts
+  when it pulls, also when it pulls from an upgraded one, and a replica that
+  then pulls from it takes the loss over, upgraded or not.
+- Facts already lost do not come back, nor by pulling a replica that still
+  has them: the damaged replica counts them as seen. Assert them again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value, where an attribute keeps all its
+values, is one entry that holds both writes. A merge took an entry the other
+side had changed as one it had removed, and passed on only the writes the
+receiver had not seen. A write both sides held was dropped that way, and a
+later merge could drop the fact, on every replica and for good. Two replicas
+and one remote were enough. Saving a record writes its many-valued fields
+again, changed or not, and installing a rule again writes all of its facts,
+so either could be lost whole. The value of an attribute that keeps the last
+one was lost the same way when two replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of a
+fact, each covering some of its writes, the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- **Upgrade every replica of a space.** A replica on 0.5.0 can still lose a
+  fact, or bring a retracted one back, when it pulls, and the replicas that
+  then pull from it take that over, upgraded or not.
+- Facts already lost do not come back: assert them again. A retracted fact
+  that stayed is there until it is retracted again.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
+### In a browser, a read of a large object goes on when nobody waits for it
+
+[#1405](https://github.com/dialog-db/dialog-db/pull/1405), for
+[#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+- Nothing a replica stores or syncs changes.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
+### A select of an attribute that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), ported to 0.5,
+which fixes [#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A select of an attribute whose terms name one variable twice, such as
+`AttributeQuery` over `p/b` with the subject and the value both `this`,
+failed on the first fact whose terms differ. One such fact, a peer's
+included, failed the whole select. Now it is no row.
+
+What this changes for you:
+
+- Such a select answers the rows whose terms agree, where it failed with
+  `EvaluationError::Assignment`. This holds for either cardinality.
+- Under cardinality one the value elected is the one compared: a subject
+  whose agreeing value was superseded answers nothing.
+- A concept read that names one variable twice, in a select, a stored rule or
+  an effect, already answered so, and is unchanged.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and nothing has to be run on upgrade.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:

@@ -136,6 +136,21 @@ pub fn encode_bytes(value: &[u8], out: &mut Vec<u8>) {
     out.push(TERMINATOR);
 }
 
+/// The encoding of a byte string without its terminator: what the encoding
+/// of every byte string beginning with `value` begins with, so a prefix
+/// compares against encoded strings, and bounds a range of them, as these
+/// bytes. Borrowed when `value` holds no `0x00`, which is then its own
+/// encoding.
+pub fn escape_bytes(value: &[u8]) -> Cow<'_, [u8]> {
+    if !value.contains(&TERMINATOR) {
+        return Cow::Borrowed(value);
+    }
+    let mut out = Vec::with_capacity(value.len() + 1);
+    encode_bytes(value, &mut out);
+    out.pop();
+    Cow::Owned(out)
+}
+
 /// Decodes a terminated, escaped byte string *without copying when it has no
 /// escapes*. Returns the decoded bytes (borrowed from `bytes` when escape-free,
 /// owned only when a `0x00 0xFF` escape had to be resolved) and the bytes past

@@ -52,7 +52,7 @@ use crate::{
     DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact, FactView,
     Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Pick, Selector, SelectorMatch,
     Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
-    encode_bytes, encode_value_owned,
+    encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -63,6 +63,9 @@ use crate::{NUMBER_BAND, encode_key_value_owned};
 
 pub mod distribution;
 pub mod rekey;
+mod replaced;
+
+pub use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -415,7 +418,7 @@ fn value_lower_edge(value: &Value, manifest: &Manifest) -> Vec<u8> {
 /// dimension is sound (the range stays a superset of the matches;
 /// [`match_selector_and_key_ref`] filters the rest) and tightens the
 /// range whenever every more-significant dimension is exact.
-fn apply_prefix_bounds<K: KeyViewMut>(
+fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     start: K,
     end: K,
     selector: &Selector<Constrained>,
@@ -460,12 +463,16 @@ fn apply_prefix_bounds<K: KeyViewMut>(
     }
     let has_value_bounds = selector.value_lower().is_some() || selector.value_upper().is_some();
     // A value prefix bounds the value tail directly: the payload's inline
-    // order-preserving bytes for a string are the raw UTF-8, so the prefix's
-    // raw bytes are the lower bound and `prefix ‖ 0xFE…` the upper (mirroring
+    // order-preserving bytes for a string are its UTF-8 with each zero
+    // byte escaped, so the escaped prefix is the lower bound and it
+    // followed by `0xFE…` the upper (mirroring
     // the entity/attribute prefixes, but on the value slot). An exact value
-    // takes precedence and skips this. Only sound on the VAE ordering, where
-    // the value tail leads the key; on EAV/AEV the value is trailing, so
-    // `selector_range` routes a value-prefix scan to `ValueKey`.
+    // takes precedence and skips this. A value prefix needs every field
+    // before the value slot to be exact or at its minimum: `selector_range`
+    // routes it to `ValueKey`, where the value leads, unless the selector
+    // pins the entity, which routes it to `EntityKey`, where the exact
+    // entity (and attribute, when named) precede the value and the prefix
+    // edges bound the value under them.
     //
     // When explicit value bounds are ALSO present they take the value slot
     // instead (below) and the prefix stays a per-entry filter: the prefix's
@@ -484,9 +491,31 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         // below the full probe bytes. The upper edge needs no clamp (cluster
         // keys terminate before the probe's next byte) and the per-entry
         // check re-establishes exactness.
+        //
+        // Both edges hold the prefix as a stored string's encoding begins
+        // with it, each zero byte escaped as `00 FF`: the raw bytes of a
+        // prefix holding a zero sort below the strings beginning with it
+        // (`A 00` against `A 00 FF`), whose keys then lie above the upper
+        // edge.
         let bytes = prefix.as_bytes();
-        let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
-        let hi = prefix_upper(bytes);
+        let lo = prefix_lower(&escape_bytes(
+            &bytes[..bytes.len().min(manifest.spill_prefix as usize)],
+        ));
+        let hi = prefix_upper(&escape_bytes(bytes));
+        // The lower edge's fragment is unterminated, so whatever follows it
+        // in the key compares against the stored value's next byte: an
+        // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
+        // (`i` < `p`), and the scan would begin past the matches. On the
+        // value-first order the attribute and entity follow the value, so
+        // they go to their minimum first, which a stored continuation or
+        // terminator never sorts below; the per-entry check keeps the
+        // result exact. On the entity-first order (an entity-pinned
+        // selector) they precede the value and stay as they are.
+        if start.as_ref().first() == Some(&VALUE_KEY_TAG) {
+            start = start
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
         start = start.set_value(ValueDataType::String, ValuePayload::Inline(lo));
         end = end.set_value(ValueDataType::String, ValuePayload::Inline(hi));
     }
@@ -1478,9 +1507,42 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
 /// selector range a later read builds must agree on both: a boundary-sized
 /// value that inlines on one side and spills on the other lands at a different
 /// key, so the read misses the fact entirely.
-#[tracing::instrument(skip_all, name = "write_instructions")]
-#[allow(clippy::too_many_lines)]
 pub async fn write_instructions<W, S, I>(
+    transient: W,
+    storage: &S,
+    staged: &mut ArchiveDelta,
+    stamp: Stamp,
+    manifest: &Manifest,
+    instructions: I,
+    scope: WriteScope,
+) -> Result<(W, bool), DialogCorpusError>
+where
+    W: CorpusWriter + ConditionalSend,
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<blob::Load>
+        + ConditionalSync
+        + Clone,
+    I: Stream<Item = Instruction> + ConditionalSend,
+{
+    write_instructions_over(
+        transient,
+        storage,
+        staged,
+        stamp,
+        manifest,
+        instructions,
+        scope,
+        &mut Replaced::default(),
+    )
+    .await
+}
+
+/// [`write_instructions`], over what the passes before replaced, which gets
+/// what this one does.
+#[tracing::instrument(skip_all, name = "write_instructions")]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) async fn write_instructions_over<W, S, I>(
     mut transient: W,
     storage: &S,
     staged: &mut ArchiveDelta,
@@ -1488,6 +1550,7 @@ pub async fn write_instructions<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
+    replaced: &mut Replaced,
 ) -> Result<(W, bool), DialogCorpusError>
 where
     W: CorpusWriter + ConditionalSend,
@@ -1633,9 +1696,9 @@ where
                 // key, its versions and its standing: the deepest version it
                 // carries and its cause, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
-                // The prior holding the written value, when the cell holds
-                // it: one more candidate the election may return.
-                let mut held: Option<usize> = None;
+                // The versions of the entry the write lands on, when the
+                // written value stands at its own key already.
+                let mut held_versions: Vec<Version> = Vec::new();
                 {
                     let search_start = <EntityKey<Key> as KeyViewConstruct>::min()
                         .set_entity(entity_key.entity())
@@ -1664,15 +1727,11 @@ where
                             if current.of != fact.of || current.the != fact.the {
                                 continue;
                             }
-                            // The cell holds the written value when a
-                            // reader of the value's type observes it: an
-                            // integer 4 asserted over a stored 4.3 is what
-                            // the cell already reads as.
-                            if current.is.reads_as(&fact.is) {
-                                held = Some(priors.len());
-                            }
                             let versions: Vec<Version> =
                                 current_element.versions().copied().collect();
+                            if candidate.key.as_ref() == entity_key.as_ref() {
+                                held_versions.clone_from(&versions);
+                            }
                             let standing = Standing::new(
                                 versions
                                     .iter()
@@ -1698,22 +1757,26 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
-                if held.is_some() && elected == held {
+                // A reader of the value's type is asked of the elected claim
+                // alone: an integer 4 asserted over an elected 4.3 is what
+                // the cell already reads as, and a 4.3 standing beside an
+                // elected 4 says nothing of either.
+                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }
                 changed = true;
-                // The written value's claim, when the cell holds one the
-                // read does not return: the write folds the commit's
-                // version into it, as an assertion of a value that stands
-                // does, so it stands past the claim it succeeds.
-                let held_versions: Vec<Version> = held
-                    .map(|index| priors[index].1.clone())
-                    .unwrap_or_default();
+                // From here the written value's own claim, when the cell
+                // holds one, is not the elected one: the write folds the
+                // commit's version into it, as an assertion of a value that
+                // stands does, so it stands past the claim it succeeds. Only
+                // the claim at the written key: the versions of another
+                // number that reads as this one stay that number's own.
 
                 // The elected claim is retracted outright, as a retraction
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
                     // A claim this batch asserted carries the batch's own
@@ -1737,12 +1800,16 @@ where
                             cause: HistoryCause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
+                        replaced.withdraw(&key);
                     }
-                    superseded_versions = versions;
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some_and(|version| !versions.contains(&version)) {
+                        replaced.replace(written_key, key, &versions);
+                    }
+                    superseded_versions = versions;
                 }
 
                 // A record must not claim itself as its cause: a claim this
@@ -1824,6 +1891,9 @@ where
                         cause: HistoryCause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
+                    if standing.versions().any(|standing| standing == version) {
+                        replaced.withdraw(&entity_key);
+                    }
                 }
 
                 // Observed-remove semantics: retraction deletes the
@@ -1863,6 +1933,7 @@ where
                 },
                 Stamp::Fresh(_) | Stamp::Unversioned => record,
             };
+            let record = fold_record(&replaced.take(&key), record);
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }
@@ -1871,6 +1942,9 @@ where
             // it from the claim.
             let entry = record.into_datum(version);
             entries.push((key, entry));
+        }
+        if !replaced.is_settled() {
+            entries.extend(Box::pin(replaced.retractions(stamp, &transient, storage)).await?);
         }
         transient = transient.write_all(entries, storage).await?;
     }
@@ -2139,6 +2213,9 @@ mod range_tests {
 }
 
 #[cfg(test)]
+mod value_prefix_nul_tests;
+
+#[cfg(test)]
 mod number_band_tests;
 
 #[cfg(test)]
@@ -2156,10 +2233,12 @@ mod selector_range_tests {
     use std::str::FromStr as _;
 
     use super::{apply_prefix_bounds, selector_range};
+    use crate::key::fact_index_keys;
+    use crate::key::varkey::parse_key_layout;
     use crate::selector::Constrained;
     use crate::{
-        AttributeKey, Entity, EntityKey, Key, KeyViewConstruct, KeyViewMut as _, Relation,
-        Selector, Value, ValueKey,
+        AttributeKey, Entity, EntityKey, Fact, Key, KeyViewConstruct, KeyViewMut as _, Relation,
+        Selector, SelectorMatch, Value, ValueKey, match_selector_and_key_ref,
     };
     use dialog_search_tree::Manifest;
 
@@ -2298,6 +2377,149 @@ mod selector_range_tests {
                 );
             }
         }
+    }
+
+    /// A fact a selector matches is stored, on the index the selector
+    /// routes to, under a key inside the selector's range. Comparing the
+    /// range to another construction of it cannot catch a wrong edge, so
+    /// this holds the edges to the keys facts are written under: a value
+    /// prefix with and without an attribute named, a value equal to its
+    /// prefix, an empty prefix, a probe longer than `spill_prefix` against
+    /// a spilled and an inline value, and an entity-pinned prefix, which
+    /// routes to the entity-ordered key.
+    #[dialog_common::test]
+    async fn it_keeps_every_key_of_a_matching_fact_inside_the_range() {
+        // A small spill threshold and in-key prefix, so a probe can outrun
+        // the prefix a spilled value keeps.
+        let manifest = Manifest {
+            inline_n: 24,
+            spill_prefix: 8,
+            ..Manifest::default()
+        };
+        let probe = "abcdefghijkl";
+        let spilled = format!("{probe}{}", "z".repeat(32));
+        let inline = format!("{probe}m");
+        let city = Relation::from_str("person/city").expect("valid attribute");
+        let string = |text: &str| Value::String(text.to_string());
+        let named = || Selector::new().the(attribute());
+        let cases: Vec<(&str, Selector<Constrained>, Value)> = vec![
+            (
+                "prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "prefix, named",
+                named().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "value is the prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "value is the prefix, named",
+                named().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "next byte above the attribute, named",
+                named().is_starting_with("Al"),
+                string("Alzbeta"),
+            ),
+            (
+                "empty prefix",
+                Selector::new().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, named",
+                named().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, empty value, named",
+                named().is_starting_with(""),
+                string(""),
+            ),
+            (
+                "long probe, spilled",
+                Selector::new().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, spilled, named",
+                named().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, inline",
+                Selector::new().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "long probe, inline, named",
+                named().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "entity pinned",
+                Selector::new().of(entity()).is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "entity pinned, named",
+                Selector::new()
+                    .of(entity())
+                    .the(attribute())
+                    .is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "other attribute",
+                Selector::new().is_starting_with("Al"),
+                string("Albuquerque"),
+            ),
+        ];
+        let mut outside = Vec::new();
+        for (case, selector, value) in cases {
+            let the = if case == "other attribute" {
+                city.clone()
+            } else {
+                attribute()
+            };
+            let fact = Fact {
+                the,
+                of: entity(),
+                is: value,
+                cause: None,
+            };
+            let range = selector_range(&selector, &manifest);
+            let (eav, aev, vae) = fact_index_keys(&fact, &manifest);
+            let tag = range.start().as_ref()[0];
+            let key = [eav, aev, vae]
+                .into_iter()
+                .find(|key| key.as_ref()[0] == tag)
+                .expect("the range is on one of the fact's indexes");
+            let layout = parse_key_layout(key.as_ref()).expect("the key parses");
+            assert!(
+                match_selector_and_key_ref(&selector, &layout.view(key.as_ref()), &manifest)
+                    != SelectorMatch::Excluded,
+                "{case}: the selector matches the fact"
+            );
+            if key.as_ref() < range.start().as_ref() {
+                outside.push(format!("{case}: below the lower edge"));
+            }
+            if key.as_ref() > range.end().as_ref() {
+                outside.push(format!("{case}: above the upper edge"));
+            }
+        }
+        assert_eq!(
+            outside,
+            Vec::<String>::new(),
+            "every fact a selector matches is keyed inside its range"
+        );
     }
 
     /// A selector constrained by its layer alone reads every fact: the

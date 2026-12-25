@@ -3,6 +3,7 @@ use dialog_corpus::history::{
 };
 use std::collections::BTreeSet;
 use std::mem;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use dialog_capability::{Fork, Provider};
@@ -13,13 +14,18 @@ use dialog_corpus::FromKey as _;
 use dialog_corpus::history::{Context, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::{Datum, Key, State};
 use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::archive::prelude::CatalogScope;
 use dialog_effects::authority::{Attest, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use futures_util::TryStreamExt as _;
-use futures_util::future::{Either, join_all};
+use dialog_search_tree::{
+    Change, ConditionalSendFuture, DialogSearchTreeError, Entry, TransientTree, nodes,
+};
+use futures_util::future::{Either, join_all, ready, try_join_all};
+use futures_util::{TryStreamExt as _, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
@@ -1042,74 +1048,55 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 // contested integrate is immaterial: a re-assert mints a
                 // fresh version no coverage names.
                 let coverage_scope = merge::coverage_scope();
-                for (from, to) in [(&base_tree, &local_tree), (&base_tree, &upstream_tree)] {
-                    let coverage = from.differentiate_within_with(
+                let [of_ours, of_theirs] = [&local_tree, &upstream_tree].map(|to| {
+                    base_tree.differentiate_within_with(
                         to,
                         &coverage_scope,
                         &tree_store,
                         &tree_store,
                         dialog_search_tree::Prefetch::Eager,
-                    );
-                    futures_util::pin_mut!(coverage);
-                    while let Some(change) = futures_util::StreamExt::next(&mut coverage).await {
-                        let dialog_search_tree::Change::Add(entry) = change? else {
-                            continue;
-                        };
-                        let dialog_corpus::State::Added(record) = &entry.value else {
-                            continue;
-                        };
-                        if record.supersedes.is_empty() {
-                            continue;
-                        }
-                        // Scan the covered slot in the stitched tree and
-                        // collect the entries whose claims the record
-                        // names. An entry may collapse several same-value
-                        // claims: full coverage deletes it at all three
-                        // orderings, partial coverage rewrites it standing
-                        // on its surviving claims.
-                        let mut retire = Vec::new();
-                        {
-                            let candidates = stitched
-                                .stream_range(merge::coverage_range(&entry.key)?, &tree_store);
-                            futures_util::pin_mut!(candidates);
-                            while let Some(candidate) =
-                                futures_util::StreamExt::next(&mut candidates).await
-                            {
-                                let candidate = candidate?;
-                                if let dialog_corpus::State::Added(datum) = &candidate.value
-                                    && datum
-                                        .versions()
-                                        .any(|version| record.supersedes.contains(version))
-                                {
-                                    retire.push((
-                                        candidate.key,
-                                        datum.retire_covered(&record.supersedes),
-                                    ));
+                    )
+                });
+                // Each record says by a flag whether it is ours: a reference
+                // to its tree here would keep the pull from being spawned
+                // (rust-lang/rust#100013).
+                let records = stream::StreamExt::chain(
+                    of_ours.map_ok(|change| (true, change)),
+                    of_theirs.map_ok(|change| (false, change)),
+                )
+                .try_filter_map(|(ours, change)| {
+                    ready(Ok(covering(change).map(|record| (ours, record))))
+                })
+                .try_chunks(merge::SCREEN_LOOKAHEAD);
+                futures_util::pin_mut!(records);
+                while let Some(records) = records.try_next().await.map_err(|error| error.1)? {
+                    let mut settling = Vec::with_capacity(records.len());
+                    for (ours, record) in &records {
+                        let tree = if *ours { &local_tree } else { &upstream_tree };
+                        settling.push(covered_by(record, &stitched, tree, &tree_store));
+                    }
+                    let covered = try_join_all(settling).await?;
+                    for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
+                        let entity_key = dialog_corpus::EntityKey(key);
+                        let attribute_key = dialog_corpus::AttributeKey::from_key(&entity_key);
+                        let value_key = dialog_corpus::ValueKey::from_key(&entity_key);
+                        for key in [
+                            entity_key.into_key(),
+                            attribute_key.into_key(),
+                            value_key.into_key(),
+                        ] {
+                            stitched = match &surviving {
+                                None => stitched.delete(&key, &tree_store).await?,
+                                Some(datum) => {
+                                    stitched
+                                        .insert(
+                                            key,
+                                            dialog_corpus::State::Added(datum.clone()),
+                                            &tree_store,
+                                        )
+                                        .await?
                                 }
-                            }
-                        }
-                        for (key, surviving) in retire {
-                            let entity_key = dialog_corpus::EntityKey(key);
-                            let attribute_key = dialog_corpus::AttributeKey::from_key(&entity_key);
-                            let value_key = dialog_corpus::ValueKey::from_key(&entity_key);
-                            for key in [
-                                entity_key.into_key(),
-                                attribute_key.into_key(),
-                                value_key.into_key(),
-                            ] {
-                                stitched = match &surviving {
-                                    None => stitched.delete(&key, &tree_store).await?,
-                                    Some(datum) => {
-                                        stitched
-                                            .insert(
-                                                key,
-                                                dialog_corpus::State::Added(datum.clone()),
-                                                &tree_store,
-                                            )
-                                            .await?
-                                    }
-                                };
-                            }
+                            };
                         }
                     }
                 }
@@ -1606,6 +1593,59 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         })))
     }
 }
+
+/// The coverage record `change` adds, with its key, when it names claims.
+fn covering(change: Change<Key, State<Datum>>) -> Option<(Key, Datum)> {
+    match change {
+        Change::Add(Entry {
+            key,
+            value: State::Added(record),
+            ..
+        }) if !record.supersedes.is_empty() => Some((key, record)),
+        _ => None,
+    }
+}
+
+/// What the coverage record at `key` takes out of `stitched`: the entries of
+/// its cell whose claims it names, as [`merge::taken`] settles them by the
+/// history of `tree`, the side the record comes from. An entry may collapse
+/// several same-value claims, so it can go in part.
+///
+/// Boxed, and its type erased, as many are held at once and what they read
+/// should add nothing to the type of the pull.
+fn covered_by<'a, Backend>(
+    (key, record): &'a (Key, Datum),
+    stitched: &'a TransientTree<Key, State<Datum>>,
+    tree: &'a Index,
+    storage: &'a Backend,
+) -> CoveredBy<'a>
+where
+    Backend: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Clone,
+{
+    Box::pin(async move {
+        let candidates = stitched.stream_range(merge::coverage_range(key)?, storage);
+        futures_util::pin_mut!(candidates);
+        let mut named = Vec::new();
+        while let Some(candidate) = candidates.try_next().await? {
+            if let State::Added(datum) = candidate.value
+                && record.names(&datum)
+            {
+                named.push((candidate.key, datum));
+            }
+        }
+        merge::taken((key, record), named, tree, storage).await
+    })
+}
+
+/// The future of [`covered_by`].
+type CoveredBy<'a> = Pin<
+    Box<
+        dyn ConditionalSendFuture<Output = Result<Vec<merge::Covered>, DialogSearchTreeError>> + 'a,
+    >,
+>;
 
 /// Whether the local head and the upstream head are rival merges of one
 /// history: each is the one revision the other side has not seen, and
