@@ -45,7 +45,7 @@ So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation'
 
 What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well.
 
-An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that names that layer.
+An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
 ## Reading more than one layer
 
