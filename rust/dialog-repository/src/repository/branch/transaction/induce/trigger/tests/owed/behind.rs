@@ -10,15 +10,15 @@ use super::*;
 use crate::CommitError;
 
 const THIRD: &str = "memory:third";
-const LOG: &str = "memory:log";
+pub(super) const LOG: &str = "memory:log";
 const FILLER: usize = 1500;
 
 mod claims;
 
 /// An effect on `cmd/done` read in `on`, one effect for each `on`. It
 /// adds the title the primary holds to `memory:log`: a firing that reads every
-/// layer, as one that writes into the primary or replaces a value does, fails
-/// its commit while one is away.
+/// layer, as one that writes into the primary or replaces a value does, waits
+/// while one is away ([`super::saved`]).
 fn effect_on(on: &str) -> Result<Changes> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let seen = json!({
@@ -92,12 +92,12 @@ fn taken(rows: &[String]) -> Result<Changes> {
     Ok(taken)
 }
 
-fn root(minted: &Revision) -> Blake3Hash {
+pub(super) fn root(minted: &Revision) -> Blake3Hash {
     Blake3Hash::from(*minted.tree.hash())
 }
 
 /// Commit through a stack of its own that does not read `blocks`.
-async fn commit_without<S: PeerSpace>(
+pub(super) async fn commit_without<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,

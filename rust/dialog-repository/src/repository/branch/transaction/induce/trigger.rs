@@ -407,8 +407,12 @@ impl Trigger {
 
     /// Whether a round that asserted `asserted`, and in which `derived`
     /// changed derivedly, touched the trigger.
-    pub(super) fn wakes(&self, asserted: &[Fact], derived: &BTreeSet<Reach>) -> bool {
-        asserted.iter().any(|fact| fact.the == self.relation) || self.derived(derived)
+    pub(super) fn wakes<'a>(
+        &self,
+        asserted: impl IntoIterator<Item = &'a Fact>,
+        derived: &BTreeSet<Reach>,
+    ) -> bool {
+        asserted.into_iter().any(|fact| fact.the == self.relation) || self.derived(derived)
     }
 
     /// Whether the trigger is among what changed derivedly.

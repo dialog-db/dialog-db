@@ -19,6 +19,10 @@
 //! layer is of the rest of its rules: it names the trees whose rules ran. When
 //! those go away too, it says at which mark they last ran beside.
 //!
+//! An effect may meet a layer that does not read though its own layer does,
+//! the primary among them. The commit lands without that firing, and the
+//! effect is left behind by its name, as those of an away layer are.
+//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -138,6 +142,29 @@ impl Behind {
             Some(_) => self.mark(level, now.clone()),
         }
         self
+    }
+
+    /// The rules named as behind, which a commit that leaves them there does
+    /// not run.
+    pub(crate) fn asleep(&self) -> Asleep {
+        let rules = self
+            .marks
+            .iter()
+            .flat_map(|mark| mark.rules.iter().cloned());
+        Asleep {
+            layer: self.layer.clone(),
+            rules: Some(rules.collect()),
+        }
+    }
+
+    /// Put `rule` alone at `stand`, wherever it stood.
+    fn postpone(&mut self, rule: Entity, stand: Stand) {
+        self.level.remove(&rule);
+        for mark in &mut self.marks {
+            mark.rules.remove(&rule);
+        }
+        self.marks.retain(|mark| !mark.rules.is_empty());
+        self.mark(BTreeSet::from([rule]), stand);
     }
 
     /// Whether `rule` is named.
@@ -286,6 +313,35 @@ impl Outstanding {
     pub(crate) fn asleep(&self) -> Vec<Asleep> {
         let asleep = self.behind.iter().filter_map(|it| it.asleep.clone());
         asleep.collect()
+    }
+
+    /// Leave `rule` of `layer`, whose firing met a layer that does not read,
+    /// at `stand`, where it stood before the commit.
+    pub(crate) fn postpone(&mut self, layer: &Entity, rule: &Entity, stand: &Stand) {
+        let at = match self.behind.iter().position(|it| it.behind.layer == *layer) {
+            Some(at) => at,
+            None => {
+                self.behind.push(Lagging {
+                    behind: Behind::level(layer.clone()),
+                    ran: Vec::new(),
+                    asleep: None,
+                });
+                self.behind.len() - 1
+            }
+        };
+        let lagging = &mut self.behind[at];
+        for (rules, _) in &mut lagging.ran {
+            rules.remove(rule);
+        }
+        lagging.ran.retain(|(rules, _)| !rules.is_empty());
+        lagging.behind.postpone(rule.clone(), stand.clone());
+        let asleep = lagging.asleep.get_or_insert_with(|| Asleep {
+            layer: layer.clone(),
+            rules: Some(BTreeSet::new()),
+        });
+        if let Some(rules) = &mut asleep.rules {
+            rules.insert(rule.clone());
+        }
     }
 
     /// What is owed once the commit left the branch at `tip`, and each layer

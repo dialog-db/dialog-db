@@ -59,7 +59,8 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::history::ContextCache;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, Relation, Statement as _, Update as _, Value,
+    Cardinality, Changes, DialogCorpusError, Entity, Relation, Selector, Statement as _,
+    Update as _, Value,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -78,7 +79,7 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::{NativeSpace, VolatileSpace};
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 
 use super::merge_history_tests::{
     Choices, noted, notes, nowhere, pointer_at_nothing, read, seeded_on_the_filesystem,
@@ -2605,12 +2606,15 @@ fn ping(id: &str) -> Changes {
 /// reads nowhere on its own account, where a block is on no store. The
 /// tree reads wherever the stack reads it, so the stack opens with
 /// nothing reported and a commit firing no rule lands. A commit firing
-/// the rule meets the block: it is refused with `UnreadLayer`, naming
-/// the layer, the tree and the block, on its first run, and writes
-/// nothing, and the claim naming the tree, the layer's newest and only
-/// one, is reported: the layer stands at it. The same commit run again
-/// is refused alike, and so is one through an invocation, writing
-/// nothing.
+/// the rule meets the block: it lands without that firing, and the claim
+/// naming the tree, the layer's newest and only one, is reported: the
+/// layer stands at it. So does one after it, and one through an
+/// invocation. The rule fires once on each when the blocks read. A commit
+/// that writes the rule's trigger into the session, which no later one
+/// finds, is refused with `UnreadLayer`, naming the layer, the tree and the
+/// block, on its first run and the run after it, and writes nothing.
+///
+/// Until #1598 every one of them was refused so.
 ///
 /// Before the layers re-review of round 5, the first run was refused as
 /// one whose layers moved under it (`VersionMismatch`), and only the run
@@ -2708,69 +2712,111 @@ async fn rule_body_reads<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             )
         })
     };
-    let refused = stack
-        .transaction()
-        .assert(pings.clone())
-        .commit()
-        .publish()
-        .perform(&failing)
-        .await
-        .map(|_| ());
-    assert!(unread(&refused), "the first run: {refused:?}");
-    branch.refresh(&failing).await?;
-    assert_eq!(branch.revision(), head, "the refused commit wrote nothing");
-    assert!(
-        stands_unread(&reports(&stack), &own.tree),
-        "{:?}",
-        reports(&stack)
-    );
-    let refused = stack
-        .transaction()
-        .assert(pings.clone())
-        .commit()
-        .publish()
-        .perform(&failing)
-        .await
-        .map(|_| ());
-    assert!(unread(&refused), "{refused:?}");
-    branch.refresh(&failing).await?;
-    assert_eq!(
-        branch.revision(),
-        head,
-        "run again, the commit wrote nothing"
-    );
+    for run in ["first", "second"] {
+        let refused = stack
+            .transaction()
+            .assert(ping(&written[1]).into_layer("session:".parse()?))
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await
+            .map(|_| ());
+        assert!(unread(&refused), "the {run} run: {refused:?}");
+        branch.refresh(&failing).await?;
+        assert_eq!(branch.revision(), head, "the {run} run wrote nothing");
+        assert!(
+            stands_unread(&reports(&stack), &own.tree),
+            "{:?}",
+            reports(&stack)
+        );
+    }
 
-    // A stack that has not met the block yet, through an invocation.
+    // A stack that has not met the block yet.
     let failing = absent();
     let branch = a.repository.branch("main").open().perform(&failing).await?;
     let stack = branch.stack().perform(&failing).await?;
     assert_eq!(reports(&stack), Vec::<String>::new());
-    let head = branch.revision();
-    let refused = stack
-        .assert(ping(&written[MANY / 2 + 1]))
+    let before = branch.revision();
+    stack
+        .transaction()
+        .assert(pings)
+        .commit()
+        .publish()
         .perform(&failing)
-        .await
-        .map(|_| ());
-    assert!(unread(&refused), "{refused:?}");
+        .await?;
     branch.refresh(&failing).await?;
-    assert_eq!(branch.revision(), head, "the invocation wrote nothing");
+    assert_ne!(branch.revision(), before, "the commit landed");
     assert!(
         stands_unread(&reports(&stack), &own.tree),
         "{:?}",
         reports(&stack)
     );
+    stack
+        .assert(ping(&written[MANY / 2 + 1]))
+        .perform(&failing)
+        .await?;
+    branch.refresh(&failing).await?;
+    assert_eq!(seen_notes(&a).await?, 0, "none fired");
+
+    // With the rule waiting already, what no later commit finds is refused
+    // all the same.
+    for stack in [stack, branch.stack().perform(&failing).await?] {
+        let refused = stack
+            .transaction()
+            .assert(ping(&written[1]).into_layer("session:".parse()?))
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await
+            .map(|_| ());
+        assert!(unread(&refused), "{refused:?}");
+    }
+
+    // The blocks read again.
+    let branch = a
+        .repository
+        .branch("main")
+        .open()
+        .perform(&a.operator)
+        .await?;
+    for id in ["back", "after"] {
+        let stack = branch.stack().perform(&a.operator).await?;
+        stack
+            .transaction()
+            .assert(tagged(id))
+            .commit()
+            .publish()
+            .perform(&a.operator)
+            .await?;
+        branch.refresh(&a.operator).await?;
+        assert_eq!(seen_notes(&a).await?, 4, "{id}");
+    }
     Ok(())
 }
 
+/// How many `log/seen` rows the primary of `a` holds.
+async fn seen_notes<S: PeerSpace>(a: &Apart<S>) -> Result<usize> {
+    let branch = a
+        .repository
+        .branch("main")
+        .open()
+        .perform(&a.operator)
+        .await?;
+    branch.refresh(&a.operator).await?;
+    let selector = Selector::new().the("log/seen".parse()?);
+    let rows = branch.claims().select(selector).perform(&a.operator);
+    Ok(rows.await?.collect::<Vec<_>>().await.len())
+}
+
 #[dialog_common::test]
-async fn it_refuses_a_commit_whose_rule_cannot_read_through_a_claims_tree() -> Result<()> {
+async fn it_lands_a_commit_whose_rule_cannot_read_through_a_claims_tree() -> Result<()> {
     let seed = Seed::new(101);
     let _entropy = seed.entropy();
     rule_body_reads(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_commit_whose_rule_cannot_read_through_a_claims_tree_on_the_filesystem()
+async fn it_lands_a_commit_whose_rule_cannot_read_through_a_claims_tree_on_the_filesystem()
 -> Result<()> {
     let seed = Seed::new(102);
     let _entropy = seed.entropy();
@@ -2928,21 +2974,20 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 /// The blocks of a replica's own claim, the layer's newest, are on no
 /// store but for the ones the stack reads on its own account, so it opens
 /// with nothing reported. An assertion into the layer, a retraction from
-/// it and a rule reading it each read one that is missing. Each is refused
-/// with its own error, naming the layer, the tree and a missing block,
-/// whatever order they run in, on the
-/// first run of each and the run after it: the assertion and the
-/// retraction with `LayerUnread`, the commit whose rule reads the layer,
-/// writing nothing into it, with `Fact(UnreadLayer)`. None writes
-/// anything, and after the first the layer stands at the tree and is
-/// reported. The assertion writes the attribute the rule reads, so it
+/// it and a rule reading it each read one that is missing. The assertion
+/// and the retraction are refused with `LayerUnread`, naming the layer, the
+/// tree and a missing block, whatever order they run in, on the first run of
+/// each and the run after it, and write nothing. The commit whose rule reads
+/// the layer, writing nothing into it, lands, and its rule waits. After the
+/// first of the three the layer stands at the tree and is reported. The assertion writes the attribute the rule reads, so it
 /// fires the rule, whose read may meet a block before the write does: the
 /// write is refused as a write all the same.
 ///
 /// Before the layers re-review of round 5, one cause had up to four
 /// outcomes, by what ran before: a write gave `LayerUnread`, or
-/// `VersionMismatch` on its first run when it fired the rule; a rule read gave `VersionMismatch` on its
-/// first run and `Fact(UnreadLayer)` after it; a retraction gave
+/// `VersionMismatch` on its first run when it fired the rule; a rule read
+/// gave `VersionMismatch` on its first run and `Fact(UnreadLayer)` after it,
+/// which it gave on both until #1598; a retraction gave
 /// `RetractionUnread`, which did not hold the tree as unread, so what
 /// ran after it saw nothing.
 async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
@@ -3047,7 +3092,7 @@ async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             .count()
             == 1
     };
-    for write in [Assertion, Retraction, RuleRead] {
+    for write in [Assertion, Retraction] {
         let (failing, _, stack) = open(beyond.clone()).await?;
         let refused = run(stack, failing, write).await;
         assert!(
@@ -3056,15 +3101,11 @@ async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         );
     }
 
-    let refused_as = |write: Write, outcome: &Result<(), CommitError>| match write {
+    let answered_as = |write: Write, outcome: &Result<(), CommitError>| match write {
         Assertion | Retraction => beyond
             .iter()
             .any(|block| unwritable_layer_at(outcome, &own.tree, block.as_bytes())),
-        RuleRead => matches!(
-            outcome,
-            Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
-                if *layer == notes() && *tree == own.tree.to_string() && missing(reason)
-        ),
+        RuleRead => outcome.is_ok(),
     };
     let variant = |outcome: &Result<(), CommitError>| match outcome {
         Ok(()) => "landed".to_string(),
@@ -3086,22 +3127,25 @@ async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     ] {
         let (failing, branch, stack) = open(beyond.clone()).await?;
         assert_eq!(reports(&stack), Vec::<String>::new(), "{order:?}: opens");
-        let head = branch.revision();
+        let mut head = branch.revision();
         for write in order {
             for attempt in ["first", "second"] {
                 let refused = run(stack.clone(), failing.clone(), write).await;
-                if !refused_as(write, &refused) {
+                if !answered_as(write, &refused) {
                     wrong.push(format!(
                         "{order:?}, {write:?}, {attempt} run: {}",
                         variant(&refused)
                     ));
                 }
                 branch.refresh(&failing).await?;
-                assert_eq!(
-                    branch.revision(),
-                    head,
-                    "{order:?}, {write:?}, {attempt} run: nothing written"
-                );
+                match write {
+                    RuleRead => head = branch.revision(),
+                    Assertion | Retraction => assert_eq!(
+                        branch.revision(),
+                        head,
+                        "{order:?}, {write:?}, {attempt} run: nothing written"
+                    ),
+                }
                 assert!(
                     stands_unread(&reports(&stack), &own.tree),
                     "{order:?}, {write:?}, {attempt} run: {:?}",
@@ -3115,14 +3159,14 @@ async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order() -> Result<()> {
+async fn it_answers_each_write_through_a_missing_block_alike_in_any_order() -> Result<()> {
     let seed = Seed::new(4171);
     let _entropy = seed.entropy();
     missing_blocks(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order_on_the_filesystem()
+async fn it_answers_each_write_through_a_missing_block_alike_in_any_order_on_the_filesystem()
 -> Result<()> {
     let seed = Seed::new(4172);
     let _entropy = seed.entropy();

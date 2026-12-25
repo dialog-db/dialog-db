@@ -1214,7 +1214,7 @@ impl TransactionCommit<&Branch> {
         // The layers a write named for them lands in once the commit
         // publishes: the stack's, its own `session:` among them, and on
         // a branch alone, the branch's session overlay as `session:`.
-        let stack = self.stack;
+        let mut stack = self.stack;
         let memories = match &stack {
             Some(stack) => stack.memories.clone(),
             None => vec![(session_layer(), overlay.clone())],
@@ -1249,6 +1249,16 @@ impl TransactionCommit<&Branch> {
                 return Err(Box::pin(refused.judge(error, erased(env))).await);
             }
         };
+
+        // A rule's read found that the tree of a layer does not read through,
+        // and the rule waits: the stack stands without it from here, and
+        // reports it.
+        if let Some(stack) = stack.as_mut()
+            && stack.found()
+        {
+            stack.reread(base.as_ref(), env).await?;
+            stack.scheduled.store(true, Ordering::Release);
+        }
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -2170,6 +2180,7 @@ where
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
+            state: stack.map(|stack| &*stack.state),
             asleep,
             declarations: written.declarations(),
         },
