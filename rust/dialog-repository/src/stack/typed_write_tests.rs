@@ -150,7 +150,7 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
             ],
         ),
         // Numbers are one kind, whichever claim writes them: one replaces
-        // another, unless the cell reads as the written one already.
+        // another, a near one too.
         (
             vec![Put(float(-4.5)), Put(int(-7))],
             [
@@ -166,12 +166,47 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
             [
                 none(),
                 vec![int(-5)],
-                vec![float(-4.5)],
+                vec![float(-5.0)],
                 none(),
-                vec![float(-4.5)],
+                vec![int(-5)],
+            ],
+        ),
+        // A number the cell reads as already is written again: nothing is,
+        // so the text added since is still the last. Another number beside
+        // it, near enough that the written one's type reads it as that, is
+        // no holder of it (#1145).
+        (
+            vec![Add(float(4.3)), Add(int(4)), Add(text("w")), Put(int(4))],
+            [
+                vec![text("w")],
+                vec![int(4)],
+                vec![float(4.0)],
+                none(),
+                vec![text("w")],
             ],
         ),
     ];
+    // Two rows that hold the one number, added in either order, and it
+    // written as either.
+    for (first, second) in [(float(4.0), int(4)), (int(4), float(4.0))] {
+        for again in [&first, &second] {
+            programs.push((
+                vec![
+                    Add(first.clone()),
+                    Add(second.clone()),
+                    Add(text("w")),
+                    Put(again.clone()),
+                ],
+                [
+                    vec![text("w")],
+                    vec![int(4)],
+                    vec![float(4.0)],
+                    none(),
+                    vec![text("w")],
+                ],
+            ));
+        }
+    }
     // A value the cell holds already beside others is written again, and
     // replaces the one a read returned (#1291): whichever of three values,
     // added in whichever order.

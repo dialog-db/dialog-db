@@ -70,7 +70,7 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 const FORMS: [&str; 4] = [
     "(deduce (?t :out/v* ?v) %)",
     "(concept (?t :k/v* {:v ?v}) %)",
-    "(effect (?t :c/other* ?o) :name :app/e % (assert (?t :out/v* ?v)))",
+    "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
 ];
 
@@ -156,6 +156,41 @@ fn it_holds_an_equality_written_both_ways_once() -> Result<()> {
         ))?;
         assert!(matches!(&once, Ok(rules) if rules.len() == 1), "{once:?}");
         assert_eq!(once.ok(), twice.ok(), "{one} {other}");
+    }
+    Ok(())
+}
+
+/// A number is one number however it is spelled, on either side: `1` and
+/// `1.0` make one rule, and `1.5` another (#1145).
+#[dialog_common::test]
+fn it_is_one_rule_however_a_number_is_spelled_on_either_side() -> Result<()> {
+    for form in FORMS {
+        for read in [
+            "(?t :c/any* ?v)",
+            "(?t :c/natural* ?v)",
+            "(?t :c/float* ?v)",
+        ] {
+            for polarity in ["%", "(unless %)"] {
+                let of = |tie: &str| {
+                    let tie = polarity.replace('%', tie);
+                    rules(&form.replace('%', &format!("{read} {tie}")))
+                };
+                let once = of("(?v = 1)")?;
+                assert!(matches!(&once, Ok(rules) if rules.len() == 1), "{once:?}");
+                for tie in ["(1 = ?v)", "(?v = 1.0)", "(1.0 = ?v)"] {
+                    assert_eq!(
+                        of(tie)?.ok(),
+                        once.as_ref().ok().cloned(),
+                        "{form} {read} {tie}"
+                    );
+                }
+                if !read.contains("natural") {
+                    let other = of("(1.5 = ?v)")?;
+                    assert!(matches!(&other, Ok(rules) if rules.len() == 1), "{other:?}");
+                    assert_ne!(other.ok(), once.ok(), "{form} {read}");
+                }
+            }
+        }
     }
     Ok(())
 }

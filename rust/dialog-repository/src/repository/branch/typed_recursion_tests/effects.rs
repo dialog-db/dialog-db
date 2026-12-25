@@ -37,7 +37,6 @@ fn effect() -> Result<InductiveRule> {
         }]
     }))?;
     Ok(rule.labeled(Label {
-        name: Some("app/log".into()),
         trigger: Some("x/v".into()),
     })?)
 }
