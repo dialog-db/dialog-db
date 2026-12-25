@@ -242,6 +242,59 @@ async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
     Ok(())
 }
 
+/// A layer tied to `:memory` reads as `:in :memory` does, what is derived
+/// with what is stored, in every order of the premises, through a second
+/// variable and where the read's own layer is the one written first.
+#[dialog_common::test]
+async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:n/name* text) :app.n/name)
+               (claim (:n/alias* text) :app.n/alias)
+               (deduce (?t :n/name* ?v) (?t :n/alias* ?v))
+               (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))"#,
+        )
+        .await?;
+    notebook
+        .submit(r#"(assert (t:1 :n/name* "beside" :in :session))"#)
+        .await?;
+    let read = "(?t :n/name* ?v :in ?l)";
+    let mut bodies = Vec::new();
+    for (first, second) in [(0, 1), (1, 0)] {
+        let premises = ["(?l = :memory)", read];
+        bodies.push([premises[first], premises[second]].join(" "));
+    }
+    for tie in ["(?l = ?m)", "(?m = ?l)"] {
+        let premises = ["(?m = :memory)", tie, read];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            bodies.push(order.map(|at| premises[at]).join(" "));
+        }
+    }
+    let mut differing = Vec::new();
+    for (at, body) in bodies.iter().enumerate() {
+        notebook
+            .submit(&format!(
+                "(claim (:s/r{at}* text) :app.s/r{at}) (deduce (?t :s/r{at}* ?v) {body})"
+            ))
+            .await?;
+        let rows = answers(&mut notebook, &format!("(select (?t :s/r{at}* ?v))")).await?;
+        let expected = ["derived", "stored"].map(|value| format!(r#"(t:1 :s/r{at}* "{value}")"#));
+        if rows != expected {
+            differing.push((body, rows));
+        }
+    }
+    assert!(differing.is_empty(), "{differing:#?}");
+    Ok(())
+}
+
 /// The second case of #1261: a rule beside a fold answers as the rule with
 /// the fold written out does, in each way of placing the fact folded.
 #[dialog_common::test]

@@ -4332,7 +4332,10 @@ read every layer, or the layer the definition was read in.
 
 What a definition derives is stored in no layer. A read finds it that names no
 layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only.
+facts only. A variable tied to the primary is the primary, so
+`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
+`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
+only where that layer is `:memory` too.
 
 With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
 `"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
