@@ -186,7 +186,8 @@ of the premises nor how far one thing is from another plays a part.
    whether `:m/by` holds one value or many. Two lists beside each other may
    go the same way, and neither knows of the other: a way does not go through
    what a repeat beside shows, unless there is no other way. What the rows
-   above determine is one value, whoever shows it, so a premise that ties a
+   above determine is one value, whoever shows it, and a way may go
+   through it, but none begins there. So a premise that ties a
    repeat to it is read in each repeat whose way it hangs on, `unless` and a
    comparison too: over `(?p :p/by ?o) (?p :p/to* ?m) (?m :m/by ?o)` a list
    of `?m` holds the owner's messages, also with a list of `?o` beside it.
@@ -199,15 +200,16 @@ of the premises nor how far one thing is from another plays a part.
    Not so where a repeat inside shows it. That one beside shows it makes no
    difference. Nor so for what lies beyond the thing it hangs on: two tags
    that a message and an item share make one row of the item, since the
-   repeat needs the message alone. Nor so where the row is reached without
-   it, or where the rows above determine it, shown or not: it is the
-   repeat's then, or one for the page. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
+   repeat needs the message alone. Nor so where all that the row shows hangs
+   together without it, with each other and with the page, as it does with
+   it: the row gives it up to the repeat then, whether there are many of it
+   or the rows above determine it. The page does so too. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
    :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
    stands once, with the messages its owner wrote and with none too, though
    its way to `?o` could go through a message.
-   Where several ways lead to a row, it asks for each that no repeat inside
-   goes through. Where a repeat goes through each of them it asks for all,
-   and stands once: a row is never without a way to the page. So over `(?p
+   Where a row could give up either of two but not both, it gives up
+   neither, asks for every way there is, and stands once: what it shows
+   never comes apart. So over `(?p
    :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)` an author with
    the messages `?m` inside has pinned something, and may have written
    nothing; with a second repeat of `?k` beside it, the author did both.
@@ -216,7 +218,11 @@ of the premises nor how far one thing is from another plays a part.
    from what the row above shows than from what a repeat inside does (so the
    chat page keeps its channel `?c` at the root). It makes no difference to
    which rows there are, only to whether the outer row is drawn where the
-   value is missing.
+   value is missing. A condition on what it reads for them is
+   asked by each repeat that goes through it, and by the row itself where
+   none does or where its own ways go through it. What a repeat inside shows is that repeat's also where
+   the rows above determine it, so the row stands with an empty repeat where
+   it does not hold.
 6. `unless` and a comparison bind nothing, so they are no way. Each is read
    where all it names is bound, the outermost such part of a line. What it
    names that the rows above determine is read there for it.

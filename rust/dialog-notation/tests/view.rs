@@ -2366,10 +2366,10 @@ async fn finds_in(facts: &str, body: &[&str], expected: &str) -> Result<()> {
         let mut page = model::page(&notebook, &body)
             .map_err(|why| anyhow::anyhow!("{why}: {}", body.join(" ")))?;
         page.step(&notebook).await?;
-        assert_eq!(
-            model::canon(&page.html()),
-            model::canon(expected),
-            "{}",
+        let (drawn, expected) = (model::canon(&page.html()), model::canon(expected));
+        anyhow::ensure!(
+            drawn == expected,
+            "drew {drawn}\n  for {expected}\n  {}",
             body.join(" ")
         );
     }
@@ -2952,6 +2952,351 @@ async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Re
     Ok(())
 }
 
+/// Rows whose variables hang together through what a list inside or beside
+/// uses: each program is the smallest that once drew a row too many, or one
+/// too few, or was refused.
+#[dialog_common::test]
+async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result<()> {
+    let cases: [(&str, &[&str], &str); 19] = [
+        // What a row shows is tied together by a message alone, and by
+        // nothing to the page.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (e:1 :s/has* e:3)) (assert (e:3 :s/by e:4))
+               (assert (e:4 :s/name "x")) (assert (e:3 :s/tag* "r")) (assert (e:6 :s/has* e:7))
+               (assert (e:7 :s/by e:5)) (assert (e:5 :s/name "y"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?r :s/has* ?m)",
+                "(?m :s/by ?a)",
+                "(?a :s/name ?n)",
+                "(?m :s/tag* ?t)",
+                "(?view = [:main [:div ... #{[:p [:b ?r] [:b ?n] [:div ... #{[:p ?t]}]]}]])",
+            ],
+            "<main><div><p><b>e:1</b><b>x</b><div><p>r</p></div></p><p><b>e:6</b><b>y</b><div></div></p></div></main>",
+        ),
+        // Two lists beside each other go through one author.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (e:0 :s/has* e:1))
+               (assert (e:0 :s/has* e:2)) (assert (e:1 :s/name "in")) (assert (e:2 :s/name "out"))
+               (assert (e:1 :s/by e:5)) (assert (e:2 :s/by e:6)) (assert (page:1 :s/has* e:5))
+               (assert (e:5 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?m)",
+                "(?m :s/name ?x)",
+                "(?m :s/by ?a)",
+                "(?p :s/has* ?a)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:b ?r] [:div ... #{[:p ?x]}] [:div ... #{[:p ?t]}]])",
+            ],
+            "<main><b>e:0</b><div><p>in</p></div><div><p>r</p></div></main>",
+        ),
+        // The page determines what joins one list to what the other reads.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (page:1 :s/by e:1))
+               (assert (e:0 :s/log {"a" e:1})) (assert (e:0 :s/log {"b" e:3})) (assert (e:0 :s/has* e:2))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/log {?k ?a})",
+                "(?p :s/by ?a)",
+                "(?r :s/has* ?m)",
+                "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?m]}]])",
+            ],
+            "<main><div><p>e:1</p></div><div><p>e:2</p></div></main>",
+        ),
+        // The same, and the log does not hold the page's author.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (page:1 :s/by e:1))
+               (assert (e:0 :s/log {"b" e:3})) (assert (e:0 :s/has* e:2))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/log {?k ?a})",
+                "(?p :s/by ?a)",
+                "(?r :s/has* ?m)",
+                "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?m]}]])",
+            ],
+            "<main><div></div><div><p>e:2</p></div></main>",
+        ),
+        // Two ways to a row, one through what a list inside shows and one
+        // through what the list inside that needs.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (e:1 :s/by e:0))
+               (assert (e:1 :s/log {"a" e:2})) (assert (e:2 :s/by e:3)) (assert (e:4 :s/by e:3))
+               (assert (e:4 :s/has* e:0)) (assert (e:1 :s/has* e:5)) (assert (e:6 :s/log {"a" e:7}))
+               (assert (e:7 :s/by e:8))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?m :s/by ?r)",
+                "(?m :s/log {?k ?a})",
+                "(?a :s/by ?c)",
+                "(?w :s/by ?c)",
+                "(?m :s/has* ?x)",
+                "(?w :s/has* ?r)",
+                "(?view = [:main [:div ... #{[:p [:b ?a] [:div ... #{[:p [:b ?w] [:div ... #{[:p ?x]}]]}]]}]])",
+            ],
+            "<main><div><p><b>e:2</b><div><p><b>e:4</b><div><p>e:5</p></div></p></div></p></div></main>",
+        ),
+        // The page determines what the list inside shows: a row without it
+        // stands empty.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (e:0 :s/has* e:2))
+               (assert (e:0 :s/has* e:4)) (assert (e:3 :s/has* e:2)) (assert (e:0 :s/by e:3))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?x)",
+                "(?w :s/has* ?x)",
+                "(?r :s/by ?w)",
+                "(?view = [:main [:div ... #{[:p [:b ?x] [:div ... #{[:p ?w]}]]}]])",
+            ],
+            "<main><div><p><b>e:2</b><div><p>e:3</p></div></p><p><b>e:4</b><div></div></p></div></main>",
+        ),
+        // What hangs on a value that the page reads for its one list alone
+        // is asked by that list.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by e:1)) (assert (e:1 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?a :s/name _)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:div ... #{[:p ?t]}]])",
+            ],
+            "<main><div></div></main>",
+        ),
+        // The page comes to a name by itself, and its list by the author who
+        // has it too: the author is the list's, and what hangs on them.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/name "n"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:1 :s/name "n"))
+               (assert (e:1 :s/one e:2))
+               (assert (e:1 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?p :s/name ?n)",
+                "(?a :s/name ?n)",
+                "(?a :s/one ?o)",
+                "(?o :s/tag* _)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
+            ],
+            "<main><b>n</b><div></div></main>",
+        ),
+        // The same, and the condition is one step off instead of two.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/name "n"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:1 :s/name "n"))
+               (assert (e:1 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?p :s/name ?n)",
+                "(?a :s/name ?n)",
+                "(?a :s/one _)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
+            ],
+            "<main><b>n</b><div></div></main>",
+        ),
+        // The row itself comes to the value that the condition is on.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:3))
+               (assert (page:1 :s/log {"a" e:1}))
+               (assert (e:1 :s/by e:2))
+               (assert (e:2 :s/by e:3))
+               (assert (e:1 :s/tag* "g"))
+               (assert (e:2 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?c)",
+                "(?p :s/log {?k ?m})",
+                "(?m :s/by ?a)",
+                "(?a :s/by ?c)",
+                "(?c :s/tag* _)",
+                "(?a :s/tag* ?t)",
+                "(?m :s/tag* ?g)",
+                "(?view = [:main [:div ... {?k [:p [:b ?g] [:div ... #{[:p ?t]}]]}]])",
+            ],
+            "<main><div></div></main>",
+        ),
+        // Two lists come to it, each by what it checks.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))
+               (assert (page:1 :s/log {"a" e:2}))
+               (assert (e:1 :s/by e:1))
+               (assert (e:2 :s/by e:1))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?p :s/by ?b)",
+                "(?a :s/by ?b)",
+                "(?p :s/log {?k ?m})",
+                "(?m :s/by ?a)",
+                "(?b :s/tag* _)",
+                "(?view = [:main [:div ... #{[:p ?k]}] [:div ... #{[:p ?m]}]])",
+            ],
+            "<main><div></div><div></div></main>",
+        ),
+        // A list inside a row comes to it on its way up.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/name "n"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:1 :s/by e:2))
+               (assert (e:3 :s/has* e:2))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?p :s/name ?n)",
+                "(?a :s/by ?b)",
+                "(?m :s/has* ?b)",
+                "(?a :s/tag* _)",
+                "(?view = [:main [:div ... #{[:p [:b ?n] [:div ... #{[:p ?m]}]]}]])",
+            ],
+            "<main><div><p><b>n</b><div></div></p></div></main>",
+        ),
+        // A list beside shows the one name of what this one shows: it stands
+        // without a name.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?a :s/name ?n)",
+                "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?n]}]])",
+            ],
+            "<main><div><p>e:1</p></div><div></div></main>",
+        ),
+        // What hangs on a value that only the list inside goes through is not
+        // asked of the row.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:1 :s/by e:2))
+               (assert (e:2 :s/name "n"))
+               (assert (e:1 :s/tag* "g"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?a :s/by ?b)",
+                "(?b :s/name ?n)",
+                "(?b :s/tag* ?n)",
+                "(?a :s/tag* ?g)",
+                "(?b :s/tag* _)",
+                "(?view = [:main [:div ... #{[:p [:b ?g] [:div ... #{[:p ?n]}]]}]])",
+            ],
+            "<main><div><p><b>g</b><div></div></p></div></main>",
+        ),
+        // Nor of the page, `unless` too.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))
+               (assert (page:1 :s/name "n"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?a :s/has* ?m)",
+                "(?m :s/name ?n)",
+                "(?p :s/name ?n)",
+                "(unless (?p :s/has* ?a))",
+                "(?a :s/tag* _)",
+                "(?view = [:main [:div ... #{[:p ?n]}]])",
+            ],
+            "<main><div></div></main>",
+        ),
+        // Two messages of one author are one way to them.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:2 :s/by e:1))
+               (assert (e:3 :s/by e:1))
+               (assert (e:1 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?m :s/by ?a)",
+                "(?m :s/by ?c)",
+                "(?a :s/tag* ?t)",
+                "(?c :s/tag* ?g)",
+                "(?view = [:main [:div ... #{[:p [:b ?g] [:div ... #{[:p ?t]}]]}]])",
+            ],
+            "<main><div><p><b>r</b><div><p>r</p></div></p></div></main>",
+        ),
+        // Nor is a tag asked for the name of who has it, which a list beside
+        // shows, or for what the list inside shows.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:1))
+               (assert (e:1 :s/tag* "g"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?a :s/name ?n)",
+                "(?a :s/tag* ?g)",
+                "(?a :s/one ?b)",
+                "(?view = [:main [:div ... #{[:p [:b ?g] [:div ... #{[:p ?a ?b]}]]}] [:div ... #{[:p ?n]}]])",
+            ],
+            "<main><div><p><b>g</b><div></div></p></div><div></div></main>",
+        ),
+        // Two ways to a name, and a list inside goes through the author, who is
+        // one: the row leaves that way to the list, as it would one of many.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/name "n"))
+               (assert (page:1 :s/by e:1))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/by ?a)",
+                "(?p :s/name ?n)",
+                "(?a :s/name ?n)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:div ... #{[:p [:b ?n] [:div ... #{[:p ?t]}]]}]])",
+            ],
+            "<main><div><p><b>n</b><div></div></p></div></main>",
+        ),
+        // A row that asks for each way, one of them an entry whose key a list
+        // inside shows: of three messages one is in the log and has been kept.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:9))
+               (assert (page:1 :s/log {"a" e:1}))
+               (assert (page:1 :s/log {"b" e:2}))
+               (assert (e:5 :s/by e:9))
+               (assert (e:5 :s/has* e:1))
+               (assert (e:5 :s/has* e:3))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/log {?k ?m})",
+                "(?p :s/by ?a)",
+                "(?x :s/by ?a)",
+                "(?x :s/has* ?m)",
+                "(?view = [:main [:div ... #{[:p [:b ?m] [:div ... #{[:p ?k]}] [:div ... #{[:p ?x]}]]}]])",
+            ],
+            "<main><div><p><b>e:1</b><div><p>a</p></div><div><p>e:5</p></div></p></div></main>",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (at, (facts, body, drawn)) in cases.into_iter().enumerate() {
+        if let Err(why) = finds_in(facts, body, drawn).await {
+            wrong.push(format!("{at}: {why}"));
+        }
+    }
+    anyhow::ensure!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// A list holds only what every premise on its way allows, where a keyed
 /// list beside it or inside it reads a variable on that way.
 #[dialog_common::test]
@@ -2975,6 +3320,8 @@ async fn it_asks_all_of_a_way_that_a_keyed_list_names_a_part_of() -> Result<()> 
         "<main><div></div><div></div></main>",
     )
     .await?;
+    // Inside the row, the entries hold what the page determines, so that is
+    // asked of them: the row stands, and its list is empty.
     finds_in(
         r#"
     (assert (page:1 :s/title "Home"))
@@ -2992,7 +3339,7 @@ async fn it_asks_all_of_a_way_that_a_keyed_list_names_a_part_of() -> Result<()> 
             "(?x :s/log {?k ?m})",
             "(?view = [:main {:of ?r} [:div ... #{[:p {:of ?x} [:div ... {?k [:li ?k]}]]}]])",
         ],
-        r#"<main of="e:0"><div></div></main>"#,
+        r#"<main of="e:0"><div><p of="e:1"><div></div></p></div></main>"#,
     )
     .await
 }

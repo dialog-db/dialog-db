@@ -2860,12 +2860,17 @@ What this changes for you:
 - A row stands once for each thing that a list inside it hangs on and that
   no row shows: an author with the tags of a message once for each message,
   and not once more for what else that message shares with the author.
-- Where the page leads to a row by two ways, the row asks for the one that no
-  list inside goes through, and for both where a list goes through each. So a
-  list inside can change which rows there are: an author who has to have
-  written a message and pinned one, `(?p :p/has* ?m) (?m :m/by ?a) (?p
-  :p/pins* ?k) (?k :m/by ?a)`, stands for the pin alone once the messages
-  are listed inside, with none where there are none.
+- A row gives up to a list inside it what that list shows or needs, where all
+  that the row shows still hangs together without it, and with the page. So
+  the row stands with an empty list too, and a list inside can change which
+  rows there are: an author who has to have written a message and pinned one,
+  `(?p :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)`, stands for
+  the pin alone once the messages are listed inside. With a list of the pins
+  too, the row could give up either way but not both, so it gives up neither.
+  It is the same for the page, and where there is one of a thing and not many:
+  a page that shows its name, `(?p :p/name ?n) (?p :p/by ?a) (?a :a/name ?n)`,
+  stands with a list of the author's tags inside, empty where the author has
+  another name.
 - A row stands once where a list inside it leads back to it, a room with the
   messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
   (?m :m/by ?o) (?m :m/text ?x)`.
