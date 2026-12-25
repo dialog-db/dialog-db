@@ -1414,6 +1414,32 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
 
+### Taking a composite apart costs no copy for each name of a scalar
+
+[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+
+To bind the rest of a map or a list (`...?rest`), to build a value around one,
+to hash a composite, to compare two and to derive its reference each took the
+whole of a scalar at every name of it. They look at it once now and go by its
+place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
+each 1,000 names of a long text, takes memory in proportion to its bytes.
+
+What this changes for you:
+
+- New on `Composite`: `after(count)` (a tuple or a list without its first
+  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
+  `key_types()`. None decodes the parts it keeps. Use them where you would
+  collect `items()` or `entries()` into another composite.
+- References, equality and the order of composites are as before. What `Hash`
+  writes is not, and nothing stores it.
+
+Why: a query that met such a value paid for it at each row, and an ordinary
+pattern could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and every reference is as it was.
+
 ### A concept that gathers the keys of a collection has each of them
 
 [#1733](https://github.com/dialog-db/dialog-db/pull/1733), for [#1717](https://github.com/dialog-db/dialog-db/issues/1717).
