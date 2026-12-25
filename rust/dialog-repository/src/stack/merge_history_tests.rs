@@ -29,6 +29,7 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use base58::ToBase58 as _;
+use dialog_corpus::history::{History as _, TreeHistory};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -432,7 +433,7 @@ async fn it_keeps_a_replicas_own_write_its_merge_did_not_see() -> Result<()> {
 /// A session on a peer kept on the filesystem under `root`, whose key
 /// `seed` derives.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) async fn seeded_on_the_filesystem(
+pub(crate) async fn seeded_on_the_filesystem(
     seed: &Seed,
     root: &Path,
 ) -> Result<(Peer<NativeSpace, Session>, Peer<NativeSpace>)> {
@@ -857,9 +858,43 @@ fn heads_differ(replicas: &[Replica]) -> Vec<String> {
         .collect()
 }
 
+/// The revisions the history of each replica's branch, and of its layer,
+/// names and holds no record of (#1507).
+async fn holes<S: PeerSpace>(
+    replicas: &[Replica],
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    let mut holes = Vec::new();
+    for replica in replicas {
+        let primary = replica.stack.primary();
+        let heads = [
+            ("branch", primary.revision()),
+            ("layer", replica.stack.pointed(&notes())),
+        ];
+        for (line, head) in heads {
+            let Some(head) = head else { continue };
+            let history = TreeHistory::from_root(primary.subject(), head.tree.hash(), operator);
+            let mut seen = BTreeSet::from([head.version()]);
+            let mut next = vec![head.version()];
+            while let Some(version) = next.pop() {
+                match history.revision_record(&version).await? {
+                    Some(record) => {
+                        next.extend(record.parents.into_iter().filter(|at| seen.insert(*at)));
+                    }
+                    None => holes.push(format!(
+                        "the history of {}'s {line} names {version:?}, and holds no record of it",
+                        replica.name
+                    )),
+                }
+            }
+        }
+    }
+    Ok(holes)
+}
+
 /// A small generator of the choices a property run makes: splitmix64,
 /// so a seed replays the same steps on every target.
-pub(super) struct Choices(pub(super) u64);
+pub(crate) struct Choices(pub(crate) u64);
 
 impl Choices {
     fn next(&mut self) -> u64 {
@@ -870,7 +905,7 @@ impl Choices {
         mixed ^ (mixed >> 31)
     }
 
-    pub(super) fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         (self.next() % bound as u64) as usize
     }
 }
@@ -942,8 +977,9 @@ async fn property<S: PeerSpace>(
         )]);
     }
     let expected: Vec<String> = written.difference(&retracted).cloned().collect();
-    Ok(misreads(&replicas, &repository, operator, &expected)
-        .await?
+    let mut failures = misreads(&replicas, &repository, operator, &expected).await?;
+    failures.extend(holes(&replicas, operator).await?);
+    Ok(failures
         .into_iter()
         .map(|failure| {
             format!(
@@ -1183,6 +1219,7 @@ async fn wide_property<S: PeerSpace>(
         }
     }
     failures.extend(heads_differ(&replicas));
+    failures.extend(holes(&replicas, operator).await?);
     Ok(failures
         .into_iter()
         .map(|failure| format!("seed {} ({}): {failure}", seed.value(), steps.join("; ")))
@@ -1826,5 +1863,92 @@ async fn it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesys
         let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
         contested_layer_merged(&seed, &operator, &profile).await?;
     }
+    Ok(())
+}
+
+/// Two replicas merge each other's layer at the same moment, a third takes
+/// the lesser merge before its writer settles on the greater, and both
+/// write on what they hold. Every history that comes of it holds the
+/// record of the lesser merge, which the third replica's names (#1507).
+async fn dropped_merge<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<Vec<String>> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 3).await?;
+    let [a, b, third] = &replicas[..] else {
+        unreachable!("three replicas");
+    };
+    for replica in [a, b] {
+        replica
+            .write(operator, &format!("{}1", replica.name))
+            .await?;
+    }
+    for replica in [a, b] {
+        replica.deliver(operator).await?;
+    }
+    for replica in [a, b] {
+        replica.sync(operator).await?;
+    }
+    let merge = |replica: &Replica| replica.stack.pointed(&notes()).map(|at| at.version());
+    let (lesser, greater) = match merge(a) < merge(b) {
+        true => (a, b),
+        false => (b, a),
+    };
+    let dropped = merge(lesser);
+    lesser.deliver(operator).await?;
+    third.sync(operator).await?;
+    let mut failures = Vec::new();
+    if merge(third) != dropped {
+        failures.push("the third replica did not take the lesser merge".to_string());
+    }
+    greater.deliver(operator).await?;
+    lesser.sync(operator).await?;
+    if merge(lesser) != merge(greater) {
+        failures.push("the lesser did not settle on the greater".to_string());
+    }
+    third.write(operator, "third").await?;
+    lesser.write(operator, "lesser").await?;
+    quiesce(&replicas, operator).await?;
+    failures.extend(holes(&replicas, operator).await?);
+    let mut expected = vec!["a1", "b1", "lesser", "third"];
+    expected.sort();
+    let expected: Vec<String> = expected.into_iter().map(str::to_string).collect();
+    failures.extend(misreads(&replicas, &repository, operator, &expected).await?);
+    Ok(failures
+        .into_iter()
+        .map(|failure| format!("seed {}: {failure}", seed.value()))
+        .collect())
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_record_of_a_merge_its_writer_dropped() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in SCHEDULE_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        failures.extend(dropped_merge(&seed, &operator, &profile).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// [`it_keeps_the_record_of_a_merge_its_writer_dropped`] on the filesystem
+/// provider. Native only: the filesystem provider is the native one; the
+/// browser runs the other.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_the_record_of_a_merge_its_writer_dropped_on_the_filesystem() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in SCHEDULE_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        failures.extend(dropped_merge(&seed, &operator, &profile).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }

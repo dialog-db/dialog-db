@@ -325,6 +325,72 @@ async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
     Ok(())
 }
 
+const INHERITED: &str = "(claim (:n/lo natural) :app.n/lo)
+(claim (:n/up entity) :app.n/up)
+(claim (:h/a natural) :demo.h/a)
+(claim (:rule/error text) :dialog.rule/error)";
+
+const OWN: &str = "(deduce (?a :h/a ?x) (?a :n/lo ?x))";
+
+const PARENTS: &str = "(deduce (?a :h/a ?x) (?a :n/up ?b) (?b :h/a ?x))";
+
+/// A relation of one value that a thing takes from its parent (#1448),
+/// kept live, holds what is read anew as values and parents come and go.
+#[dialog_common::test]
+async fn it_follows_a_value_taken_from_a_parent() -> Result<()> {
+    let read = "(select (?a :h/a ?x))";
+    let mut replica = Replica::open(&format!("{INHERITED}\n{OWN}\n{PARENTS}")).await?;
+    let mut kept = replica.keep(read)?;
+    let mut held = Vec::new();
+    replica.poll(&mut kept, &mut held).await?;
+    for (write, rows) in [
+        ("(assert (n:2 :n/up n:1))", 0),
+        ("(assert (n:3 :n/up n:2))", 0),
+        ("(assert (n:1 :n/lo 3))", 3),
+        ("(assert (n:2 :n/lo 7))", 3),
+        ("(assert (n:1 :n/lo 5))", 3),
+        ("(retract (n:2 :n/lo 7))", 3),
+        ("(assert (n:1 :n/up n:3))", 3),
+        ("(retract (n:2 :n/up n:1))", 1),
+        ("(assert (n:2 :n/up n:3))", 1),
+        ("(retract (n:1 :n/lo 5))", 0),
+    ] {
+        replica.write(write).await?;
+        replica.poll(&mut kept, &mut held).await?;
+        assert_eq!(held, replica.rows(read).await?, "after {write}");
+        assert_eq!(held.len(), rows, "after {write}: {held:?}");
+    }
+    Ok(())
+}
+
+/// Two replicas save one of the two rules each: once each has the other's,
+/// both answer, with nothing set aside, and so does a read kept live.
+#[dialog_common::test]
+async fn it_takes_a_value_from_a_parent_by_a_pulled_rule() -> Result<()> {
+    let read = "(select (?a :h/a ?x))";
+    let facts = "(assert (n:1 :n/lo 3)) (assert (n:2 :n/up n:1)) (assert (n:3 :n/up n:2))";
+    for [ours_saves, theirs_saves] in [[OWN, PARENTS], [PARENTS, OWN]] {
+        let mut ours = Replica::open(&format!("{INHERITED}\n{facts}")).await?;
+        let mut theirs = ours.sibling().await?;
+        ours.write(ours_saves).await?;
+        theirs.write(theirs_saves).await?;
+        let mut kept = ours.keep(read)?;
+        let mut held = Vec::new();
+        ours.poll(&mut kept, &mut held).await?;
+        ours.pull(&theirs).await?;
+        theirs.pull(&ours).await?;
+        ours.poll(&mut kept, &mut held).await?;
+        let rows = ["(n:1 :h/a 3)", "(n:2 :h/a 3)", "(n:3 :h/a 3)"];
+        assert_eq!(held, rows, "kept, ours {ours_saves}");
+        for replica in [&ours, &theirs] {
+            assert_eq!(replica.rows(read).await?, rows, "ours {ours_saves}");
+            let errors = replica.rows("(select (?r :rule/error ?why))").await?;
+            assert!(errors.is_empty(), "ours {ours_saves}: {errors:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A member that is a recursion of its own.
 #[dialog_common::test]
 async fn it_follows_a_member_that_recurs_itself() -> Result<()> {

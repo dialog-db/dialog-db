@@ -42,6 +42,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
@@ -134,6 +135,8 @@ pub struct TransactionBatch {
     /// The branch's induction watermark cell, advanced at publish (every
     /// staged commit induced, so the published head is fully induced).
     induction: Cell<Revision>,
+    /// The branch's bases cell, which keeps the records of dropped merges.
+    bases: Cell<Bases>,
     /// The staged links in chain order, for seeding the branch's
     /// verified-record memo once the head has actually advanced.
     chain: Vec<(Version, RevisionRecord)>,
@@ -638,6 +641,7 @@ impl BatchPublish {
             cell,
             base_version,
             induction,
+            bases,
             chain,
             context,
             records,
@@ -738,6 +742,10 @@ impl BatchPublish {
         let base = chain
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
+        // The merges the chain leaves behind are written before the head
+        // that drops them.
+        let dropped = &snapshot.caches().dropped;
+        dropped.save::<_, CommitError>(&bases, env).await?;
         head.publish(tip.clone(), env).await?;
         settle()?;
         // The memory layers take their shares only now that the primary's
@@ -1218,6 +1226,7 @@ impl TransactionCommit<&Branch> {
                 cell,
                 base_version,
                 induction: branch.induction_cell().clone(),
+                bases: branch.bases().clone(),
                 chain: Vec::new(),
                 context: None,
                 records: branch.records(),
@@ -1256,6 +1265,7 @@ impl TransactionCommit<&Branch> {
                     cell,
                     base_version,
                     induction: branch.induction_cell().clone(),
+                    bases: branch.bases().clone(),
                     chain: vec![(version, record)],
                     context,
                     records: branch.records(),

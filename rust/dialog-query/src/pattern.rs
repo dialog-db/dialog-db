@@ -66,6 +66,17 @@ pub enum Pattern {
 
 const _: () = assert!(size_of::<Pattern>() == size_of::<Term<Any>>());
 
+/// A leaf of a pattern, and how deep in the pattern's value its own stands.
+/// A rest or a run is a map or a list itself, as deep as the one it is of,
+/// but the one built of it holds more than it does.
+pub(crate) struct LeafDepth<'a> {
+    pub(crate) term: &'a Term<Any>,
+    /// How much deeper the pattern's value is where the leaf builds it.
+    pub(crate) builds: usize,
+    /// How much shallower the leaf is where it is taken out of the value.
+    pub(crate) takes: usize,
+}
+
 /// A map pattern: a pattern for the value under each key it names, and
 /// what the entries it did not name are bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -261,6 +272,36 @@ impl Pattern {
         let mut terms = Vec::new();
         self.collect(&mut terms);
         terms
+    }
+
+    /// Every leaf of this pattern with how deep in it the leaf stands.
+    pub(crate) fn depths(&self) -> Vec<LeafDepth<'_>> {
+        let mut leaves = Vec::new();
+        self.collect_depths(0, &mut leaves);
+        leaves
+    }
+
+    fn collect_depths<'a>(&'a self, depth: usize, leaves: &mut Vec<LeafDepth<'a>>) {
+        let (rest, inner): (_, Vec<&Pattern>) = match self {
+            Pattern::Term(term) => {
+                leaves.push(LeafDepth {
+                    term,
+                    builds: depth,
+                    takes: depth,
+                });
+                return;
+            }
+            Pattern::Map(map) => (&map.rest, map.entries.iter().map(|(_, it)| it).collect()),
+            Pattern::List(list) => (&list.run, list.items.iter().collect()),
+        };
+        for pattern in inner {
+            pattern.collect_depths(depth + 1, leaves);
+        }
+        leaves.extend(rest.as_deref().map(|term| LeafDepth {
+            term,
+            builds: depth + 1,
+            takes: depth,
+        }));
     }
 
     fn collect<'a>(&'a self, terms: &mut Vec<&'a Term<Any>>) {
