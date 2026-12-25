@@ -33,20 +33,6 @@ use dialog_peer::helpers::test_session_with_peer;
 use crate::compare::{Outcome, alike, expected, form, forms};
 use crate::corpus::{CORPUS, Case};
 
-/// `text` as the driver reads it today. This is a spelling the
-/// driver has yet to take up, to be deleted when it has: an error that says
-/// where it is as well as why.
-fn today(text: &str) -> String {
-    let mut parts = text.split(":syntax/error* {:at ");
-    let mut read = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let (_, why) = part.split_once(":reason ").unwrap_or_default();
-        read.push_str(":syntax/error* ");
-        read.push_str(&why.replacen("\"})", "\")", 1));
-    }
-    read
-}
-
 /// What a form is to come to: what a decision says, or else what the old
 /// expander gave.
 fn wanted(case: &Case, kept: &Outcome) -> Result<Outcome> {
@@ -116,7 +102,7 @@ async fn the_driver_gives_what_is_wanted() -> Result<()> {
             println!("CORPUS {}: not written", entry.name);
             continue;
         }
-        let rules = match Rules::read(&today(entry.new)) {
+        let rules = match Rules::read(entry.new) {
             Ok(rules) => rules,
             Err(error) => {
                 told("its rules", false, format!(": {error}"));

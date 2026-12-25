@@ -409,7 +409,7 @@ pub const CORPUS: &[Macro] = &[
   (?f :syntax/form `(app/greet ?who))
   (unless (keyword ?who))
   (unless (list ?who)))"#,
-        waits: Some("`{:at :reason}` as what an error says"),
+        waits: None,
         cases: &[
             same("a keyword", "(app/greet :someone)"),
             same("a list", "(app/greet [\"someone\"])"),
@@ -466,7 +466,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/fixtures/core-form.clj",
         old: include_str!("../../tests/fixtures/core-form.clj"),
         new: CORE_FORM,
-        waits: Some("`(option PATTERN)` (#1685), for the keys a form may leave out"),
+        waits: None,
         cases: CORE_FORM_CASES,
     },
     Macro {
@@ -474,7 +474,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/fixtures/core-form-keys.clj",
         old: include_str!("../../tests/fixtures/core-form-keys.clj"),
         new: CORE_FORM,
-        waits: Some("`(option PATTERN)` (#1685), for the keys a form may leave out"),
+        waits: None,
         cases: &[
             same(
                 "do of keys",
@@ -496,10 +496,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`effect`, three rules)",
         old: "",
         new: EFFECT,
-        waits: Some(
-            "a part tested against a pattern, ``(?part = `(assert ?fact))``, for the parts of a \
-             call, which no set pattern parts",
-        ),
+        waits: Some("on the engine alone, a gathered set spread among the members of a set"),
         cases: &[
             same(
                 "asserts",
@@ -711,14 +708,17 @@ const CORE_FORM: &str = r#"
 (claim (:app.do/derives* boolean) :app.do.form/derives)
 
 (concept (?f :app.do/assert* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... _}))
-  (?facts collection/member ?fact))
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))
 (concept (?f :app.do/retract* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... _}))
-  (?facts collection/member ?fact))
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))
 (concept (?f :app.do/derive* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... (derive ?facts) ...} ... _}))
-  (?facts collection/member ?fact))
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
+  (?effects collection/member ?effect)
+  (?effect = `(derive ?fact)))
 (concept (?f :app.do/assert* ?fact)
   (?f :syntax/form `(app/do {:assert #{... ?facts} ... _}))
   (?facts collection/member ?fact))
@@ -757,10 +757,11 @@ const CORE_FORM: &str = r#"
 /// The `effect` of the prelude with no formula: each part of its body is
 /// told by its shape, and each kind gathered.
 const EFFECT: &str = r#"
-(claim (:syntax.effect/assert* any) :dialog.syntax.effect/assert)
-(claim (:syntax.effect/retract* any) :dialog.syntax.effect/retract)
-(claim (:syntax.effect/premise* any) :dialog.syntax.effect/premise)
-(claim (:syntax.effect/writes* boolean) :dialog.syntax.effect/writes)
+(claim (:syntax.effect/assert* any) :syntax.of.effect/assert)
+(claim (:syntax.effect/retract* any) :syntax.of.effect/retract)
+(claim (:syntax.effect/premise* any) :syntax.of.effect/premise)
+(claim (:syntax.effect/write* any) :syntax.of.effect/write)
+(claim (:syntax.effect/writes* boolean) :syntax.of.effect/writes)
 
 (concept (?f :syntax.effect/assert* ?fact)
   (?f :syntax/form `(effect _ ... ?body))
@@ -773,8 +774,15 @@ const EFFECT: &str = r#"
 (concept (?f :syntax.effect/premise* ?part)
   (?f :syntax/form `(effect _ ... ?body))
   (?body collection/member ?part)
-  (unless (?part = `(assert _)))
-  (unless (?part = `(retract _))))
+  (unless (?f :syntax.effect/write* ?part)))
+(concept (?f :syntax.effect/write* ?part)
+  (?f :syntax/form `(effect _ ... ?body))
+  (?body collection/member ?part)
+  (?part = `(assert ?fact)))
+(concept (?f :syntax.effect/write* ?part)
+  (?f :syntax/form `(effect _ ... ?body))
+  (?body collection/member ?part)
+  (?part = `(retract ?fact)))
 (concept (?f :syntax.effect/writes* true) (?f :syntax.effect/assert* _))
 (concept (?f :syntax.effect/writes* true) (?f :syntax.effect/retract* _))
 
