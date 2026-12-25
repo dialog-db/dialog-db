@@ -13,6 +13,7 @@ use std::fmt;
 
 use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
+use crate::planner::as_stored;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
@@ -122,6 +123,15 @@ impl Equality {
             }
             _ => term.clone(),
         };
+        // A member beside a read that rounds is the number the record holds,
+        // as a read of `any` gives it (`as_stored`).
+        let member = |term: &Term<Any>| match (term.name(), leaf(term).kind()) {
+            (Some(name), Some(kind)) if term.kind().is_none() && types.meets_number(name) => {
+                let kind = as_stored(None, &kind).unwrap_or(kind);
+                Term::typed_var(name.to_string(), kind)
+            }
+            _ => leaf(term),
+        };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
         let side = |pattern: Pattern| match pattern {
@@ -132,7 +142,7 @@ impl Equality {
                         && term.name().is_some_and(|name| types.get(name).is_some())
                 }) =>
             {
-                composite.map_terms(&leaf)
+                composite.map_terms(&member)
             }
             composite => composite,
         };

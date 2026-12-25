@@ -120,7 +120,10 @@ async fn it_fires_on_the_number_its_heads_type_reads() -> Result<()> {
             }
         }
     }
-    // The body that joins `:b/any` answers only where both hold one number.
+    // That the bodies are asked at all: 292 rows today. The body that joins
+    // `:b/any` finds only the numbers that both hold as one (#1081). Fewer
+    // rows than this means a body no longer answers: a fault to look for, not
+    // a number to lower.
     assert!(rows > 280, "the bodies answer something: {rows}");
     assert!(
         wrong.is_empty(),

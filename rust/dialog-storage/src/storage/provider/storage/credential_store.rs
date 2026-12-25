@@ -158,26 +158,28 @@ where
     }
 
     /// Keep `credential` at `location`, refusing a name that already
-    /// keeps a key.
+    /// keeps a key, one another process or tab kept a moment ago included.
     async fn create(
         &self,
         location: &storage::Location,
         credential: Credential,
     ) -> Result<Credential, storage::StorageError> {
-        if self.load(location).await?.is_some() {
-            return Err(storage::StorageError::AlreadyExists(format!(
-                "{:?}/{}",
-                location.directory, location.name
-            )));
-        }
         let Some(space) = self.vault(&location.directory, true).await? else {
             return Err(failed("the credential store could not be opened"));
         };
         key(&location.name)
-            .save(credential.clone())
+            .create(credential.clone())
             .perform(&space)
             .await
-            .map_err(failed)?;
+            .map_err(|error| match error {
+                credential::CredentialError::AlreadyExists(_) => {
+                    storage::StorageError::AlreadyExists(format!(
+                        "{:?}/{}",
+                        location.directory, location.name
+                    ))
+                }
+                error => failed(error),
+            })?;
         self.kept.insert(
             credential.did(),
             (location.directory.clone(), location.name.clone()),

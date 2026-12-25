@@ -12,6 +12,7 @@ use std::{
     str::FromStr,
 };
 
+use super::composite::{Body, Read};
 use crate::Blake3Hash;
 use crate::{Composite, DialogCorpusError, Entity, Relation, TypeError, make_reference};
 use base58::{FromBase58, ToBase58};
@@ -509,6 +510,14 @@ impl Serialize for Value {
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Read::deserialize(deserializer)?
+            .value()
+            .map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Read {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(ValueVisitor)
     }
 }
@@ -554,14 +563,16 @@ impl<'de> Deserialize<'de> for Integral {
 /// unless it is negative.
 struct ValueVisitor;
 
+const TWO_TYPES: &str = "a tagged value names one type";
+
 impl<'de> de::Visitor<'de> for ValueVisitor {
-    type Value = Value;
+    type Value = Read;
 
     fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str("a value, tagged by its type entity or bare")
     }
 
-    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
         let Some(name) = map.next_key::<String>()? else {
             return Err(de::Error::custom("an empty map names no type"));
         };
@@ -605,15 +616,18 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 | ValueDataType::CompositeRecord
                 | ValueDataType::Tuple
                 | ValueDataType::List => {
-                    let composite: Composite = map.next_value()?;
-                    let value = Value::Composite(composite);
-                    if !kind.holds(&value) {
+                    let Body(read) = map.next_value()?;
+                    if !read.holds(kind) {
+                        let value = read.value().map_err(de::Error::custom)?;
                         return Err(de::Error::custom(format!(
                             "{value:?} is not a {}",
                             kind.uri()
                         )));
                     }
-                    value
+                    if map.next_key::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::custom(TWO_TYPES));
+                    }
+                    return Ok(read);
                 }
                 // Any number (`number:`) or one a sized number type holds
                 // (`natural:8` .. `integer:128`), read as its bare spelling reads and
@@ -630,66 +644,66 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 }
             };
         if map.next_key::<de::IgnoredAny>()?.is_some() {
-            return Err(de::Error::custom("a tagged value names one type"));
+            return Err(de::Error::custom(TWO_TYPES));
         }
-        Ok(value)
+        Ok(Read::Value(value))
     }
 
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Read, E> {
         self.visit_string(text.to_owned())
     }
 
-    fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
-        Ok(match Entity::from_str(&text) {
+    fn visit_string<E: de::Error>(self, text: String) -> Result<Read, E> {
+        Ok(Read::Value(match Entity::from_str(&text) {
             Ok(entity) => Value::Entity(entity),
             Err(_) => Value::String(text),
-        })
+        }))
     }
 
-    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Value, E> {
-        Ok(Value::Boolean(boolean))
+    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Read, E> {
+        Ok(Read::Value(Value::Boolean(boolean)))
     }
 
-    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural.into()))
+    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural.into())))
     }
 
-    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural))
+    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural)))
     }
 
-    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Value, E> {
+    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Read, E> {
         self.visit_i128(integer.into())
     }
 
-    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Value, E> {
-        Ok(match u128::try_from(integer) {
+    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Read, E> {
+        Ok(Read::Value(match u128::try_from(integer) {
             Ok(natural) => Value::UnsignedInt(natural),
             Err(_) => Value::SignedInt(integer),
-        })
+        }))
     }
 
-    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Value, E> {
+    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Read, E> {
         if float.is_nan() {
             return Err(E::custom("NaN is not a value"));
         }
-        Ok(Value::Float(float))
+        Ok(Read::Value(Value::Float(float)))
     }
 
-    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes.to_vec()))
+    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes.to_vec())))
     }
 
-    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes))
+    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 
-    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Read, A::Error> {
         let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(byte) = seq.next_element::<u8>()? {
             bytes.push(byte);
         }
-        Ok(Value::Bytes(bytes))
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 }
 

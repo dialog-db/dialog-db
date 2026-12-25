@@ -1069,7 +1069,7 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
 /// stored. Read through the other read's type, a stored `4.3` would be the
 /// natural `4`, which it is not. `None` where `own` does not hold every
 /// number as it is, or the variable holds none.
-fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
+pub(crate) fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
     (holds_every_number(own) && numbers(inferred).is_some())
         .then(|| inferred.reading_every_number())
 }
