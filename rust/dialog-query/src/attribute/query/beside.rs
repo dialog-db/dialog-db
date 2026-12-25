@@ -113,6 +113,7 @@ mod tests {
     use futures_util::future::join;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
+    use tokio::task::yield_now;
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -163,7 +164,7 @@ mod tests {
                 let question = async { Ok(question.await.expect("an answer")) };
                 let (answered, ()) =
                     join(beside(question, rows(count, &taken), |rows| rows), async {
-                        tokio::task::yield_now().await;
+                        yield_now().await;
                         assert_eq!(taken.load(Ordering::SeqCst), count.min(1));
                         answer.send(derived).expect("the question is waited for");
                     })
@@ -186,7 +187,7 @@ mod tests {
     async fn it_gives_an_error_of_the_selection_again() -> Result<()> {
         let failed = || EvaluationError::Store("the selection failed".into());
         let pending = |answer: Result<bool, EvaluationError>| async {
-            tokio::task::yield_now().await;
+            yield_now().await;
             answer
         };
         let selection = || stream::iter([Err(failed())]);
