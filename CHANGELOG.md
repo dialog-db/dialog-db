@@ -113,6 +113,10 @@ What this changes for you:
   wrote the version replaced, from the new `BufferedBatch::take_replaced`. Use
   it to amend a commit whose replacements may not last. A transaction does this
   for its `amend()`.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for a hundred: they are settled together,
+  up to 256 at once.
 - A value already lost does not come back: assert it again.
 
 Why: nobody retracted the other value.
