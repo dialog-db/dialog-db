@@ -652,8 +652,9 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
 /// `form` comes to.
 fn unheld(form: &str, rules: &[String]) -> String {
     format!(
-        "the branch holds no rule of {form}, which would be {}: retracted since, it defines \
-         nothing; stored by an earlier release, it is found once the branch's rules are upgraded \
+        "the branch holds no rule of {form}, which would be {}, so it defines nothing: it was \
+         retracted, or a name in it is read here by another definition than its author knew; \
+         stored by an earlier release, it is found once the branch's rules are upgraded \
          (`Branch::upgrade_rules`)",
         rules.join(", ")
     )
@@ -1127,8 +1128,9 @@ pub enum Error {
     BangClaim(String, String, String),
     /// A form of a document a host said is on its branch
     /// ([`landed()`]), of which the branch holds no rule: the form, and the
-    /// rules it comes to. It defines nothing. The rules were retracted, or
-    /// the branch holds them in the format, and so under the identity, of an
+    /// rules it comes to. It defines nothing. The rules were retracted, a name
+    /// in the form is read by another definition than its author knew, or the
+    /// branch holds them in the format, and so under the identity, of an
     /// earlier release: `Branch::upgrade_rules` first, and then
     /// [`landed()`] again.
     #[error("{}", unheld(.0, .1))]

@@ -864,3 +864,148 @@ async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Resul
     }
     Ok(())
 }
+
+/// Documents that one branch holds and a host that opens it once lost, or
+/// read as another author's, each shrunk from a random branch: every form of
+/// them stands, and comes to the rule its author stored.
+#[dialog_common::test]
+async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
+    let programs: [&[&[&str]]; 4] = [
+        &[&[
+            "(concept (?t :b/x ?n) (?t :a/x ?n))
+(claim (:a/x any) :app.one/ax)",
+            "(claim (:a/x text) :app.two/ax)",
+        ]],
+        // An effect whose relation is a concept's since.
+        &[&[
+            "(claim (:a/x text) :app.one/ax)",
+            "(claim (:a/y text) :app.one/ay)",
+            "(concept (?t :b/z ?n) (?t :a/x ?n))",
+            r#"(effect (?t :b/z _) :name :app.e/bz (assert (?t :a/y "e")))"#,
+            "(concept (?t :a/y ?n) (?t :b/z {:left ?n}))",
+        ]],
+        &[
+            &[
+                "(claim (:a/y text) :app.one/ay)
+(concept (?t :b/x ?n) (?t :a/y ?n))",
+                "(claim (:a/y any) :app.two/ay)",
+                "(concept (?t :b/z ?n) (?t :b/x ?n))",
+            ],
+            &["(claim (:b/x any) :app.two/bx)"],
+        ],
+        // Both authors write one form, each over claims of their own.
+        &[
+            &["(claim (:a/x any) :app.one/ax)
+(concept (?t :a/y ?n) (?t :a/x {:left ?n}))"],
+            &[
+                "(claim (:a/y text) :app.two/ay)
+(concept (?t :a/x {:left ?n}) (?t :a/y ?n))",
+                "(concept (?t :a/y ?n) (?t :a/x {:left ?n}))",
+            ],
+        ],
+    ];
+    let mut wrong = Vec::new();
+    for replicas in programs {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut stored: Vec<(&str, Vec<String>)> = Vec::new();
+        for documents in replicas {
+            let mut analyzer = Analyzer::new()?;
+            for document in *documents {
+                let checked = taken(check(&analyzer, document))?;
+                stored.push((document, rules(&checked)));
+                apply(&mut analyzer, &branch, &checked, &env).await?;
+            }
+        }
+        for order in orders(&replicas.concat()) {
+            let mut analyzer = Analyzer::new()?;
+            let documents = landed(&mut analyzer, &branch, &order, &env).await?;
+            for (text, document) in order.iter().zip(&documents) {
+                let author = stored.iter().find(|(known, _)| known == text);
+                let said = refusals(document);
+                if !said.is_empty() || author.map(|(_, of)| of) != Some(&rules(document)) {
+                    wrong.push(format!("{text}: {said:?}: {order:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// The rules `checked` stores, each by its entity.
+fn rules(checked: &Checked) -> Vec<String> {
+    let steps = checked.steps().iter();
+    let mut rules: Vec<String> = steps
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect();
+    rules.sort();
+    rules
+}
+
+/// Two authors, each knowing its own documents alone, claim the same names
+/// for attributes and types of their own, and write concepts and effects over
+/// them. Whatever they wrote is in force, told in any order.
+#[dialog_common::test]
+async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<()> {
+    const NAMES: [&str; 4] = ["a/x", "a/y", "b/x", "b/z"];
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..100 {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut authors = [Analyzer::new()?, Analyzer::new()?];
+        let mut stored: Vec<(String, Vec<String>)> = Vec::new();
+        for _ in 0..4 + dice.roll(6) {
+            let who = dice.roll(2);
+            let mut forms = Vec::new();
+            for _ in 0..1 + dice.roll(2) {
+                let (name, read) = (NAMES[dice.roll(4)], NAMES[dice.roll(4)]);
+                let own = name.replace('/', "");
+                let form = match dice.roll(5) {
+                    0 | 1 => {
+                        let kind = ["text", "any", "integer"][dice.roll(3)];
+                        format!(
+                            "(claim (:{name} {kind}) :app.{}/{own})",
+                            ["one", "two"][who]
+                        )
+                    }
+                    2 => format!(
+                        r#"(effect (?t :{read} _) :name :app.e/{own} (assert (?t :{name} "e")))"#
+                    ),
+                    _ => {
+                        let mut value = || ["?n", "?n", "{:left ?n}"][dice.roll(3)];
+                        format!(
+                            "(concept (?t :{name} {}) (?t :{read} {}))",
+                            value(),
+                            value()
+                        )
+                    }
+                };
+                forms.push(form);
+            }
+            let text = forms.join("\n");
+            let checked = check(&authors[who], &text);
+            let again = stored.iter().any(|(known, _)| *known == text);
+            if again || checked.refusals().next().is_some() {
+                continue;
+            }
+            apply(&mut authors[who], &branch, &checked, &env).await?;
+            stored.push((text, rules(&checked)));
+        }
+        for at in (1..stored.len()).rev() {
+            stored.swap(at, dice.roll(at + 1));
+        }
+        let texts: Vec<&str> = stored.iter().map(|(text, _)| text.as_str()).collect();
+        let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+        for ((text, of), document) in stored.iter().zip(&documents) {
+            assert_eq!(refusals(document), [], "{text}: {texts:?}");
+            assert_eq!(*of, rules(document), "{text}: {texts:?}");
+        }
+    }
+    Ok(())
+}

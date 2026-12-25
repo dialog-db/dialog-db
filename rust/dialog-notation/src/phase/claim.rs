@@ -2105,8 +2105,13 @@ impl Relations {
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
-    /// write instead leaves out a relation that is itself derived.
+    /// write instead leaves out a relation that is itself derived. A
+    /// document already on the branch is refused for what it derives itself
+    /// alone: what others derive into came after it, or unknown to it.
     pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
+        if matches!(&self.own.0, Some(own) if !own.derived.contains(attribute)) {
+            return None;
+        }
         let (name, reads) = self.derived.get(attribute)?;
         let derived = |read: &str| {
             let short = read.trim_start_matches(':');

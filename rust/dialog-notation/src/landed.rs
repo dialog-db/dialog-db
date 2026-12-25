@@ -54,6 +54,12 @@ const ANEW: usize = 4;
 /// form it came of is set aside: what is lost is what the form defines for
 /// documents to come.
 ///
+/// A form can come to a rule the branch holds by more than one reading, where
+/// several authors wrote it over definitions of their own. Any of those may
+/// then be taken, with nothing reported: the rules answer as they were
+/// stored, and a document to come reads the form's relation as the reading
+/// taken defines it.
+///
 /// What a document says of a rule is not taken from its text: a rule may
 /// have been retracted since, or retracted and written again. A form whose
 /// rules the branch does not hold defines nothing, [`Error::Unheld`]. A
@@ -461,6 +467,8 @@ struct Readings<'a> {
     /// The forms of each that only write facts or ask, which define nothing:
     /// what they wrote is on the branch, however they would read now.
     says: Vec<BTreeSet<usize>>,
+    /// Whether each only claims names, and so rests on nothing of others.
+    claims: Vec<bool>,
     /// The claims each document is read without, as its author did not know
     /// them.
     hidden: Vec<Hidden>,
@@ -498,6 +506,7 @@ impl<'a> Readings<'a> {
             writing,
             forms: texts.iter().map(|text| forms(text)).collect(),
             says: texts.iter().map(|text| says(text)).collect(),
+            claims: texts.iter().map(|text| claims(text)).collect(),
             hidden: vec![Hidden::new(); texts.len()],
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
@@ -830,6 +839,9 @@ impl<'a> Readings<'a> {
     /// Not by itself: it gives what it gave again, and a concept that reads
     /// itself would be typed from its own type, a level deeper every round.
     fn reads_by(&self, at: usize, given: &Given) -> BTreeSet<usize> {
+        if self.claims[at] {
+            return BTreeSet::new();
+        }
         let mut by = self.given_to(at, &given.giving);
         #[cfg(test)]
         if self.whole {
@@ -1064,6 +1076,13 @@ fn says(text: &str) -> BTreeSet<usize> {
         .filter(|(_, tree)| says(tree))
         .map(|(at, _)| at)
         .collect()
+}
+
+/// Whether `text` has no form but claims.
+fn claims(text: &str) -> bool {
+    trees(text)
+        .iter()
+        .all(|tree| tree.applies() == Some("claim"))
 }
 
 /// `name` as names that are taken for each other are the same: without the
