@@ -68,6 +68,71 @@ and repeatable.
   (`commit-n`, `push-n`): what a writer uploads, in objects, bytes and
   rounds.
 
+- **merge** (`src/merge.rs`): a replica that holds only the root merges
+  one overwritten fact of its own with one from upstream, over 300 to
+  5,000 facts (`merge-n`), a new fact a side over 1,000
+  (`merge-new-1000`), a retracted one over 2,000 (`merge-deleted-2000`),
+  100 from upstream over 5,000
+  (`merge-theirs-many`) and 200 a side over 2,000 (`merge-both-many`),
+  then pushes (`push-n`). What a cold merge waits for depends on where the
+  tree's seams and the changed facts fall, so a change can save round
+  trips over one tree and cost them over another: each size runs over
+  eight trees of eight fixed seeds, `merge-n` adds them up, and
+  `merge-n#t` is the round trips over tree `t` alone, so that no tree
+  makes up for another.
+- **layers** (`src/layers.rs`): the first operation of a cold replica over
+  a stack of one and of three durable layers, each holding 300 rules it
+  does not use, and the primary 200: opening the stack, reading a relation that is stored, one
+  rule away and three rules away, committing a fact and a rule, and
+  syncing (`open-n`, `stored-n`, `derived-n`, `chained-n`, `fact-n`,
+  `rule-n`, `sync-n`), added up over four trees and, as `open-n#t`, the
+  round trips over each. `fact-0` commits a fact to a branch with no
+  layer, `stored-0`, `derived-0` and `chained-0` read one whose primary
+  holds the 200 rules, and `stored-n-lean`, `derived-n-lean` and `chained-n-lean` read
+  where the primary holds no rules. `none` turns fetching
+  ahead off everywhere else; here each phase also runs with it on
+  (`stored-n-ahead`), since a change can shorten one and lengthen the
+  other. `few-n` and `few-n-ahead` read a relation one rule away over no
+  layer, in a space of 40 facts, a chain of 30 rules and 60 or 100 more
+  that nothing reads, whose tree is a root and a few leaves.
+
+- **commit** (`src/commit.rs`): a replica that holds only the root of a
+  space of 5,000 facts writes to 1, 10, 100 and 1,000 of its entities in one
+  commit, spread evenly: a fact of another attribute (`commit-new-n`),
+  another value of the held one (`commit-replaced-n`), or its retraction
+  (`commit-retracted-n`), added up over four trees and, as
+  `commit-new-n#t`, the round trips over each. What the facts of a commit
+  read does not depend on one another, so the round trips follow the
+  height of the tree and not the number of facts.
+- **documents** (`src/documents.rs`): a replica that holds only the root of
+  a stack of 1,000 documents joins the title of each, the layer it is shared
+  with and its note in that layer, over one layer and over three: all of
+  them (`all-n`), or the fifth of them that is open (`open-n`), and the same
+  where each is shared with all three layers (`all-3-every`). `whole-n`
+  joins two or three relations of 1,500 entities, each read whole, on a
+  branch with no layers. Each fetches
+  on demand and once ahead (`all-n-ahead`), over four trees. The planner
+  estimates the premises of a join, which a relation read alone does not
+  need, so what this costs does not show in `layers`.
+- **numbers** (`src/numbers.rs`): a replica that holds only the root reads a
+  concept of two fields with one of them given, a number that one in 16 of
+  16,000 entities holds: of fields of many values and of one (`many-16`,
+  `one-16`), and through a rule (`many-16-rule`), on demand and ahead. The
+  engine can
+  merge the ranges of the two fields or look the second up for each entity,
+  which is a round trip after another.
+- **follow** (`src/follow.rs`): a replica that holds only the root does two
+  things, one after the other: a read or the first poll of a live query and
+  then the commit of a fact (`read-fact`, `poll-fact`), a read and then the
+  commit of a rule (`read-rule`), and two commits (`fact-fact`). Over no
+  layer, one and three, with 0, 30 and 400 rules nothing reads in the primary
+  and in each layer (`read-fact-3-400`), on demand and ahead. A phase is the
+  two together, and `:second` the round trips of the second alone, since what
+  the first leaves behind decides what the second waits for.
+
+`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` run on `none` alone: they exist
+for the chain, which no link model changes.
+
 Each module's docs state what its phases read and write against the
 code paths that serve them.
 
@@ -88,8 +153,10 @@ cargo run -p dialog-soak --release -- run --network custom \
 DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobile
 ```
 
-Every scenario seeds the same space (`--entities`, `--commits`,
-`--members`) before its measured phases.
+The join, catch-up and writer scenarios seed the same space
+(`--entities`, `--commits`, `--members`) before their measured phases;
+`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` make spaces of their own and take
+none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
 (a 4G-ish link: 80 ms RTT, 120 ms redeem, 20 Mbit/s), `browser` (the
@@ -109,22 +176,33 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer`) over
-every profile, each configuration three times, and keeps the median run.
-Under the default fixed seed the repeats must agree (the same seeded root,
-and on `none` the same requests, bytes, duplicates and blob opens in every
-phase) or the sweep fails: something the seed does not reach moved the
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers,follow`)
+over every profile (`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` over `none` alone), each
+configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
+and on `none` the same requests, bytes, duplicates, blob opens and chain in
+every phase) or the sweep fails: something the seed does not reach moved the
 tree. The chain is exact in every phase but one: the join's `filtered`
 reads 106 instead of 107 in about one run in ten (one read-ahead joins the
-round of the read beside it), so it is left to the compare's slack. With `DIALOG_SOAK_SEED=random`
+round of the read beside it), so it alone is left to the compare's slack
+(`INEXACT_CHAINS` in `src/scenario.rs`). With `DIALOG_SOAK_SEED=random`
 each run draws its own seed, so the repeats exercise the spread identities
 cause (a leaf seam moves, and a block or two with it between phases).
 
+A read that fetches ahead issues requests in the instant it ends, and gives
+them up as it does. How many got out is the order its tasks were polled in,
+so on `none` they count neither as requests nor as a round. Each phase says
+how many there were (`given_up`), and the compare names the phases that had
+any; nothing gates them.
+
 The `none` profile run under the baseline's seed is exact, so the gate
-holds it tight in every phase; shaped profiles, and a `none` run under
+holds it tight in every phase, and allows no round trip more in any whose
+chain is exact: a round trip is what a user waits for, and one more is the
+change's; shaped profiles, and a `none` run under
 another seed, gate their lazy-join and download totals loosely, and every
 profile gates duplicate fetches per phase (see the `dialog_soak::compare`
-module docs). The nightly `soak:sync` arm runs this against the
+module docs). A phase or a report on one side only, a report with no phases
+and a phase that no longer counts its round trips fail by name; the files of
+a profile the sweep did not run are left alone. The nightly `soak:sync` arm runs this against the
 checked-in baseline under `soak/baseline` with random seeds, so variance
 is still exercised there. The pull-request workflow's `Replication gate`
 job (`soak:gate`) runs the `none` profile alone, under the fixed seed,

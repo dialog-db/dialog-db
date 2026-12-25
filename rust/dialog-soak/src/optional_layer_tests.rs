@@ -197,6 +197,7 @@ fn cost(
 /// whose layer holds a note, and failed over one layer.
 #[test]
 fn it_reads_an_optional_field_in_a_bound_layer_for_the_cost_of_its_ranges() -> Result<()> {
+    let _counting = crate::COUNTING.blocking_lock();
     // Of 1,000 documents: the layers, whether each document is shared with
     // every one, whether one scan drives the read, whether the reader fetches
     // ahead, and the round trips and requests it takes. A smaller tree

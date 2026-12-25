@@ -59,7 +59,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RunArgs {
-    /// Scenario: join, catchup or writer.
+    /// Scenario: join, catchup, writer, merge, layers, commit, documents, numbers or follow.
     #[arg(long, default_value = "join")]
     scenario: Kind,
 
@@ -132,7 +132,7 @@ struct SweepArgs {
     #[arg(long, default_value_t = 3)]
     repeats: usize,
 
-    /// Scenarios to sweep: join, catchup, writer.
+    /// Scenarios to sweep: join, catchup, writer, merge, layers, commit, documents, numbers, follow.
     #[arg(long, value_delimiter = ',', default_values_t = Kind::ALL)]
     scenarios: Vec<Kind>,
 
@@ -168,7 +168,7 @@ struct CompareArgs {
 
     /// The first directory is another commit's sweep, not the baseline
     /// files: reports on one side only, or seeded differently, are
-    /// reported rather than skipped or failed.
+    /// reported rather than failed.
     #[arg(long)]
     base: bool,
 
@@ -320,6 +320,12 @@ fn main() -> Result<ExitCode> {
             if comparison.passed() {
                 println!("\nno regressions");
                 return Ok(ExitCode::SUCCESS);
+            }
+            if !comparison.missing.is_empty() {
+                println!("\n{} on one side only:", comparison.missing.len());
+                for line in &comparison.missing {
+                    println!("  {line}");
+                }
             }
             println!(
                 "\n{} regression(s) over {:.0}% threshold{}:",

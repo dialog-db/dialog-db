@@ -80,6 +80,28 @@ if [ "$(wc -c <"$body")" -gt "$limit" ]; then
   mv "$body.short" "$body"
 fi
 
+if [ "$(wc -c <"$body")" -gt "$limit" ]; then
+  # Then the rows of a scenario or phase the base has not got: there is
+  # nothing to compare them with, and a new scenario has thousands.
+  awk -F ' *[|] *' '
+    $5 == "–" && /[|] not gated [|]$/ { dropped++; next }
+    { print }
+    END { if (dropped) print "\n_" dropped " rows the base has no count for omitted for length; the job summary has them._" }' \
+    "$body" >"$body.short"
+  mv "$body.short" "$body"
+fi
+
+if [ "$(wc -c <"$body")" -gt "$limit" ]; then
+  # Then whatever is past the limit, by whole lines. Why a gate failed is
+  # at the head of its section, and the job summary has every row.
+  LC_ALL=C awk -v limit="$limit" '
+    { size += length($0) + 1 }
+    size > limit - 200 { exit }
+    { print }' "$body" >"$body.short"
+  printf '\n_Cut here for length; the job summary has the rest._\n' >>"$body.short"
+  mv "$body.short" "$body"
+fi
+
 if [ -z "$pr" ]; then
   exit 0
 fi
