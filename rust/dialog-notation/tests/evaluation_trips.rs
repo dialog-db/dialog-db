@@ -34,6 +34,16 @@ const HELD: usize = 400;
 /// storing them leaves the tree as deep as it was.
 const FACTS: usize = 20;
 
+/// How many concepts it holds, each a rule: enough that the rules, and the
+/// index that finds them, are blocks of their own.
+const RULES: std::ops::Range<usize> = 8..308;
+
+/// A document that uses four names.
+const RULE_AND_EFFECT: &str = "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+     (claim (:k400/loud text) :app.k400/loud)
+     (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
+     (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
+
 /// Where a document's names come from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Names {
@@ -41,6 +51,19 @@ enum Names {
     Stored,
     /// Told the analyzer by an earlier document.
     Told,
+}
+
+/// The stacks measured, by how many layers each has, and whether the replica
+/// may fetch ahead of what it reads.
+const OVER: [(usize, bool); 3] = [(1, false), (1, true), (3, false)];
+
+/// What the replica read before the document measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Before {
+    /// Nothing: it holds no block of the tree.
+    Nothing,
+    /// The names the document uses, looked up for another document.
+    Names,
 }
 
 /// The round trips the document waited for one after another, and the
@@ -85,6 +108,25 @@ fn claiming() -> Vec<(&'static str, String, String)> {
         ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
         ("1 claim, 1 select of all", claim(7) + &all_of(7), all_of(7)),
         ("16 claims, 16 selects", reads_all, only_reads),
+        (
+            "16 claims, 16 selects of all",
+            names().map(|at| claim(at) + &all_of(at)).collect(),
+            names().map(all_of).collect(),
+        ),
+        (
+            "2 claims, 1 rule",
+            claim(7)
+                + "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+                   (claim (:k400/loud text) :app.k400/loud)",
+            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim (:k400/loud text) :app.k400/loud)"
+                .to_string(),
+        ),
+        (
+            "claims, rule and effect",
+            [7, 99, 200, 300].map(claim).concat() + RULE_AND_EFFECT,
+            RULE_AND_EFFECT.to_string(),
+        ),
         ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
         ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
         (
@@ -113,20 +155,31 @@ fn documents() -> Vec<(&'static str, String)> {
         // The name gives the relation, and only that its facts.
         ("every fact of one name", all_of(7)),
         ("every fact of 16 names", names().map(all_of).collect()),
+        // The rule is stored where what it says puts it.
         (
-            "rule and effect",
+            "a rule that reads a name",
             "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
-             (claim (:k400/loud text) :app.k400/loud)
-             (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
-             (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))"
+             (claim (:k400/loud text) :app.k400/loud)"
                 .to_string(),
         ),
+        ("rule and effect", RULE_AND_EFFECT.to_string()),
     ]
 }
 
 /// What evaluating `text` costs a replica that pulled the head and holds no
 /// block of the tree, over a stack of `layers` layers.
 async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Cost> {
+    cost_after(Before::Nothing, text, names, layers, ahead).await
+}
+
+/// What [`cost`] gives, after the replica read what `before` says.
+async fn cost_after(
+    before: Before,
+    text: &str,
+    names: Names,
+    layers: usize,
+    ahead: bool,
+) -> Result<Cost> {
     simulation::configure(None);
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -169,6 +222,9 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     let claims: String = (0..HELD).map(claim).collect();
     let mut held = claims.clone();
     held.push_str("(assert (id:0 :k0/v \"first\"))");
+    held.extend(
+        RULES.map(|at| format!("(concept (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")),
+    );
     let mut author = Analyzer::new()?;
     let checked = check(&author, &held);
     apply(&mut author, &upstream, &checked, &operator).await?;
@@ -261,6 +317,22 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         let told = check(&analyzer, &claims);
         analyzer.applied(&told);
     }
+    if before == Before::Names {
+        let other: String = (0..16)
+            .map(|at| at * 23)
+            .chain([7, 99, 200, 300])
+            .map(|at| format!("(select (id:{at}-9 :k{at}/v ?x))\n"))
+            .collect();
+        let analyzer = Analyzer::new()?;
+        let checked = match layers {
+            1 => check_on(&analyzer, &branch, &other, &session).await?,
+            _ => {
+                let stack = branch.stack().perform(&session).await?;
+                check_on(&analyzer, &stack, &other, &session).await?
+            }
+        };
+        assert_eq!(checked.refusals().next(), None);
+    }
     simulation::lockstep(true);
     simulation::reset_tally();
     let started = tokio::time::Instant::now();
@@ -308,32 +380,63 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     Ok(cost)
 }
 
-/// With the names of a document looked up in the database, evaluating it
-/// takes no more round trips than with an analyzer told them before, but for
-/// one: a document that does nothing but read every fact of one name, over a
-/// stack. Opening the stack read all that is known to be wanted, so the name
-/// is waited for, and only then is the relation known whose facts to read.
-/// On a branch alone the name is read beside the index of the rules.
+/// The names of a document are looked up beside what its evaluation reads
+/// first, so most documents wait no more round trips than with an analyzer
+/// told the names. Three kinds wait for one more on a replica that holds
+/// nothing yet, since what they read next is known by the name alone: every
+/// fact of a relation, by the relation; where a rule is stored, by what the
+/// rule says; and what a write of a relation a rule reads fires. With the
+/// claims written in the document none does
+/// ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
 #[tokio::test(start_paused = true)]
-async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
+async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = REMOTE.lock().await;
+    assert_eq!(
+        dearer(Before::Nothing).await?,
+        [1, 3]
+            .map(|layers| {
+                [
+                    "every fact of one name",
+                    "every fact of 16 names",
+                    "a rule that reads a name",
+                    "rule and effect",
+                ]
+                .map(|name| (layers, name, 1))
+            })
+            .concat()
+    );
+    Ok(())
+}
+
+/// Only the first use of a name on a replica waits for it: where the block
+/// it is in is held, a document waits as long as one told the names.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    assert_eq!(dearer(Before::Names).await?, []);
+    Ok(())
+}
+
+/// The documents that wait longer with their names looked up than told, after
+/// what `before` says: over how many layers, which, and how much longer.
+async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
     let mut dearer = Vec::new();
-    for layers in [1, 3] {
-        for ahead in [false, true] {
-            for (name, text) in documents() {
-                let told = cost(&text, Names::Told, layers, ahead).await?;
-                let stored = cost(&text, Names::Stored, layers, ahead).await?;
-                // Seen with `--nocapture`.
-                println!("{layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}");
-                if stored.trips > told.trips {
-                    dearer.push((layers, name, stored.trips - told.trips));
-                }
+    for (layers, ahead) in OVER {
+        for (name, text) in documents() {
+            let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
+            let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+            // Seen with `--nocapture`.
+            println!(
+                "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
+            );
+            if stored.trips > told.trips
+                && !dearer.contains(&(layers, name, stored.trips - told.trips))
+            {
+                dearer.push((layers, name, stored.trips - told.trips));
             }
         }
     }
-    let alone = (3, "every fact of one name", 1);
-    assert_eq!(dearer, [alone, alone]);
-    Ok(())
+    Ok(dearer)
 }
 
 /// A document that claims names the database holds the claims of already
@@ -344,20 +447,18 @@ async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
 async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
     let _alone = REMOTE.lock().await;
     let mut dearer = Vec::new();
-    for layers in [1, 3] {
-        for ahead in [false, true] {
-            for (name, claims, without) in claiming() {
-                let without = cost(&without, Names::Told, layers, ahead).await?;
-                for names in [Names::Told, Names::Stored] {
-                    let with = cost(&claims, names, layers, ahead).await?;
-                    // Seen with `--nocapture`.
-                    println!(
-                        "{layers} layers, ahead {ahead}, {name}, {names:?}: without {without:?}, \
+    for (layers, ahead) in OVER {
+        for (name, claims, without) in claiming() {
+            let without = cost(&without, Names::Told, layers, ahead).await?;
+            for names in [Names::Told, Names::Stored] {
+                let with = cost(&claims, names, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!(
+                    "{layers} layers, ahead {ahead}, {name}, {names:?}: without {without:?}, \
                          with {with:?}"
-                    );
-                    if with.trips > without.trips {
-                        dearer.push((layers, ahead, name, names, with.trips - without.trips));
-                    }
+                );
+                if with.trips > without.trips {
+                    dearer.push((layers, ahead, name, names, with.trips - without.trips));
                 }
             }
         }
