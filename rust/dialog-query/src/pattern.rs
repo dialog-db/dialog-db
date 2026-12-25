@@ -381,7 +381,7 @@ impl Pattern {
         // run: each variable of it then holds a list of what it took, which
         // is one deeper than what it took of a member.
         let mut inner: Vec<(&Pattern, bool)> = Vec::new();
-        let mut rest: Option<&Term<Any>> = None;
+        let mut rests: Vec<&Term<Any>> = Vec::new();
         match self {
             Pattern::Term(term) => {
                 leaves.push(LeafDepth {
@@ -393,21 +393,21 @@ impl Pattern {
             }
             Pattern::Map(map) => {
                 inner.extend(map.entries.iter().map(|(_, pattern)| (pattern, false)));
-                rest = map.rest.as_deref();
+                rests.extend(map.rest.as_deref());
             }
             Pattern::List(list) => {
                 inner.extend(list.items.iter().map(|pattern| (pattern, false)));
                 match list.each() {
                     Some(each) => inner.push((each, true)),
-                    None => rest = list.run(),
+                    None => rests.extend(list.run()),
                 }
                 inner.extend(list.after().iter().map(|pattern| (pattern, false)));
             }
             Pattern::Set(set) => {
                 for part in set.parts() {
                     match (part.is_run(), part.pattern()) {
-                        // The rest of a set is a set itself.
-                        (true, Pattern::Term(term)) => rest = Some(term),
+                        // What a run takes of a set is a set itself.
+                        (true, Pattern::Term(term)) => rests.push(term),
                         (run, pattern) => inner.push((pattern, run)),
                     }
                 }
@@ -422,7 +422,7 @@ impl Pattern {
                 }
             }
         }
-        leaves.extend(rest.map(|term| LeafDepth {
+        leaves.extend(rests.into_iter().map(|term| LeafDepth {
             term,
             builds: depth + 1,
             takes: depth,

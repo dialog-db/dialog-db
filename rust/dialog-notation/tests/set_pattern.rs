@@ -213,13 +213,13 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         (r#"#{["assert" ?a] ... ["retract" ?a]}"#, shared),
         (r#"#{... ["retract" ?a] ["assert" ?a]}"#, shared),
     ] {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let text = format!(
             "(claim (:order/effects any) :app.order/effects)\n\
              (claim (:order/first any) :app.order/first)\n\
              (deduce (?o :order/first 1) (?o :order/effects {pattern}))"
         );
-        let checked = check(&mut analyzer, &text);
+        let checked = check(&analyzer, &text);
         let refused: Vec<_> = checked
             .refusals()
             .filter_map(|refused| refused.refusal.clone())

@@ -3012,3 +3012,42 @@ fn it_builds_a_nested_pattern_as_the_value_its_parts_make() {
     wrong[3] = ("rest", &named);
     assert_eq!(pattern.build(&bind(&wrong)), None);
 }
+
+/// How deep each variable stands: a rest, and a run of a list or of a set,
+/// is a collection beside the one it is taken of, one shallower than a
+/// member; a variable under a run's pattern holds a list of what it took of
+/// each member, so it is one shallower where it is taken and no deeper where
+/// it is built. Every run of a set is a leaf, however many it has.
+#[dialog_common::test]
+fn it_says_how_deep_each_variable_of_a_pattern_stands() {
+    let run = |name: &str| SetPart::run(var(name));
+    let depths = |pattern: Pattern| {
+        let mut depths: Vec<(String, usize, usize)> = pattern
+            .depths()
+            .iter()
+            .map(|leaf| (leaf.term.to_string(), leaf.builds, leaf.takes))
+            .collect();
+        depths.sort();
+        depths
+    };
+    let leaf = |name: &str, builds, takes| (Term::<Any>::var(name).to_string(), builds, takes);
+
+    assert_eq!(depths(var("a")), [leaf("a", 0, 0)]);
+    assert_eq!(
+        depths(Pattern::List(
+            ListPattern::new([var("a")]).with_run(Term::var("b"))
+        )),
+        [leaf("a", 1, 1), leaf("b", 1, 0)]
+    );
+    assert_eq!(
+        depths(Pattern::set_of([run("a"), run("b")])),
+        [leaf("a", 1, 0), leaf("b", 1, 0)]
+    );
+    assert_eq!(
+        depths(Pattern::set_of([
+            SetPart::run(Pattern::list([var("a")])),
+            run("b"),
+        ])),
+        [leaf("a", 2, 1), leaf("b", 1, 0)]
+    );
+}
