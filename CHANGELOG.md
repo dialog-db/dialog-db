@@ -3866,14 +3866,14 @@ What this changes for you:
   one, with `... ?rest` as in a tuple. Parentheses that begin with a word or a
   keyword stay a call, a fold or a typed term, and `([:done :todo] ?v)` stays
   a variable typed by its cases. A list that begins with a word, a keyword
-  or a tuple, and the empty list, have no written form.
+  or a tuple, and the empty list, have no written form: an answer holds the
+  value, text shows it as `…`, as it shows bytes, and `Syntax::printed` refuses
+  it.
 - A read typed as one kind of composite, by its variable or by the field's
   declared type, finds that kind alone. A field declared `composite:map` also
   gave lists before.
 - The `list` aggregate gives a list, where it gave a tuple. `distinct`
   gives a set, as before, and a set is still of the type `composite:list`.
-- A variable typed as every type but a tuple is refused as a rule compiles
-  (`TypeError::UnencodableConstant`): a stored body reads it as any type.
 
 Why: with one kind, a form kept as a value needs a mark to tell a call from a
 tuple.
@@ -13971,13 +13971,12 @@ and names the rule.
 
 - A tuple and a list: a stored `[1 2]` keeps its bytes, its keys and its
   reference, and reads as the tuple it is. A rule a build of 0.6 stored that
-  says `list` for a tuple, in a pattern, in the type of a variable or in the
-  type of an attribute, reads as a rule over lists, which its entity does not
+  says `list` for a tuple, in a pattern, in the type of a variable (one that
+  lists every type among them) or in the type of an attribute, reads as a rule over lists, which its entity does not
   name: it is set aside, reported under `dialog.rule/invalid`, and left so by
   `Branch::upgrade_rules`, which reports it as undecodable. Save it again. A
   stored declaration of an attribute typed `composite:list` is no longer the
-  attribute its entity names either. A rule with a variable of any type is
-  installed under its new entity by the upgrade. A stored rule that folds
+  attribute its entity names either. A stored rule that folds
   with `list` concludes a list from now on. 0.5.0 has neither composites nor
   patterns. A build from before does not read a list, nor a body that says
   `tuple`.

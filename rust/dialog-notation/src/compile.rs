@@ -1238,18 +1238,25 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
-        // The empty list has no first item to stand where the parentheses
-        // take one, and no written form (see `Syntax::printed`).
-        Value::Composite(composite) if composite.is_list() && !composite.is_empty() => {
+        // A list parentheses do not say, an empty one or one whose first
+        // item would make them a call or a typed variable, stays the value
+        // it is, and is shown as what has no written form (see
+        // `Syntax::printed`): any tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => {
             let mut items = composite.items().map(|item| written(&item));
-            let first = items.next().unwrap_or(Syntax::Blank);
-            Syntax::Application(
-                Box::new(first),
-                Parameters {
-                    items: items.collect(),
-                    ..Parameters::default()
-                },
-            )
+            let tree = items.next().map(|first| {
+                Syntax::Application(
+                    Box::new(first),
+                    Parameters {
+                        items: items.collect(),
+                        ..Parameters::default()
+                    },
+                )
+            });
+            match tree {
+                Some(tree) if tree.as_list().is_some() => tree,
+                _ => Syntax::Constant(value.clone()),
+            }
         }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())

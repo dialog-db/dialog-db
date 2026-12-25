@@ -523,30 +523,25 @@ fn it_reads_an_infinite_bound_by_the_end_of_its_side() {
     }
 }
 
-/// Every type but a tuple is how a build before tuples wrote any type, and
-/// reads back so. A rule holding it would read back as another rule, so it
-/// is refused as it compiles, with absence admitted or not. Every type but
-/// one of the others is kept.
+/// Every type but one is a type of its own, a tuple's and a list's as any
+/// other, and is stored and read back as written.
 #[dialog_common::test]
-fn it_refuses_every_type_but_a_tuple_which_reads_back_as_any() {
-    let but = |without: Type| {
+fn it_reads_back_every_type_but_one() {
+    let mut seen = vec![
+        demanding_kind(Kind::from(Primitive::ALL))
+            .expect("compiles")
+            .this(),
+    ];
+    for without in Primitive::ALL.iter() {
         let mut kept = Primitive::EMPTY;
         for kind in Primitive::ALL.iter().filter(|kind| *kind != without) {
             kept = kept.union(Primitive::from(kind));
         }
-        kept
-    };
-    for kind in [but(Type::Tuple), but(Type::Tuple).union(Primitive::NOTHING)] {
-        let compiled = demanding_kind(Kind::from(kind));
-        assert!(
-            matches!(compiled, Err(TypeError::UnencodableConstant { .. })),
-            "{compiled:?}"
-        );
-    }
-    for without in Primitive::ALL.iter().filter(|kind| *kind != Type::Tuple) {
-        let rule = demanding_kind(Kind::from(but(without))).expect("compiles");
+        let rule = demanding_kind(Kind::from(kept)).expect("compiles");
         let read = DeductiveRule::decode(&rule.encode()).expect("reads back");
         assert_eq!(read.this(), rule.this(), "every type but {without:?}");
+        assert!(!seen.contains(&rule.this()), "every type but {without:?}");
+        seen.push(rule.this());
     }
 }
 

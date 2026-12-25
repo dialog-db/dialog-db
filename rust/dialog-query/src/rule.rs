@@ -30,7 +30,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
-use crate::type_system::wire::{is_all_but_tuples, uninhabited, unspellable};
+use crate::type_system::wire::{uninhabited, unspellable};
 use crate::types::Any;
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
@@ -1062,14 +1062,6 @@ fn encodable_constants(
     let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
         if let Some(bounds) = kind.as_ref().and_then(uninhabited) {
             return Err(TypeError::EmptyInterval { bounds });
-        }
-        // Every type but a tuple reads back as any type, so a rule holding
-        // it would read back as another.
-        if let Some(kind) = kind.as_ref().filter(|kind| is_all_but_tuples(kind)) {
-            return Err(TypeError::UnencodableConstant {
-                value: format!("{kind}"),
-                reason: "every type but a tuple is read back as any type".to_string(),
-            });
         }
         match kind.as_ref().and_then(unspellable) {
             Some((bound, reason)) => Err(TypeError::UnencodableConstant {

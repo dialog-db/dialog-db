@@ -40,6 +40,8 @@ enum Said {
     Declared,
     /// In the type of the variable the value binds.
     Typed,
+    /// In that type, among every other but the other of the two.
+    TypedAny,
 }
 
 /// The members a stored type of any value but none names.
@@ -48,10 +50,10 @@ const MEMBERS: [&str; 13] = [
     "tuple", "list", "symbol",
 ];
 
-const SAID: [Said; 3] = [Said::Pattern, Said::Declared, Said::Typed];
+const SAID: [Said; 4] = [Said::Pattern, Said::Declared, Said::Typed, Said::TypedAny];
 
 /// `note/heading(this) = h`, where `note/payload` of `this` is a value of
-/// `kind`, `tuple`, `list` or, typed, `any`, as `said`: `h` is its first item where a
+/// `kind`, `tuple` or `list`, as `said`: `h` is its first item where a
 /// pattern takes it apart, and the value itself where none does.
 fn taking(kind: &str, said: Said) -> Result<DeductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
@@ -71,10 +73,12 @@ fn taking(kind: &str, said: Said) -> Result<DeductiveRule> {
             } } },
             "where": { "this": var("this"), "payload": var("heading") }
         }),
-        Said::Typed => {
+        Said::Typed | Said::TypedAny => {
+            let other = if kind == "tuple" { "list" } else { "tuple" };
+            let any = matches!(said, Said::TypedAny);
             let members: serde_json::Map<_, _> = MEMBERS
                 .into_iter()
-                .filter(|member| kind == "any" || *member == kind)
+                .filter(|member| *member == kind || (any && *member != other))
                 .map(|member| (member.to_string(), json!({})))
                 .collect();
             read(json!({ "?": { "name": "heading", "type": { "type": members } } }))
@@ -158,7 +162,7 @@ async fn apart<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
         );
         let value = match said {
             Said::Pattern => text("a"),
-            Said::Declared | Said::Typed => payload(kind)?,
+            Said::Declared | Said::Typed | Said::TypedAny => payload(kind)?,
         };
         let taken = (format!("id:{kind}").parse()?, value);
         let repo = test_repo(session, peer).await;
@@ -275,40 +279,6 @@ async fn arrived<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
             .await
             .with_context(|| format!("{said:?}"))?;
     }
-    arrived_of_any(session, peer).await
-}
-
-/// A rule over any type says `list` too, among every type but a tuple. It
-/// reads as the rule it is, over tuples as well, and the upgrade installs
-/// it under its own entity.
-async fn arrived_of_any<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let rule = taking("any", Said::Typed)?;
-    let body: Ipld = serde_ipld_dagcbor::from_slice(&rule.encode())?;
-    let body = serde_ipld_dagcbor::to_vec(&as_before(body))?;
-    assert_ne!(body, rule.encode(), "a tuple is a type of its own");
-    let read = DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
-    assert_eq!(read.this(), rule.this(), "it reads as any type");
-
-    let repo = test_repo(session, peer).await;
-    let seeded = repo.branch("main").open().perform(session).await?;
-    seed(&seeded, session).await?;
-    let before: Entity = "rule:before".parse()?;
-    let branch = arrives_as(&repo, session, peer, &rule, &before, &body).await?;
-    assert_eq!(headings(&branch, session).await?, Vec::new());
-    let report = branch.upgrade_rules().perform(session).await?;
-    assert_eq!(
-        report.reinstalled,
-        vec![(before, rule.this())],
-        "{report:?}"
-    );
-    let branch = repo.branch("main").load().perform(session).await?;
-    assert_eq!(
-        headings(&branch, session).await?,
-        vec![
-            ("id:list".parse()?, payload("list")?),
-            ("id:tuple".parse()?, payload("tuple")?),
-        ]
-    );
     Ok(())
 }
 

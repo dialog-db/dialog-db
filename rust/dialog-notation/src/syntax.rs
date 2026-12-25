@@ -1420,8 +1420,12 @@ impl Syntax {
                 },
                 Value::Symbol(_) => Form::Symbol(data::spelled(value).unwrap_or_default()),
                 // A map or a list is written as the tree it is answered
-                // as, which reads back as that tree.
-                Value::Composite(_) => crate::compile::written(value).form(),
+                // as, which reads back as that tree. A list no tree says
+                // stays a value, and is shown as bytes are.
+                Value::Composite(_) => match crate::compile::written(value) {
+                    Syntax::Constant(_) => Form::Symbol(UNWRITTEN.into()),
+                    tree => tree.form(),
+                },
                 // Bytes have no written form: they are shown as `…`, which
                 // reads as a name and so as no value, and `printed`
                 // refuses them.
@@ -1467,8 +1471,9 @@ fn spread_forms(tree: &Syntax) -> Vec<Form> {
     ]
 }
 
-/// What bytes are shown as where a tree that holds them is shown: a
-/// name, so that it reads back as no value.
+/// What a value with no written form, bytes or a list parentheses do not
+/// say, is shown as where a tree that holds it is shown: a name, so that it
+/// reads back as no value.
 const UNWRITTEN: &str = "…";
 
 /// The float that is the same number as the decimal `value`, the one a
@@ -2535,6 +2540,19 @@ mod tests {
             assert!(
                 matches!(refused, Err(Error::Unsupported(_))),
                 "{items:?}: {refused:?}"
+            );
+            // Shown, it says so: no text of it reads back as another value.
+            let shown = list(items.clone());
+            assert_eq!(shown.to_string(), "…", "{items:?}");
+            let value = Value::Composite(Composite::list(items).expect("a list"));
+            let within = Value::Composite(
+                Composite::tuple([Value::UnsignedInt(1), value.clone()]).expect("a tuple"),
+            );
+            assert_eq!(Syntax::Constant(within).to_string(), "[1 …]");
+            assert_eq!(
+                crate::compile::written(&value),
+                Syntax::Constant(value),
+                "an answer holds the value itself"
             );
         }
     }

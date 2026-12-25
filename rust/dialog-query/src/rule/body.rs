@@ -109,8 +109,6 @@ use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
-use crate::type_system::wire::is_any_before_tuples;
-
 mod watch;
 
 /// The latest rule body format this release reads and writes: a rule
@@ -212,9 +210,6 @@ pub fn format_of(bytes: &[u8]) -> Option<u64> {
 pub fn says_list(bytes: &[u8]) -> bool {
     fn said(value: &Ipld) -> bool {
         match value {
-            // Any type was written as every type, `list` among them, and
-            // is read so still.
-            Ipld::Map(entries) if is_any_before_tuples(entries.keys().map(String::as_str)) => false,
             Ipld::Map(entries) => entries.iter().any(|(key, value)| match key.as_str() {
                 "list" => matches!(value, Ipld::List(_)) || is_member(value) || said(value),
                 "as" => *value == Ipld::String("composite:list".into()) || said(value),
@@ -669,21 +664,14 @@ mod tests {
     }
 
     /// A body says `list` in a pattern, in a member of a type and in the
-    /// type an attribute declares; not where it says a tuple, any type as an
-    /// earlier build wrote it, or an author's own name.
+    /// type an attribute declares; not where it says a tuple or an author's
+    /// own name.
     #[dialog_common::test]
     fn it_tells_a_body_that_says_list() {
         let body = |rule: serde_json::Value| {
             serde_ipld_dagcbor::to_vec(&serde_json::json!({ "format": 6, "rule": rule }))
                 .expect("a body")
         };
-        let any: serde_json::Map<String, serde_json::Value> = [
-            "bytes", "entity", "boolean", "text", "uint", "int", "float", "decimal", "record",
-            "map", "list", "symbol", "option",
-        ]
-        .map(|name| (name.to_string(), serde_json::json!({})))
-        .into_iter()
-        .collect();
         for (rule, says) in [
             (serde_json::json!({ "match": { "list": [] } }), true),
             (serde_json::json!({ "type": { "list": {} } }), true),
@@ -694,7 +682,6 @@ mod tests {
             (serde_json::json!({ "as": "composite:list" }), true),
             (serde_json::json!({ "match": { "tuple": [] } }), false),
             (serde_json::json!({ "type": { "tuple": {} } }), false),
-            (serde_json::json!({ "type": any }), false),
             (
                 serde_json::json!({ "list": { "?": { "name": "list" } } }),
                 false,
