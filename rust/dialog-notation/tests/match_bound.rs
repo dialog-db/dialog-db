@@ -755,14 +755,14 @@ fn it_checks_form_by_form_in_one_passs_budget() -> Result<()> {
     let text = format!("{chain}{}", costly(100, B30));
     let cheap = text.replace(&looked_for(), "");
     #[cfg(not(target_arch = "wasm32"))]
-    let start = std::time::Instant::now();
+    let start = dialog_common::time::Instant::now();
     let refused = form_refusals(&text)?;
     #[cfg(not(target_arch = "wasm32"))]
     let took = start.elapsed();
     assert!(!refuses_a_use(&refused), "{refused:?}");
     assert_eq!(refused.len(), 41, "{refused:?}");
     #[cfg(not(target_arch = "wasm32"))]
-    let start = std::time::Instant::now();
+    let start = dialog_common::time::Instant::now();
     assert_eq!(form_refusals(&cheap)?.len(), 41);
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -848,7 +848,7 @@ fn it_may_take_form_by_form_what_it_refuses_whole() -> Result<()> {
 fn timed<T>(run: impl FnOnce() -> T) -> (T, Option<std::time::Duration>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let start = std::time::Instant::now();
+        let start = dialog_common::time::Instant::now();
         let made = run();
         (made, Some(start.elapsed()))
     }

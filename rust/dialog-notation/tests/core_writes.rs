@@ -447,7 +447,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;
-            let start = std::time::Instant::now();
+            let start = dialog_common::time::Instant::now();
             let checked = check(&analyzer, &text);
             least = least.min(start.elapsed());
             anyhow::ensure!(checked.refusals().next().is_none(), "{count} refused");
