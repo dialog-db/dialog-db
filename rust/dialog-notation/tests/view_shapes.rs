@@ -45,6 +45,7 @@ fn analyzer() -> Result<Analyzer> {
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -60,8 +61,8 @@ fn selected(notebook: &str, select: &str) -> Result<Checked> {
 
 /// The refusals checking `notebook` gives.
 fn refusals(notebook: &str) -> Result<Vec<Error>> {
-    let mut analyzer = analyzer()?;
-    Ok(check(&mut analyzer, notebook)
+    let analyzer = analyzer()?;
+    Ok(check(&analyzer, notebook)
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
         .collect())
@@ -187,7 +188,8 @@ fn an_event_read_its_field_cannot_hold_is_refused() -> Result<()> {
     ] {
         let notebook = NOTEBOOK.replace("(:item/rename! {:item ?item :title .target.value})", send);
         let mut analyzer = analyzer()?;
-        let checked = check(&mut analyzer, &notebook);
+        let checked = check(&analyzer, &notebook);
+        analyzer.applied(&checked);
         let refused: Vec<Error> = checked
             .refusals()
             .filter_map(|refused| refused.refusal.clone())
@@ -201,7 +203,7 @@ fn an_event_read_its_field_cannot_hold_is_refused() -> Result<()> {
             "{send}: {refused:?}"
         );
         assert!(
-            check(&mut analyzer, "(select (app:main :app/list {:html ?html}))")
+            check(&analyzer, "(select (app:main :app/list {:html ?html}))")
                 .refusals()
                 .next()
                 .is_some(),
@@ -336,8 +338,8 @@ fn a_string_under_onclick_is_refused() -> Result<()> {
 /// The refusals checking `notebook` gives, asserting it installed and
 /// selected nothing: a refused document compiles to no step.
 fn refused_whole(notebook: &str) -> Result<Vec<Error>> {
-    let mut analyzer = analyzer()?;
-    let checked = check(&mut analyzer, notebook);
+    let analyzer = analyzer()?;
+    let checked = check(&analyzer, notebook);
     assert!(
         checked.steps().is_empty(),
         "a refused document compiles to nothing: {:?}",

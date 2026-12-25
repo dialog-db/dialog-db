@@ -42,6 +42,7 @@
 //! sound.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::mem;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
@@ -49,6 +50,7 @@ use futures_util::TryStreamExt as _;
 
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::query::fixpoint::bind_changed;
 use crate::concept::query::{ConceptQuery, read_within};
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
@@ -810,32 +812,14 @@ where
                 }
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    the.as_constant(),
-                    the.name(),
-                    attribute,
-                ) {
+                if !bind_changed(&mut matched, &mut scope, the, attribute) {
                     continue;
                 }
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    of.as_constant(),
-                    of.name(),
-                    Value::Entity(fact.of.clone()),
-                ) {
+                if !bind_changed(&mut matched, &mut scope, of, Value::Entity(fact.of.clone())) {
                     continue;
                 }
                 if matches!(bind, Bind::Exact { .. })
-                    && !bind_slot(
-                        &mut matched,
-                        &mut scope,
-                        is.as_constant(),
-                        is.name(),
-                        fact.is.clone(),
-                    )
+                    && !bind_changed(&mut matched, &mut scope, is, fact.is.clone())
                 {
                     continue;
                 }
@@ -869,11 +853,10 @@ where
                 for entity in entities {
                     let mut matched = Match::new();
                     let mut scope = Environment::new();
-                    if !bind_slot(
+                    if !bind_changed(
                         &mut matched,
                         &mut scope,
-                        this.as_constant(),
-                        this.name(),
+                        this,
                         Value::Entity(entity.clone()),
                     ) {
                         continue;
@@ -911,13 +894,7 @@ where
             for entity in entities {
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    of.as_constant(),
-                    of.name(),
-                    Value::Entity(entity.clone()),
-                ) {
+                if !bind_changed(&mut matched, &mut scope, of, Value::Entity(entity.clone())) {
                     continue;
                 }
                 for side in &sides {
@@ -1003,29 +980,237 @@ where
     Ok(reads)
 }
 
-/// Bind one premise slot from a changed value. A constant slot
-/// filters (the fact must match it); a named variable binds; a
-/// blank slot matches anything. Returns `false` when the fact
-/// cannot match the slot.
-fn bind_slot(
-    matched: &mut Match,
-    scope: &mut Environment,
-    constant: Option<&Value>,
-    name: Option<&str>,
-    value: Value,
-) -> bool {
-    if let Some(expected) = constant {
-        return *expected == value;
+/// What changed facts moved of the derived rows one premise reads: the
+/// entities a derivation through the premise may have been lost at, and
+/// those one may have been gained at, for the premise's entity slot.
+#[derive(Clone, Debug)]
+pub(crate) struct MovedRead {
+    /// The premise, by its position in the body.
+    pub premise: usize,
+    /// The premise's entity slot.
+    pub this: Term<Any>,
+    pub lost: BTreeSet<Entity>,
+    pub gained: BTreeSet<Entity>,
+}
+
+/// One concept reachable from a premise, as far as a change is concerned.
+struct Reachable {
+    /// Whether a changed fact is under an attribute its rules read.
+    touched: bool,
+    /// Whether it answers one of several derived rows, or folds them: a
+    /// row it gains may then be one it loses another for, which the side
+    /// of the change does not say.
+    picks: bool,
+    targets: Vec<Entity>,
+}
+
+/// What the changed facts moved of the derived rows the premises of each
+/// of `bodies` read, body by body: a concept's rows, and a relation's that
+/// rules derive. A premise the changes do not reach is left out. `None`
+/// when what moved cannot be bounded, and the caller must evaluate anew.
+///
+/// It asks no state from before the change, so a body that reads other
+/// entities is bounded only for the derivations the change produced: a
+/// fact withdrawn under one is a `None`, unless nothing it reads changed.
+pub(crate) async fn moved_reads<'a, Env>(
+    bodies: &[&[Premise]],
+    asserted: &[Fact],
+    retracted: &[Fact],
+    env: &'a Env,
+) -> Result<Option<Vec<Vec<MovedRead>>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let changes = changes_of(asserted, retracted);
+    let mut reads = Vec::with_capacity(bodies.len());
+    let mut roots = Vec::new();
+    for premises in bodies {
+        let read = reads_of(premises, env).await?;
+        roots.extend(read.iter().map(|read| read.target.concept.clone()));
+        reads.push(read);
     }
-    match name {
-        Some(name) => {
-            if matched.bind(&Term::<Any>::var(name), value).is_err() {
-                return false;
+    let reachable = reachable(roots, &changes, env).await?;
+
+    // Only what a change reaches is resolved further: a recursion beneath
+    // the premises, or a rule whose join cannot be bounded, costs nothing
+    // to a change none of its rules reads.
+    let mut touched = Vec::new();
+    for read in reads.iter().flatten() {
+        let mut beneath = BTreeSet::new();
+        let mut queue = vec![read.target.concept.this()];
+        while let Some(entity) = queue.pop() {
+            if beneath.insert(entity.clone()) {
+                queue.extend(reachable[&entity].targets.iter().cloned());
             }
-            scope.add(name);
-            true
         }
-        None => true,
+        if !beneath.iter().any(|entity| reachable[entity].touched) {
+            continue;
+        }
+        // A pick further down gains one row and loses another, and only
+        // the first is followed from there up.
+        let root = read.target.concept.this();
+        if beneath
+            .iter()
+            .any(|entity| *entity != root && reachable[entity].picks)
+        {
+            return Ok(None);
+        }
+        touched.push(read.target.clone());
+    }
+    let affected = if touched.is_empty() {
+        HashMap::new()
+    } else {
+        let states = States {
+            before: || None,
+            after: env,
+        };
+        match reached(touched, None, &changes, &states).await? {
+            Some(affected) => affected,
+            None => return Ok(None),
+        }
+    };
+
+    let mut moved = Vec::with_capacity(bodies.len());
+    for (premises, reads) in bodies.iter().zip(reads) {
+        let mut found = Vec::new();
+        for read in reads {
+            let root = read.target.concept.this();
+            let Some(heads) = affected.get(&read.target.key()) else {
+                continue;
+            };
+            if heads.before.is_empty() && heads.after.is_empty() {
+                continue;
+            }
+            let Some((this, bind, picks)) = read_slot(&premises[read.premise]) else {
+                return Ok(None);
+            };
+            let (mut lost, mut gained) = (heads.before.clone(), heads.after.clone());
+            if picks || reachable[&root].picks || bind == Bind::Optional {
+                lost.extend(gained.iter().cloned());
+                gained = lost.clone();
+            } else if bind == (Bind::Exact { negated: true }) {
+                mem::swap(&mut lost, &mut gained);
+            }
+            found.push(MovedRead {
+                premise: read.premise,
+                this,
+                lost,
+                gained,
+            });
+        }
+        moved.push(found);
+    }
+    Ok(Some(moved))
+}
+
+/// The entity slot of a premise that reads derived rows, how a row binds
+/// into it, and whether it reads one row of several.
+fn read_slot(premise: &Premise) -> Option<(Term<Any>, Bind, bool)> {
+    if let Some((query, negated)) = concept_premise(premise) {
+        let bind = if query.widens() {
+            Bind::Optional
+        } else {
+            Bind::Exact { negated }
+        };
+        return Some((query.terms.get("this")?.clone(), bind, false));
+    }
+    let picks = match premise {
+        Premise::Assert(Proposition::Attribute(query))
+        | Premise::Unless(Negation(Proposition::Attribute(query))) => query.cardinality(),
+        Premise::Assert(Proposition::OptionalAttribute(query)) => query.query().cardinality(),
+        _ => return None,
+    } == Cardinality::One;
+    let slots = attribute_premise(premise)?;
+    Some((slots.of.clone().into(), slots.bind, picks))
+}
+
+/// The reads of derived rows `premises` make: its concept premises, and
+/// its attribute premises over a relation some rule derives.
+async fn reads_of<'a, Env>(
+    premises: &[Premise],
+    env: &'a Env,
+) -> Result<Vec<DerivedRead>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut reads = derived_reads(premises, None, env).await?;
+    for (premise, read) in premises.iter().enumerate() {
+        if let Some((query, _)) = concept_premise(read) {
+            reads.push(DerivedRead {
+                premise,
+                target: Target::of(query, None),
+            });
+        }
+    }
+    Ok(reads)
+}
+
+/// Every concept reachable from `roots` through the rules that conclude
+/// it, recursion included.
+async fn reachable<'a, Env>(
+    roots: Vec<ConceptDescriptor>,
+    changes: &[Change<'_>],
+    env: &'a Env,
+) -> Result<HashMap<Entity, Reachable>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut found = HashMap::new();
+    let mut queue = roots;
+    while let Some(descriptor) = queue.pop() {
+        let entity = descriptor.this();
+        if found.contains_key(&entity) {
+            continue;
+        }
+        let elects = descriptor
+            .with()
+            .iter()
+            .any(|(_, field)| field.cardinality() == Cardinality::One);
+        let bundle = Provider::<SelectRules>::execute(env, descriptor).await?;
+        let mut node = Reachable {
+            touched: false,
+            picks: false,
+            targets: Vec::new(),
+        };
+        let mut rules = 0usize;
+        for rule in bundle.rules() {
+            rules += 1;
+            let premises = &rule.analysis().premises;
+            node.touched |= changes
+                .iter()
+                .any(|change| reading_attribute(premises, change.fact).next().is_some());
+            let mut reads = reads_of(premises, env).await?;
+            reads.retain(|read| read.target.concept.this() != entity);
+            // Electing among stored claims is learned of from the claims:
+            // the caller counts every claim of a cell that is read so as
+            // moved with one of them (`elected_attributes`).
+            let stored = reads.is_empty()
+                && rule.analysis().is_entity_local()
+                && !premises.iter().any(reads_many);
+            node.picks |= !rule.reduce().is_empty()
+                || (elects && !stored)
+                || reads.iter().any(|read| {
+                    read_slot(&premises[read.premise]).is_none_or(|(_, _, picks)| picks)
+                });
+            for read in reads {
+                node.targets.push(read.target.concept.this());
+                queue.push(read.target.concept);
+            }
+        }
+        node.picks |= elects && rules > 1;
+        found.insert(entity, node);
+    }
+    Ok(found)
+}
+
+/// Whether `premise` reads every claim of an attribute's cell.
+fn reads_many(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => query.cardinality() == Cardinality::Many,
+        Premise::Assert(Proposition::OptionalAttribute(query)) => {
+            query.query().cardinality() == Cardinality::Many
+        }
+        _ => false,
     }
 }
 
@@ -1339,6 +1524,80 @@ mod tests {
             Some(BTreeSet::from([bob])),
             "the row both badges undo is reached through either"
         );
+        Ok(())
+    }
+
+    /// What a change moves of the derived rows a body reads is bounded
+    /// where the rules that derive them allow it, so a kept recursion is
+    /// built anew for no other change: one no such rule reads moves
+    /// nothing, one to a concept of the changed entity alone moves that
+    /// entity on its side, and one withdrawn under a rule that reads other
+    /// entities, whose join is gone, is not bounded.
+    #[dialog_common::test]
+    async fn it_bounds_what_a_change_moves_of_the_derived_rows_read() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (alice, bob) = (Entity::new()?, Entity::new()?);
+        branch
+            .transaction()
+            .assert(the!("report/name").of(bob.clone()).is("Bob".to_string()))
+            .assert(the!("report/manager").of(bob.clone()).is(alice.clone()))
+            .assert(the!("report/mentor").of(bob.clone()).is(alice.clone()))
+            .assert(
+                the!("credential/badge")
+                    .of(alice.clone())
+                    .is("A".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let named = concept("name", "report/name", Type::String);
+        let managed = concept("manager", "report/manager", Type::Entity);
+        let mentoring = concept("mentor", "report/mentor", Type::Entity);
+        let badged = concept("badge", "credential/badge", Type::String);
+        let (mentored, rule) = mentored(&named, &managed, &mentoring, &badged)?;
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+
+        let local = [premise(&badged, &[("this", "who"), ("badge", "badge")])];
+        let absent = [unless(&badged, &[("this", "who")])];
+        let joined = [premise(&mentored, &[("this", "who"), ("name", "name")])];
+        let bodies: [&[Premise]; 3] = [&local, &absent, &joined];
+        let badge = [fact("credential/badge", &alice, "A")?];
+        let other = [fact("report/colour", &alice, "red")?];
+
+        for (asserted, retracted) in [(&other[..], &[][..]), (&[][..], &other[..])] {
+            let moved = moved_reads(&bodies, asserted, retracted, &env).await?;
+            let moved = moved.expect("a change nothing reads is bounded");
+            assert!(moved.iter().all(Vec::is_empty), "{moved:?}");
+        }
+
+        let sides = |moved: &[MovedRead]| -> Vec<(BTreeSet<Entity>, BTreeSet<Entity>)> {
+            moved
+                .iter()
+                .map(|read| (read.lost.clone(), read.gained.clone()))
+                .collect()
+        };
+        let (none, one) = (BTreeSet::new(), |of: &Entity| BTreeSet::from([of.clone()]));
+        let gained = moved_reads(&bodies, &badge, &[], &env)
+            .await?
+            .expect("an added badge is bounded");
+        assert_eq!(sides(&gained[0]), [(none.clone(), one(&alice))]);
+        assert_eq!(sides(&gained[1]), [(one(&alice), none.clone())]);
+        // It holds one name, of its rule's and any stored: the one it gains
+        // may be in the place of another.
+        assert_eq!(sides(&gained[2]), [(one(&bob), one(&bob))]);
+
+        let lost = moved_reads(&bodies[..2], &[], &badge, &env)
+            .await?
+            .expect("a badge is its holder's alone");
+        assert_eq!(sides(&lost[0]), [(one(&alice), none.clone())]);
+        assert_eq!(sides(&lost[1]), [(none, one(&alice))]);
+        assert!(moved_reads(&bodies, &[], &badge, &env).await?.is_none());
         Ok(())
     }
 

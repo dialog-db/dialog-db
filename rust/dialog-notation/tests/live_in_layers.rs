@@ -109,12 +109,19 @@ struct Space<E> {
 
 impl<E: Writer> Space<E> {
     async fn submit(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (staged, _) = stage(self.stack.transaction(), &checked, &self.env).await?;
+        let (staged, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.env,
+        )
+        .await?;
         staged.commit().publish().perform(&self.env).await?;
+        self.analyzer.applied(&checked);
         self.branch.refresh(&self.env).await?;
         Ok(())
     }
@@ -122,7 +129,7 @@ impl<E: Writer> Space<E> {
     /// Asserts that `select`, asked before `writes` and polled after each,
     /// says after each what it does asked anew.
     async fn agrees(&mut self, select: &str, writes: &[String]) -> Result<()> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         let queries: Vec<&Query> = (checked.steps().iter())
             .filter_map(|step| match step {
                 Step::Query(query) => Some(&**query),
@@ -434,6 +441,94 @@ async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
     .await
 }
 
+/// A relation that derives itself holds a value twice over, of the entity's
+/// own fact and from the entity it points at, and one of the two goes: the
+/// row stays, whichever type its claim gives a number the facts hold as
+/// another (#1299).
+#[dialog_common::test]
+async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Result<()> {
+    let facts = "(assert (e:4 :g/a 4)) (assert (e:3 :g/a 4)) (assert (e:4 :g/p e:3))";
+    // The value it takes from the other goes, and then its own.
+    let writes: &[&str] = &[
+        "(assert (e:3 :g/a 0))",
+        "(assert (e:3 :g/a 4))",
+        "(assert (e:4 :g/a 1))",
+        "(retract (e:3 :g/a 4))",
+    ];
+    for claim in ["natural", "integer", "any"] {
+        let rules = format!(
+            "(claim (:d/t* {claim}) :demo.d/t)
+             (deduce (?x :d/t* ?v) (?x :g/a ?v))
+             (deduce (?x :d/t* ?v) (?x :g/p ?y) (?y :d/t* ?v))"
+        );
+        keeps(&[(&rules, "(select (?x :d/t* ?v))", facts, writes)]).await?;
+    }
+    Ok(())
+}
+
+/// A whole number written in a live query is met by the facts that are that
+/// number, before a write and after it, whatever type the claim it is read
+/// through gives it (#1521).
+#[dialog_common::test]
+async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
+    let facts = "(assert (p:0 :z/raw* 1)) (assert (p:1 :z/raw* 1.25)) (assert (p:1 :z/raw* 1.5))";
+    let writes: &[&str] = &[
+        "(retract (p:1 :z/raw* 1.25))",
+        "(retract (p:1 :z/raw* 1.5))",
+        "(retract (p:0 :z/raw* 1))",
+        "(assert (p:2 :z/raw* 1.75))",
+        "(assert (p:2 :z/raw* 1))",
+    ];
+    // A whole type refuses a fraction written where it stands.
+    let (whole, each): (&[&str], &[&str]) = (&["1", "1.0"], &["1", "1.0", "1.25"]);
+    for (claim, numbers) in [
+        ("any", each),
+        ("float", each),
+        ("natural", whole),
+        ("integer", whole),
+    ] {
+        let claims = format!("(claim (:z/a* {claim}) :app.z/a) (claim (:z/raw* any) :app.z/a)");
+        for number in numbers {
+            let select = format!("(select (?p :z/a* {number}))");
+            keeps(&[(&claims, &select, facts, writes)]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A live query for a constant keeps its row where a value of another type is
+/// written beside it, stored or concluded, and loses it to one of its own
+/// type: the constant elects among the values of its type.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -> Result<()> {
+    let claims = "(claim (:z/a any) :app.z/a) (claim (:z/b any) :app.z/b)
+        (claim (:z/r any) :app.z/r) (claim (:z/s* any) :app.z/s)
+        (deduce (?p :z/r ?v) (?p :z/a ?v))
+        (deduce (?p :z/r ?v) (?p :z/b ?v))
+        (deduce (?p :z/s* 1) (?p :z/a 1))
+        (deduce (?p :z/s* 2) (?p :z/r 1))";
+    let writes: &[&str] = &[
+        "(assert (p:0 :z/a 1))",
+        "(assert (p:0 :z/a \"x\"))",
+        "(assert (p:0 :z/b :k))",
+        "(assert (p:0 :z/a 2.5))",
+        "(assert (p:0 :z/a 1.0))",
+        "(retract (p:0 :z/a \"x\"))",
+        "(retract (p:0 :z/a 1))",
+        "(assert (p:0 :z/b 1))",
+    ];
+    for select in [
+        "(select (?p :z/a 1))",
+        "(select (?p :z/a \"x\"))",
+        "(select (?p :z/r 1))",
+        "(select (?p :z/r :k))",
+        "(select (?p :z/s* ?v))",
+    ] {
+        keeps(&[(claims, select, "(assert (p:9 :z/a 3))", writes)]).await?;
+    }
+    Ok(())
+}
+
 /// A rule on a cycle is withdrawn, and a fact written, with one poll for
 /// both. The search follows the rules as they stand after, and its join on
 /// the state before meets the rule that was, where a read in a layer of what
@@ -448,7 +543,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {
         space.submit(document).await?;
     }
-    let asked = check(&mut space.analyzer.clone(), "(select (e:2 :o/row* ?r))");
+    let asked = check(&space.analyzer, "(select (e:2 :o/row* ?r))");
     let Some(Step::Query(query)) = asked
         .steps()
         .iter()
@@ -456,7 +551,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     else {
         bail!("{:?}", asked.refusals().collect::<Vec<_>>());
     };
-    let concluded = check(&mut space.analyzer.clone(), cycle);
+    let concluded = check(&space.analyzer, cycle);
     let Some(Step::Deduce(rule)) =
         (concluded.steps().iter()).find(|step| matches!(step, Step::Deduce(_)))
     else {

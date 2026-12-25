@@ -184,7 +184,8 @@ impl Applier {
 fn places(documents: &str, select: &str) -> Result<Places> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     for text in [documents, select] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
         }

@@ -346,7 +346,7 @@ async fn it_holds_what_the_store_holds_in_generated_orders() -> Result<()> {
 
 /// Of a cell emptied and filled again meanwhile, an answer does not say
 /// which time it was empty, so the cell can be left at an older state (see
-/// `Order`), in few orders; and resolved again it holds what the store
+/// `RequestOrder`), in few orders; and resolved again it holds what the store
 /// holds, in every one.
 #[dialog_common::test]
 async fn it_holds_what_the_store_holds_in_most_orders_where_it_is_emptied() -> Result<()> {

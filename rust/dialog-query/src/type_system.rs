@@ -1154,6 +1154,28 @@ impl Display for Refinement {
     }
 }
 
+/// Whether a read declaring the type `read` over a relation reads what a
+/// rule head declaring `concluded` over it derives: a rule is found by
+/// the relation's identifier and type. A read declaring no type reads
+/// every type, as it reads stored facts of every type, and a head
+/// declaring none concludes what any read may take, its values read
+/// through the read's type one by one. Two types read each other where
+/// their value shapes meet (`composite:` and `map:`), and every number
+/// type reads every other, as a number read sees each number through
+/// its own type: numbers are one band.
+pub fn reads_concluded(read: Option<ValueType>, concluded: Option<ValueType>) -> bool {
+    match (read, concluded) {
+        (Some(read), Some(concluded)) => {
+            read == concluded
+                || (read.is_number() && concluded.is_number())
+                || Primitive::singleton(read)
+                    .intersect(Primitive::singleton(concluded))
+                    .is_some()
+        }
+        _ => true,
+    }
+}
+
 /// The lexical form of a value, if its kind has one: the string
 /// content, the symbol's `namespace/predicate` name, or the
 /// entity's URI. This is the form prefix refinements and the

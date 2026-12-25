@@ -36,7 +36,8 @@ const CLAIMS: &str = "
 
 fn analyzer() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, CLAIMS);
+    let checked = check(&analyzer, CLAIMS);
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(refusals.is_empty(), "{refusals:?}");
     Ok(analyzer)
@@ -44,7 +45,7 @@ fn analyzer() -> Result<Analyzer> {
 
 /// The query of each select of `text`.
 fn queries(analyzer: &Analyzer, text: &str) -> Result<Vec<Query>> {
-    let checked = check(&mut analyzer.clone(), text);
+    let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Err(anyhow!("{text}: {}", refused.message));
     }

@@ -47,16 +47,16 @@ function setup(port) {
     wrap('error');
 
     port.onmessage = event => {
-        runTests(port, event.data);
+        runTests(port, event.data.tests, event.data.module);
     };
     if (port.start) {
         port.start();
     }
 }
 
-async function runTests(port, tests) {
+async function runTests(port, tests, module) {
     try {
-        const wasm = await init({ module_or_path: '{MODULE_WASM}' });
+        const wasm = await init({ module_or_path: module ?? '{MODULE_WASM}' });
 
         const cx = new Context(false);
         self.on_console_debug = __wbgtest_console_debug;

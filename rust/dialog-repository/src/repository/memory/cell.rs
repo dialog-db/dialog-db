@@ -98,7 +98,7 @@ pub struct Cache<T, Codec: Clone = CborEncoder> {
     /// The order the store applied the requests of this cell in, as far
     /// as their answers tell it. Locked before `state`, which is written
     /// while it is held.
-    pub order: Arc<Mutex<Order>>,
+    pub order: Arc<Mutex<RequestOrder>>,
 }
 
 /// What a cell knows of the order its store applied its requests in.
@@ -121,19 +121,22 @@ pub struct Cache<T, Codec: Clone = CborEncoder> {
 /// another process has replaced, until the cell is next resolved. No write
 /// lands on it: a publish names the version it replaces.
 #[derive(Debug, Default)]
-pub struct Order {
+pub struct RequestOrder {
     /// Counts the requests begun and the writes landed.
     clock: u64,
     /// When the last request began that answered what the cache holds.
     since: u64,
-    /// When each request out began.
-    out: Vec<u64>,
+    /// When a request out began: apart from the others, as it is mostly
+    /// the only one, and a list of one would be allocated for each cell.
+    out: Option<u64>,
+    /// When each other request out began: empty where `out` is `None`.
+    others: Vec<u64>,
     /// The writes that landed, each kept while a request is out that began
     /// before its answer.
     landed: Vec<Landed>,
 }
 
-/// A write that landed, as [`Order`] keeps it.
+/// A write that landed, as [`RequestOrder`] keeps it.
 #[derive(Debug)]
 struct Landed {
     /// The version it replaced; `None`: the cell was empty.
@@ -146,10 +149,34 @@ struct Landed {
     answered: u64,
 }
 
-impl Order {
+impl RequestOrder {
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
+    }
+
+    /// Note a request begun now, and say when that is.
+    fn begin(&mut self) -> u64 {
+        let began = self.tick();
+        if self.out.is_none() {
+            self.out = Some(began);
+        } else {
+            self.others.push(began);
+        }
+        began
+    }
+
+    /// Drop the request that began at `began`, and each write no request
+    /// still out asks about.
+    fn end(&mut self, began: u64) {
+        if self.out == Some(began) {
+            self.out = self.others.pop();
+        } else {
+            self.others.retain(|other| *other != began);
+        }
+        let oldest = self.out.iter().chain(&self.others).min();
+        self.landed
+            .retain(|write| oldest.is_some_and(|began| *began < write.answered));
     }
 }
 
@@ -194,7 +221,7 @@ impl<T, Codec: Clone> Request<T, Codec> {
         let held = state.as_ref().map(|held| &held.edition.version);
         let passed = followed || (order.since > self.began && held != from.as_ref());
         // Only a request still out asks what landed.
-        if from != to && order.out.len() > 1 {
+        if from != to && !order.others.is_empty() {
             let answered = order.tick();
             order.landed.push(Landed {
                 replaced: from,
@@ -212,20 +239,14 @@ impl<T, Codec: Clone> Request<T, Codec> {
 
 impl<T, Codec: Clone> Drop for Request<T, Codec> {
     fn drop(&mut self) {
-        let mut order = self.cache.order.lock();
-        let Order { out, landed, .. } = &mut *order;
-        out.retain(|began| *began != self.began);
-        let oldest = out.iter().min();
-        landed.retain(|write| oldest.is_some_and(|began| *began < write.answered));
+        self.cache.order.lock().end(self.began);
     }
 }
 
 impl<T, Codec: Clone> Cache<T, Codec> {
     /// A request about to be made of the store this caches a cell of.
     pub(super) fn request(&self) -> Request<T, Codec> {
-        let mut order = self.order.lock();
-        let began = order.tick();
-        order.out.push(began);
+        let began = self.order.lock().begin();
         Request {
             began,
             cache: self.clone(),
@@ -318,12 +339,28 @@ where
         request: Request<T, Codec>,
         edition: Option<memory::Edition<Vec<u8>>>,
     ) -> Result<(), ResolveError> {
+        self.apply_checked(request, edition, |_| Ok(())).await
+    }
+
+    /// [`apply`](Self::apply) an edition whose content `check` accepts.
+    /// What it refuses never enters the cache, which every clone of the
+    /// cell shares: the cache keeps what it held.
+    pub(super) async fn apply_checked(
+        &self,
+        request: Request<T, Codec>,
+        edition: Option<memory::Edition<Vec<u8>>>,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<(), ResolveError> {
         request.read(match edition {
             None => None,
-            Some(raw) => Some(memory::Edition {
-                content: self.decode(&raw.content).await?,
-                version: raw.version,
-            }),
+            Some(raw) => {
+                let content = self.decode(&raw.content).await?;
+                check(&content)?;
+                Some(memory::Edition {
+                    content,
+                    version: raw.version,
+                })
+            }
         });
         Ok(())
     }
@@ -423,6 +460,16 @@ where
     /// backend. Used to restore cache state across sessions.
     pub fn reset(&self, edition: Edition<T>) {
         self.cache.update(edition);
+    }
+
+    /// Ask `check` about the cached content in place, without cloning it.
+    /// `None` if the cell has not been resolved or published yet.
+    pub(crate) fn inspect<R>(&self, check: impl FnOnce(&T) -> R) -> Option<R> {
+        self.cache
+            .state
+            .read()
+            .as_ref()
+            .map(|observed| check(&observed.edition.content))
     }
 
     /// Capture this cell's current version as a [`Checkpoint`] to publish

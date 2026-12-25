@@ -110,7 +110,7 @@ use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
-use super::session::{Composite, QueryEnv, QueryLayer};
+use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
 use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
@@ -319,9 +319,14 @@ impl Demand {
     ) {
         self.keyed_under(manifest);
         // A tree with a band for each number type scans some selectors without
-        // their bounds, and the cover must hold what the scan reads.
+        // their bounds, and one with a band for all of them scans a number as
+        // a range: of every type that holds it, and of every number its places
+        // read as it. The cover must hold what the scan reads.
+        let ranged = selector
+            .value()
+            .is_some_and(|value| value.data_type().is_number());
         let fitted;
-        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND {
+        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND && !ranged {
             selector
         } else {
             fitted = selector.clone().for_manifest(manifest);
@@ -662,6 +667,9 @@ impl<Q: Application> Subscription<Q> {
     /// answer the change between the two: what the statement adds and
     /// takes away. What is laid is part of the subscription's
     /// [`identity`](Self::identity).
+    ///
+    /// A rule a commit would refuse for what it concludes fails the next
+    /// poll, as it fails a select [`QueryLayer::with`] lays it over.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         statement.assert(&mut Overlaid(&mut self.laid));
         if self.initialized {
@@ -974,6 +982,20 @@ where
     Q: Application + Clone + ConditionalSync,
     Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
 {
+    /// Report each of several equal rows, from now.
+    ///
+    /// A query may answer one row more than once: an entity a collection
+    /// holds under two keys, read without its key. The first poll reports
+    /// every row. After that a [`Delta`] says by default which rows are
+    /// answered at all, for a reader that keeps a set: of two equal rows,
+    /// one that goes is not reported, and the second is. A reader that
+    /// keeps every row, or counts them, needs each one that comes or goes,
+    /// which is what this reports. Ask for it before the first poll.
+    pub fn reporting_each(mut self) -> Self {
+        self.results.count();
+        self
+    }
+
     /// The retained result of the last evaluation.
     pub fn results(&self) -> &[Q::Conclusion] {
         self.results.rows()
@@ -1087,6 +1109,15 @@ where
             + ConditionalSync
             + 'static,
     {
+        // What is laid over the query is judged before anything is read,
+        // at the first poll it is laid for.
+        if !self.laid.is_empty() && (!self.initialized || self.relaid) {
+            let laid = Ephemeral::holding(self.laid.clone());
+            if let Some(refused) = refused_laid(&laid, Some(self.branch.rule_cache())) {
+                let line = Source::from(Arc::clone(&self.branch));
+                return Err(Box::pin(refuse_laid(refused, laid, vec![line], env)).await);
+            }
+        }
         // What each layer name stands for, resolved where `current` and
         // the primary's session store stand: a resolution that changed
         // re-evaluates, whatever else moved. When the head moved while it
@@ -1325,7 +1356,7 @@ where
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
-            without: None,
+            earlier: None,
         }
     }
 
@@ -1363,7 +1394,7 @@ where
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
-            without: None,
+            earlier: None,
         })
     }
 
@@ -1890,6 +1921,7 @@ where
                 vec![Source::from(Arc::clone(&self.branch))],
                 env,
                 queue,
+                query_env.ahead(),
             )
             .try_vec()
             .await
@@ -1957,6 +1989,7 @@ where
                 vec![Source::from(Arc::clone(&self.branch))],
                 env,
                 queue,
+                query_env.ahead(),
             )
             .try_vec()
             .await
@@ -4790,6 +4823,91 @@ mod tests {
         );
         assert_eq!(subscription.recomputes(), 1, "the flip was maintained");
         assert_eq!(subscription.maintenances(), 1);
+        Ok(())
+    }
+
+    /// A row lost under a recursion that reads a concept under `unless`
+    /// costs no more than asking anew: a title goes from the end of a
+    /// chain, or a document of its middle is hidden, and the poll reads no
+    /// more rows than a new subscription does.
+    #[dialog_common::test]
+    async fn it_reads_no_more_for_a_loss_under_an_absent_concept_than_anew() -> anyhow::Result<()> {
+        use dialog_query::rule::DeductiveRuleDescriptor;
+        const LINKS: usize = 24;
+        let field = |the: &str, kind: &str| {
+            serde_json::json!({ "with": {
+                "value": { "the": the, "as": kind, "cardinality": "many" }
+            }})
+        };
+        let read = |the: &str, kind: &str, this: &str, value: serde_json::Value| {
+            serde_json::json!({
+                "assert": field(the, kind),
+                "where": { "this": { "?": { "name": this } }, "value": value }
+            })
+        };
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let reach = field("reach/title", "text:");
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for rule in [
+            serde_json::json!({
+                "deduce": reach,
+                "when": [read("doc/title", "text:", "this", var("value"))],
+                "unless": [read("doc/hidden", "text:", "this", serde_json::json!({ "?": {} }))]
+            }),
+            serde_json::json!({
+                "deduce": reach,
+                "when": [
+                    read("doc/next", "entity:", "this", var("to")),
+                    read("reach/title", "text:", "to", var("value"))
+                ]
+            }),
+        ] {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(rule)?;
+            transaction = with_rule(transaction, &descriptor.compile()?);
+        }
+        let documents = (0..LINKS)
+            .map(|at| format!("doc:{at:03}").parse())
+            .collect::<Result<Vec<Entity>, _>>()?;
+        for pair in documents.windows(2) {
+            transaction =
+                transaction.assert(the!("doc/next").of(pair[0].clone()).is(pair[1].clone()));
+        }
+        for (at, document) in documents.iter().enumerate() {
+            let title = format!("title {at}");
+            transaction = transaction.assert(the!("doc/title").of(document.clone()).is(title));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let query = || concept_query(field("reach/title", "text:"), &["value"]);
+        let mut kept = branch.subscribe(query()).counting();
+        let initial = kept.poll(&operator).await?.expect("initial");
+        assert_eq!(initial.asserted.len(), LINKS * (LINKS + 1) / 2);
+
+        let last = documents[LINKS - 1].clone();
+        let title = the!("doc/title")
+            .of(last)
+            .is(format!("title {}", LINKS - 1));
+        let middle = documents[LINKS / 2].clone();
+        let hidden = the!("doc/hidden").of(middle).is("yes".to_string());
+        for lost in [LINKS, LINKS / 2 + 1] {
+            let transaction = branch.transaction();
+            let transaction = match lost {
+                LINKS => transaction.retract(title.clone()),
+                _ => transaction.assert(hidden.clone()),
+            };
+            transaction.commit().publish().perform(&operator).await?;
+            let before = kept.rows_read().expect("it counts");
+            let delta = kept.poll(&operator).await?.expect("rows are lost");
+            let read = kept.rows_read().expect("it counts") - before;
+            assert_eq!((delta.asserted.len(), delta.retracted.len()), (0, lost));
+            let mut anew = branch.subscribe(query()).counting();
+            anew.poll(&operator).await?;
+            let anew = anew.rows_read().expect("it counts");
+            assert!(read <= anew, "the poll read {read} rows, anew {anew}");
+        }
         Ok(())
     }
 

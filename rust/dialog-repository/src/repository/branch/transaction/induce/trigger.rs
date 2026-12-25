@@ -35,6 +35,8 @@ use std::sync::Arc;
 
 use dialog_corpus::{Change, Changes, Entity, Fact, Instruction, Relation, Update as _, Value};
 use dialog_query::rule::statement::Reach;
+use dialog_query::selection::Standing;
+use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Planner, Premise, Proposition, Term,
 };
@@ -44,6 +46,7 @@ use futures_util::future::join;
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
+use crate::rules::Earlier;
 use crate::{CommitError, Staged};
 
 /// What a round reacts to: the instructions of the round before it, or of
@@ -175,11 +178,14 @@ pub(super) fn before<'a>(view: &QueryEnv<'a>, landing: usize) -> QueryEnv<'a> {
 /// induction, undone in it. It is undone in memory over the trees `view`
 /// reads, so a replica holding part of the branch is asked for nothing of
 /// the trees the arrivals replaced. A retraction staged over a tree leaves
-/// the tree's rule answering, so a rule that arrived is left out by name.
+/// the tree's rule answering, so a rule that arrived is left out by name,
+/// and one that left is put back at the install it had (`dated`), which
+/// decides what is set aside.
 pub(super) fn arrivals_undone<'a, 's>(
     view: &QueryEnv<'a>,
     composite: &Composite,
     arrived: impl Iterator<Item = (&'s Entity, &'s Instruction)> + Clone,
+    dated: &[(Entity, Entity, Entity, Standing)],
 ) -> QueryEnv<'a> {
     let mut undone: Vec<(&Entity, Changes)> = Vec::new();
     // What arrived is retracted first, so a fact retracted and asserted
@@ -224,7 +230,9 @@ pub(super) fn arrivals_undone<'a, 's>(
             _ => None,
         })
         .collect();
-    composite.without = (!without.is_empty()).then(|| Arc::new(without));
+    let dated = dated.to_vec();
+    composite.earlier =
+        (!without.is_empty() || !dated.is_empty()).then(|| Arc::new(Earlier { without, dated }));
     view.recomposed(composite, layers)
 }
 
@@ -247,6 +255,22 @@ struct Read {
     is: Term<Any>,
     /// The layer the premise reads; blank for every one.
     layer: Term<Any>,
+    /// The types the premise reads a stored value through, one after the
+    /// other: the field's, and the variable's own. None for a constant, which
+    /// is met by the number stored.
+    through: Vec<Kind>,
+}
+
+/// The types a read of the field of type `field` into `is` reads a stored
+/// value through, in the order it does.
+fn through(rule: &InductiveRule, field: Option<Kind>, is: &Term<Any>) -> Vec<Kind> {
+    if is.is_constant() {
+        return Vec::new();
+    }
+    let inferred = is
+        .name()
+        .and_then(|name| rule.analysis().type_of(name).cloned());
+    field.into_iter().chain(is.kind()).chain(inferred).collect()
 }
 
 /// A row of the trigger: its entity, its value, and its layer where the
@@ -260,6 +284,18 @@ impl Read {
             Term::Constant(Value::Entity(read)) => read == layer,
             _ => true,
         }
+    }
+
+    /// Whether the premise reads the stored `value` as `is`: one number,
+    /// whatever type holds either, once read through the premise's types.
+    fn reads_as(&self, value: &Value, is: &Value) -> bool {
+        if !value.data_type().is_number() || self.through.is_empty() {
+            return value.reads_as(is);
+        }
+        self.through
+            .iter()
+            .try_fold(value.clone(), |value, kind| kind.view(value))
+            .is_some_and(|read| read.same_number(is))
     }
 
     /// The row of the trigger `matched` holds; `None` where an optional
@@ -308,6 +344,7 @@ impl Trigger {
                         at,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
+                        through: through(rule, None, query.is()),
                         layer: Term::<Any>::from(query.layer()),
                     });
                 }
@@ -317,6 +354,7 @@ impl Trigger {
                         at,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
+                        through: through(rule, None, query.is()),
                         layer: Term::<Any>::from(query.query().layer()),
                     });
                 }
@@ -328,7 +366,9 @@ impl Trigger {
                         .filter(|(_, field)| Reach::of(field.descriptor().the()).covers(&relation))
                         .map(|(name, field)| {
                             let layer = field.descriptor().layer().map(Term::<Any>::from);
-                            (name.to_string(), layer.unwrap_or_else(Term::blank))
+                            let declared = field.descriptor().content_type().map(Kind::from);
+                            let layer = layer.unwrap_or_else(Term::blank);
+                            (name.to_string(), layer, declared)
                         })
                         .collect();
                     let mut name = |operand: &str, variable: String| {
@@ -344,11 +384,12 @@ impl Trigger {
                         term
                     };
                     let of = name("this", of);
-                    for (field, layer) in fields {
+                    for (field, layer, declared) in fields {
                         let is = name(&field, format!("{is}/{field}"));
                         reads.push(Read {
                             at,
                             of: of.clone(),
+                            through: through(rule, declared, &is),
                             is,
                             layer,
                         });
@@ -513,7 +554,7 @@ pub(super) async fn fire_triggered<'a>(
             .into_iter()
             .flatten()
             .any(|(written, value)| {
-                value.reads_as(is)
+                trigger.reads[at].reads_as(value, is)
                     && layer.as_ref().is_none_or(
                         |layer| matches!(layer, Value::Entity(read) if read == *written),
                     )
