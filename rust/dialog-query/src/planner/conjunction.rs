@@ -6,7 +6,7 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::merge_join::{left_merge_join, multi_merge_join_placed, sorted};
+use crate::merge_join::{Missing, left_merge_join, multi_merge_join_placed, sorted};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
@@ -915,13 +915,12 @@ impl Conjunction {
                             .map(|optional| {
                                 let query = optional.query();
                                 // The terms the probe's fallback binds
-                                // Absent, the value first (see
-                                // `left_merge_join`).
-                                let absent = vec![
-                                    query.is().clone(),
-                                    Term::<Any>::from(query.cause()),
-                                    Term::<Any>::from(query.layer()),
-                                ];
+                                // Absent (see `left_merge_join`).
+                                let absent = Missing {
+                                    value: query.is().clone(),
+                                    cause: Term::<Any>::from(query.cause()),
+                                    layer: Term::<Any>::from(query.layer()),
+                                };
                                 let side: Pin<Box<dyn Selection + 'a>> = query
                                     .clone()
                                     .evaluate_within(env, base.clone().seed(), descent.clone());
