@@ -157,8 +157,9 @@ says more, or other, than this page:
    does not matter does it ?": the compiler gives `:syntax/form` for the forms it compiles,
    as a deduction is given, in no layer. A rule reads it with no `:in`, as written in part 1.
    No `:meta`. (I had called `:meta` and withdrew it.)
-3. **`:by` on a fact**, `{… :deduced … :by rule?}`: lets a read say which rule deduced a
-   fact, used to name both rules in an ambiguity. **[mine]**, built on a branch, unreviewed.
+3. ~~`:by` on a fact.~~ **Decided 12-25:** "Separate relation". The compiler gives, beside
+   each conclusion, ``(?form :syntax/origin* {:concluded ?expansion :rule ?rule})``; the
+   primitive fact gains no slot. The shape and the name are **[mine]**.
 4. **What a version counts.** **[mine]**: the highest version among the constructs a
    definition uses, so adding a construct moves no existing definition.
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
