@@ -638,7 +638,6 @@ fn it_keeps_what_a_rule_needs_derived_through_serde() -> anyhow::Result<()> {
     ];
     for plain in inductions {
         let label = Label {
-            name: Some("app/bump".into()),
             trigger: Some("app/count".into()),
         };
         for rule in [

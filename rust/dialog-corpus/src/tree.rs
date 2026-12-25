@@ -1697,7 +1697,10 @@ pub fn selector_range(
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
 /// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
 /// are reports the engine
-/// answers or writes of the rules a branch holds.
+/// answers or writes of the rules a branch holds. `dialog.rule/name` is
+/// where the name of an effect was kept while it was part of the rule: no
+/// rule is stored with one now ([`META_NAME`]), and it is among these so
+/// that one stored so is withdrawn whole.
 pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
@@ -1781,6 +1784,11 @@ pub fn is_attribute_storage(the: &str) -> bool {
 /// transaction or rule names one; a peer's arrives already written, and
 /// a reader trusts none of them for what a rule is.
 pub const META: &str = "dialog.meta/";
+
+/// The attribute of what a definition is called, `@name` written on its
+/// form ([`META`]): a symbol. A definition may hold several, and one name
+/// may be several definitions'.
+pub const META_NAME: &str = "dialog.meta/name";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
