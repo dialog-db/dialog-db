@@ -9,6 +9,7 @@ use base58::ToBase58 as _;
 use dialog_corpus::{Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
+use dialog_query::session::{QuarantineReason, RuleRegistry};
 use dialog_query::{AttributeDescriptor, AttributeQuery, ConceptQuery, DeductiveRule, Term};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
@@ -345,6 +346,77 @@ fn compile(
         }
     }
     Ok(rules)
+}
+
+/// The rules about syntax, by their places in `read`, that the engine
+/// cannot evaluate together, and why; `None` where it can evaluate them
+/// all. `rules` are the ordinary rules they are compiled to.
+///
+/// Rules that are each fine can close a cycle through what one of them
+/// says is not so: each reads under `unless`, or gathers, what the other
+/// concludes. The engine then leaves one out, and a rule left out is a
+/// conclusion missing. Two rounds do not lay the same rules, so it would be
+/// met only by a form that both take: the whole set is asked of here, where
+/// their author can act on it. Fewer rules close no cycle that more do not,
+/// so a set taken here is taken in every round.
+fn together(
+    rules: &[(usize, DeductiveRule)],
+    read: &[lower::Read],
+    kept: &Kept,
+    laid: &Laid,
+) -> Result<Option<(Vec<usize>, String)>, Error> {
+    let failed = |error| {
+        refused(
+            "the rules, asked whether they can be evaluated together",
+            error,
+        )
+    };
+    let mut registry = RuleRegistry::new();
+    for (_, rule) in rules {
+        registry.register(rule.clone()).map_err(failed)?;
+    }
+    let analysis = registry.analysis().map_err(failed)?;
+    let Some(aside) = analysis.quarantined().first() else {
+        return Ok(None);
+    };
+    let owner = rules
+        .iter()
+        .find(|(_, rule)| rule.this() == aside.rule)
+        .and_then(|(at, _)| laid.owners.get(at).copied());
+    let (among, why) = match &aside.reason {
+        QuarantineReason::Cycle { cycle, .. } => {
+            let on = |relation: &String| {
+                kept.attributes(relation).into_iter().any(|the| {
+                    cycle
+                        .iter()
+                        .any(|node| node.as_str().strip_prefix("on:") == Some(the))
+                })
+            };
+            let among: Vec<usize> = (0..read.len())
+                .filter(|rule| {
+                    read[*rule].concludes.iter().any(on)
+                        && read[*rule]
+                            .reads()
+                            .any(|relation| on(&relation.to_string()))
+                })
+                .collect();
+            (
+                among,
+                "each reads what another concludes, one of them to say it is not so or to \
+                 gather all of it, which is settled only once every rule has answered"
+                    .to_string(),
+            )
+        }
+        QuarantineReason::Unlike { relation, .. } => (
+            Vec::new(),
+            format!("they give the values of :{relation} different types"),
+        ),
+    };
+    let among = match among.is_empty() {
+        true => owner.into_iter().collect(),
+        false => among,
+    };
+    Ok(Some((among, why)))
 }
 
 /// Whether the notation made `rule` beside a rule it compiled, of a fold
@@ -751,7 +823,9 @@ impl Rules {
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
-        for tree in forms {
+        // The place of each rule among `forms`.
+        let mut places = Vec::new();
+        for (place, tree) in forms.iter().enumerate() {
             // The driver's own relations are the driver's to write and
             // to read: what it reads of them it trusts, the rule a copy
             // says among it.
@@ -762,6 +836,7 @@ impl Rules {
                 Some("claim") => claims.push(tree.to_string()),
                 Some(word) if word == Kind::Deduce.word() => {
                     read.push(lower::read(tree, &prelude)?);
+                    places.push(place);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
@@ -971,6 +1046,21 @@ impl Rules {
                     return Err(Error::Reserved(the));
                 }
             }
+        }
+
+        if let Some((aside, why)) = together(&rules, &read, kept, &laid)? {
+            let named = |rule: &usize| match &read[*rule].name {
+                Some(name) => format!("`{name}`"),
+                None => format!(
+                    "`{}`",
+                    read[*rule].concludes.first().map_or("rule", String::as_str)
+                ),
+            };
+            return Err(Error::Together(
+                aside.iter().map(|rule| places[*rule]).collect(),
+                aside.iter().map(named).collect(),
+                why,
+            ));
         }
 
         // A rule a lowered rule compiles to is laid over a round whose

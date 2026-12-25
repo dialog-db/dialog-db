@@ -167,22 +167,37 @@ pub async fn check<E: Reader>(
     // conclude, which are relations of forms and no part of what the
     // text compiles to.
     let mut theirs = Vec::new();
+    let mut from = Vec::new();
     let mut others = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         let claims = (tree.applies() == Some("claim"))
             .then(|| claimed(tree))
             .flatten();
         match claims {
-            _ if about.contains(&at) => theirs.push(tree.clone()),
-            Some(relation) if concluded.contains(relation) => theirs.push(tree.clone()),
+            _ if about.contains(&at) => {
+                theirs.push(tree.clone());
+                from.push(at);
+            }
+            Some(relation) if concluded.contains(relation) => {
+                theirs.push(tree.clone());
+                from.push(at);
+            }
             Some(relation) if read.contains(relation) => {
                 theirs.push(tree.clone());
+                from.push(at);
                 others.push(at);
             }
             _ => others.push(at),
         }
     }
-    let rules = Rules::of(&theirs)?;
+    // A refusal that names rules by their places names them by their
+    // places in the text.
+    let rules = Rules::of(&theirs).map_err(|error| match error {
+        Error::Together(places, rules, why) => {
+            Error::Together(places.iter().map(|at| from[*at]).collect(), rules, why)
+        }
+        error => error,
+    })?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
     let (expanded, rows) = rules.expand_gathered(&forms, env).await?;
 

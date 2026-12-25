@@ -1233,21 +1233,19 @@ async fn a_relation_is_read_by_any_name_it_is_claimed_by() -> Result<()> {
 #[dialog_common::test]
 async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let text = format!(
-        "(claim (:todo/overdue boolean) :demo.todo/overdue)
+    let text = r#"(claim (:todo/overdue boolean) :demo.todo/overdue)
 (claim (:app/e* any) :dialog.syntax/expansion)
 (claim (:app/a* any) :demo.app/expanded)
 (claim (:app/b* any) :demo.app/expanded)
 (deduce (?f :syntax/expansion* `(assert (?t :todo/overdue true)))
   (?f :syntax/form `(app/overdue ?t)))
 (deduce (?f :app/a* ?made) (?f :app/e* ?made))
-(deduce (?f :syntax/warning* \"W\")
+(deduce (?f :syntax/warning* "W")
   (?f :syntax/form `(app/overdue ?t))
   (?f :app/b* ?made))
-(app/overdue todo:1)"
-    );
+(app/overdue todo:1)"#;
     let checked =
-        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, &text, &operator).await?;
+        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, text, &operator).await?;
     let said: Vec<&str> = checked
         .diagnostics()
         .iter()
@@ -1381,6 +1379,43 @@ async fn what_a_rule_says_in_words_is_no_name() -> Result<()> {
             ),
             "{eval:?}: {expanded:?}"
         );
+    }
+    Ok(())
+}
+
+/// Two rules that each work alone and close a cycle through `unless`
+/// together are refused where they are read, by their places among the
+/// forms, and not in a round that a form of either starts. Without either
+/// of them the text is read and its forms are expanded.
+#[dialog_common::test]
+async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read() -> Result<()> {
+    let without = |concludes: &str, reads: &str| {
+        format!(
+            "(deduce (?f :app/{concludes}* 1)
+  (?f :syntax/form `(app/overdue ?t))
+  (unless (?f :app/{reads}* _)))"
+        )
+    };
+    let claims = "(claim (:app/a* any) :demo.app/a)\n(claim (:app/b* any) :demo.app/b)";
+    let (mine, theirs) = (without("a", "b"), without("b", "a"));
+    let reader = "(deduce (?f :syntax/warning* \"A\") (?f :app/a* _))";
+    for eval in WAYS {
+        let read = Rules::read_by(
+            &format!("{claims}\n{mine}\n{OVERDUE}\n{reader}\n{theirs}"),
+            eval,
+        );
+        assert!(
+            matches!(&read, Err(Error::Together(places, _, _)) if places == &[2, 5]),
+            "{eval:?}: {:?}",
+            read.as_ref().map(|_| "read").map_err(ToString::to_string)
+        );
+        let (operator, _profile) = test_session_with_peer().await;
+        for one in [&mine, &theirs] {
+            let expanded = Rules::read_by(&format!("{claims}\n{OVERDUE}\n{one}\n{reader}"), eval)?
+                .expand(&[tree("(app/overdue todo:1)")?], &operator)
+                .await?;
+            assert!(matches!(expanded.as_slice(), [Ok(_)]), "{expanded:?}");
+        }
     }
     Ok(())
 }

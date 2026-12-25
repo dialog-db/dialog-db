@@ -42,15 +42,23 @@ What this changes for you:
   refused where the rule is read, saying to write the star.
 - Still refused, `Error::Several` naming the rules: several expansions of a
   form written inside another, where one form stands in its place.
-- The expansions a written form has at once are counted together against the
-  size it may grow to (`Error::Endless`), so a rule that gives two at each
-  step is refused early.
+- Also refused, as with one rule: a form one of whose expansions no rule
+  takes further (`Error::Unknown`) or comes back to the form
+  (`Error::Cycle`).
+- Once a written form is given several expansions, all it comes to is counted
+  together at every step against the size it may grow to (`Error::Endless`).
+- New: rules that are each fine and cannot be evaluated together, one reading
+  under `unless` or gathering what another concludes and that one reading what
+  it concludes in turn, are refused where they are read, `Error::Together`,
+  with their places among the forms given. They were read, and every round a
+  form of theirs started failed.
 - `syntax_rules::Outcome::Expansion` and `Outcome::Results` are one variant,
   `Outcome::Made { expansions, results }`.
 
-Why: anyone may add a rule for a form, and a rule added by one author should
-not stop the text of another from compiling. The warning lets the two
-settle it.
+Why: anyone may add a rule for a form, and two rules that differ should not
+by that alone stop a text from compiling. The warning lets their authors
+settle it. A second rule can still stop a text in the cases listed as
+refused above.
 
 ### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
@@ -111,7 +119,9 @@ What this changes for you:
   expansion of the form. Under `unless` it is read whole,
   `(unless (?f :syntax/origin* _))`; taken apart by its fields there it is
   refused where the rules are read. A rule that reads it through a relation of its
-  author's own, concluded by a rule that reads it, is asked the same way. A
+  author's own, concluded by a rule that reads it, is asked the same way, and
+  so is one that reads any of these by another name claimed at its
+  attribute: a relation is what its claim keeps it under. A
   rule about syntax that concludes `:syntax/origin*` is refused where the
   rules are read (`Error::DialogOwned`).
 - `:concluded` holds the value as it was concluded: the text of an error or
@@ -119,7 +129,8 @@ What this changes for you:
   (`Origin::value`, `Origin::record`).
 - No rule and no claim an author writes names a relation the driver keeps
   for itself, under `syntax-rule/`, `syntax-match/` or `syntax-form/`
-  (written with a dot too, as the attribute): `Rules::read` and `Rules::of`
+  (written with a dot too, as the attribute; a text only where one names a
+  relation): `Rules::read` and `Rules::of`
   refuse the text with `Error::Reserved` naming what was written, and
   `syntax_rules::check` refuses the form where it is written, whichever way
   the rules are evaluated. Before, a rule could conclude the relation the
@@ -128,8 +139,13 @@ What this changes for you:
   (`Rules::told`), the same whichever way the rules are evaluated. One rule
   written twice, or in two spellings, gives one row. A rule that only one
   way of evaluating can run yet is told by an entity of the rule as it was
-  written, the same whatever its variables are called and whatever order
-  its premises are in.
+  written, its relations by the attributes they are claimed at: the same
+  whatever its variables and relations are called and whatever order its
+  premises, or the members of a set in one, are in. A rule whose premises
+  read alike in more than 1,024 ways is refused where it is read, by the
+  bound the engine refuses such a rule by.
+- `Checked::origin` names the rules the first time it is asked: telling them
+  apart is a second compile of them all, which a check does not pay for.
 - A query that runs a rule about syntax outside the driver does not have
   the relation: the driver gives it.
 - Removed: `Rules::compiled`. It gave the copies the driver asks and not the
