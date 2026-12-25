@@ -65,6 +65,7 @@
 //! itself repeated, a repeat of nothing, a variable only a template
 //! names once. Nothing is lowered to a rule that means something else.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
@@ -75,6 +76,7 @@ use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::{Error, syntax};
 
+pub(super) mod tested;
 pub mod whole;
 
 /// The relation an author reads the form a rule is about by.
@@ -1001,6 +1003,9 @@ pub struct Lowered {
     /// The patterns its rules read a form by, each kept as facts of the
     /// forms that fit it.
     pub patterns: Vec<Pattern>,
+    /// What it asks of single parts of a form beside its patterns, each
+    /// by its word: `keyword` for `(keyword ?k)`.
+    pub tests: BTreeSet<String>,
     /// The templates of what it concludes about a form by the
     /// notation's own relations, each filled from what its rule
     /// concludes.
@@ -1175,9 +1180,10 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut needs = Vec::new();
     let mut patterns = Vec::new();
     let mut heads = Vec::new();
+    let (core, tests) = tested::tested(&rule.core)?;
     {
-        let mut lowering = Lowering::of(&rule.core);
-        let made = lowering.rule(&rule.core, survey)?;
+        let mut lowering = Lowering::of(&core);
+        let made = lowering.rule(&core, survey)?;
         patterns.append(&mut lowering.patterns);
         heads.append(&mut lowering.heads);
         for word in lowering.words {
@@ -1204,6 +1210,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
         needs,
         patterns,
         heads,
+        tests,
     })
 }
 

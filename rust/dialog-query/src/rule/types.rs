@@ -800,7 +800,7 @@ impl TypeEnv {
     ///   written with no type is any present value, or, as a member of
     ///   a map that is built, whose variable a premise declares
     ///   `optional`, any value or none;
-    /// - a rest is a map and a run is a list, so each is checked against
+    /// - a rest is a map and a run is a tuple or a list, so each is checked against
     ///   its corresponding composite shape.
     fn infer_shape(
         ctx: &mut Context,
@@ -812,6 +812,7 @@ impl TypeEnv {
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
+            Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
             // A set is typed as a list is.
             Pattern::List(_) | Pattern::Set(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
@@ -890,7 +891,7 @@ impl TypeEnv {
                 }
                 match list.each() {
                     // Each variable of a pattern every item of the run
-                    // matches holds a list, of what it took of each: it
+                    // matches holds a tuple, of what it took of each: it
                     // is checked as a run's variable is.
                     Some(each) => {
                         for term in each.terms() {
@@ -912,7 +913,7 @@ impl TypeEnv {
                         }
                         // Each variable of a run holds a collection:
                         // the set of the members a variable takes, or
-                        // the list of what it took of each.
+                        // the tuple of what it took of each.
                         true => {
                             for term in part.pattern().terms() {
                                 Self::infer_remainder(ctx, Some(term), records, leaf)?;
@@ -950,8 +951,7 @@ impl TypeEnv {
     /// on the first value of another kind it yields, where a pattern is
     /// to drop that row.
     fn check_records(ctx: &mut Context, records: &[String]) -> Result<(), InferenceError> {
-        let composite =
-            Primitive::singleton(ValueType::Map).union(Primitive::singleton(ValueType::List));
+        let composite = Primitive::singleton(ValueType::Composite);
         for name in records {
             let var = ctx.var_for_name(name);
             let kind = Self::resolve(ctx, var);

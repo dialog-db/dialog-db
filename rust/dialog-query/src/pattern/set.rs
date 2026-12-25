@@ -400,6 +400,10 @@ fn compare<'a>(
         (written, Pattern::Term(Term::Constant(value))) => constant(value, written).turned(),
         (Pattern::Term(_), _) => Specificity::Less,
         (_, Pattern::Term(_)) => Specificity::More,
+        // No value is both a tuple and a list.
+        (Pattern::List(this), Pattern::List(other)) if this.kind() != other.kind() => {
+            Specificity::Apart
+        }
         (Pattern::List(this), Pattern::List(other)) => lists(this, other, met, other_met),
         (Pattern::Map(this), Pattern::Map(other)) => maps(this, other, met, other_met),
         (Pattern::Set(_), Pattern::Set(_)) => match (this.as_value(), other.as_value()) {
@@ -962,9 +966,8 @@ impl SetPattern {
                     };
                     // What a set pattern takes of a set is a set. The
                     // set of what its parts are also holds the items of
-                    // a list, which is what a run of a pattern binds.
-                    let held =
-                        others.is_set() || (self.built && others.kind() == CompositeKind::List);
+                    // a tuple, which is what a run of a pattern binds.
+                    let held = others.is_set() || (self.built && !others.is_map());
                     if !held {
                         return None;
                     }
@@ -1095,7 +1098,10 @@ pub(super) fn key(pattern: &Pattern, names: Names) -> Vec<u8> {
                 }
             }
             Pattern::List(list) => {
-                bytes.push(6);
+                bytes.push(match list.is_tuple() {
+                    true => 6,
+                    false => 9,
+                });
                 count(list.items().len(), bytes);
                 for item in list.items() {
                     write(item, known, names, bytes);
@@ -1179,7 +1185,8 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
             ))
         }
         (Pattern::List(this), Pattern::List(other)) => {
-            if this.run().is_some()
+            if this.kind() != other.kind()
+                || this.run().is_some()
                 || other.run().is_some()
                 || this.items().len() != other.items().len()
             {
@@ -1195,7 +1202,12 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
                     items.push(both(item, other_item)?);
                 }
             }
-            differ.then(|| Pattern::list(items))
+            differ.then(|| {
+                Pattern::List(super::ListPattern {
+                    tuple: this.is_tuple(),
+                    ..super::ListPattern::new(items)
+                })
+            })
         }
         _ => None,
     }
@@ -1237,7 +1249,7 @@ pub(crate) fn telling(pattern: &Pattern) -> Pattern {
     })
 }
 
-/// The members of the list or the set `source` that fit `by`, and the
+/// The members of the tuple, the list or the set `source` that fit `by`, and the
 /// others, each as a collection of the kind `source` is and, of a list,
 /// in its order. Whether a member fits is asked of the member and the
 /// pattern alone: a variable of the pattern takes any value, one
@@ -1254,9 +1266,10 @@ pub(crate) fn parted(
             false => others.push(member),
         }
     }
-    let collect = |members: Vec<Value>| match source.is_set() {
-        true => Composite::set(members),
-        false => Composite::list(members),
+    let collect = |members: Vec<Value>| match source.kind() {
+        CompositeKind::Set => Composite::set(members),
+        CompositeKind::List => Composite::list(members),
+        CompositeKind::Tuple | CompositeKind::Map => Composite::tuple(members),
     };
     Ok(match (collect(fitting), collect(others)) {
         (Ok(fitting), Ok(others)) => Some((Value::Composite(fitting), Value::Composite(others))),

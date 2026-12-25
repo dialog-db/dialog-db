@@ -154,7 +154,7 @@ pub enum Term {
     Symbol(String),
     /// An application of a formula, standing for its `is:` value.
     Formula(Box<Formula>),
-    /// A struct, `{key value}`, a list, `[a b]`, or a quoted form,
+    /// A struct, `{key value}`, a tuple, `[a b]`, or a quoted form,
     /// `'(todo ?t)`, the form as data. With no variable in it, it is a
     /// value; with one, a pattern. A quoted form holds none: its `?t` is
     /// a literal.
@@ -382,8 +382,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         }
         Syntax::Application(..) => {
             return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and a list where a value stands \
-                 is `[1 2 3]`"
+                "{node} is not a term: it applies no formula, and parentheses are not data \
+                 without a quote: a value of several items is `[1 2 3]`"
             )));
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),

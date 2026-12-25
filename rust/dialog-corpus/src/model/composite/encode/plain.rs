@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::layout::{LIST, MAP, SET, TABLE, varint};
+use super::super::layout::{LIST, MAP, SET, TABLE, TUPLE, varint};
 use super::{Node, TOKEN_REF, order, write_seq};
 use crate::ValueDataType;
 
@@ -30,12 +30,16 @@ pub(in super::super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
     out
 }
 
-/// A map's, a list's or a set's sequence, naming keys by their place in
+/// A map's, a tuple's, a list's or a set's sequence, naming keys by their place in
 /// `index`. A set's members are sorted as a key's values are, each
 /// once.
 fn body(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize, out: &mut Vec<u8>) {
     match node {
-        Node::Slot(_) => unreachable!("a composite is a map, a list or a set"),
+        Node::Slot(_) => unreachable!("a composite is a map, a tuple, a list or a set"),
+        Node::Tuple(items) => {
+            let items: Vec<Vec<u8>> = items.iter().map(|item| slot(item, index, limit)).collect();
+            write_seq(TUPLE, &items, limit, out);
+        }
         Node::List(items) => {
             let items: Vec<Vec<u8>> = items.iter().map(|item| slot(item, index, limit)).collect();
             write_seq(LIST, &items, limit, out);

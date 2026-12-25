@@ -310,7 +310,7 @@ impl Shape {
     }
 
     fn tagged(tag: &str, parts: impl IntoIterator<Item = Pattern>) -> Pattern {
-        Pattern::list(
+        Pattern::tuple(
             std::iter::once(Self::constant(tag))
                 .chain(parts)
                 .collect::<Vec<_>>(),
@@ -412,7 +412,7 @@ impl Shape {
     fn sequence(&mut self, items: &[Syntax]) -> Pattern {
         let rests = items.iter().filter(|item| rest_of(item).is_some()).count();
         if rests == 0 {
-            return Pattern::list(items.iter().map(|item| self.of(item)).collect::<Vec<_>>());
+            return Pattern::tuple(items.iter().map(|item| self.of(item)).collect::<Vec<_>>());
         }
         let at = items
             .iter()
@@ -429,7 +429,7 @@ impl Shape {
         let before: Vec<Pattern> = items[..at].iter().map(|item| self.of(item)).collect();
         let each = self.of(repeated);
         let after: Vec<Pattern> = items[at + 1..].iter().map(|item| self.of(item)).collect();
-        Pattern::List(ListPattern::new(before).with_each(each).with_after(after))
+        Pattern::List(ListPattern::tuple(before).with_each(each).with_after(after))
     }
 
     /// The named parts of a call, or the entries of a map: each key

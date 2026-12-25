@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase::{self, Rule};
-use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, lower};
+use dialog_notation::syntax_rules::{Eval, Expanded, Outcome, Rules, lower};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -3004,5 +3004,128 @@ async fn a_form_is_asked_by_the_rules_of_its_word_as_by_all() -> Result<()> {
         }
         assert_eq!(rules.expand(&trees, &operator).await?, together);
     }
+    Ok(())
+}
+
+/// Rules that read a part by `test`, as it holds and under `unless`.
+fn testing(test: &str) -> String {
+    format!(
+        "(deduce (?f :syntax/expansion `(app/is ?w)) (?f :syntax/form `(app/ask ?w)) ({test} ?w))
+         (deduce (?f :syntax/expansion `(app/not ?w)) (?f :syntax/form `(app/ask ?w))
+           (unless ({test} ?w)))"
+    )
+}
+
+/// A test beside the pattern says what a part of the form is, and its
+/// negation holds of every part it does not hold of: a type, of the
+/// constants it reads, and a kind of node, as it is written.
+#[dialog_common::test]
+async fn a_test_beside_the_pattern_says_what_a_part_is() -> Result<()> {
+    const PARTS: [&str; 10] = [
+        ":urgent",
+        "person:ada",
+        "\"text\"",
+        "4",
+        "true",
+        "[1 2]",
+        "#{1 2}",
+        "{:a 1}",
+        "?x",
+        "(app/call 1)",
+    ];
+    let holds: [(&str, &[usize]); 12] = [
+        ("keyword", &[0]),
+        // A keyword names an entity.
+        ("entity", &[0, 1]),
+        ("text", &[2]),
+        ("integer", &[3]),
+        ("natural", &[3]),
+        ("boolean", &[4]),
+        ("list", &[5]),
+        ("set", &[6]),
+        ("map", &[7]),
+        ("variable", &[8]),
+        ("application", &[9]),
+        ("relation", &[]),
+    ];
+    let (operator, _profile) = test_session_with_peer().await;
+    let forms: Vec<Syntax> = PARTS
+        .iter()
+        .map(|part| tree(&format!("(app/ask {part})")))
+        .collect::<Result<_>>()?;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        for (test, of) in holds {
+            let rules = Rules::read_by(&testing(test), eval).context(test)?;
+            for (at, made) in rules.expand(&forms, &operator).await?.iter().enumerate() {
+                let made = made
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{eval:?} ({test} {}): {error}", PARTS[at]))?;
+                let word = match of.contains(&at) {
+                    true => "app/is",
+                    false => "app/not",
+                };
+                assert_eq!(
+                    made.forms
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    [tree(&format!("({word} {})", PARTS[at]))?.to_string()],
+                    "{eval:?} ({test} {})",
+                    PARTS[at]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A test is of one part: a variable that takes several is refused where
+/// the rule is read, and a member of what it takes is tested alone.
+#[dialog_common::test]
+async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        let several =
+            "(deduce (?f :syntax/expansion `(app/is)) (?f :syntax/form `(app/ask ... ?w))
+             (keyword ?w))";
+        let refused = Rules::read_by(several, eval).expect_err("a test of several parts");
+        assert!(
+            matches!(refused, Error::Refused(_)),
+            "{eval:?}: {refused:?}"
+        );
+
+        let rules = Rules::read_by(
+            "(claim (:app/key* any) :app.form/key)
+             (deduce (?f :app/key* ?one) (?f :syntax/form `(app/ask #{... ?w}))
+               (?w collection/member ?one) (keyword ?one))
+             (deduce (?f :syntax/expansion `(app/keys #{... ?keys}))
+               (?f :syntax/form `(app/ask #{... ?w})) (?f :app/key* (distinct ?keys)))",
+            eval,
+        )?;
+        let made = rules
+            .expand(&[tree("(app/ask #{:a 1 :b \"c\"})")?], &operator)
+            .await?
+            .remove(0)?;
+        assert_eq!(
+            made.forms
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [tree("(app/keys #{:a :b})")?.to_string()],
+            "{eval:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What is said of a form is no part of what a rule takes: the form is
+/// expanded as it is without it.
+#[dialog_common::test]
+async fn a_form_that_says_something_of_itself_is_expanded_without_it() -> Result<()> {
+    let rules = "(deduce (?f :syntax/expansion `(app/is ?w)) (?f :syntax/form `(app/ask ?w)))";
+    assert_eq!(
+        one(rules, "(app/ask 1 @name :add)").await?,
+        tree("(app/is 1)")?
+    );
     Ok(())
 }

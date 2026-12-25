@@ -22,7 +22,7 @@ use std::iter::once;
 use std::slice::from_ref;
 
 fn list(items: &[Value]) -> Value {
-    Composite::list(items.iter().cloned())
+    Composite::tuple(items.iter().cloned())
         .expect("a list")
         .into()
 }
@@ -43,7 +43,7 @@ fn blank() -> Pattern {
 
 /// `[kind, ..parts]`: a list whose first item is the text `kind`.
 fn tagged(kind: &str, parts: &[Pattern]) -> Pattern {
-    Pattern::list(
+    Pattern::tuple(
         once(constant(text(kind)))
             .chain(parts.iter().cloned())
             .collect::<Vec<_>>(),
@@ -135,18 +135,18 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
         // His example: `(assert ?a)` beside `(?op :b)`.
         (
             tagged("assert", &[var("a")]),
-            Pattern::list([var("op"), y()]),
+            Pattern::tuple([var("op"), y()]),
             More,
         ),
         // The left decides, whatever stands after it.
         (
-            Pattern::list([x(), var("a"), var("b")]),
-            Pattern::list([var("c"), y(), y()]),
+            Pattern::tuple([x(), var("a"), var("b")]),
+            Pattern::tuple([var("c"), y(), y()]),
             More,
         ),
         (
-            Pattern::list([var("a"), x()]),
-            Pattern::list([var("b"), var("c")]),
+            Pattern::tuple([var("a"), x()]),
+            Pattern::tuple([var("b"), var("c")]),
             More,
         ),
         // Two patterns no value fits both of.
@@ -167,30 +167,30 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
         ),
         // A variable written twice says more than one written once.
         (
-            Pattern::list([var("a"), var("a")]),
-            Pattern::list([var("a"), var("b")]),
+            Pattern::tuple([var("a"), var("a")]),
+            Pattern::tuple([var("a"), var("b")]),
             More,
         ),
         (
-            Pattern::list([var("a"), var("a")]),
-            Pattern::list([var("b"), var("b")]),
+            Pattern::tuple([var("a"), var("a")]),
+            Pattern::tuple([var("b"), var("b")]),
             Level,
         ),
         // A list of exactly its items says more than one that takes any
         // number after them.
         (
-            Pattern::list([var("a")]),
-            Pattern::List(ListPattern::new([var("a")]).with_run(Term::var("rest"))),
+            Pattern::tuple([var("a")]),
+            Pattern::List(ListPattern::tuple([var("a")]).with_run(Term::var("rest"))),
             More,
         ),
         (
-            Pattern::list([var("a")]),
-            Pattern::List(ListPattern::new([var("a"), var("b")]).with_run(Term::var("rest"))),
+            Pattern::tuple([var("a")]),
+            Pattern::List(ListPattern::tuple([var("a"), var("b")]).with_run(Term::var("rest"))),
             Apart,
         ),
         (
-            Pattern::List(ListPattern::new([x()]).with_run(Term::var("rest"))),
-            Pattern::List(ListPattern::new([var("a")]).with_run(Term::var("rest"))),
+            Pattern::List(ListPattern::tuple([x()]).with_run(Term::var("rest"))),
+            Pattern::List(ListPattern::tuple([var("a")]).with_run(Term::var("rest"))),
             More,
         ),
         // A constant list is the list of its items.
@@ -533,7 +533,7 @@ fn it_orders_its_parts_by_bytes_that_are_pinned() {
     // the place it is first written at.
     assert_eq!(
         key(
-            &Pattern::list([var("x"), blank(), var("y"), var("x")]),
+            &Pattern::tuple([var("x"), blank(), var("y"), var("x")]),
             Names::Unnamed
         ),
         [
@@ -698,7 +698,7 @@ fn it_builds_the_set_of_what_its_members_are() {
 fn effects() -> Vec<SetPart> {
     vec![
         SetPart::run(tagged("assert", &[var("asserted")])),
-        SetPart::run(Pattern::list([var("op"), var("x")])),
+        SetPart::run(Pattern::tuple([var("op"), var("x")])),
         SetPart::one(constant(text("pinned"))),
         SetPart::run(var("others")),
     ]
@@ -734,7 +734,7 @@ fn it_is_one_pattern_in_every_order_of_its_parts() {
     let renamed = |names: [&str; 4]| {
         vec![
             SetPart::run(var(names[3])),
-            SetPart::run(Pattern::list([var(names[1]), var(names[2])])),
+            SetPart::run(Pattern::tuple([var(names[1]), var(names[2])])),
             SetPart::run(tagged("assert", &[var(names[0])])),
             SetPart::one(constant(text("pinned"))),
         ]
@@ -1022,8 +1022,8 @@ fn it_writes_its_parts_under_set_and_runs() {
             "effects": { "match": {
                 "set": [{ "text:": "pinned" }],
                 "runs": [
-                    { "list": [{ "text:": "assert" }, { "?": { "name": "asserted" } }] },
-                    { "list": [{ "?": { "name": "op" } }, { "?": { "name": "x" } }] },
+                    { "tuple": [{ "text:": "assert" }, { "?": { "name": "asserted" } }] },
+                    { "tuple": [{ "?": { "name": "op" } }, { "?": { "name": "x" } }] },
                     { "?": { "name": "others" } },
                 ],
             } },
@@ -1052,8 +1052,8 @@ fn it_writes_its_parts_under_set_and_runs() {
             "set": [{ "text:": "pinned" }],
             "runs": [
                 { "?": { "name": "others" } },
-                { "list": [{ "?": { "name": "op" } }, { "?": { "name": "x" } }] },
-                { "list": [{ "text:": "assert" }, { "?": { "name": "asserted" } }] },
+                { "tuple": [{ "?": { "name": "op" } }, { "?": { "name": "x" } }] },
+                { "tuple": [{ "text:": "assert" }, { "?": { "name": "asserted" } }] },
             ],
         } },
     });
@@ -1081,7 +1081,7 @@ fn it_writes_its_parts_under_set_and_runs() {
     assert!(level.contains("neither is the more specific"), "{level}");
     let no_runs = refused(serde_json::json!({ "set": [], "runs": [] }));
     assert!(no_runs.contains("at least one pattern"), "{no_runs}");
-    let beside = refused(serde_json::json!({ "set": [], "list": [] }));
+    let beside = refused(serde_json::json!({ "set": [], "tuple": [] }));
     assert!(beside.contains("stands beside `set`"), "{beside}");
     let no_list = refused(serde_json::json!({ "set": 1 }));
     assert!(no_list.contains("under `set` stands a list"), "{no_list}");
@@ -1092,8 +1092,8 @@ fn it_writes_its_parts_under_set_and_runs() {
 fn summary() -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": {
-            "asserted": { "the": "change/asserted", "as": "composite:list", "cardinality": "many" },
-            "kinds": { "the": "change/kinds", "as": "composite:list", "cardinality": "many" },
+            "asserted": { "the": "change/asserted", "as": "composite:tuple", "cardinality": "many" },
+            "kinds": { "the": "change/kinds", "as": "composite:tuple", "cardinality": "many" },
         }
     }))
     .expect("a concept")
@@ -1104,7 +1104,7 @@ fn summary() -> ConceptDescriptor {
 fn summary_rule(order: &[usize]) -> DeductiveRule {
     let parts = [
         SetPart::run(tagged("assert", &[var("asserted")])),
-        SetPart::run(Pattern::list([var("kinds"), var("x")])),
+        SetPart::run(Pattern::tuple([var("kinds"), var("x")])),
         SetPart::run(var("others")),
     ];
     let effects = Pattern::set(order.iter().map(|at| parts[*at].clone())).expect("a pattern");

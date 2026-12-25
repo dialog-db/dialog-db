@@ -1,6 +1,6 @@
 //! A composite put together from its parts and written once.
 //!
-//! [`Composite::map`], [`Composite::list`] and [`Composite::set`] each
+//! [`Composite::map`], [`Composite::tuple`], [`Composite::list`] and [`Composite::set`] each
 //! answer a finished composite: its canonical bytes, table and all. A
 //! composite made of those is written from them, so a value built from
 //! its leaves up, a level at a call, reads every composite back and
@@ -113,6 +113,19 @@ impl CompositeDraft {
         let (held, depth) = within(held, deepest + 1)?;
         Ok(Self {
             content: Node::Map(held),
+            depth,
+        })
+    }
+
+    /// The draft of the tuple [`Composite::tuple`] makes of `items`.
+    pub fn tuple<I, P>(items: I) -> Result<Self, CompositeError>
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<CompositePart>,
+    {
+        let (items, depth) = held(items)?;
+        Ok(Self {
+            content: Node::Tuple(items),
             depth,
         })
     }
