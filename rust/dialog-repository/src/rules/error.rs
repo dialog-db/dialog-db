@@ -23,6 +23,8 @@ use dialog_corpus::{
     Value,
 };
 use dialog_query::attribute::The;
+use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
+use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
@@ -32,7 +34,7 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
-use crate::rules::{source, source_attr};
+use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
 use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
 use dialog_query::rule::statement::{on_entity, reads_entities};
@@ -196,6 +198,121 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
+    /// The rule is about syntax and of a version newer than this release
+    /// reads: a newer release reads it.
+    NewerDefinition {
+        /// The version.
+        version: u64,
+    },
+    /// The definition is not in its canonical form, so another entity names
+    /// the rule it says.
+    Uncanonical,
+    /// What is stored as a definition says nothing of syntax. Every other
+    /// rule is stored as a rule body.
+    NotAboutSyntax,
+    /// A rule about syntax reads a form by a pattern that names no operator.
+    NoOperator,
+    /// A rule about syntax is for an operator that is Dialog-DB's own: one
+    /// with no namespace, or of a namespace the notation keeps, `view/html`.
+    DialogOperator {
+        /// The operator.
+        operator: String,
+    },
+    /// A rule about syntax reads no form and nothing an author's rule
+    /// concludes, and concludes nothing one reads, so nothing leads to it.
+    Unfound,
+    /// A rule about syntax is written into a layer, where no compile looks.
+    SyntaxInLayer {
+        /// The layer.
+        layer: Entity,
+    },
+    /// The index facts beside a rule about syntax are not what the rule says.
+    /// The rule stands by its value: one `missing` is a way to the rule that
+    /// does not lead there, and one `beyond` leads to a rule it does not
+    /// concern. A commit writes neither.
+    Misindexed {
+        /// The facts the rule is found by and that are not there.
+        missing: Vec<String>,
+        /// The facts there that the rule does not say.
+        beyond: Vec<String>,
+    },
+    /// The rule about syntax is on a cycle of rules through an `unless` or a
+    /// fold: what it concludes rests on it not being concluded. The newest rule
+    /// of the cycle is set aside while the others are held.
+    SyntaxCycle {
+        /// The relations of the cycle.
+        cycle: Vec<String>,
+    },
+    /// Two rules about syntax cannot be used together: one concludes a fold as
+    /// the relation, and the other reads it under an `unless`, by a pattern of
+    /// its value or into a fold of its own, which the notation's driver does
+    /// not evaluate yet. The newer of them is set aside.
+    ReadsGathered {
+        /// The relation.
+        relation: String,
+    },
+    /// An index names the entity as a rule about syntax, and it holds none.
+    Absent,
+}
+
+impl From<SyntaxRuleError> for RuleError {
+    fn from(error: SyntaxRuleError) -> Self {
+        match error {
+            SyntaxRuleError::Named(NamedError::Newer { version }) => {
+                RuleError::NewerDefinition { version }
+            }
+            SyntaxRuleError::Named(NamedError::Forged { .. }) => RuleError::Forged,
+            SyntaxRuleError::Named(NamedError::Uncanonical) => RuleError::Uncanonical,
+            SyntaxRuleError::NotAboutSyntax => RuleError::NotAboutSyntax,
+            SyntaxRuleError::Reserved { relation } => RuleError::Reserved {
+                attribute: relation,
+            },
+            SyntaxRuleError::NoOperator => RuleError::NoOperator,
+            SyntaxRuleError::DialogOperator { operator } => RuleError::DialogOperator { operator },
+            SyntaxRuleError::Unfound => RuleError::Unfound,
+            unread @ (SyntaxRuleError::Unknown { .. }
+            | SyntaxRuleError::Named(_)
+            | SyntaxRuleError::Canonical(_)) => RuleError::Undecodable {
+                reason: unread.to_string(),
+            },
+        }
+    }
+}
+
+/// The rule about syntax stored as `value` under `entity`, or why there is
+/// none. A value that is neither bytes nor a definition is no rule at all.
+pub(crate) fn judge_definition(entity: &Entity, value: &Value) -> Result<SyntaxRule, RuleError> {
+    if !matches!(value, Value::Composite(_)) {
+        return Err(RuleError::Undecodable {
+            reason: "it is neither a rule's body nor a definition".into(),
+        });
+    }
+    Ok(SyntaxRule::read(entity, value)?)
+}
+
+/// How the index facts among `facts`, all of the entity of `rule`, differ from
+/// what `rule` is found by. `None` where they do not.
+pub(crate) fn misindexed<'f>(
+    rule: &SyntaxRule,
+    facts: impl IntoIterator<Item = (&'f Relation, &'f Value)>,
+) -> Option<RuleError> {
+    let indexes = [operator_attr(), derives_attr(), reads_attr()];
+    let said = |the: &Relation, is: &Value| match is {
+        Value::Entity(key) => format!("{the} {key}"),
+        other => format!("{the} {other:?}"),
+    };
+    let says: BTreeSet<String> = (rule.facts().iter())
+        .filter(|(the, _)| indexes.contains(the))
+        .map(|(the, is)| said(the, is))
+        .collect();
+    let held: BTreeSet<String> = (facts.into_iter())
+        .filter(|(the, _)| indexes.contains(the))
+        .map(|(the, is)| said(the, is))
+        .collect();
+    (says != held).then(|| RuleError::Misindexed {
+        missing: says.difference(&held).cloned().collect(),
+        beyond: held.difference(&says).cloned().collect(),
+    })
 }
 
 impl RuleError {
@@ -207,6 +324,11 @@ impl RuleError {
             RuleError::Reserved { .. }
                 | RuleError::ChannelConclusion { .. }
                 | RuleError::Placed { .. }
+                | RuleError::NotAboutSyntax
+                | RuleError::NoOperator
+                | RuleError::DialogOperator { .. }
+                | RuleError::Unfound
+                | RuleError::Misindexed { .. }
         )
     }
 
@@ -217,7 +339,9 @@ impl RuleError {
     pub(crate) fn nearness(&self) -> u8 {
         match self {
             own if own.of_own_body() => 2,
-            RuleError::Older { .. } | RuleError::Newer { .. } => 1,
+            RuleError::Older { .. }
+            | RuleError::Newer { .. }
+            | RuleError::NewerDefinition { .. } => 1,
             _ => 0,
         }
     }
@@ -240,6 +364,17 @@ impl RuleError {
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::NewerDefinition { .. } => "newer",
+            RuleError::Uncanonical => "uncanonical",
+            RuleError::NotAboutSyntax => "not-about-syntax",
+            RuleError::NoOperator => "no-operator",
+            RuleError::DialogOperator { .. } => "dialog-operator",
+            RuleError::Unfound => "unfound",
+            RuleError::SyntaxInLayer { .. } => "syntax-in-layer",
+            RuleError::Misindexed { .. } => "misindexed",
+            RuleError::SyntaxCycle { .. } => "cycle",
+            RuleError::ReadsGathered { .. } => "reads-gathered",
+            RuleError::Absent => "absent",
         }
     }
 
@@ -258,6 +393,8 @@ impl RuleError {
                 | RuleError::TypedRecursion { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
+                | RuleError::SyntaxCycle { .. }
+                | RuleError::ReadsGathered { .. }
         )
     }
 
@@ -403,6 +540,50 @@ impl Display for RuleError {
             ),
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
+            }
+            RuleError::NewerDefinition { version } => write!(
+                f,
+                "the rule is of version {version}, and this release reads up to {VERSION}"
+            ),
+            RuleError::Uncanonical => f.write_str(
+                "the definition is not in its canonical form, so its entity names no rule",
+            ),
+            RuleError::NotAboutSyntax => write!(f, "{}", SyntaxRuleError::NotAboutSyntax),
+            RuleError::NoOperator => write!(f, "{}", SyntaxRuleError::NoOperator),
+            RuleError::DialogOperator { operator } => {
+                let operator = operator.clone();
+                write!(f, "{}", SyntaxRuleError::DialogOperator { operator })
+            }
+            RuleError::Unfound => write!(f, "{}", SyntaxRuleError::Unfound),
+            RuleError::SyntaxInLayer { layer } => write!(
+                f,
+                "a rule about syntax is written into {layer}, and a compile reads such rules \
+                 from the branch alone"
+            ),
+            RuleError::Misindexed { missing, beyond } => {
+                f.write_str("the facts the rule is found by are not what it says")?;
+                if !missing.is_empty() {
+                    write!(f, "; not there: {}", missing.join(", "))?;
+                }
+                if !beyond.is_empty() {
+                    write!(f, "; not of this rule: {}", beyond.join(", "))?;
+                }
+                Ok(())
+            }
+            RuleError::SyntaxCycle { cycle } => write!(
+                f,
+                "the rule closes a cycle through {} with an absence test or a fold, so each rule \
+                 of the cycle is set aside",
+                cycle.join(" ")
+            ),
+            RuleError::ReadsGathered { relation } => write!(
+                f,
+                "a rule with a fold concludes :{relation}, and another reads it under an \
+                 `unless`, by a pattern or into a fold, which is not supported yet: the newer \
+                 of the two is set aside"
+            ),
+            RuleError::Absent => {
+                f.write_str("an index names it as a rule about syntax, and it holds none")
             }
             RuleError::Reserved { attribute } => write!(
                 f,
@@ -762,12 +943,12 @@ pub(crate) fn refuse_reserved_shares(written: &Staged) -> Result<(), CommitError
 /// inert where it is read. Judged through the line's rule `cache`, so the
 /// body a commit judged is the one its first read finds.
 ///
-/// Returns the deductive rules it judged, for the checks that read them
-/// beside the other rules the branch holds.
+/// Returns the deductive rules it judged and the rules about syntax, for the
+/// checks that read them beside the other rules the branch holds.
 pub(crate) fn refuse_invalid_rules(
     written: &Staged,
     cache: &RuleCache,
-) -> Result<Vec<DeductiveRule>, CommitError> {
+) -> Result<(Vec<DeductiveRule>, Vec<SyntaxRule>), CommitError> {
     // A commit that writes no rule body pays for a look and nothing
     // more: no selector, no scan, no list.
     let source = source();
@@ -777,20 +958,27 @@ pub(crate) fn refuse_invalid_rules(
         Vec::new()
     };
     let mut deductive = Vec::with_capacity(primary.len());
-    let primary = primary.into_iter().map(|fact| (fact.of, fact.is));
+    let mut syntax = Vec::new();
+    let primary = primary.into_iter().map(|fact| (None, fact.of, fact.is));
     // A channel runs no rule: a body written into one is the channel's
     // data for its tick, and is neither checked nor run.
     let shares = written
         .shares()
         .iter()
         .filter(|(layer, _)| !is_channel(layer))
-        .flat_map(|(_, share)| {
+        .flat_map(|(layer, share)| {
             share.iter().filter_map(|(of, the, change)| match change {
-                Change::Assert(is, _) if the == source => Some((of.clone(), is.clone())),
+                Change::Assert(is, _) if the == source => {
+                    Some((Some(layer.clone()), of.clone(), is.clone()))
+                }
                 _ => None,
             })
         });
-    for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
+    for (layer, rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
+        if matches!(body, Value::Composite(_)) && names_definition(&rule) {
+            syntax.push(refuse_definition(rule, &body, layer, written)?);
+            continue;
+        }
         match refuse_body(rule.clone(), &body, cache, written)? {
             Hydrated::Deductive(judged) => deductive.push(judged),
             // Only an inductive rule's head writes.
@@ -798,7 +986,29 @@ pub(crate) fn refuse_invalid_rules(
         }
     }
     refuse_maps(written)?;
-    Ok(deductive)
+    Ok((deductive, syntax))
+}
+
+/// Refuse the definition `value` written under `rule` unless it is a rule
+/// about syntax, written to the branch and not into a layer, with the index
+/// facts it says and no others: what a commit takes, every compile finds.
+fn refuse_definition(
+    rule: Entity,
+    value: &Value,
+    layer: Option<Entity>,
+    written: &Staged,
+) -> Result<SyntaxRule, CommitError> {
+    let judged = match layer {
+        Some(layer) => Err(RuleError::SyntaxInLayer { layer }),
+        None => judge_definition(&rule, value).and_then(|read| {
+            let facts = written.scan(&Selector::new().of(rule.clone()));
+            match misindexed(&read, facts.iter().map(|fact| (&fact.the, &fact.is))) {
+                Some(error) => Err(error),
+                None => Ok(read),
+            }
+        }),
+    };
+    judged.map_err(|reason| CommitError::InvalidRule { rule, reason })
 }
 
 /// Refuse every source map a commit's writes `written` assert, bound for

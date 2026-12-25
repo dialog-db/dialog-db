@@ -505,6 +505,44 @@ fn it_takes_the_map_of_both_inside_lists_written_alike() {
     }
 }
 
+/// A tuple and a list of one pattern hold no value in common. The way out of
+/// two maps in a tuple is the tuple of the map of both, and never the list.
+#[test]
+fn it_tells_a_tuple_from_a_list() {
+    let items = || [constant(text("part")), var("x")];
+    let (tuple, list) = (Pattern::tuple(items()), Pattern::list(items()));
+    assert_eq!(tuple.specificity(&list), Specificity::Apart);
+    for parts in orders(&[SetPart::run(tuple.clone()), SetPart::run(list.clone())]) {
+        let first = SetPattern::new(parts).expect("accepted");
+        let again = [SetPart::run(list.clone()), SetPart::run(tuple.clone())];
+        assert_eq!(first, SetPattern::new(again).expect("accepted"));
+    }
+
+    let (a, b) = (("a", constant(text("1"))), ("b", constant(text("2"))));
+    let maps = [
+        open_map(from_ref(&a)),
+        open_map(from_ref(&b)),
+        open_map(&[a, b]),
+    ];
+    let within = |both: fn(Vec<Pattern>) -> Pattern| {
+        let [one, two, map] = maps.clone();
+        [
+            SetPart::run(Pattern::tuple([one])),
+            SetPart::run(Pattern::tuple([two])),
+            SetPart::run(both(vec![map])),
+        ]
+    };
+    for parts in orders(&within(Pattern::tuple)) {
+        SetPattern::new(parts).expect("accepted");
+    }
+    for parts in orders(&within(Pattern::list)) {
+        assert!(matches!(
+            SetPattern::new(parts),
+            Err(SetPatternError::EqualSpecificity { maps: true, .. })
+        ));
+    }
+}
+
 /// A part written without `...` holds no variable, so none is shared
 /// by such a part and a run: the part is refused for the variable it
 /// holds before the two are compared.

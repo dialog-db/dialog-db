@@ -552,7 +552,7 @@ const STARLESS: &str = "syntax/expansion";
 const MEMBER: &str = "collection/member";
 
 /// The words a premise gathers the values of a relation by.
-const FOLDS: [&str; 2] = ["distinct", "count"];
+pub(super) const FOLDS: [&str; 2] = ["distinct", "count"];
 
 /// A refusal of what the lowering cannot say yet.
 fn unsupported(what: impl std::fmt::Display) -> Error {
@@ -825,7 +825,7 @@ type Holds = Reads;
 #[derive(Clone, Debug)]
 pub(super) struct Read {
     /// The core form the rule is.
-    core: Core,
+    pub(super) core: Core,
     /// What its author calls the rule, where they call it anything. A
     /// name is said about a rule and is no part of it: it is in nothing
     /// the rule is lowered to.

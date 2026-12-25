@@ -26,6 +26,7 @@ use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
+use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
@@ -66,7 +67,10 @@ use crate::repository::{CellSettlement, ReadObservation};
 #[cfg(test)]
 use crate::rules::error::judged;
 use crate::rules::error::need_unread;
-use crate::rules::error::{Hydrated, RuleError, judge, laid, source as rule_source, stored_as};
+use crate::rules::error::{
+    Hydrated, RuleError, judge, judge_definition, laid, misindexed, source as rule_source,
+    stored_as,
+};
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
 };
@@ -3462,11 +3466,18 @@ impl<'a> QueryEnv<'a> {
 /// not laid on an overlay.
 type HeldBody = (Vec<u8>, bool);
 
+/// A value held under `dialog.rule/source`, and whether it is stored, as of
+/// [`HeldBody`]: a rule's body where it is bytes, and otherwise a definition.
+type HeldSource = (Entity, Value, bool);
+
 /// What an entity holding rule bodies is, over every layer.
 struct HeldRule {
     entity: Entity,
     /// The rule of the entity, where a body there is one here.
     rule: Option<Hydrated>,
+    /// The rule about syntax of the entity, where a definition there is one.
+    /// No query runs it.
+    syntax: Option<Box<SyntaxRule>>,
     /// Why each other body there is no rule here.
     refused: Vec<RuleError>,
 }
@@ -4523,9 +4534,19 @@ impl<'a> QueryEnv<'a> {
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut rows: Vec<Fact> = Vec::new();
         for HeldRule {
-            entity, refused, ..
+            entity,
+            syntax,
+            mut refused,
+            ..
         } in self.held_rules(bodies)
         {
+            refused.extend(
+                self.misindexed_boxed(syntax.as_deref())
+                    .await
+                    .map_err(|error| {
+                        DialogCorpusError::Storage(format!("invalid rules: {error}"))
+                    })?,
+            );
             for error in refused {
                 // A variable it names is said as its author wrote it.
                 let error = self.said_boxed(&entity, error).await.map_err(|error| {
@@ -4728,9 +4749,11 @@ impl<'a> QueryEnv<'a> {
         for HeldRule {
             entity,
             rule,
-            refused,
+            syntax,
+            mut refused,
         } in self.held_rules(bodies)
         {
+            refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
             for error in refused {
                 let error = self.said_boxed(&entity, error).await?;
                 errors.push((entity.clone(), error));
@@ -4879,19 +4902,22 @@ impl<'a> QueryEnv<'a> {
     /// `bodies` ([`rule_bodies_held`](Self::rule_bodies_held)) by the
     /// entity they stand under, in the order first met: the entity's rule,
     /// and why each other body there is none, each reason once.
-    fn held_rules(&self, bodies: Vec<(Entity, Vec<u8>, bool)>) -> Vec<HeldRule> {
+    fn held_rules(&self, bodies: Vec<HeldSource>) -> Vec<HeldRule> {
         let mut places: HashMap<Entity, usize> = HashMap::new();
-        let mut held_there: Vec<(Entity, Vec<HeldBody>)> = Vec::new();
-        for (entity, bytes, held) in bodies {
+        let mut held_there: Vec<(Entity, Vec<HeldBody>, Vec<Value>)> = Vec::new();
+        for (entity, source, held) in bodies {
             let at = *places.entry(entity.clone()).or_insert_with(|| {
-                held_there.push((entity, Vec::new()));
+                held_there.push((entity, Vec::new(), Vec::new()));
                 held_there.len() - 1
             });
-            held_there[at].1.push((bytes, held));
+            match source {
+                Value::Bytes(bytes) => held_there[at].1.push((bytes, held)),
+                definition => held_there[at].2.push(definition),
+            }
         }
         held_there
             .into_iter()
-            .map(|(entity, mut bodies)| {
+            .map(|(entity, mut bodies, definitions)| {
                 bodies.sort();
                 bodies.dedup();
                 let mut rule = None;
@@ -4908,7 +4934,20 @@ impl<'a> QueryEnv<'a> {
                         }
                     }
                 }
-                if rule.is_some() {
+                let mut syntax = None;
+                for definition in definitions {
+                    match judge_definition(&entity, &definition) {
+                        Ok(found) => {
+                            syntax.get_or_insert_with(|| Box::new(found));
+                        }
+                        Err(error) => {
+                            if !refused.contains(&error) {
+                                refused.push(error);
+                            }
+                        }
+                    }
+                }
+                if rule.is_some() || syntax.is_some() {
                     for error in &mut refused {
                         if !error.of_own_body() {
                             *error = RuleError::Beside {
@@ -4920,13 +4959,30 @@ impl<'a> QueryEnv<'a> {
                 HeldRule {
                     entity,
                     rule,
+                    syntax,
                     refused,
                 }
             })
             .collect()
     }
 
-    /// Every stored rule body the layers hold, by the entity it is
+    /// How the index facts beside `syntax`, a rule about syntax, differ from
+    /// what it says: one read by its entity. Boxed and asked only of such a
+    /// rule, as [`said_boxed`](Self::said_boxed) is of an error.
+    async fn misindexed_boxed(
+        &self,
+        syntax: Option<&SyntaxRule>,
+    ) -> Result<Option<RuleError>, EvaluationError> {
+        let Some(rule) = syntax else {
+            return Ok(None);
+        };
+        let facts = self.held_facts(Selector::new().of(rule.entity().clone()));
+        let facts = Box::pin(facts).await?;
+        let facts = facts.iter().map(|fact| (&fact.the, &fact.is));
+        Ok(misindexed(rule, facts))
+    }
+
+    /// Every value the layers hold under `dialog.rule/source`, by the entity it is
     /// stored under: each line's committed rules and session overlay,
     /// the session layers, the staged layers but a channel's, and the
     /// per-query changes. An entity a later
@@ -4934,17 +4990,13 @@ impl<'a> QueryEnv<'a> {
     /// Each is told by whether it is stored: on a line or a staged layer,
     /// where a rule concluding a relation only the notation lays is no
     /// rule ([`stored`]), and not laid on an overlay.
-    async fn rule_bodies_held(&self) -> Result<Vec<(Entity, Vec<u8>, bool)>, EvaluationError> {
+    async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
         let attribute = source_attr();
         let selector = Selector::new().the(attribute.clone());
         let manifest = &self.format().await?.manifest;
-        let mut bodies: Vec<(Entity, Vec<u8>, bool)> = Vec::new();
+        let mut bodies: Vec<HeldSource> = Vec::new();
         let mut take = |facts: Vec<Fact>, held: bool| {
-            for fact in facts {
-                if let Value::Bytes(bytes) = fact.is {
-                    bodies.push((fact.of, bytes, held));
-                }
-            }
+            bodies.extend(facts.into_iter().map(|fact| (fact.of, fact.is, held)));
         };
         for (index, source) in self.sources.iter().enumerate() {
             take(

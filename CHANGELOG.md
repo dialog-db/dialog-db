@@ -14,6 +14,64 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax is stored on a branch, syncs, and is found by its operator
+
+For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.
+
+A rule about syntax was a part of the text that used it. It can be a stored
+value now: the rule in its primitive form, with every relation resolved, under
+an entity named by that value, `deduce:1:…`. A replica that pulls it finds it
+by the operator its pattern names, a partial replica by fetching those rules
+and no others.
+
+What this changes for you:
+
+- `dialog_notation::syntax_rules::check_on(&analyzer, &branch, text, &env)`
+  checks a document that is to be applied to a branch. The rules about syntax
+  it defines are steps of what it compiles to (`Step::Syntax`), so `apply` stores
+  them, and its forms are expanded by the rules the branch stores as well as its
+  own. A document with no operator but Dialog's own looks nothing up. `check` is
+  unchanged and knows of no stored rule.
+- `Step` and `apply::Installation` have a new variant, `Syntax`, so a match on
+  either that names each needs it.
+- A stored rule that cannot be used takes no part, and each form that leads to it
+  is warned of it. Two that give a form different expansions are warned of until
+  the branch or the text approves them together. An approval names the rules by
+  the entities they are stored under, so it holds in every release. A rule is
+  withdrawn as any rule is, `(retract deduce:1:…)`.
+- A document may be checked and applied again. A rule the branch holds is not
+  written again, so it stays as old as it was, and a newer rule that is bad
+  beside it is the one set aside.
+- Underneath, `stored` makes the stored rule of a written one, a `SyntaxRule`,
+  which is asserted in a transaction as any statement is, and `expand_stored`
+  expands forms by the rules a branch stores, with the `Approvals` it is given.
+- `Branch::syntax_rules` reads the rules of the operators it is given, and
+  says which it set aside and why.
+- A commit refuses a rule that no replica could use, with
+  `CommitError::InvalidRule`: one that is not the value its entity names, whose
+  index facts say otherwise, that is for an operator of Dialog's own (one with
+  no namespace, or under `claim/`, `collection/`, `dialog/`, `math/`, `syntax/`,
+  `text/` or `view/`), that
+  closes a cycle through an `unless` or a fold, or that lies in a layer.
+- A rule of a peer's that is any of these is set aside. Every other rule and
+  form works as before, and `dialog.rule/invalid` lists the rule with the
+  reason.
+- `RuleError` has new variants, so a match on it that names each needs them.
+- `Definition` reads and writes sets and runs under a quasiquote.
+- A claim of a type other than `any`, a variable key in a map's pattern and a
+  layer in a premise have no stored form yet, and `stored` refuses them, and so
+  a test of what kind of node a part is, `(list ?x)` or `(keyword ?x)`, and a
+  premise that gathers, `(?f :app.do/assert* (distinct ?all))`.
+
+Why: a macro an author writes has to reach the replicas that use its forms, and
+one a peer writes must not stop them.
+
+#### Compatibility and migration
+
+- Nothing is rewritten: no rule about syntax was stored before. A release
+  before this one keeps and syncs the facts of a stored one and expands nothing
+  by it.
+
 ### A rule about syntax tests the parts of its form by what they write
 
 The part a pattern takes is a tree, so `(integer ?x)` and `(?x = 1)` beside the
@@ -103,8 +161,8 @@ What this changes for you:
 - New: rules that are each fine and cannot be evaluated together are refused
   where they are read, `Error::Together`, with the places of no more rules
   than it takes: rules that read what they conclude in a circle, one of them
-  under `unless` or by gathering it, and two that give one relation values of
-  different types. They were read, and every round a
+  under `unless` or by gathering it, or two of them giving one relation values
+  of different types. They were read, and every round a
   form of theirs started failed.
 - A rule about syntax may be written as a `concept`: it is the `deduce` the
   notation makes of it, and one rule with it.
@@ -289,9 +347,10 @@ What this changes for you:
   the rules are evaluated. Before, a rule could conclude the relation the
   rows are read from and name another rule as the one that concluded.
 - `:rule` is the entity that tells a rule about syntax from another
-  (`Rules::told`), the same whichever way the rules are evaluated. One rule
-  written twice, or in two spellings, gives one row. A rule that only one
-  way of evaluating can run yet is told by an entity of the rule as it was
+  (`Rules::told`): the one it is stored under, `deduce:1:…`, the same
+  whichever way the rules are evaluated and in every release. One rule
+  written twice, or in two spellings, gives one row. A rule that has no
+  stored form yet is told by an entity of the rule as it was
   written, its relations by the attributes they are claimed at: the same
   whatever its variables and relations are called and whatever order its
   premises, or the members of a set in one, are in. A rule whose premises
