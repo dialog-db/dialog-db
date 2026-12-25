@@ -289,6 +289,10 @@ mod tests {
     /// Each relation of a chain is read twice at most, however long the chain
     /// is: the outermost negation asks for its relations once more about the
     /// fewer candidates one of them leaves, and none below it does.
+    ///
+    /// Counted here and not in `dialog-repository`, whose tests count what
+    /// reaches the storage: a relation read again is answered there from
+    /// what is held, so any number of reads counts as one.
     #[dialog_common::test]
     async fn it_reads_a_chain_of_negated_facts_in_step_with_its_length() -> anyhow::Result<()> {
         // What `p/a` and `p/yes` hold.
