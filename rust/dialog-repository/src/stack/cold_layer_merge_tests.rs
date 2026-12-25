@@ -304,6 +304,82 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
     cost_of_syncs(|| filesystem_session_with_peer(root.path())).await
 }
 
+/// The round trips of a cold replica's first four syncs over `count` layers
+/// of 60 notes, where both sides wrote over another held note of each layer
+/// before every one.
+async fn trips_over(count: usize) -> Result<Vec<u64>> {
+    let seed = Seed::new(1655);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    let layers = (0..count)
+        .map(|at| Ok(format!("memory:notes-{at}").parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = upstream.transaction();
+    for layer in &layers {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(operator).await?;
+    upstream.refresh(operator).await?;
+    let each = |ids: Range<usize>, end: &str| {
+        let mut changes = Changes::new();
+        for layer in &layers {
+            for id in ids.clone() {
+                AttributeStatement {
+                    the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
+                    of: format!("doc:held-{id}").parse().unwrap(),
+                    is: Value::String(format!("{id:0>400}{end}")),
+                    cardinality: Some(Cardinality::One),
+                }
+                .at(layer.clone())
+                .assert(&mut changes);
+            }
+        }
+        changes
+    };
+    write(&upstream, each(0..60, ""), operator).await?;
+
+    let (session, peer) = test_session_with_peer().await;
+    let branch = served.joined(&session, &peer).await?;
+    let env = Counting::new(session).in_rounds();
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    let stack = branch.stack().perform(&env).await?;
+    let mut took = Vec::new();
+    for round in 0..4 {
+        let (ours, theirs) = ((round * 17 + 5) % 60, (round * 23 + 41) % 60);
+        stack
+            .transaction()
+            .integrate(each(ours..ours + 1, "ours"))
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        upstream
+            .pull(Download::Everything)
+            .perform(operator)
+            .await?;
+        let other = upstream.stack().perform(operator).await?;
+        other.sync(Download::Everything).perform(operator).await?;
+        write(&upstream, each(theirs..theirs + 1, "theirs"), operator).await?;
+        env.reset();
+        stack.sync(Download::MinimalRanges).perform(&env).await?;
+        took.push(env.round_trips());
+    }
+    Ok(took)
+}
+
+/// Layers that each lack a block their merge reads are waited for together:
+/// a sync, the first one or a later one, waits no longer with ten layers than
+/// with three.
+#[dialog_common::test]
+async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
+    let mut took = Vec::new();
+    for count in [1, 3, 10] {
+        took.push(trips_over(count).await?);
+    }
+    panic!("{took:?}");
+}
+
 /// The two revisions of a merge, each by the root of its tree and its
 /// context.
 type Sides = [(Blake3Hash, Arc<Context>); 2];
