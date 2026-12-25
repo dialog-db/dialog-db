@@ -14,9 +14,9 @@
 //! A record has room to name one claim of another value. When an assertion
 //! has replaced several, the commit retracts them in records of their own.
 
-use crate::key::varkey::{ValueRef, parse_key_ref};
+use crate::key::varkey::{ValueRef, parse_key_ref, value_spill_hash};
 use crate::model::decode_value;
-use crate::{Blake3Hash, Key, ValueDataType};
+use crate::{Blake3Hash, Key, Value, ValueDataType};
 
 /// How many bytes of the hash of its value a [`ClaimName`] keeps: as many as
 /// fit.
@@ -34,6 +34,18 @@ impl ClaimName {
         name[0] = value_type.into();
         name[1..].copy_from_slice(&hash[..KEPT]);
         Self(name)
+    }
+
+    /// The name of the claim of `value` at `key`: what [`ClaimName::of`] reads
+    /// off the key, for one whose value was read off it already. Not for a
+    /// value as it was written: two numbers of two types can share a key.
+    pub(crate) fn of_value(key: &Key, value: &Value) -> Self {
+        // The key of a spilled value holds the hash of it.
+        let spilled = value_spill_hash(key.as_ref(), u8::MIN).and_then(|hash| hash.try_into().ok());
+        Self::new(
+            value.data_type(),
+            &spilled.unwrap_or_else(|| value.to_reference()),
+        )
     }
 
     /// The name of the claim at `key`, of any ordering: `None` when the key
@@ -229,5 +241,64 @@ impl Naming {
     pub(crate) fn settle(self, retraction: bool) -> Option<Named> {
         let says = self.covers && !self.nameless && (self.named.beside || !retraction);
         says.then_some(self.named)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use dialog_search_tree::Manifest;
+
+    use super::{ClaimName, Named};
+    use crate::{Datum, EntityKey, Fact, Value};
+
+    /// Who writes the name has read the value of the claim, and who merges has
+    /// the key alone: both make the same of it, in whichever type and wherever
+    /// the value is held, and no two of these claims share one.
+    #[test]
+    fn it_names_a_claim_by_its_value_as_by_its_key() {
+        let long = "x".repeat(4096);
+        let mut names = Vec::new();
+        for value in [
+            Value::String("4".into()),
+            Value::String(long.clone()),
+            Value::Bytes(b"4".to_vec()),
+            Value::Bytes(long.into_bytes()),
+            Value::UnsignedInt(4),
+            Value::SignedInt(-4),
+            Value::Float(4.5),
+            Value::Boolean(true),
+            Value::Entity("item:4".parse().unwrap()),
+            Value::Symbol("item/size".parse().unwrap()),
+        ] {
+            let fact = Fact {
+                the: "item/size".parse().unwrap(),
+                of: "item:1".parse().unwrap(),
+                is: value,
+            };
+            let key = EntityKey::from_fact(&fact, &Manifest::default()).into_key();
+            let name = ClaimName::of(&key).expect("the key parses");
+            let spilled = Some(fact.is.to_bytes());
+            let read = Fact::from_key_datum_with_value(&key, &Datum::default(), spilled);
+            let read = read.expect("the claim reads").is;
+            assert_eq!(name, ClaimName::of_value(&key, &read), "{fact:?}");
+            assert!(!names.contains(&name), "{fact:?}");
+            names.push(name);
+        }
+    }
+
+    #[test]
+    fn it_reads_back_what_a_record_says() {
+        let other = ClaimName([7; 31]);
+        for own in [false, true] {
+            for beside in [false, true] {
+                for other in [None, Some(other)] {
+                    let named = Named { own, other, beside };
+                    assert_eq!(Named::from_bytes(&named.to_bytes()), Some(named));
+                }
+            }
+        }
     }
 }

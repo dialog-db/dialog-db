@@ -2453,7 +2453,8 @@ where
                         buffer_record(&mut history_records, record, retraction, version);
                         replaced.withdraw(&key);
                     } else if version.is_some() && !versions.is_empty() {
-                        naming = Naming::replacing(ClaimName::of(&key));
+                        let name = ClaimName::of_value(&key, &elected_value);
+                        naming = Naming::replacing(Some(name));
                     }
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
