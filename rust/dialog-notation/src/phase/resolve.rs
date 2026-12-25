@@ -268,7 +268,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
         || super::view::compares_a_number(&forms(&core.unless))
-        || (!demanded.asked.is_empty() && when.iter().any(|form| taken_apart(form).is_some()))
+        || (!demanded.asked.is_empty()
+            && when
+                .iter()
+                .any(|form| taken_apart(form).is_some() || coalesced(form).is_some()))
     {
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
@@ -284,6 +287,11 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             });
             let member = near.as_ref().unwrap_or(member);
             let (premise, used) = narrowed_premise(member, relations, &demanded, &types, unmarked)?;
+            let premise = match set {
+                "when" => typed_coalesce(premise, &when, &demanded, &types)
+                    .map_err(|error| (member.written(&[]), error))?,
+                _ => premise,
+            };
             if let Some(mut used) = used {
                 used.produced = (set.into(), at);
                 uses.push(used);
@@ -395,6 +403,13 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     for (written, retracted) in [(&core.assert, false), (&core.retract, true)] {
         if let Some(refused) = mistyped(written, &core.when, retracted, relations) {
             return Err(refused);
+        }
+    }
+    if core.kind != Kind::Deduce {
+        for member in core.assert.iter().chain(&core.retract) {
+            if let Some(error) = unusable_key(member, &premises, relations) {
+                return Err((member.written(&[Segment::Item(1)]), error));
+            }
         }
     }
     // Arithmetic not of one number type is refused once what the rule
@@ -799,8 +814,9 @@ struct Demands {
     asked: Asks,
     /// Those of `asked` that hold of the variable in every row: not one asked
     /// of it as the fallback of a `coalesce`, which a row whose source is
-    /// there does not take. What a pattern takes out of a value of `any` is
-    /// narrowed by these alone.
+    /// there does not take. What is read of a value of `any` is narrowed by
+    /// these alone, and a fallback is judged where it is given
+    /// ([`typed_coalesce`]).
     always: Asks,
     /// Those a read or a formula binds, narrowed there where at all.
     bound: std::collections::BTreeSet<String>,
@@ -1061,17 +1077,14 @@ fn narrowing(name: &str, demanded: &Asks) -> Result<Option<String>, Error> {
 
 /// `is`, the value a read of a relation whose value is `kind` reads,
 /// with each variable read where `kind` is `any`, itself or by a pattern
-/// that takes a value of `any` apart, typed as what the writes ask of it ([`narrowing`]): the engine reads a typed variable
-/// only where the value stored is of its type, so a row whose value is
-/// of another type is no match. A variable read itself is typed by `asked`,
-/// and one a pattern takes out of a value of `any` by `always` ([`Demands`]).
-fn narrowed(is: &Syntax, kind: &Type, asked: &Asks, always: &Asks) -> Result<Syntax, Error> {
+/// that takes a value of `any` apart, typed as what the writes ask of it in
+/// every row, `always` ([`Demands`], [`narrowing`]): the engine reads a typed
+/// variable only where the value stored is of its type, so a row whose value
+/// is of another type is no match.
+fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
     for word in ["option", "distinct"] {
         if let Some(inner) = super::wrapped(is, word) {
-            return Ok(super::apply(
-                word,
-                vec![narrowed(inner, kind, asked, always)?],
-            ));
+            return Ok(super::apply(word, vec![narrowed(inner, kind, always)?]));
         }
     }
     // One read as a listing is of less than any type written asks.
@@ -1079,7 +1092,7 @@ fn narrowed(is: &Syntax, kind: &Type, asked: &Asks, always: &Asks) -> Result<Syn
         return Ok(is.clone());
     }
     Ok(match (is, kind) {
-        (Syntax::Variable(name), Type::Any) => match narrowing(name, asked)? {
+        (Syntax::Variable(name), Type::Any) => match narrowing(name, always)? {
             Some(word) => super::apply(&word, vec![is.clone()]),
             None => is.clone(),
         },
@@ -1091,7 +1104,7 @@ fn narrowed(is: &Syntax, kind: &Type, asked: &Asks, always: &Asks) -> Result<Syn
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone());
                     match field {
-                        Some(field) => Ok((key.clone(), narrowed(value, &field, asked, always)?)),
+                        Some(field) => Ok((key.clone(), narrowed(value, &field, always)?)),
                         None => Ok((key.clone(), value.clone())),
                     }
                 })
@@ -1102,13 +1115,13 @@ fn narrowed(is: &Syntax, kind: &Type, asked: &Asks, always: &Asks) -> Result<Syn
         (Syntax::Map(entries), Type::Any) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always, always)?)))
+                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always)?)))
                 .collect::<Result<_, Error>>()?,
         ),
         (Syntax::Tuple(items), Type::Any) => Syntax::Tuple(
             items
                 .iter()
-                .map(|item| narrowed(item, kind, always, always))
+                .map(|item| narrowed(item, kind, always))
                 .collect::<Result<_, Error>>()?,
         ),
         _ => is.clone(),
@@ -1125,6 +1138,71 @@ fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
         }
         _ => None,
     }
+}
+
+/// Each variable an equality among `premises` takes out of a record, with the
+/// type its member has in what `types` says of the record, or of what `=` ties
+/// the record to, and the one a pattern keeps what is left in
+/// ([`super::whole::rest_of`]). A member of `any` is of no type said, so it is
+/// left out. What one equality takes out another may take apart, each type
+/// once, so a chain of them is followed to its end here.
+pub(crate) fn taken_out(
+    premises: &[Syntax],
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Vec<(String, Type)> {
+    use super::view::Bound;
+    let apart: Vec<_> = premises.iter().filter_map(taken_apart).collect();
+    if apart.is_empty() {
+        return Vec::new();
+    }
+    let mut types = types.clone();
+    super::view::meet_ties(premises, &mut types);
+    let root = super::view::tied_classes(premises);
+    let mut patterns: std::collections::BTreeMap<String, Vec<&Syntax>> = Default::default();
+    let mut open: Vec<(String, Type)> = Vec::new();
+    for (whole, pattern) in apart {
+        let class = super::view::class_of(&root, whole);
+        let held: Vec<&Type> = match types.get(whole) {
+            Some(Bound::Typed(kind)) => vec![kind],
+            Some(Bound::All(several)) => several.iter().collect(),
+            Some(Bound::Tied(each)) => each
+                .iter()
+                .filter_map(|bound| match bound {
+                    Bound::Typed(kind) => Some(kind),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        open.extend(held.into_iter().map(|kind| (class.clone(), kind.clone())));
+        patterns.entry(class).or_default().push(pattern);
+    }
+    let mut asked: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    let mut found = Vec::new();
+    while let Some((class, kind)) = open.pop() {
+        let Some(patterns) = patterns.get(&class) else {
+            continue;
+        };
+        let asked = asked.entry(class).or_default();
+        if asked.contains(&kind) {
+            continue;
+        }
+        for pattern in patterns {
+            let mut members = Vec::new();
+            kinds(pattern, &kind, &mut members);
+            let taken = members
+                .into_iter()
+                .filter(|(_, kind)| **kind != Type::Any)
+                .map(|(name, kind)| (name, kind.clone()))
+                .chain(super::whole::rest_of(pattern, &kind));
+            for (name, kind) in taken {
+                open.push((super::view::class_of(&root, &name), kind.clone()));
+                found.push((name, kind));
+            }
+        }
+        asked.push(kind);
+    }
+    found
 }
 
 /// `premise`, an equality that takes a value apart ([`taken_apart`]), with
@@ -1150,7 +1228,7 @@ fn narrowed_equality(
         Some(super::view::Bound::Typed(kind)) => kind,
         _ => &Type::Any,
     };
-    let typed = narrowed(pattern, held, &open, &open)?;
+    let typed = narrowed(pattern, held, &open)?;
     if typed == *pattern {
         return Ok(None);
     }
@@ -1159,6 +1237,84 @@ fn narrowed_equality(
         Syntax::Application(left, _) if **left == whole => super::apply_parts(whole, "=", typed),
         _ => super::apply_parts(typed, "=", whole),
     }))
+}
+
+/// Whether nothing says of what type the values of `variable` are: neither
+/// `known`, nor `taken`, what the equalities of `when` take out of a claimed
+/// record. What a `coalesce` gives is of no type said where its source or its
+/// fallback is. `seen` are the variables asked of so far.
+fn of_no_type(
+    variable: &str,
+    when: &[Syntax],
+    known: &std::collections::BTreeMap<String, super::view::Bound>,
+    taken: &[(String, Type)],
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    use super::view::Bound;
+    if !seen.insert(variable.to_string()) {
+        return false;
+    }
+    let tied = tied_to(variable, when);
+    let mut given = when
+        .iter()
+        .filter_map(coalesced)
+        .filter(|(_, _, result)| tied.contains(result))
+        .peekable();
+    if given.peek().is_some() {
+        return given
+            .flat_map(|(source, fallback, _)| [source, fallback])
+            .any(|part| match part {
+                Syntax::Variable(part) => of_no_type(part, when, known, taken, seen),
+                _ => false,
+            });
+    }
+    match known.get(variable) {
+        None => !taken.iter().any(|(name, _)| tied.contains(name.as_str())),
+        Some(Bound::Typed(Type::Any) | Bound::Number) => true,
+        Some(_) => false,
+    }
+}
+
+/// `premise`, a `coalesce` of `:when`, with what it gives typed as what the
+/// writes ask of it, `(text ?t)`, where its fallback may be of another type:
+/// a row it gives such a value is no match. The fallback itself is not
+/// narrowed where it is read, as that takes away the rows whose source is
+/// there. A fallback that `types`, and what the equalities among `when` take
+/// out, say is of a type is held to the write by [`unheld`], so nothing is
+/// said of what it gives.
+fn typed_coalesce(
+    premise: Premise,
+    when: &[Syntax],
+    demanded: &Demands,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Result<Premise, Error> {
+    let Premise::Constraint { left, name, right } = premise else {
+        return Ok(premise);
+    };
+    let form = super::apply_parts(left.clone(), &name, right.clone());
+    let asked = match coalesced(&form) {
+        Some((_, Syntax::Variable(fallback), result)) => {
+            let mut known = types.clone();
+            super::view::meet_ties(when, &mut known);
+            let taken = taken_out(when, types);
+            let open = of_no_type(fallback, when, &known, &taken, &mut Default::default());
+            match narrowing(result, &demanded.always)? {
+                Some(word) if open => {
+                    // One asked to be of two types no value is of both is
+                    // never given.
+                    narrowing(fallback, &demanded.asked)?;
+                    Some(word)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let right = match asked {
+        Some(word) => super::apply(&word, vec![right]),
+        None => right,
+    };
+    Ok(Premise::Constraint { left, name, right })
 }
 
 /// [`premise`], with each read of a relation typed `any`, and each value of
@@ -1189,8 +1345,8 @@ fn narrowed_premise(
         Type::Keyed { value, .. } => value.as_ref(),
         kind => kind,
     };
-    fact.is = narrowed(&fact.is, kind, &demanded.asked, &demanded.always)
-        .map_err(|error| (member.written(&[]), error))?;
+    fact.is =
+        narrowed(&fact.is, kind, &demanded.always).map_err(|error| (member.written(&[]), error))?;
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 
@@ -1258,6 +1414,97 @@ pub(crate) fn tied_to<'a>(
         }
     }
     tied
+}
+
+/// The constants the text of `premises` gives `variable`, each once and in
+/// the order of its text, whatever order the premises are in: those an
+/// equality ties it to, directly or through other variables, and those a
+/// `coalesce` gives it as its source or its fallback.
+fn constants_given<'a>(variable: &'a str, premises: &'a [Syntax]) -> Vec<&'a Syntax> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut asked = std::collections::BTreeSet::new();
+    let mut open = vec![variable];
+    while let Some(name) = open.pop() {
+        if asked.contains(name) {
+            continue;
+        }
+        let tied = tied_to(name, premises);
+        let is_tied =
+            |term: &Syntax| matches!(term, Syntax::Variable(name) if tied.contains(name.as_str()));
+        let (mut constants, mut given) = (Vec::new(), Vec::new());
+        for premise in premises {
+            match formula_parts(premise) {
+                Some((left, "=", right)) => {
+                    for (one, other) in [(left, right), (right, left)] {
+                        if is_tied(one) && matches!(other, Syntax::Constant(_)) {
+                            constants.push(other);
+                        }
+                    }
+                }
+                Some((Syntax::Map(entries), "coalesce", result)) if is_tied(result) => {
+                    given.extend(entries.iter().map(|(_, value)| value));
+                }
+                _ => {}
+            }
+        }
+        asked.extend(tied);
+        for value in given {
+            match value {
+                Syntax::Variable(name) => open.push(name),
+                Syntax::Constant(_) => constants.push(value),
+                // Not a term a `coalesce` takes: refused as that, or for
+                // what it is, where the premise is read.
+                _ => {}
+            }
+        }
+        found.extend(
+            constants
+                .into_iter()
+                .map(|value| (value.to_string(), value)),
+        );
+    }
+    found.into_values().collect()
+}
+
+/// The refusal of `write`, a fact a rule with `premises` writes or retracts,
+/// where the rule's own text gives the entry it names a key the collection
+/// cannot hold, in place or as [`constants_given`] says: a match with that
+/// key would be set aside as the rule fires. The refusal is the one a write
+/// of that entry with no premise meets. A key the data gives is judged as
+/// the rule fires, and a match with a wrong one is set aside and reported
+/// (`dialog.rule/set-aside`). A deduction stores no entry, so its head is
+/// not asked this.
+fn unusable_key(write: &Member, premises: &[Syntax], relations: &Relations) -> Option<Error> {
+    let (Some(subject), relation, value) = fact_parts(&write.form)? else {
+        return None;
+    };
+    let claim = relations
+        .fitting(relation.as_label()?, subject, &value, false)
+        .ok()?;
+    let (Type::Keyed { .. }, Syntax::Map(entries)) = (&claim.value, &value) else {
+        return None;
+    };
+    let [(key, _)] = entries.as_slice() else {
+        return None;
+    };
+    let keys = match key {
+        Syntax::Variable(name) => constants_given(name, premises),
+        // No key at all, which the write itself is refused for.
+        Syntax::Blank => return None,
+        key => vec![key],
+    };
+    keys.into_iter()
+        .find_map(|key| match claim.value.positional() {
+            true => super::compile::position(key)
+                .is_none()
+                .then(|| Error::Unpositioned(write.form.to_string(), key.to_string())),
+            false => match super::compile::key_name(key) {
+                Ok(name) => {
+                    crate::compile::entry(&claim.the, dialog_query::Keyed::Dictionary, &name?).err()
+                }
+                Err(error) => Some(error),
+            },
+        })
 }
 
 /// The constant an equality among `premises` gives `variable`, directly or
@@ -2408,6 +2655,18 @@ pub(crate) fn premise(
     }
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
         let premise = Premise::read(&member.form).map_err(|error| (member.written(&[]), error))?;
+        if let Premise::Constraint { name, right, .. } = &premise
+            && name == "coalesce"
+            && super::written_type(right).is_some()
+        {
+            return Err((
+                member.written(&[]),
+                Error::Refused(format!(
+                    "{right} is not a term: a `coalesce` gives a variable, `?t`, of the type of \
+                     the claim it is written into"
+                )),
+            ));
+        }
         formula(&premise).map_err(|error| (member.written(&[]), error))?;
         return derivation(premise, member, relations);
     }

@@ -43,7 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-An app that never mentions a layer therefore works with the branch alone. A value that some other layer holds does not turn up in its reads by surprise.
+What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well.
+
+An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
 ## Reading more than one layer
 
@@ -82,8 +84,6 @@ An **effect** receives it. Its first fact is its trigger. When a fact of the tri
   (?done boolean/not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
-
-(In the code today an effect's name is written `:name` and not yet `@name`.)
 
 The whole life of the command is one turn. It arrives, the effect fires, and its write goes to the branch in the same commit. Then the command is gone. Alice's laptop never sees it. What her laptop does see, after the next sync, is that the eggs are done.
 
@@ -141,7 +141,7 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 <div class="aside">
 
-**What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+**What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). The code also gives what a rule derives the layer its premises were read from: a fact derived from the session is found by a read `:in :session`, and `:in ?layer` answers `:session` for it. By the design it is in no layer. Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
 </div>
 

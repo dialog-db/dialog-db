@@ -116,6 +116,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "inferred.rs"]
 mod inferred;
+#[path = "inherited.rs"]
+mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "keyed.rs"]
@@ -168,6 +170,8 @@ mod legacy_review;
 mod levels;
 #[path = "lines.rs"]
 mod lines;
+#[path = "list_values.rs"]
+mod list_values;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -206,6 +210,10 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_layer.rs"]
+mod optional_layer;
+#[path = "optional_layer_live.rs"]
+mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "paged_query.rs"]

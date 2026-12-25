@@ -3,6 +3,10 @@ mod induce;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]
+mod later_links_tests;
+#[cfg(test)]
+mod later_session_tests;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;

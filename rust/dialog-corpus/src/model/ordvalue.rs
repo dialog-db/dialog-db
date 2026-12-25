@@ -132,6 +132,7 @@ pub fn decode_value(value_type: ValueDataType, bytes: &[u8]) -> Option<(Value, &
         ValueDataType::Composite
         | ValueDataType::Map
         | ValueDataType::CompositeRecord
+        | ValueDataType::Tuple
         | ValueDataType::List => {
             let (raw, rest) = decode_bytes(bytes)?;
             (

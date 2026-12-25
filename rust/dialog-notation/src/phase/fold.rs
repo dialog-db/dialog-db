@@ -127,7 +127,7 @@ pub(crate) fn named(
         }));
     }
     bodies.sort();
-    let framed = data::list(
+    let framed = data::tuple(
         [
             data::text("select"),
             data::text(the),
@@ -400,7 +400,7 @@ fn no_number(
 /// another attribute answers.
 fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
     let shown = |part: Option<&Syntax>| part.map(ToString::to_string).unwrap_or_default();
-    let framed = data::list([
+    let framed = data::tuple([
         data::text("fold"),
         data::text(word),
         data::text(read.attribute),
@@ -1005,7 +1005,7 @@ fn lift_head(
             ))));
         }
     }
-    let framed = data::list([
+    let framed = data::tuple([
         data::text("select"),
         data::text("at"),
         data::text(at.to_string()),
