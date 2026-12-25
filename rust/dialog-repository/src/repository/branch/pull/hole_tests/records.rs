@@ -197,9 +197,9 @@ impl<S: PeerSpace> Lines<S> {
         for (line, of) in [(&self.third, "post:third"), (&self.fourth, "post:fourth")] {
             line.write(of).await?;
             line.pull(writer).await?;
-            assert_eq!(line.holes().await?, [], "{of}");
+            assert!(line.holes().await?.is_empty(), "{of}");
             writer.pull(line).await?;
-            assert_eq!(writer.holes().await?, [], "the writer, after {of}");
+            assert!(writer.holes().await?.is_empty(), "the writer, after {of}");
         }
         Ok(())
     }
@@ -279,7 +279,7 @@ async fn keeps_what_another_process_keeps<S: PeerSpace>(
     );
     lines.third.write("post:third").await?;
     lines.third.pull(&two).await?;
-    assert_eq!(lines.third.holes().await?, []);
+    assert!(lines.third.holes().await?.is_empty());
     Ok(())
 }
 
@@ -315,7 +315,7 @@ async fn merges_past_a_dropped_base<S: PeerSpace>(
     )]));
     let made: Result<_, CommitError> = commit.merge().perform(&two.env).await;
     made?;
-    assert_eq!(two.holes().await?, [], "the merge with the head that won");
+    assert!(two.holes().await?.is_empty(), "the merge with the head that won");
     lines.meet(two).await
 }
 
