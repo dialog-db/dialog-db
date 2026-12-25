@@ -110,6 +110,9 @@ fn documents() -> Vec<(&'static str, String)> {
             "(assert (new:7 :k7/v \"new\"))".to_string(),
         ),
         ("16 names", names().map(uses).collect()),
+        // The name gives the relation, and only that its facts.
+        ("every fact of one name", all_of(7)),
+        ("every fact of 16 names", names().map(all_of).collect()),
         (
             "rule and effect",
             "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
@@ -305,29 +308,12 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     Ok(cost)
 }
 
-/// Where a document does nothing but read every fact of a relation, there is
-/// nothing to ask for before the claim is there: the name gives the claim,
-/// the claim the relation, and the relation the facts. It waits one round
-/// trip more than told the claim or claiming it itself. No other document
-/// measured waits more ([`documents`]).
-#[tokio::test(start_paused = true)]
-async fn it_waits_once_more_to_read_every_fact_of_a_name_looked_up() -> Result<()> {
-    let _alone = REMOTE.lock().await;
-    let many = (0..16).map(|at| all_of(at * 23)).collect::<String>();
-    for (text, waits) in [(all_of(7), [3, 7]), (many, [20, 24])] {
-        for (layers, waits) in [1, 3].into_iter().zip(waits) {
-            for ahead in [false, true] {
-                let told = cost(&text, Names::Told, layers, ahead).await?;
-                let stored = cost(&text, Names::Stored, layers, ahead).await?;
-                assert_eq!((told.trips, stored.trips), (waits, waits + 1), "{text}");
-            }
-        }
-    }
-    Ok(())
-}
-
 /// With the names of a document looked up in the database, evaluating it
-/// takes no more round trips than with an analyzer told them before.
+/// takes no more round trips than with an analyzer told them before, but for
+/// one: a document that does nothing but read every fact of one name, over a
+/// stack. Opening the stack read all that is known to be wanted, so the name
+/// is waited for, and only then is the relation known whose facts to read.
+/// On a branch alone the name is read beside the index of the rules.
 #[tokio::test(start_paused = true)]
 async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -345,7 +331,8 @@ async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
             }
         }
     }
-    assert_eq!(dearer, []);
+    let alone = (3, "every fact of one name", 1);
+    assert_eq!(dearer, [alone, alone]);
     Ok(())
 }
 

@@ -1790,12 +1790,12 @@ pub const META: &str = "dialog.meta/";
 /// may be several definitions'.
 pub const META_NAME: &str = "dialog.meta/name";
 
-/// The attribute a claim is stored as, on the entity its value names
-/// (`claim:<reference>`): the relation in full, whether it holds many
-/// values, and the type of a value, as one map. What it is called is
-/// beside it ([`META_NAME`]). Written as [`META`]'s are: no transaction or
-/// rule names one, and a peer's arrives already written, so a reader
-/// takes the value for the claim only where the entity is its reference.
+/// The attribute a claim is stored as, on the entity its short name is,
+/// `todo/title:`: the relation in full, whether it holds many values, and
+/// the type of a value, as one map. The claim itself is the entity the
+/// map's reference names (`claim:<reference>`), which nothing stores as a
+/// reader works it out. Written as [`META`]'s are: no transaction or rule
+/// names one.
 pub const CLAIM_VALUE: &str = "dialog.claim/value";
 
 /// Whether a statement may write `the` as the engine's own
