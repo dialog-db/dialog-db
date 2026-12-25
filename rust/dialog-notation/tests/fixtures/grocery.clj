@@ -35,7 +35,7 @@
 
 ; Toggling an item flips whether it is done.
 (effect (_ :grocery/toggle! {:item ?item})
-  :name :grocery/flip
+  @name :grocery/flip
 
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped)

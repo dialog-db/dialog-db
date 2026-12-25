@@ -19,6 +19,7 @@ use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use futures_util::{TryFutureExt as _, try_join};
 use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex};
@@ -86,9 +87,20 @@ where
         };
         let store = erased(env);
         let subject = branch.subject();
-        let Some(context) =
-            published_context(&theirs, &branch.contexts(), &subject, &store).await?
-        else {
+        // The writer of a head that drops a merge saves the merge's record
+        // before the head, so the bases cell is read after the head, and
+        // beside the context, which has reads of its own to wait for.
+        let contexts = branch.contexts();
+        let (context, ()) = try_join!(
+            published_context(&theirs, &contexts, &subject, &store).map_err(CommitError::from),
+            branch
+                .bases
+                .resolve()
+                .perform(env)
+                .map_err(CommitError::from),
+        )?;
+        branch.load_dropped();
+        let Some(context) = context else {
             // A head minted before heads carried their context: its
             // ancestry is not known without a walk, so it is not merged.
             return Err(lost.into());
@@ -205,12 +217,21 @@ where
     // The merged tree started as theirs, so its context region is what
     // theirs held.
     let theirs_full = Arc::clone(&context);
+    // The writer of a merge this commit is built on may have settled on a
+    // rival of it. The commit names the merge, so its record comes along,
+    // and with it those the merge carried (see `dropped`).
+    let carried = match base.map(Revision::version) {
+        Some(base) if !context.observes(&base) => branch.dropped().behind(&base, &context),
+        _ => Vec::new(),
+    };
     let mut merged_context = Arc::unwrap_or_clone(context);
-    merged_context.absorb(mem::take(
+    let mut observed = mem::take(
         &mut *observed
             .lock()
             .expect("the revision observer mutex is never poisoned"),
-    ));
+    );
+    observed.extend(carried.iter().map(RevisionRecord::version));
+    merged_context.absorb(observed);
 
     // The merge revision, minted as pull mints one: no skip table, the
     // record signed before it enters the tree, the head once its root is
@@ -238,6 +259,10 @@ where
         &[held(theirs, &theirs_full)],
     ));
     merged.record(&store, &mut delta, entries).await?;
+    for record in &carried {
+        let entries = record.entries(&manifest)?;
+        merged.record(&store, &mut delta, entries).await?;
+    }
     revision.tree = TreeReference::from(*merged.root().as_bytes());
     revision.publish_region(own_count(&revision, &merged_context));
     revision.signature = Attest::new(revision.payload()).perform(env).await?;
