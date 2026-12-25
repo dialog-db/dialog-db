@@ -23,7 +23,7 @@ use dialog_query::rule::body::format_of;
 use dialog_query::types::Any;
 use dialog_query::{
     ConceptConclusion, ConceptDescriptor, DeductiveRule, InductiveRule, MapPattern, Parameters,
-    Pattern, Premise, Proposition, Term, the,
+    Pattern, Premise, Proposition, SetPart, Term, the,
 };
 use futures_util::TryStreamExt as _;
 use futures_util::stream;
@@ -1132,6 +1132,143 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
         )]
     );
     Ok(())
+}
+
+/// A deductive rule concluding `note/heading` from a set pattern:
+/// `note/tags` of `?this` is a set of `"pinned"` and one other member,
+/// `?heading`.
+fn tagged() -> Result<DeductiveRule> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.set(
+        "tags".into(),
+        Pattern::set([
+            SetPart::one(Pattern::Term(Term::Constant(text("pinned")))),
+            SetPart::one(Pattern::Term(Term::var("heading"))),
+        ])?,
+    );
+    Ok(DeductiveRule::new(
+        concept("heading", "note/heading", "text:"),
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: concept("tags", "note/tags", "composite:list"),
+            terms,
+        }))],
+    )?)
+}
+
+/// `bytes`, a stored body, with the one set pattern in it made a set of
+/// two variables written alone: two parts that hold the same members,
+/// neither the more specific, which no author can write.
+fn unparted(bytes: &[u8]) -> Result<Vec<u8>> {
+    fn variable(name: &str) -> Ipld {
+        Ipld::Map(
+            [(
+                "?".to_string(),
+                Ipld::Map([("name".to_string(), Ipld::String(name.into()))].into()),
+            )]
+            .into(),
+        )
+    }
+    fn walk(node: &mut Ipld, found: &mut usize) {
+        match node {
+            Ipld::Map(map) if map.contains_key("set") => {
+                map.insert(
+                    "set".into(),
+                    Ipld::List(vec![variable("heading"), variable("other")]),
+                );
+                map.remove("runs");
+                *found += 1;
+            }
+            Ipld::Map(map) => map.values_mut().for_each(|value| walk(value, found)),
+            Ipld::List(items) => items.iter_mut().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
+    let mut found = 0;
+    walk(&mut body, &mut found);
+    anyhow::ensure!(found == 1, "one set pattern in the body, found {found}");
+    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+}
+
+/// A peer can store a rule whose set pattern no author could write: two
+/// parts that hold the same members, neither the more specific. Its body
+/// does not read, so the rule is set aside: it derives nothing and is
+/// listed in `dialog.rule/invalid` with why, while the branch opens,
+/// another rule derives as it did, and a commit after it lands and is
+/// derived from. The body is written the way a peer's arrives, as a
+/// replica wrote it, never through the check an author's rule passes.
+async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = &test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    seed(&branch, session).await?;
+    let milk: Entity = "id:milk".parse()?;
+    #[allow(deprecated)]
+    branch
+        .transaction()
+        .assert(
+            the!("note/tags")
+                .of(milk.clone())
+                .is(Composite::set([text("pinned"), text("Dairy")])?),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let plain = deductive()?;
+    install_as(&branch, session, &plain, plain.encode()).await?;
+    let before = vec![(milk.clone(), text("Buy milk"))];
+    assert_eq!(derived(repo, "main", session).await?, before);
+
+    let rule = tagged()?;
+    install_as(&branch, session, &rule, unparted(&rule.encode())?).await?;
+    assert_eq!(
+        derived(repo, "main", session).await?,
+        before,
+        "the other rule derives as it did, and the rule set aside derives nothing"
+    );
+    let set_aside = invalid(&branch, session).await?;
+    assert!(
+        matches!(
+            set_aside.as_slice(),
+            [(entity, Value::String(why))]
+                if *entity == rule.this() && why.contains("neither is the more specific")
+        ),
+        "{set_aside:?}"
+    );
+
+    // The branch still takes a commit, and derives from it.
+    let bread: Entity = "id:bread".parse()?;
+    write(&branch, session, &bread, "Buy bread").await?;
+    let mut after = vec![(bread, text("Buy bread")), (milk, text("Buy milk"))];
+    after.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(derived(repo, "main", session).await?, after);
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unparted_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unparted_scenario(&session, &peer).await
 }
 
 /// `note/payload` of `?this` is `constant`, a map or a list with no
