@@ -14,39 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
-### Two reads joined on what they share answer every row, whatever order each answers in
+### Breaking: a commit reads the cells it writes to together
 
-[#1599](https://github.com/dialog-db/dialog-db/pull/1599), for [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+[#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
 
-Two reads whose ranges are of like size are merged: each is read once, in
-the order of the variable they share. Some reads do not answer in that
-order, and were merged as if they did, which lost rows. The merge now takes
-the rows of such a read as they come, and looks each up among the rows of
-the other. The choice of which reads are merged is as before.
+A write reads the cell it goes to, to find what it replaces. A commit read
+the cell of one fact before it asked for that of the next, so on a replica
+that holds part of a space it waited about once for each block. Where a cell
+is not held, it now reads what up to 256 facts need together, level by level.
 
 What this changes for you:
 
-- A rule or a select that joins one of these with another read may answer
-  rows it left out, and an optional premise after one no longer says
-  "absent" of a fact that is there:
-  - a relation some rule derives, a recursion's among them, where facts of
-    it are written too;
-  - a read `:in ?l` of one value, joined on its value, where a layer holds
-    a claim that its winner beats;
-  - every entry of a keyed collection, joined on the entity;
-  - a read joined on values too long to stand in a key (over 4 KiB);
-  - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
-    its beginning, of the attributes of a domain, and of a value an
-    earlier premise binds under an attribute that varies.
-- Where such a read is merged, the rows of the other read are held in
-  memory, as far as they were read. The rows come in another order.
-- Such a read is read whole and sorted before the first row is answered where
-  two of them are merged, where it is an optional premise, or where two reads
-  repeat a row for each layer or value.
+- A commit of many facts takes far fewer round trips on a cold replica. One
+  fact costs what it did.
+- `CorpusWriter` has a new method, `open_ahead`, which does nothing unless a
+  writer gives it a body, and `write_instructions` asks for a writer that is
+  `ConditionalSync`.
+- `HitchhikerTree::open_ahead` reads the nodes that some ranges need together.
+- The facts, the stored tree and the errors are the same.
 
-Why: whether two reads are merged depends on the sizes of their ranges, so
-facts that had nothing to do with a query changed its answer, and nothing
-was reported.
+Why: over a network the time of a commit is its round trips, and these reads
+do not depend on one another.
+
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -4778,6 +4767,40 @@ What this changes for you:
 - A rule whose firing would derive a non-bytes `dialog.rule/source` has that firing set aside with the `ReservedRelation` reason instead of the `InvalidRule` one.
 
 Why: what the check accepts must commit. The check took a hand-written rule body that the commit then refused, and the commit refused a non-body with an error that said it was a broken rule rather than a write into Dialog-DB's own relation.
+
+### Two reads joined on what they share answer every row, whatever order each answers in
+
+[#1599](https://github.com/dialog-db/dialog-db/pull/1599), for [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+
+Two reads whose ranges are of like size are merged: each is read once, in
+the order of the variable they share. Some reads do not answer in that
+order, and were merged as if they did, which lost rows. The merge now takes
+the rows of such a read as they come, and looks each up among the rows of
+the other. The choice of which reads are merged is as before.
+
+What this changes for you:
+
+- A rule or a select that joins one of these with another read may answer
+  rows it left out, and an optional premise after one no longer says
+  "absent" of a fact that is there:
+  - a relation some rule derives, a recursion's among them, where facts of
+    it are written too;
+  - a read `:in ?l` of one value, joined on its value, where a layer holds
+    a claim that its winner beats;
+  - every entry of a keyed collection, joined on the entity;
+  - a read joined on values too long to stand in a key (over 4 KiB);
+  - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
+    its beginning, of the attributes of a domain, and of a value an
+    earlier premise binds under an attribute that varies.
+- Where such a read is merged, the rows of the other read are held in
+  memory, as far as they were read. The rows come in another order.
+- Such a read is read whole and sorted before the first row is answered where
+  two of them are merged, where it is an optional premise, or where two reads
+  repeat a row for each layer or value.
+
+Why: whether two reads are merged depends on the sizes of their ranges, so
+facts that had nothing to do with a query changed its answer, and nothing
+was reported.
 
 ### Breaking: no stored rule concludes a relation only the notation lays
 
