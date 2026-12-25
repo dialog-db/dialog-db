@@ -108,7 +108,9 @@ and repeatable.
   a stack of 1,000 documents joins the title of each, the layer it is shared
   with and its note in that layer, over one layer and over three: all of
   them (`all-n`), or the fifth of them that is open (`open-n`), and the same
-  where each is shared with all three layers (`all-3-every`). Each fetches
+  where each is shared with all three layers (`all-3-every`). `whole-n`
+  joins two or three relations of 1,500 entities, each read whole, on a
+  branch with no layers. Each fetches
   on demand and once ahead (`all-n-ahead`), over four trees. The planner
   estimates the premises of a join, which a relation read alone does not
   need, so what this costs does not show in `layers`.

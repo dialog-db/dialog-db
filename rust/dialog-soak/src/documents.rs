@@ -15,11 +15,18 @@
 //! - **all-n** reads every document, each shared with one of `n` layers;
 //! - **open-n** reads the fifth of them that is open, which one scan drives;
 //! - **all-3-every** and **open-3-every** are the same where each document is
-//!   shared with all three layers.
+//!   shared with all three layers;
+//! - **whole-n** joins `n` relations of [`ENTITIES`] entities, each read
+//!   whole, on a branch with no layers and no stack: what a merge of stored
+//!   ranges costs with nothing around it.
 //!
 //! Each runs fetching on demand only and once fetching ahead (`all-n-ahead`),
 //! and over [`TREES`] trees, held on their own as in the layers scenario:
 //! `all-n` adds them up, and `all-n#t` is the round trips over tree `t`.
+
+// Measures the one-shot `.commit().publish().perform(..)` as the other
+// scenarios do.
+#![allow(deprecated)]
 
 use anyhow::{Context as _, Result, ensure};
 use dialog_corpus::{Entity, Relation as CorpusRelation, Statement as _, Value};
@@ -35,6 +42,15 @@ use crate::scenario::{Scenario, Site, Space, link, measured, unlink};
 /// The documents the space holds: a smaller tree arrives whole with the
 /// pull, and says nothing of what the read costs.
 pub const DOCUMENTS: usize = 1_000;
+
+/// The entities of the space with no layers.
+pub const ENTITIES: usize = 1_500;
+
+/// The relations each of those entities has one fact of.
+const RELATIONS: [&str; 3] = ["entry/first", "entry/second", "entry/third"];
+
+/// How many of them a query joins.
+pub const JOINED: [usize; 2] = [2, 3];
 
 /// One document in this many is open.
 const OPEN: usize = 5;
@@ -72,15 +88,7 @@ impl Which {
         if let Which::Open = self {
             premises.push(premise("doc/open", "one", json!(true)));
         }
-        let premises = premises
-            .into_iter()
-            .map(|premise| {
-                Ok(Premise::Assert(serde_json::from_value::<Proposition>(
-                    premise,
-                )?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(PremiseQuery::new(premises, ["d", "t", "l", "n"])?)
+        join(premises, &["d", "t", "l", "n"])
     }
 
     /// How many rows the query answers over a shape: a document holds a note
@@ -106,6 +114,19 @@ fn noted(at: usize, layer: usize, layers: usize) -> bool {
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
+}
+
+/// The query that joins `premises` and answers `names`.
+fn join(premises: Vec<Json>, names: &[&str]) -> Result<PremiseQuery> {
+    let premises = premises
+        .into_iter()
+        .map(|premise| {
+            Ok(Premise::Assert(serde_json::from_value::<Proposition>(
+                premise,
+            )?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(PremiseQuery::new(premises, names.iter().copied())?)
 }
 
 fn premise(the: &str, cardinality: &str, is: Json) -> Json {
@@ -241,13 +262,100 @@ async fn reads(
     outcome
 }
 
+/// The first `joined` of [`RELATIONS`], each read whole, joined on a cold
+/// replica of a branch with no layers.
+async fn whole(site: &Site, joined: usize, ahead: bool) -> Result<PhaseReport> {
+    let (replica, operator) = match ahead {
+        true => site.mount_ahead("soak-documents").await?,
+        false => site.mount("soak-documents").await?,
+    };
+    replica
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?
+        .context("the replica adopts the head")?;
+    let names = ["d", "a", "b", "c"];
+    let premises = RELATIONS[..joined]
+        .iter()
+        .zip(&names[1..])
+        .map(|(the, is)| premise(the, "one", var(is)))
+        .collect();
+    let query = join(premises, &names[..=joined])?;
+    let mut phases = Vec::new();
+    let read: Vec<PremiseRow> = measured("whole", &mut phases, async {
+        Ok(replica
+            .query()
+            .select(query)
+            .perform(&operator)
+            .try_vec()
+            .await?)
+    })
+    .await?;
+    ensure!(
+        read.len() == ENTITIES,
+        "{ENTITIES} rows, saw {}",
+        read.len()
+    );
+    phases.pop().context("the read reports")
+}
+
+/// The joins of whole relations over the tree `tree` of a space with no
+/// layers, in the order of the phases.
+async fn wholes(scenario: &Scenario, tree: u64) -> Result<(Vec<PhaseReport>, Space)> {
+    let seed = Seed::new(scenario.seed.wrapping_add(tree));
+    // Every tree's identities are its own seed's, whatever ran before it.
+    let _entropy = seed.entropy();
+    unlink();
+    let site = Site::create(scenario, seed).await?;
+    let outcome = async {
+        let mut transaction = site.branch.transaction();
+        for at in 0..ENTITIES {
+            for the in RELATIONS {
+                let is = Value::String(format!("{at:0>60}"));
+                transaction = transaction.assert(fact(the, &format!("entry:{at:05}"), is)?);
+            }
+        }
+        transaction
+            .commit()
+            .publish()
+            .perform(&site.operator)
+            .await?;
+        site.branch
+            .push()
+            .perform(&site.operator)
+            .await?
+            .context("the entries are pushed")?;
+        let mut space = site.space()?;
+        (space.entities, space.facts, space.commits) = (ENTITIES, ENTITIES * RELATIONS.len(), 1);
+        link(scenario);
+        let mut reports = Vec::new();
+        for joined in JOINED {
+            for ahead in [false, true] {
+                let mut report = whole(&site, joined, ahead)
+                    .await
+                    .with_context(|| format!("{joined} relations joined, tree {tree}"))?;
+                let ahead = if ahead { "-ahead" } else { "" };
+                report.name = format!("{}-{joined}{ahead}", report.name);
+                reports.push(report);
+            }
+        }
+        Ok((reports, space))
+    }
+    .await;
+    site.remove();
+    outcome
+}
+
 /// The reads, each over sites of its own.
 pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -> Result<Space> {
     let mut spaces = Space::default();
-    for shape in SHAPES {
+    for shape in SHAPES.into_iter().map(Some).chain([None]) {
         let mut trees = Vec::new();
         for tree in 0..TREES {
-            let (reports, space) = reads(scenario, shape, tree).await?;
+            let (reports, space) = match shape {
+                Some(shape) => reads(scenario, shape, tree).await?,
+                None => wholes(scenario, tree).await?,
+            };
             trees.push(reports);
             spaces = spaces.and(space);
         }
