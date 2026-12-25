@@ -128,8 +128,9 @@ pub(crate) fn groups(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// `head` and `body` closed over the body's equalities: each class of
-/// variables tied to a constant replaced by it, each other class by one
+/// `head` and `body` closed over the body's equalities as a concept's are:
+/// each class of variables tied to a constant replaced by it (but a number a
+/// read reads, which keeps its tie), each other class by one
 /// of its variables, and the equalities that tied them left out. A
 /// class tied to two constants is refused, naming both. `optional` are
 /// the variables only optional fields bind, which nothing ties.
@@ -139,7 +140,7 @@ pub(crate) fn closed(
     body: &[Syntax],
     optional: &BTreeSet<String>,
 ) -> Result<(Syntax, Vec<Syntax>), Error> {
-    closed_keeping(head, body, optional, Keep::Nothing)
+    closed_keeping(head, body, optional, Keep::BodyNumbers)
 }
 
 /// A select's head and premises closed over its equalities as a deduce
@@ -160,18 +161,19 @@ pub(crate) fn closed_select(
 /// Which ties to a number [`closed_keeping`] keeps as an `=`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
-    /// None: the number is written in place of every variable tied to it.
-    Nothing,
     /// Every tie to a number, as a deduce keeps them (#1114).
     Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
     /// a comparison with a float read compares the float nearest it.
     ReadNumbers,
+    /// The same of a concept, whose head is no read: a variable only the head
+    /// names takes the number.
+    BodyNumbers,
 }
 
-/// [`closed`], where `keep` keeps a class tied to a number one variable
-/// and the equalities tying it to the number, so each read of it reads
+/// [`closed`], where `keep` says which classes tied to a number stay one
+/// variable, with the equalities tying it to the number, so each read of it reads
 /// the variable and the `=` compares the number by its value (#1078),
 /// where a number written into a read would match through its own type's
 /// lens (#1145). Whatever `keep` says, a class with a variable a type is
@@ -187,7 +189,6 @@ fn closed_keeping(
     optional: &BTreeSet<String>,
     keep: Keep,
 ) -> Result<(Syntax, Vec<Syntax>), Error> {
-    let keep_numbers = keep != Keep::Nothing;
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
@@ -249,12 +250,12 @@ fn closed_keeping(
         let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
         // A number is kept only for a class some read reads: written into
         // a comparison or formula it is compared as written.
-        let read = keep != Keep::ReadNumbers
-            || members.iter().any(|member| read_by_a_read.contains(member));
+        let read =
+            keep == Keep::Numbers || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name));
         let constant = classes
             .constant(&root)
-            .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
+            .filter(|constant| !typed && !(read && number(constant)));
         let typed_within = within
             .iter()
             .flatten()
@@ -962,11 +963,13 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(concept head …)`, closed over its body's equalities
-/// (see [`closed`]); a variable only an optional field binds is never
-/// tied.
+/// `definition`, a `(concept head …)`, closed over its body's equalities as
+/// a select is ([`closed_select`]): a variable a read reads keeps its tie to
+/// a number, so a read of it under `unless` compares the number and is not
+/// refused for a type that holds no such number (#1592). A variable only an
+/// optional field binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
-    closed_definition_keeping(definition, false)
+    closed_definition_keeping(definition, Keep::BodyNumbers)
 }
 
 /// A `(deduce head …)` closed over its body's equalities as a rule is,
@@ -975,10 +978,10 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
 /// closed, and a number written into a read of a claim of another number
 /// type would match through its own lens (#1145).
 pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Error> {
-    closed_definition_keeping(definition, true)
+    closed_definition_keeping(definition, Keep::Numbers)
 }
 
-fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<Syntax, Error> {
+fn closed_definition_keeping(definition: &Syntax, keep: Keep) -> Result<Syntax, Error> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
@@ -990,11 +993,6 @@ fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
-    let keep = if keep_numbers {
-        Keep::Numbers
-    } else {
-        Keep::Nothing
-    };
     let (head, body) = closed_keeping(head, body, &optional, keep)?;
     let mut items = vec![head];
     items.extend(body);

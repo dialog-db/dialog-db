@@ -246,6 +246,38 @@ fn it_refuses_a_number_the_claims_type_does_not_hold() {
     }
 }
 
+/// A number tied to a variable that some read reads, and read again under
+/// `unless` by a claim whose type holds no such number, hides nothing: no
+/// `integer` is `4.3`. A `concept` answers it as a `deduce` and a select do
+/// (#1592).
+#[dialog_common::test]
+async fn it_asks_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
+    let body = "(?p :x/all ?v) (unless (?p :x/int ?v)) (?v = 4.3)";
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
+             (claim (:o/a boolean) :nb.o/a)\n\
+             (deduce (?p :o/a true) {body}) (concept (?p :k/c {{:x ?v}}) {body})"
+        ))
+        .await?;
+    assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+    for (at, (number, _)) in STORED.iter().enumerate() {
+        notebook
+            .submit(&format!("(assert (p:{at} :x/all {number}))"))
+            .await?;
+    }
+    for read in [
+        format!("(select {body})"),
+        "(select (?p :o/a true))".to_string(),
+        "(select (?p :k/c {:x ?v}))".to_string(),
+    ] {
+        let rows = notebook.submit(&read).await?.0;
+        assert_eq!(entities(&rows), met("any", 4.3), "{read}");
+    }
+    Ok(())
+}
+
 /// A rule stored with the number in its read, as an earlier build or a peer
 /// stores it, says no claim's type: it answers the numbers that are `4`, and
 /// the rule this build stores for the same text answers beside it what an
