@@ -2706,6 +2706,39 @@ Compatibility: nothing stored is rewritten, and what replicas exchange is the
 same. A replica that is in this state when it is upgraded pulls once more, as
 it had to.
 
+### Breaking: a tuple and a list are two values
+
+[#1653](https://github.com/dialog-db/dialog-db/pull/1653), for [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+
+A composite value has two kinds of sequence: a tuple, written `[1 2]`, and a
+list, which the notation does not write yet. They are two values, told apart by
+their bytes, their order, their reference, their type and their JSON.
+
+What this changes for you:
+
+- What was a list is a tuple. `Composite::list`, `CompositeKind::List`,
+  `Composite::is_list`, `Pattern::list`, `ListPattern::new`,
+  `ValueDataType::List` and `composite:list` now mean the new kind. The kind
+  they meant is `Composite::tuple`, `CompositeKind::Tuple`, `is_tuple`,
+  `Pattern::tuple`, `ListPattern::tuple`, `ValueDataType::Tuple` and
+  `composite:tuple`. In `dialog-notation`, `data::list` is `data::tuple`.
+- JSON says `{"tuple": […]}` for a tuple and `{"list": […]}` for a list, in a
+  value and in a pattern alike.
+- In the notation parentheses are not data without a quote: `(1 2)` where a
+  value stands and `(?a ?b)` where a pattern stands are refused, as before, and
+  the error says to write `[1 2 3]`. So a list has no written form. An answer
+  holds the value, text shows it as `…`, as it shows bytes, and
+  `Syntax::printed` refuses it.
+- A read typed as one kind of composite, by its variable or by the field's
+  declared type, finds that kind alone. One typed `composite:map` in either
+  way also gave lists before.
+- The `list` aggregate gives the value it gave, which is a tuple now, of the
+  type `composite:tuple`. `distinct` gives a set, as before, and a set is still
+  of the type `composite:list`.
+
+Why: with one kind, a form kept as a value needs a mark to tell a call from a
+tuple.
+
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
@@ -4248,39 +4281,6 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
-
-### Breaking: a tuple and a list are two values
-
-[#1653](https://github.com/dialog-db/dialog-db/pull/1653), for [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
-
-A composite value has two kinds of sequence: a tuple, written `[1 2]`, and a
-list, which the notation does not write yet. They are two values, told apart by
-their bytes, their order, their reference, their type and their JSON.
-
-What this changes for you:
-
-- What was a list is a tuple. `Composite::list`, `CompositeKind::List`,
-  `Composite::is_list`, `Pattern::list`, `ListPattern::new`,
-  `ValueDataType::List` and `composite:list` now mean the new kind. The kind
-  they meant is `Composite::tuple`, `CompositeKind::Tuple`, `is_tuple`,
-  `Pattern::tuple`, `ListPattern::tuple`, `ValueDataType::Tuple` and
-  `composite:tuple`. In `dialog-notation`, `data::list` is `data::tuple`.
-- JSON says `{"tuple": […]}` for a tuple and `{"list": […]}` for a list, in a
-  value and in a pattern alike.
-- In the notation parentheses are not data without a quote: `(1 2)` where a
-  value stands and `(?a ?b)` where a pattern stands are refused, as before, and
-  the error says to write `[1 2 3]`. So a list has no written form. An answer
-  holds the value, text shows it as `…`, as it shows bytes, and
-  `Syntax::printed` refuses it.
-- A read typed as one kind of composite, by its variable or by the field's
-  declared type, finds that kind alone. One typed `composite:map` in either
-  way also gave lists before.
-- The `list` aggregate gives the value it gave, which is a tuple now, of the
-  type `composite:tuple`. `distinct` gives a set, as before, and a set is still
-  of the type `composite:list`.
-
-Why: with one kind, a form kept as a value needs a mark to tell a call from a
-tuple.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 
