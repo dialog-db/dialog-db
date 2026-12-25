@@ -131,7 +131,11 @@ mod attributes_tests;
 #[cfg(test)]
 mod cold_listing_tests;
 #[cfg(test)]
+mod cold_lookup_tests;
+#[cfg(test)]
 mod cold_merge_tests;
+#[cfg(test)]
+mod cold_number_join_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
@@ -250,6 +254,8 @@ mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
 #[cfg(test)]
+mod set_aside_tests;
+#[cfg(test)]
 mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
@@ -261,6 +267,8 @@ mod stratum_succession_tests;
 mod stray_entry_tests;
 #[cfg(test)]
 mod subscribe_deduced_tests;
+#[cfg(test)]
+mod subscribe_number_tests;
 #[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
