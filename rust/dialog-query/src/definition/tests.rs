@@ -1,5 +1,6 @@
 use super::*;
 use crate::corpus::{Composite, Type as ValueType};
+use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
@@ -798,19 +799,29 @@ fn it_refuses_another_way_to_write_a_definition() {
     }
 }
 
-/// A large value under many levels is read and written as any other is. Where
-/// each level reads or writes what it holds again, this takes a hundred times
-/// as long.
+/// A large value under many levels is read and written as one under a few is:
+/// no level encodes or decodes again what it holds.
 #[dialog_common::test]
 fn it_reads_and_writes_a_deep_value_once() {
+    const HELD: usize = 5_000;
     let items = |first: Vec<Shape>| Items { first, rest: None };
     let text = |at: usize| Shape::Term(Term::Constant(Value::String(format!("item {at}"))));
-    let mut deep = Shape::Tuple(items((0..40_000).map(text).collect()));
-    for _ in 0..100 {
-        deep = Shape::Tuple(items(vec![deep, variable("1")]));
-    }
-    let written = shape_written(deep.clone());
-    assert_eq!(read_back(&written), deep);
+    let under = |levels: usize| {
+        let mut deep = Shape::Tuple(items((0..HELD).map(text).collect()));
+        for _ in 0..levels {
+            deep = Shape::Tuple(items(vec![deep, variable("1")]));
+        }
+        let encoded = composite_bytes_encoded();
+        let written = shape_written(deep.clone());
+        let encoded = composite_bytes_encoded() - encoded;
+        let decoded = composite_decodes();
+        assert_eq!(read_back(&written), deep);
+        (encoded, composite_decodes() - decoded)
+    };
+    let (few, many) = (under(2), under(100));
+    // What is held is far more than the hundred levels have of their own.
+    assert!(many.0 < 2 * few.0, "encoded: {few:?} and {many:?}");
+    assert!(many.1 < 2 * few.1, "decoded: {few:?} and {many:?}");
 }
 
 /// Definitions are equal where they are one rule's value, whatever order the
