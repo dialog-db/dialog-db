@@ -153,3 +153,36 @@ evaluators (ran), so I found no way through it.
   both evaluators.
 - A peer's forged rule that misuses a collected variable is set aside, by
   the builder's tests on both providers. Read, not run.
+
+## The fixes, re-checked at `702554c0d`
+
+P0 to P3 are fixed. Ran `syntax_set_meaning` (16) and `set_pattern` (10),
+the two programs of this review again, and `probes/set-naming-fuzz.rs`,
+which goes at the end of `rust/dialog-query/src/pattern/set_tests.rs`. Not
+run: whole suites, clippy, cost, wasm.
+
+- **P0.** 1,282 random heads that build a set, nested up to three deep, each
+  under the 24 orders of its four names: one entity and one body each, and
+  every body reads back. Parts that share a place lose which variables stand
+  side by side, so `#{[?a ?b] [?c ?d]}` looks to the refinement like
+  `#{[?a ?d] [?c ?b]}`. The search after it compares whole spellings, so this
+  costs time and never gives a wrong answer.
+- **"No other rule's entity moves."** Holds, by reading: with no built set
+  `places` counts the leaves in the order `terms` gives, so the addresses are
+  the same strings. I did not compare entities before and after by running.
+- **P1, P2, P3.** Refused, refused, and accepted, alike under both
+  evaluators.
+
+Left to weigh, neither a must-fix:
+
+- **P7. A set of nine linked pairs of alike variables is refused.** Ran.
+  `#{[?1 ?2] [?2 ?3] … [?8 ?9]}`, every variable read by one relation, is
+  refused with "too symmetric to name canonically"; so is a ring of eight,
+  and sixteen separate variables in eight pairs. It is refused where it is
+  written, under every naming, in 0.1 to 0.5 s, and not later. Nobody will
+  write one by hand; a rule that writes rules might. Nine variables read by
+  nine relations are fine. Record it as a limit.
+- **P8. `unless` over a variable that is nothing.** Ran.
+  `{:a (option ?x) ... _}` with `(unless (?x = 1))`, given `{:b 1}`,
+  concludes nothing. Call 5 says a premise that reads `?x` "does not hold"
+  there; then its `unless` should hold. Say which is meant, and test it.

@@ -181,3 +181,8 @@ text of the prelude's own rule, "says the key name twice".
 No fault found: a `concept` and its `deduce` are one rule and expand once
 when both are written; a loop with no `unless` and no fold is taken; a rule
 that denies its own conclusion and a loop through a fold are refused.
+
+L1 and L2 are fixed at `50cff6612`: the program above run again, and
+`syntax_origin` (27) and `syntax_rule_told` (13) pass. `may_part`, which
+decides when the engine is asked at all, names the two reasons the engine
+has for leaving a rule out; read, against `session/dependencies.rs`.

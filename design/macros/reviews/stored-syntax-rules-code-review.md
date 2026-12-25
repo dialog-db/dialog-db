@@ -55,3 +55,42 @@ parts in the pattern and in the template.
   and are refused by the driver, so the rule is set aside.
 - Text with quotes, numbers, a quote inside a template, a variable written
   twice, blanks, a list with a rest and runs expand alike before and after.
+
+## The whole, at `16c765ec7`
+
+Ran `probes/stored-hostile-rules.rs`: 21 awkward rules, each stored beside a
+good one. C1, `#{}` and the message for it are fixed. Not run: its own
+tests, whole suites, wasm. The trip counts are read from its tests, not
+measured by me.
+
+**C2. Two rules that clash make every compile of their word slow.** Ran, one
+form, `n` other rules for its operator, debug assertions off:
+
+| n | no clash | two rules that clash |
+|---|---|---|
+| 20 | 0.17 s | 0.59 s |
+| 40 | 0.33 s | 1.6 s |
+| 80 | 0.66 s | 5.1 s |
+
+`expand_stored` reads the rules again for every one it adds, and does so
+again each time an expansion brings a new word. One rule from a peer that
+clashes with one already there is enough to set it off, and it stays until
+someone withdraws it. Only rules on the relation they clash over need to be
+taken one at a time. `Error::Together` names its rules since `b5674bb5b`,
+so the newest of those can be set aside and the rest read once more.
+
+**C3. The reason given names no rule.** Ran: "the rules  cannot be evaluated
+together", with nothing between. The later commits of the origin branch
+may fix it; they are not in this one.
+
+Without any clash, reading costs about 8 ms a rule on each compile, each
+rule read alone and then all together. A rule read alone once gives the same
+answer every time, so it could be kept by its entity.
+
+Tried, no fault found: a rule that expands to itself doubled refuses its own
+form and leaves the budget of the others; a word met only in an expansion is
+looked up; rules concluding text, a number or a map; rules with no operator,
+an operator with no domain, an unknown relation of syntax or a subject that
+is no form are refused where they are stored. Two replicas at one revision
+order rules by what the revision holds, so they set aside the same ones. By
+reading.
