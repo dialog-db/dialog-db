@@ -2613,6 +2613,36 @@ principles, "What is accepted runs"), never later.
   body; they set it aside as `dialog.rule/invalid`, and every other rule
   and fact answers as before.
 
+### A sync that merges a layer reads what the two sides do not share
+
+[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
+
+When two replicas both moved a durable layer, the merge compared the
+upstream's side with an empty tree and so read all of it. It now compares it
+with this replica's own side, and fetches nothing of that side to do so.
+
+What this changes for you:
+
+- A sync that merges a layer fetches a path or two of it, however much it
+  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
+  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
+  for 200,000.
+- Where one side holds much that the other lacks, it fetches what it did.
+- The merged layer is the same.
+- A stack's sync pushes on what its pull just learned of the remote and does
+  not ask again where it stands, one round trip less for every sync that has
+  something to push. Where another replica publishes in between, the remote
+  refuses the head as before (`PushError::NonFastForward`), after the new
+  blocks were uploaded and not before.
+- The first sync of a large layer no longer downloads all of it, so a later
+  one may fetch a leaf the replica would have held, and wait a round trip
+  longer for it.
+- A sync merges the layers of a stack at once, where it waited for one after
+  another.
+
+Why: what a sync fetches should go by what was written since, and a layer
+only grows.
+
 ### Breaking: a document that writes a concept's relation is refused at the check
 
 [#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
@@ -3524,36 +3554,6 @@ Why: what the notation accepts means what it says.
   installed and runs as before: the attribute was never stored. Nothing is
   rewritten, and there is nothing to run. Checking the document again
   refuses it.
-
-### A sync that merges a layer reads what the two sides do not share
-
-[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
-
-When two replicas both moved a durable layer, the merge compared the
-upstream's side with an empty tree and so read all of it. It now compares it
-with this replica's own side, and fetches nothing of that side to do so.
-
-What this changes for you:
-
-- A sync that merges a layer fetches a path or two of it, however much it
-  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
-  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
-  for 200,000.
-- Where one side holds much that the other lacks, it fetches what it did.
-- The merged layer is the same.
-- A stack's sync pushes on what its pull just learned of the remote and does
-  not ask again where it stands, one round trip less for every sync that has
-  something to push. Where another replica publishes in between, the remote
-  refuses the head as before (`PushError::NonFastForward`), after the new
-  blocks were uploaded and not before.
-- The first sync of a large layer no longer downloads all of it, so a later
-  one may fetch a leaf the replica would have held, and wait a round trip
-  longer for it.
-- A sync merges the layers of a stack at once, where it waited for one after
-  another.
-
-Why: what a sync fetches should go by what was written since, and a layer
-only grows.
 
 ### A select's head fold is named by what it folds, not by how it is written
 
