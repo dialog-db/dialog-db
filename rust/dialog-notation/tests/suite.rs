@@ -276,6 +276,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "ring.rs"]
+mod ring;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
