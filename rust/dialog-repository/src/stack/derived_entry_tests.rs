@@ -744,6 +744,137 @@ async fn it_merges_a_claim_withdrawn_unread_on_the_filesystem() -> Result<()> {
     merges_a_claim_withdrawn_unread(filesystem_session_with_peer(root.path()).await?).await
 }
 
+/// Who retracts a value saved again under a rule's newer conclusion, and
+/// what they have seen of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Retracts {
+    /// The replica that saved it, after the save.
+    Saver,
+    /// The other, which has not seen the save.
+    Apart,
+    /// The other, after pulling the save.
+    After,
+}
+
+/// Two replicas hold `x` under a rule's newer conclusion, and one saves `x`
+/// again, which stores it anew. A retraction by one that has not seen the
+/// save leaves it, on both and whichever pulls first; one by a replica that
+/// has seen it takes it out of both. A value `beside` it that nobody
+/// retracted stands on both, also where one commit wrote the two: the save
+/// adds a write to `x` and names none it replaces (#1419).
+async fn retracts_a_value_saved_again<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong = Vec::new();
+    for cell in Cell::ALL {
+        for (at, first) in (0..18).flat_map(|at| [(at, false), (at, true)]) {
+            let retracts = [Retracts::Saver, Retracts::Apart, Retracts::After][at % 3];
+            let beside = ["none", "before", "with"][at / 3 % 3];
+            let pads = at / 9 * 12;
+            let context =
+                format!("{cell:?}, {retracts:?}, {beside}, {pads} more, pulled first {first}");
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let the = cell.relation()?;
+            let claims = |values: &[&str]| -> Result<Changes> {
+                let mut changes = Changes::new();
+                for is in values {
+                    let is = Value::String((*is).into());
+                    let relation = Relation::from(the.clone());
+                    AttributeStatement {
+                        the: relation,
+                        of: entity("doc:1"),
+                        is,
+                        cardinality: Some(Cardinality::Many),
+                    }
+                    .assert(&mut changes);
+                }
+                Ok(changes)
+            };
+            let ours = repo.branch("ours").open().perform(env).await?;
+            let other = repo.branch("theirs").open().perform(env).await?;
+            let (our, their) = (
+                Line::Branch(Box::new(ours.clone())),
+                Line::Branch(Box::new(other.clone())),
+            );
+            let mut rules = one("doc/key", cell.key().unwrap_or("a"))?;
+            cell.deriving()?.assert(&mut rules);
+            our.commit(env, rules).await?;
+            match beside {
+                "before" => {
+                    our.commit(env, claims(&["b"])?).await?;
+                    our.commit(env, claims(&["x"])?).await?;
+                }
+                "with" => our.commit(env, claims(&["b", "x"])?).await?,
+                _ => our.commit(env, claims(&["x"])?).await?,
+            }
+            our.commit(env, one("doc/label", "z")?).await?;
+            other.set_upstream(&ours).perform(env).await?;
+            other.pull(Download::MinimalRanges).perform(env).await?;
+
+            our.commit(env, one(the.as_str(), "x")?).await?;
+            let mut stands = our.stored(env, cell).await?;
+            let both = match beside {
+                "none" => text("x"),
+                _ => [text("b"), text("x")].concat(),
+            };
+            assert_eq!(stands, both, "{context}: saved");
+            if retracts == Retracts::After {
+                other.pull(Download::MinimalRanges).perform(env).await?;
+            }
+            let retracted = match retracts {
+                Retracts::Saver => &our,
+                _ => &their,
+            };
+            let mut out = Changes::new();
+            AttributeStatement {
+                the: Relation::from(the.clone()),
+                of: entity("doc:1"),
+                is: Value::String("x".into()),
+                cardinality: Some(Cardinality::Many),
+            }
+            .retract(&mut out);
+            retracted.commit(env, out).await?;
+            if retracts != Retracts::Apart {
+                stands.retain(|is| *is != text("x")[0]);
+            }
+            for pad in 0..pads {
+                our.commit(env, one(&format!("pad.ours/n{pad}"), "p")?)
+                    .await?;
+                their
+                    .commit(env, one(&format!("pad.theirs/n{pad}"), "p")?)
+                    .await?;
+            }
+            ours.set_upstream(&other).perform(env).await?;
+            let order = match first {
+                true => [&ours, &other, &ours, &other],
+                false => [&other, &ours, &other, &ours],
+            };
+            for branch in order {
+                branch.pull(Download::MinimalRanges).perform(env).await?;
+            }
+            let held = [our.stored(env, cell).await?, their.stored(env, cell).await?];
+            if held.iter().any(|held| *held != stands) {
+                wrong.push(format!("{context}: {held:?}, not {stands:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_a_value_saved_again() -> Result<()> {
+    retracts_a_value_saved_again(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_a_value_saved_again_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    retracts_a_value_saved_again(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// `is` as one more tag of `doc:1` in `layer`, beside those it holds.
 fn tagged(is: &str, layer: &str) -> Result<Changes> {
     let mut changes = Changes::new();
