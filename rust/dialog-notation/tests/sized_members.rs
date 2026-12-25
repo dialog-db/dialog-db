@@ -11,9 +11,12 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+/// A value as it is written, and what it is read as.
+type Stored = (&'static str, Option<&'static str>);
+
 /// Each sized type of a few, with what is stored and what a fact's own value
 /// is read as: nothing where the type does not hold it.
-const READ: [(&str, [(&str, Option<&str>); 4]); 5] = [
+const READ: [(&str, [Stored; 4]); 5] = [
     (
         "natural8",
         [
