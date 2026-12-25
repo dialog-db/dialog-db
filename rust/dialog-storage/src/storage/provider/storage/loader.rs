@@ -143,18 +143,21 @@ where
 
         // The one step that says whose space this is: a location that has an
         // identity keeps it, whoever gave it one, this process or another.
-        did!("local:storage")
-            .credential()
-            .key(credential::SELF)
-            .create(cred.clone())
-            .perform(&store)
-            .await
-            .map_err(|error| match error {
-                credential::CredentialError::AlreadyExists(_) => StorageError::AlreadyExists(key),
-                error => StorageError::Storage(error.to_string()),
-            })?;
-
-        self.spaces.insert(did, store);
-        Ok(cred)
+        let identity = did!("local:storage").credential().key(credential::SELF);
+        match identity.clone().create(cred.clone()).perform(&store).await {
+            Ok(()) => {
+                self.spaces.insert(did, store);
+                Ok(cred)
+            }
+            // Whoever creates after any failed load learns here why the load
+            // failed.
+            Err(credential::CredentialError::AlreadyExists(_)) => Err(StorageError::AlreadyExists(
+                match identity.load().perform(&store).await {
+                    Ok(_) => key,
+                    Err(error) => format!("{key}, whose identity cannot be read: {error}"),
+                },
+            )),
+            Err(error) => Err(StorageError::Storage(error.to_string())),
+        }
     }
 }

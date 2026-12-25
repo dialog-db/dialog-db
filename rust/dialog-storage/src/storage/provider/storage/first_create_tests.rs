@@ -100,3 +100,27 @@ async fn it_gives_a_space_one_identity_of_openers_that_share_a_volatile_storage(
     let storage = Storage::<VolatileSpace>::volatile();
     one_creates(&[(); OPENERS].map(|()| storage.clone())).await
 }
+
+/// A space whose identity cannot be read is not replaced, and a create there
+/// says why it cannot be read. Native only: a test puts bytes that are no
+/// identity on disk by hand, and IndexedDB keeps no bytes for one.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_why_the_identity_it_does_not_replace_cannot_be_read() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let directory = Directory::At(root.path().to_string_lossy().into_owned());
+    let location = Location::new(directory, "space");
+    let identity = root.path().join("space/credential/key/self");
+    std::fs::create_dir_all(identity.parent().expect("a directory"))?;
+    std::fs::write(&identity, b"no identity")?;
+
+    let storage = Storage::<KeptSpace>::default();
+    let create = at(&location).create(test_credential().await);
+    let refused = create.perform(&storage).await;
+    assert!(
+        matches!(&refused, Err(StorageError::AlreadyExists(why)) if why.contains("cannot be read")),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&identity)?, b"no identity");
+    Ok(())
+}

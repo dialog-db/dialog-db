@@ -40,6 +40,11 @@ impl Provider<Load<Credential>> for FileSystem {
         input: Capability<Load<Credential>>,
     ) -> Result<Credential, CredentialError> {
         let bytes = self.credential_key(input.address())?.read().await?;
+        // A file is there before its contents are: an empty one is a write
+        // that has not finished, or never will, and keeps nothing.
+        if bytes.is_empty() {
+            return Err(CredentialError::NotFound(input.address().to_string()));
+        }
         Credential::identity(&bytes).map_err(|e| CredentialError::Corrupted(e.to_string()))
     }
 }

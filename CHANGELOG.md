@@ -1005,16 +1005,24 @@ than the existing version (3)", until it was loaded again. Both open now.
 
 What this changes for you:
 
-- `OpenCredential::open`, a peer's first start and `Repository::open` can run
-  in several processes or tabs at once and end with one identity.
+- `OpenCredential::open`, a peer's first start and `Repository::open` that run
+  in several processes or tabs at once never make two identities. An open of
+  a repository can still be refused, as before, while another process writes
+  the same branch; opening it again works.
 - A `create` of a key or a space answers `AlreadyExists` where another
   process was quicker. `storage::Create` also answers it for a space on disk
   that this process had not loaded; before, it silently replaced the space's
-  identity.
+  identity. Where that identity cannot be read, the error says why.
 - There is a new effect, `credential::Create<Credential>`, and a new
   `CredentialError::AlreadyExists`. A storage provider of your own has to
-  implement the effect to serve as a space, and an exhaustive `match` on
-  `CredentialError` needs the new arm.
+  implement the effect to serve as a space.
+- A `match` on `CredentialError` that names every variant no longer compiles.
+  One that asks whether a credential is missing, as `credential_is_missing` in
+  tonk does, needs `CredentialError::AlreadyExists(_) => false,`.
+- A file that is being written has a random name beside its target until it is
+  whole, `<name>.<16 hex digits>.tmp`, where it was named by process id. On a
+  filesystem without hard links a directory of keys also holds an empty
+  `.create.lock`, which may stay.
 
 Why: a load followed by a save that replaces leaves a gap between the two,
 and a first start is when two processes most easily meet in it.

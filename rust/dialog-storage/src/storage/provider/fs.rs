@@ -358,8 +358,9 @@ impl FileSystemHandle {
     ///
     /// On native the contents are staged and hard-linked into place, so the
     /// file is absent until it is whole. Where there are no hard links the
-    /// writer takes the location's lock, as it does on the web, and is
-    /// refused with [`FileSystemError::Held`] while another process has it.
+    /// writer waits for a lock the system keeps on the directory, and is
+    /// refused with [`FileSystemError::Held`] when another process does not
+    /// give it up. On the web it takes the location's lock.
     pub async fn create_atomic(&self, contents: &[u8]) -> Result<bool, FileSystemError> {
         backend::create_atomic(self, contents).await
     }

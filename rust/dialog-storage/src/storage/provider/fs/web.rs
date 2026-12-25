@@ -1181,10 +1181,14 @@ fn lock_manager() -> Result<web_sys::LockManager, FileSystemError> {
 #[cfg(test)]
 mod tests {
     use super::MountedDirectory;
-    use crate::helpers::{unique_did, unique_name};
+    use crate::helpers::{test_credential, unique_did, unique_name};
     use dialog_effects::MethodExt as _;
     use dialog_effects::archive::prelude::*;
+    use dialog_effects::credential::CredentialError;
+    use dialog_effects::credential::prelude::*;
     use dialog_effects::memory::prelude::*;
+
+    use dialog_varsig::Principal as _;
 
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -1196,6 +1200,36 @@ mod tests {
             .await
             .expect("OPFS root should be available in the worker test runner")
             .provider()
+    }
+
+    /// A key file a closed tab left empty keeps no key: it loads as absent,
+    /// and of the creates that follow at once, one writes it.
+    #[dialog_common::test]
+    async fn it_creates_a_key_whose_file_was_left_empty() -> anyhow::Result<()> {
+        let provider = opfs_provider("web-empty-key").await;
+        let key = unique_did().await.credential().key("app");
+        provider
+            .resolve("credential")?
+            .resolve("key")?
+            .resolve("app")?
+            .write(b"")
+            .await?;
+        let absent = key.clone().load().perform(&provider).await;
+        assert!(matches!(absent, Err(CredentialError::NotFound(_))));
+
+        let keys = [test_credential().await, test_credential().await];
+        let (one, two) = futures_util::future::join(
+            key.clone().create(keys[0].clone()).perform(&provider),
+            key.clone().create(keys[1].clone()).perform(&provider),
+        )
+        .await;
+        let kept = match (one, two) {
+            (Ok(()), Err(CredentialError::AlreadyExists(_))) => &keys[0],
+            (Err(CredentialError::AlreadyExists(_)), Ok(())) => &keys[1],
+            other => panic!("not one of two creates wrote: {other:?}"),
+        };
+        assert_eq!(key.load().perform(&provider).await?.did(), kept.did());
+        Ok(())
     }
 
     #[dialog_common::test]
