@@ -1570,7 +1570,7 @@ impl Pattern {
         // of what takes the run.
         let each = match shape.remove(EACH) {
             None => None,
-            Some(_) if kind != LIST => {
+            Some(_) if kind == MAP => {
                 return Err(format!("`{EACH}` stands beside `{kind}`"));
             }
             Some(_) if rest.is_some() => {
@@ -1589,7 +1589,7 @@ impl Pattern {
         // only beside a list that says what does.
         let after = match shape.remove(AFTER) {
             None => None,
-            Some(_) if kind != LIST => {
+            Some(_) if kind == MAP => {
                 return Err(format!("`{AFTER}` stands beside `{kind}`"));
             }
             Some(_) if rest.is_none() && each.is_none() => {

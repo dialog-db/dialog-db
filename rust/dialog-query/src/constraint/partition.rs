@@ -104,10 +104,14 @@ impl Partition {
 
     /// Schema: `of` is consumed, so the planner orders the constraint
     /// after the premise that binds it; `match` and `rest` are what it
-    /// derives. Each holds a list or a set, which are typed alike.
+    /// derives. Each holds a tuple, a list or a set, the last two of which
+    /// are typed alike.
     pub fn schema(&self) -> Schema {
-        let collection =
-            |term: &Term<Any>| Some(term.kind().unwrap_or_else(|| Kind::from(ValueType::List)));
+        let collection = |term: &Term<Any>| {
+            Some(term.kind().unwrap_or_else(|| {
+                Kind::from(ValueType::Tuple).union(&Kind::from(ValueType::List))
+            }))
+        };
         let mut schema = Schema::new();
         schema.insert(
             "of".into(),
@@ -334,6 +338,34 @@ mod tests {
             let found = rows(&over(asserts("fact")), bound(&[("source", empty.clone())])).await?;
             assert_eq!(found[0].value_of("member"), Some(&empty));
             assert_eq!(found[0].value_of("rest"), Some(&empty));
+        }
+        Ok(())
+    }
+
+    /// A tuple is parted into two tuples, and what takes either may be typed
+    /// a tuple as well as a list.
+    #[dialog_common::test]
+    async fn it_parts_a_tuple_into_tuples() -> Result<(), EvaluationError> {
+        let tuple = |items: &[Value]| {
+            Value::from(Composite::tuple(items.iter().cloned()).expect("a tuple"))
+        };
+        let source = tuple(&[text("loose"), effect("assert", "b")]);
+        let parting = over(asserts("fact"));
+        let found = rows(&parting, bound(&[("source", source)])).await?;
+        assert_eq!(
+            found[0].value_of("member"),
+            Some(&tuple(&[effect("assert", "b")]))
+        );
+        assert_eq!(found[0].value_of("rest"), Some(&tuple(&[text("loose")])));
+        let schema = parting.schema();
+        for part in ["of", "match", "rest"] {
+            let kind = schema
+                .get(part)
+                .and_then(|field| field.content_type.clone());
+            let kind = kind.expect("a collection is typed");
+            for held in [ValueType::Tuple, ValueType::List] {
+                assert_eq!(kind.union(&Kind::from(held)), kind, "{part}");
+            }
         }
         Ok(())
     }

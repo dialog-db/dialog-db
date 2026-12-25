@@ -627,6 +627,18 @@ fn it_writes_the_pattern_of_a_run_under_each() {
         "[?first, ...each [?keys, ?values], ?last]"
     );
     assert_eq!(pattern.variables(), vec!["first", "keys", "values", "last"]);
+    // The items of a tuple are parted the same, and stay a tuple's.
+    let tuple = Pattern::List(
+        ListPattern::tuple([var("first")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("last")]),
+    );
+    let written = serde_json::to_value(&tuple).expect("is written");
+    assert_eq!(
+        serde_json::from_value::<Pattern>(written).expect("is read"),
+        tuple
+    );
+    assert_ne!(tuple, pattern);
     for refused in [
         serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "each": { "list": [] } } }),
         serde_json::json!({ "match": { "map": [], "each": { "list": [] } } }),
