@@ -22,7 +22,7 @@ A layer's name says what becomes of the facts in it:
 
 There can be more layers of each kind, each with a name after a colon. `session:draft` is another session layer, and `channel:outbox` another channel. Neither has to be declared. Reading one that does not exist reads an empty layer, and writing to one creates it. A named memory layer, such as `memory:holiday`, is stored and synced like the branch, so it does have to be declared.
 
-Dialog has one more layer for itself, `:meta`. While it compiles a text, the forms of that text are facts there, for the [rules about syntax](./definitions.md#expanding) to read. They last for one compile and fire no effect.
+Dialog has one more layer for itself, `:meta`. While it compiles a text, the forms of that text are facts there, for the [rules about syntax](./definitions.md#expanding) to read. They last for one compile and fire no effect. (This layer is a proposal, and is not built yet.)
 
 A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer.
 
@@ -89,7 +89,23 @@ An **effect** receives it. Its first fact is its trigger. When a fact of the tri
 
 The whole life of the command is one turn. It arrives, the effect fires, and its write goes to the branch in the same commit. Then the command is gone. Alice's laptop never sees it. What her laptop does see, after the next sync, is that the eggs are done.
 
-If another device should react, use a fact that travels: write the plain relation, `(:grocery/toggle {…})`, into a layer both devices share. An effect on it runs wherever that fact arrives.
+If another device should react, use a fact that travels. Write a plain relation, without the `!`, into a layer both devices share. But an effect on such a fact runs on every device it reaches, the writer's own among them. A toggle written that way would run on Bob's phone and again on Alice's laptop, and the eggs would be not done after all.
+
+So the fact has to say who should react. Name them in the value:
+
+```clj
+(assert (item:2 :grocery/ask {:to person:alice}))
+```
+
+Each device's effect then compares `:to` with its own user, kept in the session, and leaves the rest alone:
+
+```clj
+(effect (?item :grocery/ask {:to ?person}) @name :demo.grocery/asked
+  (_ :grocery/user ?person :in :session)
+  (assert (?item :grocery/done true)))
+```
+
+Or write the fact into a layer that only the one who should react listens to.
 
 Several effects can have the same trigger, and all of them run. A command that nothing receives does nothing.
 
@@ -109,7 +125,7 @@ The same relation with the same value always gives the same entity. Two things f
 - If one turn holds the same command twice, it holds it once, and an effect runs once. Tapping twice in two turns runs it twice, so the eggs are done and then not done.
 - An effect can use the entity to name what it creates. An `:grocery/add!` with the name `"Bread"` creates the same item each time, and not a second one. To get two, make the values differ, by a time for example.
 
-Any fact can be written this way, not only a command. A read that names no entity, `(:grocery/toggle! {:item ?item})`, matches any. A retraction has to name one.
+Any fact can be written this way, not only a command. A premise that names no entity, `(:grocery/toggle! {:item ?item})`, matches any. A `select` writes a variable for it, `(select (?tap :grocery/toggle {:item ?item}))`, and a retraction writes the entity it means, or `_` for every one.
 
 ### Who may name a layer
 
