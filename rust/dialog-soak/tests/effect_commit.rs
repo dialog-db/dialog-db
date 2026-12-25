@@ -59,6 +59,10 @@ const APART: [usize; 2] = [300, 400];
 /// The document a pull into the durable layers changes.
 const PULLED: usize = 8;
 
+/// The round trips a commit takes after a pull that moved every layer, where
+/// its write triggers a derived head, whatever number of layers there is.
+const SETTLED: u64 = 6;
+
 type Operator = Peer<VolatileSpace, Session>;
 
 fn fact(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -202,6 +206,10 @@ enum Commit {
     /// The same, the first of the two kinds on the branch alone, which
     /// reads no layer.
     AloneAfterLayerPull(&'static str, [usize; 2]),
+    /// A title of a document apart from those pulled, after a pull as in
+    /// [`KindsAfterLayerPull`](Self::KindsAfterLayerPull): what triggers
+    /// writes a cell each layer is asked about.
+    TitleAfterLayerPull,
     /// Nothing: the replica opens its stack, over the same layers.
     Open,
 }
@@ -279,7 +287,10 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
         .await?;
     if matches!(
         commit,
-        Commit::KindsAfterLayerPull(..) | Commit::AloneAfterLayerPull(..) | Commit::Open
+        Commit::KindsAfterLayerPull(..)
+            | Commit::AloneAfterLayerPull(..)
+            | Commit::TitleAfterLayerPull
+            | Commit::Open
     ) {
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
@@ -367,7 +378,12 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
             .context("push")?;
         pull().await?.context("the replica follows")?;
     }
-    if let Commit::KindsAfterLayerPull(the, _) | Commit::AloneAfterLayerPull(the, _) = commit {
+    let pulled = match commit {
+        Commit::KindsAfterLayerPull(the, _) | Commit::AloneAfterLayerPull(the, _) => Some(the),
+        Commit::TitleAfterLayerPull => Some("doc/title"),
+        _ => None,
+    };
+    if let Some(the) = pulled {
         let own = [fact("doc/body", "doc:9", "own")?]
             .into_iter()
             .collect::<Changes>();
@@ -393,6 +409,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
                 .map(|at| fact("doc/kind", &format!("doc:{at}"), "new"))
                 .collect::<Result<_>>()?
         }
+        Commit::TitleAfterLayerPull => vec![fact("doc/title", "doc:300", "new")?],
         Commit::Effect => vec![fact("doc/body", "doc:7", "new")?],
         Commit::Open => {
             simulation::lockstep(true);
@@ -745,6 +762,22 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             println!("{case}: {trips} round trips, {blocks} blocks");
             if trips > OPENED {
                 over.push(format!("{case}: {trips}, at most {OPENED}"));
+            }
+        }
+    }
+
+    // A write of what triggers, apart from what was pulled: the cell it
+    // writes is read in every layer to settle it, and the layers are asked
+    // for it together. Asked in turn it took 7, 9 and 16 round trips.
+    for (at, layers) in [1, 3, 10].into_iter().enumerate() {
+        for ahead in [true, false] {
+            let stored = on(1, derived, layers, all);
+            let (trips, blocks) =
+                cost(300 + at, stored, Commit::TitleAfterLayerPull, ahead).await?[0];
+            let case = format!("{layers} layers, a title after a pull, read-ahead {ahead}");
+            println!("{case}: {trips} round trips, {blocks} blocks");
+            if trips > SETTLED {
+                over.push(format!("{case}: {trips}, at most {SETTLED}"));
             }
         }
     }
