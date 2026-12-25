@@ -400,6 +400,10 @@ fn compare<'a>(
         (written, Pattern::Term(Term::Constant(value))) => constant(value, written).turned(),
         (Pattern::Term(_), _) => Specificity::Less,
         (_, Pattern::Term(_)) => Specificity::More,
+        // No tuple is a list.
+        (Pattern::List(this), Pattern::List(other)) if this.kind() != other.kind() => {
+            Specificity::Apart
+        }
         (Pattern::List(this), Pattern::List(other)) => lists(this, other, met, other_met),
         (Pattern::Map(this), Pattern::Map(other)) => maps(this, other, met, other_met),
         (Pattern::Set(_), Pattern::Set(_)) => match (this.as_value(), other.as_value()) {
@@ -1099,7 +1103,10 @@ pub(super) fn key(pattern: &Pattern, names: Names) -> Vec<u8> {
                 }
             }
             Pattern::List(list) => {
-                bytes.push(6);
+                bytes.push(match list.is_tuple() {
+                    false => 6,
+                    true => 9,
+                });
                 count(list.items().len(), bytes);
                 for item in list.items() {
                     write(item, known, names, bytes);
@@ -1183,7 +1190,8 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
             ))
         }
         (Pattern::List(this), Pattern::List(other)) => {
-            if this.run().is_some()
+            if this.kind() != other.kind()
+                || this.run().is_some()
                 || other.run().is_some()
                 || this.items().len() != other.items().len()
             {
@@ -1199,7 +1207,10 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
                     items.push(both(item, other_item)?);
                 }
             }
-            differ.then(|| Pattern::list(items))
+            differ.then(|| match this.is_tuple() {
+                true => Pattern::tuple(items),
+                false => Pattern::list(items),
+            })
         }
         _ => None,
     }
