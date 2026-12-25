@@ -85,10 +85,7 @@ pub(super) fn expand_each(form: &Syntax, _: &str) -> Result<Option<Made>, Refuse
     let made = core(
         form,
         "deduce",
-        vec![
-            ("when", set(body.to_vec())),
-            ("assert", set(heads.clone())),
-        ],
+        vec![("when", set(body.to_vec())), ("assert", set(heads.clone()))],
         &attributes,
     )?;
     Ok(Made::one("deduce*", made))

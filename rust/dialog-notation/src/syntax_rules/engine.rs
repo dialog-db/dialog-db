@@ -31,10 +31,10 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
+use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
-use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
+use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data};
@@ -1506,8 +1506,7 @@ impl Rules {
             held.forms.words.insert(word.to_string());
         }
         // Every pattern of the word, within what one form may spend.
-        let (_, own) = grant(form);
-        let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
+        let (matched, _) = bounded(FORM_WORK, || {
             let mut matched = Vec::with_capacity(indices.len());
             for index in indices {
                 let read = &self.patterns[*index];
@@ -3185,8 +3184,7 @@ impl Rules {
             }
         };
         // Filling spends what one form may, as matching does.
-        let (_, own) = grant(form);
-        let (filled, ran_out) = bounded_with(FORM_WORK, 0, own, || {
+        let (filled, ran_out) = bounded(FORM_WORK, || {
             fill_in(template, &bindings, "", Order::Written)
         });
         match (filled, ran_out) {

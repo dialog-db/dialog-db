@@ -589,17 +589,6 @@ thread_local! {
     static BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Whether the bounded run under way ran out of budget.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the bounded run under way was given less than its own
-    /// limit, what an outer bound had left: running out is then the outer
-    /// bound's, not the run's.
-    static CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the bound of the run under way was cut short by an outer
-/// one ([`bounded`]): where it ran out, it is the outer bound, the
-/// document's, that it went past.
-pub(crate) fn cut() -> bool {
-    CUT.with(std::cell::Cell::get)
 }
 
 /// Burn `cost` budget, at least one, from the bounded run under way:
@@ -908,350 +897,6 @@ pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives with no budget burnt: the prelude's own rules, whose
-/// patterns and templates are fixed and whose work is the expander's,
-/// never a document's or a peer's.
-pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<usize>, bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            BUDGET.with(|budget| budget.set(self.0));
-            SPENT.with(|spent| spent.set(self.1));
-        }
-    }
-    let _restore = Restore(BUDGET.with(|budget| budget.replace(None)), exhausted());
-    SPENT.with(|spent| spent.set(false));
-    run()
-}
-
-/// The budget of the forms of a document judged apart ([`apart`]): what each
-/// form's own base is, what each has left of it, the burst pool they
-/// share, and the texts the check knows its forms and rules by, each
-/// kept once and known by a small number ([`intern`]).
-struct Accounts {
-    base: usize,
-    kept: std::collections::HashMap<u32, usize>,
-    pool: usize,
-    texts: std::collections::HashMap<std::sync::Arc<str>, u32>,
-    /// Which check form by form these are: what an id an earlier one
-    /// gave is told apart by ([`Interned`]), unique in the process.
-    check: u64,
-    /// Which pass of the check is under way ([`next_pass`]).
-    pass: u64,
-}
-
-/// How many checks form by form the process has begun: each is numbered
-/// apart, on whatever thread it runs, so a number a value kept from one
-/// check is never taken for another's ([`Interned`]).
-static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-thread_local! {
-    /// The budget of the forms judged apart ([`apart`]); `None` where the
-    /// forms of a document share the document's.
-    static ACCOUNTS: std::cell::RefCell<Option<Accounts>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// What `run` gives with the forms of a document judged apart. Each walk
-/// of a form ([`walk`]) burns first its grant, then a guaranteed base of
-/// the form's own, `base`, and only once that is spent a burst pool of
-/// `pool` every form shares, which what walks leave of their grants goes
-/// to; with all spent, the form is refused. So
-/// a form within its base is never starved by the others, wherever it
-/// stands, a lone form has its base and the whole pool, and forms
-/// refused for their budget cost their bases and the pool once. Each
-/// form's base and the pool last the whole of `run`, however many times
-/// it walks the forms again, and a walk taken again by the same rules is
-/// given again, burning nothing. The texts forms and rules are known by
-/// ([`intern`]) are kept for `run` alone, and dropped when it ends, a
-/// panic included. Checking a document form by form
-/// judges each form so; checking it whole bounds its forms together.
-pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Accounts>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ACCOUNTS.with(|accounts| *accounts.borrow_mut() = self.0.take());
-        }
-    }
-    let check = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let _restore = Restore(ACCOUNTS.with(|accounts| {
-        accounts.borrow_mut().replace(Accounts {
-            base,
-            kept: std::collections::HashMap::new(),
-            pool,
-            texts: std::collections::HashMap::new(),
-            check,
-            pass: 0,
-        })
-    }));
-    run()
-}
-
-/// Whether the forms of the document under way are judged apart
-/// ([`apart`]): a form that runs out has then spent its base and the
-/// pool, not the document's budget.
-pub(crate) fn judged_apart() -> bool {
-    ACCOUNTS.with(|accounts| accounts.borrow().is_some())
-}
-
-/// The small number the check form by form under way knows `text` by,
-/// the same for the same text and different for different ones: each
-/// text is kept once a check, in a map that compares it whole, never by
-/// a hash alone. `0` where no forms are judged apart.
-pub(crate) fn intern(text: &str) -> u32 {
-    ACCOUNTS.with(|accounts| {
-        let mut accounts = accounts.borrow_mut();
-        let Some(accounts) = accounts.as_mut() else {
-            return 0;
-        };
-        if let Some(id) = accounts.texts.get(text) {
-            return *id;
-        }
-        let id = u32::try_from(accounts.texts.len() + 1).unwrap_or(u32::MAX);
-        accounts.texts.insert(std::sync::Arc::from(text), id);
-        id
-    })
-}
-
-/// What a form is known by among the accounts of forms judged apart
-/// ([`apart`]): the number of its full text ([`intern`]).
-pub(crate) fn account(key: &impl std::fmt::Display) -> u32 {
-    intern(&key.to_string())
-}
-
-/// A number a value is known by in one check form by form ([`intern`]),
-/// worked out once a check from the text that describes the value, and
-/// kept with it: a clone keeps it, a change forgets it ([`reset`]), and
-/// a check after works it out anew.
-///
-/// [`reset`]: Interned::reset
-#[derive(Default)]
-pub(crate) struct Interned(std::sync::Mutex<Option<(u64, u32)>>);
-
-impl Interned {
-    /// The number `text` gives in the check under way, worked out the
-    /// first time it is asked in it; `0` where no forms are judged apart.
-    pub(crate) fn get(&self, text: impl FnOnce() -> String) -> u32 {
-        let check = ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map(|a| a.check));
-        let Some(check) = check else {
-            return 0;
-        };
-        let mut kept = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((stamp, id)) = *kept
-            && stamp == check
-        {
-            return id;
-        }
-        let id = intern(&text());
-        *kept = Some((check, id));
-        id
-    }
-
-    /// Forget the number, for a value that has changed.
-    pub(crate) fn reset(&mut self) {
-        *self
-            .0
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-}
-
-impl Clone for Interned {
-    fn clone(&self) -> Self {
-        let kept = *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Interned(std::sync::Mutex::new(kept))
-    }
-}
-
-impl std::fmt::Debug for Interned {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Interned")
-    }
-}
-
-/// Begin another pass of the check form by form under way ([`apart`]):
-/// what a walk kept from an earlier pass gives the pool again
-/// ([`Kept::hit`]).
-pub(crate) fn next_pass() {
-    ACCOUNTS.with(|accounts| {
-        if let Some(accounts) = accounts.borrow_mut().as_mut() {
-            accounts.pass += 1;
-        }
-    });
-}
-
-/// The pass of the check form by form under way, `0` where none is.
-fn pass() -> u64 {
-    ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map_or(0, |a| a.pass))
-}
-
-/// Give the shared pool of the forms judged apart `budget` more.
-fn credit(budget: usize) {
-    ACCOUNTS.with(|accounts| {
-        if let Some(accounts) = accounts.borrow_mut().as_mut() {
-            accounts.pool = accounts.pool.saturating_add(budget);
-        }
-    });
-}
-
-/// What a walk gave, kept to be given again in a check form by form, with
-/// what it left of its grant ([`walk_kept`]). A walk checked whole is
-/// granted budget each time it is taken, and leaves what it does not burn
-/// to the document; one given again here does no work, and leaves its
-/// surplus to the shared pool as that walk would have: each time it is
-/// given again in the pass it was taken in, and once in each pass after.
-/// So in the first pass, while the two make the same walks, the pool a
-/// check form by form has drawn on is at every point no more than the
-/// budget a check of the document whole has burnt, and each form's base
-/// only adds to it: where the check whole never runs out, the first pass
-/// form by form never does. A later pass gives again the walks whose
-/// rules in force are the same, and takes again, charged as any walk is,
-/// those whose rules differ.
-#[derive(Clone)]
-pub(crate) struct Kept<T> {
-    value: T,
-    surplus: usize,
-    made: u64,
-    credited: u64,
-}
-
-impl<T> Kept<T> {
-    /// `value`, which left `surplus` of its walk's grant, kept in the
-    /// pass under way.
-    pub(crate) fn new(value: T, surplus: usize) -> Self {
-        let pass = pass();
-        Kept {
-            value,
-            surplus,
-            made: pass,
-            credited: pass,
-        }
-    }
-
-    /// The value, given again: its surplus goes to the pool, each time in
-    /// the pass it was kept in, and once in each pass after.
-    pub(crate) fn hit(&mut self) -> &T {
-        let pass = pass();
-        if self.made == pass || self.credited < pass {
-            credit(self.surplus);
-            self.credited = pass;
-        }
-        &self.value
-    }
-}
-
-/// What `run` gives as one walk of the form known by `key` ([`account`]),
-/// bounded by `limit` with its grant and its own allowance
-/// ([`bounded_with`]). Where the forms are judged apart ([`apart`]), the
-/// walk burns its grant, then the form's base, then the shared pool,
-/// gives the pool what it leaves of its grant, and leaves the document's
-/// budget as it was; elsewhere it burns the document's.
-pub(crate) fn walk<T>(
-    key: impl FnOnce() -> u32,
-    limit: usize,
-    grants: (usize, usize),
-    run: impl FnOnce() -> T,
-) -> T {
-    walk_kept(key, limit, grants, run).0
-}
-
-/// [`walk`], and what the walk left of its grant where the forms are
-/// judged apart: what it gives the pool each time it is given again
-/// ([`Kept`]).
-pub(crate) fn walk_kept<T>(
-    key: impl FnOnce() -> u32,
-    limit: usize,
-    grants: (usize, usize),
-    run: impl FnOnce() -> T,
-) -> (T, usize) {
-    if !judged_apart() {
-        return (bounded_with(limit, grants.0, grants.1, run).0, 0);
-    }
-    walk_apart(key(), limit, grants, run)
-}
-
-/// [`walk`] where the forms are judged apart.
-fn walk_apart<T>(
-    key: u32,
-    limit: usize,
-    (grant, local): (usize, usize),
-    run: impl FnOnce() -> T,
-) -> (T, usize) {
-    let (own, pool) = ACCOUNTS
-        .with(|accounts| {
-            accounts.borrow().as_ref().map(|accounts| {
-                (
-                    accounts.kept.get(&key).copied().unwrap_or(accounts.base),
-                    accounts.pool,
-                )
-            })
-        })
-        .unwrap_or((0, 0));
-    struct Restore<'a> {
-        key: u32,
-        own: usize,
-        pool: usize,
-        grant: usize,
-        surplus: &'a mut usize,
-        budget: Option<usize>,
-        spent: bool,
-        cut: bool,
-    }
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            // What the walk burnt comes out of its grant first, then the
-            // form's base, and only past them out of the pool; what it
-            // leaves of its grant goes to the pool, as a walk checked
-            // whole leaves it to the document.
-            let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
-            let given = self
-                .own
-                .saturating_add(self.pool)
-                .saturating_add(self.grant);
-            let used = given.saturating_sub(left);
-            *self.surplus = self.grant.saturating_sub(used);
-            let (own, pool) = if used <= self.grant {
-                (self.own, self.pool.saturating_add(self.grant - used))
-            } else if used - self.grant <= self.own {
-                (self.own - (used - self.grant), self.pool)
-            } else {
-                let past = used - self.grant - self.own;
-                (0, self.pool.saturating_sub(past))
-            };
-            ACCOUNTS.with(|accounts| {
-                if let Some(accounts) = accounts.borrow_mut().as_mut() {
-                    accounts.kept.insert(self.key, own);
-                    accounts.pool = pool;
-                }
-            });
-            BUDGET.with(|budget| budget.set(self.budget));
-            SPENT.with(|spent| spent.set(self.spent));
-            CUT.with(|cut| cut.set(self.cut));
-        }
-    }
-    let mut surplus = 0;
-    let made = {
-        let _restore = Restore {
-            key,
-            own,
-            pool,
-            grant,
-            surplus: &mut surplus,
-            budget: BUDGET.with(|budget| budget.replace(Some(own.saturating_add(pool)))),
-            spent: SPENT.with(|spent| spent.replace(false)),
-            cut: cut(),
-        };
-        bounded_with(limit, grant, local, run).0
-    };
-    (made, surplus)
-}
-
 /// What `run` gives, with at most `limit` budget burnt by the patterns it
 /// matches and the templates it fills, and whether it ran out.
 ///
@@ -1272,71 +917,38 @@ fn walk_apart<T>(
 /// whatever the rule and the form: measured 2026-12-20 in the dev
 /// profile, each attack the reviews of #1108 found that is refused is
 /// refused in 0.02 to 0.87 seconds more than its document takes to check
-/// without the rule (`phase::expand::WALK_GRANT`). Out of budget, every burn
-/// fails ([`burn`]), the run gives up as a match that does not apply or
-/// a fill that fails, and [`exhausted`] says so, so the caller refuses
-/// the form rather than take it as unmatched. The prelude's own rules
-/// burn none ([`unbounded`]).
+/// without the rule. Out of budget, every burn fails ([`burn`]), the run
+/// gives up as a match that does not apply or a fill that fails, and
+/// [`exhausted`] says so, so the caller refuses the form rather than take it
+/// as unmatched.
 ///
-/// Bounds nest: inside a bounded run, a bounded `run` first adds its
-/// `grant` to what the outer run has left, then may burn at most the
-/// lesser of its `limit` and that, and what it burns is taken from the
-/// outer run too. A check bounds the whole document, and each walk of a
-/// form within it, so no walk may burn more than its own limit, and the
-/// walks together no more than the document's base and a grant for each
-/// walk the check makes. Matching is synchronous, so the budget is kept
-/// per thread, and the outer bound is put back when `run` ends, a panic
-/// included.
-pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
-    bounded_with(limit, grant, 0, run)
-}
-
-/// [`bounded`], with `local` more budget the run may burn that is its own:
-/// it is burnt first, and what is left of it goes back to no outer run.
-/// What a walk of a form is given for the bytes of its leaves, so a long
-/// string can be matched and copied by its own form's walk and funds no
-/// other ([`crate::phase::expand::grant`]).
-pub(crate) fn bounded_with<T>(
-    limit: usize,
-    grant: usize,
-    local: usize,
-    run: impl FnOnce() -> T,
-) -> (T, bool) {
+/// Bounds nest: a bounded `run` inside another may burn no more than what
+/// the outer one has left, and what it burns is taken from it. Matching is
+/// synchronous, so the budget is kept per thread, and the outer bound is put
+/// back when `run` ends, a panic included.
+pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
     struct Restore {
         outer: Option<usize>,
         outer_spent: bool,
-        outer_cut: bool,
         start: usize,
-        local: usize,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
-            // The run's own budget is burnt first; only past it is the
-            // outer run's taken.
-            let used = self.start.saturating_sub(left).saturating_sub(self.local);
+            let used = self.start.saturating_sub(left);
             BUDGET.with(|budget| budget.set(self.outer.map(|outer| outer.saturating_sub(used))));
             SPENT.with(|spent| spent.set(self.outer_spent));
-            CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    // An inner run brings its grant to the outer run's budget first: each
-    // walk of a form grants the document a little more, so the budget the
-    // document may burn grows with the walks the check itself makes.
-    let outer = BUDGET
-        .with(|budget| budget.get())
-        .map(|left| left.saturating_add(grant));
-    let start = outer.map_or(limit, |left| limit.min(left.saturating_add(local)));
+    let outer = BUDGET.with(|budget| budget.get());
+    let start = outer.map_or(limit, |left| limit.min(left));
     let _restore = Restore {
         outer,
         outer_spent: exhausted(),
-        outer_cut: cut(),
         start,
-        local,
     };
     BUDGET.with(|budget| budget.set(Some(start)));
     SPENT.with(|spent| spent.set(false));
-    CUT.with(|cut| cut.set(start < limit));
     let made = run();
     let ran_out = exhausted();
     (made, ran_out)
@@ -1713,23 +1325,6 @@ pub fn matches_in<'t>(
     }
 }
 
-/// What `pattern` binds against `made` on top of `bindings`, as
-/// [`matches_in`] says, where `made` does not outlive the match: a tree
-/// made for it, what a formula gave. Each variable it binds anew owns a
-/// copy of what it took; one bound before holds what it held.
-pub fn matches_made<'t>(
-    made: &Syntax,
-    pattern: &Syntax,
-    mut bindings: Bindings<'t>,
-    order: Order,
-) -> Option<Bindings<'t>> {
-    let matched = matches_in(made, pattern, bindings.clone(), order)?;
-    for (name, binding) in matched {
-        bindings.entry(name).or_insert_with(|| binding.into_owned());
-    }
-    Some(bindings)
-}
-
 /// What a map pattern's entries, `patterns`, bind against a map's,
 /// `entries`: each key the pattern names is looked for among them, and
 /// `... ?rest` takes the entries it does not name ([`matches_in`]).
@@ -2093,7 +1688,7 @@ impl Seen {
 /// The set of `members` as written, each once where it is first filled:
 /// [`Order::Written`]'s counterpart of [`set`]. `None` where the budget
 /// ran out ([`burn`]).
-pub(crate) fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
+fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
     let mut kept: Vec<Syntax> = Vec::new();
     let mut seen = Seen::default();
     for member in members {

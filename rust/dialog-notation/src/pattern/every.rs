@@ -255,7 +255,7 @@ mod tests {
 
     #[dialog_common::test]
     fn a_budget_spent_is_giving_up() {
-        let (found, _) = bounded(64, 0, || {
+        let (found, _) = bounded(64, || {
             found(
                 "(app/a #{1 2 3 4 5 6 7 8 9 10 11 12})",
                 "(app/a #{... (k ?a) ... ?r})",

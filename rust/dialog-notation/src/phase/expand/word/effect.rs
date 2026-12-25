@@ -161,4 +161,3 @@ fn miswritten(form: &Syntax) -> Error {
         ),
     })
 }
-

@@ -88,8 +88,7 @@ impl State {
                 },
             )
             .collect();
-        let phased =
-            crate::phase::document::read(&unskipped, &mut self.relations, &self.words);
+        let phased = crate::phase::document::read(&unskipped, &mut self.relations, &self.words);
         self.document_claims = phased.declared;
         self.origin.clear();
         self.repeats.clear();
@@ -1020,11 +1019,7 @@ impl Analyzer {
     /// read, once the rules it retracts were taken
     /// ([`retract_first`](Self::retract_first)): a concept it retracts and
     /// defines again as it was is declared by it.
-    pub(crate) fn landing(
-        self,
-        before: &Analyzer,
-        refused: &BTreeSet<usize>,
-    ) -> Landing {
+    pub(crate) fn landing(self, before: &Analyzer, refused: &BTreeSet<usize>) -> Landing {
         let relations = &self.state.relations;
         // A form may stand for several rules, and one kept carries the
         // definitions of what it derives alone.
@@ -1551,13 +1546,7 @@ impl Analyzer {
     pub(crate) fn take(&mut self, trees: &[Syntax]) -> Analysis {
         self.name_rules();
         let mut trial = self.state.clone();
-        // The document's forms are bounded together, each within its own
-        // bound and a grant for each (`phase::expand::WALK_GRANT`).
-        let (analyzed, diagnostics) =
-            crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
-                trial.check(trees.to_vec())
-            })
-            .0;
+        let (analyzed, diagnostics) = trial.check(trees.to_vec());
         let analysis = Analysis {
             analyzed,
             origin: trial.origin.clone(),
@@ -1582,27 +1571,6 @@ impl Analyzer {
     /// kept, so the analyzer is not left as it was when a form is
     /// refused, as it is by [`take`](Self::take).
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
-        // Each form is judged apart: a guaranteed base of its own and a
-        // burst pool the forms share, both lasting every pass. A walk
-        // taken again in a later pass does no work and is not charged
-        // again, but gives the pool its surplus once a pass, so what the
-        // passes may burn grows with them: one pass's grants for each,
-        // linear in the passes, as the pass loop's own cost is (#1141;
-        // `phase::expand::FORM_WORK`). The document's bound holds what no
-        // walk of a form does.
-        let _forget = crate::phase::expand::forget_walks();
-        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
-            crate::pattern::apart(
-                crate::phase::expand::FORM_WORK,
-                crate::phase::expand::DOCUMENT_WORK,
-                || self.analyze_forms_within(trees),
-            )
-        })
-        .0
-    }
-
-    /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
-    fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
         self.name_rules();
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
@@ -1639,7 +1607,6 @@ impl Analyzer {
         let mut names: Option<Names> = None;
         let mut touched: Option<BTreeSet<usize>> = None;
         loop {
-            crate::pattern::next_pass();
             // A pass over what a refusal touches alone, beside the forms that
             // define what those read, which are not judged by it: a chain of
             // forms each refused for the one before is as many such passes,
@@ -1661,7 +1628,6 @@ impl Analyzer {
                     keep(refused, &diagnostics, &mut skipping, &mut said);
                     continue;
                 }
-                crate::pattern::next_pass();
             }
             self.state = before.clone();
             self.state.skipping = skipping.clone();

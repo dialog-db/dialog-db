@@ -168,163 +168,16 @@ use super::Refusal;
 use super::core::{Core, Kind, Member};
 use super::read::{facts, origin, written_path};
 
-/// How much budget the rules about syntax may burn on one walk of a form,
-/// every rule and step of it, before the form is refused as one whose
-/// expansion does not end ([`crate::pattern::bounded`]). Budget is one
-/// count of the steps a match and a fill take: each part of a pattern or
-/// a template reached, each turn of a loop, and each tree copied or
-/// compared, by its size. A rule a peer wrote could otherwise keep a
-/// check running past any time it is given. The prelude's rules burn
-/// none. Measured 2026-12-20 in the dev profile: a walk of a form in this
-/// crate's `phases` tests burns at most 49,384, and in its `deep_chain`
-/// and `layered_todo` tests none, since their documents write no rule
-/// about syntax; a set pattern of seven members against twelve burns the
-/// whole bound.
-pub(crate) const WORK: usize = 1 << 22;
+/// How much the steps a walk takes inside a form may copy, as
+/// [`crate::pattern::copy_upto`] counts it, before the form is refused as
+/// one whose expansion does not end. Each such step keeps a copy of the form
+/// as it then stands, so what a walk copies grows with the square of a form
+/// that holds many.
+const COPIED: usize = 1 << 22;
 
-/// How many times a check walks a form of a document, to declare, to
-/// define, to derive, to trace and to compile it, before the walks a
-/// growing document adds ([`WALK_GRANT`]). A document's base budget is
-/// [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match burns its
-/// whole bound is refused in each walk; the refusal said is the last
-/// walk's, which may be past the document's bound when earlier walks
-/// burnt it.
-pub(crate) const WALKS: usize = 8;
-
-/// The budget a check of a document may burn on its rules about syntax
-/// before any walk's grant ([`grant`]).
-pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
-
-/// The guaranteed base of budget each form has, before its walks' grants
-/// ([`grant`]), where a document is checked form by form
-/// (`Analyzer::analyze_forms`). Each form burns its base and grants
-/// first, and only then a burst pool of [`DOCUMENT_WORK`] that the
-/// forms share; with both spent, it is refused
-/// ([`crate::pattern::apart`]). Base and pool last every pass of the
-/// check. A walk taken in one pass is given again in a later one,
-/// burning nothing and doing no work, where it is of the same form by
-/// the same rules in force, every definition of them ([`Words::walked`]).
-/// A walk whose rules in force differ in a later pass is taken again and
-/// charged as any walk is. So
-/// every walk is charged, and what the passes burn together is bounded
-/// by the forms' bases, their walks' grants and the pool, though the
-/// pass loop's own work is quadratic in a chain of refusals
-/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
-/// Forms, parts and rules are known by a number the check gives their
-/// full text, kept once ([`crate::pattern::intern`]). So a form within
-/// its base is never starved by others, wherever it stands; a lone form
-/// has its base and the whole pool, at least what a document of it
-/// alone is given, and gets one verdict checked whole or form by form;
-/// and a heavy form that needs the pool can be starved by forms that
-/// drain it, as it would be in the same document checked whole. A walk
-/// draws first on its grant, then on the form's base, then on the pool,
-/// and what it leaves of its grant goes to the pool, as a walk checked
-/// whole leaves it to the document; a walk given again gives the pool
-/// its surplus again ([`crate::pattern::Kept`]). So a check form by
-/// form has at least the budget the check whole has, and its bases
-/// besides, and what holds is: (a) where a document checked whole is
-/// taken, every form of it is taken form by form; and (c) where checked
-/// whole no form is refused for its budget, every form the check whole
-/// refuses is refused form by form: then the first pass makes the same
-/// walks as the check whole, and the first pass's refusals stick.
-/// Otherwise refusals that follow from those forms may be lifted form by
-/// form, as form by form may take more. Both are tested over documents
-/// mixed at random.
-/// Where the document checked whole is refused, which forms run out of
-/// budget follows the order the walks draw on what is shared, so the
-/// forms form by form refuses may differ from those the check whole
-/// refuses, and that it refuses only those is not claimed. It may take
-/// more: a document of many costly forms can be taken form by form,
-/// each with its base, where checked whole it is refused.
-pub(crate) const FORM_WORK: usize = WORK / 8;
-
-/// How much budget each walk of a form grants the document, beyond
-/// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
-/// checker walks a document's forms more than once each, and more as the
-/// document grows, so the document's bound grows with the walks it
-/// makes: a use of a rule repeated through a document burns a grant a
-/// walk past the base, where bounded form by form it would burn
-/// [`WORK`]. It is sized to the walks of ordinary documents, measured
-/// 2026-12-20: a macro of thirty-one conclusions used a hundred times
-/// burns at most 7,162 a walk, and `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ...
-/// ?r}` against sixty-one members, used a thousand times, at most 7,071,
-/// each within its walk's grant. A use that burns more than its grant a
-/// walk burns the document's base, and once that is spent every such use
-/// is refused: the same pattern written with `[:id ?i]` last burns
-/// 366,209 a walk, and of a document that uses it twenty times three
-/// uses are refused, and of one that uses it thirty times every use. Two
-/// thousand uses of a rule that burns more than its grant, each walked
-/// five times, are refused in 0.78 to 0.87 seconds more than the
-/// document takes to check without them, in the dev profile.
-pub(crate) const WALK_GRANT: usize = 1 << 13;
-
-/// How much budget each walk of a form grants the document for each part of
-/// the form, past [`WALK_GRANT`]. A part is a node: a leaf is one however
-/// long its name or constant ([`crate::pattern::parts_upto`]), so a long
-/// string grants no more than a short one, while copying or comparing it
-/// still burns its bytes: granted by bytes, a form holding a string of
-/// four million bytes granted the document 64 million a walk, which other
-/// forms' set patterns could burn. A long string is funded instead by
-/// the walk's own allowance for its bytes ([`BYTE_ALLOWANCE`]). A rule
-/// whose match and fill burn no more than this for each part of the form
-/// they walk, and that allowance for each byte, is not refused for
-/// how often a document uses it. Measured 2026-12-20: `{:a ?x :b ?y :c
-/// ?z ... ?r}` against maps of a thousand entries burns 38,879 a walk,
-/// and a document that uses it eight hundred times is taken.
-pub(crate) const PART_GRANT: usize = 48;
-
-/// How much budget a walk of a form may burn for each byte of the names
-/// and constants at its leaves, beyond its grant, of its own: burnt
-/// first, and what is left of it goes back to neither the document nor
-/// the form's account ([`crate::pattern::bounded_with`]). So a macro
-/// whose form carries a long string can copy and compare it however
-/// often a document uses it, while the string funds no other form's
-/// walk: granted to the document by bytes, a form holding a string of
-/// four million bytes granted 64 million a walk, which other forms' set
-/// patterns could burn. The allowance funds any work of its own walk,
-/// not only the string's copies: a form holding 512 KiB of string may
-/// burn a whole [`WORK`] on each of its walks. That is linear in the
-/// bytes written: measured 2026-12-20 in the dev profile, a hundred
-/// forms each holding 512 KiB of string beside a set pattern that burns
-/// all it is given take 1.94 seconds against 0.81 for the same forms no
-/// rule expands, about 0.02 seconds more for each MiB.
-pub(crate) const BYTE_ALLOWANCE: usize = 8;
-
-/// The budget a walk of `form` grants the document, [`WALK_GRANT`] and
-/// [`PART_GRANT`] for each of its parts, and the budget the walk is given
-/// of its own for the bytes of its leaves ([`BYTE_ALLOWANCE`]).
-pub(crate) fn grant(form: &Syntax) -> (usize, usize) {
-    let parts = crate::pattern::parts_upto(form, WORK);
-    let bytes = crate::pattern::bytes_upto(form, WORK);
-    (
-        WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(parts)),
-        BYTE_ALLOWANCE.saturating_mul(bytes).min(WORK),
-    )
-}
-
-thread_local! {
-    /// The walks taken where the forms of a document are judged apart
-    /// ([`Words::walked`]), by the form's text and the rules it was
-    /// walked by ([`forget_walks`]).
-    static WALKED: std::cell::RefCell<
-        std::collections::HashMap<(u32, u32), crate::pattern::Kept<Walk>>,
-    > =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// Forget the walks taken ([`Words::walked`]), and again when the guard
-/// this gives is dropped, a panic included: what a check form by form
-/// does around its passes, so no other check is given them.
-pub(crate) fn forget_walks() -> impl Drop {
-    struct Forget;
-    impl Drop for Forget {
-        fn drop(&mut self) {
-            WALKED.with(|walked| walked.borrow_mut().clear());
-        }
-    }
-    WALKED.with(|walked| walked.borrow_mut().clear());
-    Forget
-}
+/// How much budget the rules about syntax may burn on one form, matching it
+/// and filling what it becomes ([`crate::syntax_rules`]).
+pub(crate) const FORM_WORK: usize = 1 << 19;
 
 /// How many steps one form may take to its core form. The prelude takes
 /// one for each written form, whatever it holds; a form that takes this
@@ -343,21 +196,6 @@ pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
 /// long before the steps run out.
 pub(crate) const GROWTH: usize = 16;
 pub(crate) const SPARE: usize = 1024;
-
-/// The relation a rule about syntax reads the form it is about by,
-/// `(?f :syntax/form `pattern)` (specification 001, "Words about
-/// syntax").
-pub const FORM: &str = "syntax/form";
-
-/// The relation a rule about syntax concludes what a form expands to
-/// by, `(?f :syntax/expansion* `expansion)`: starred, since every rule
-/// that matches a form concludes one.
-pub const EXPANSION: &str = "syntax/expansion*";
-
-/// The engine's premise that a collection holds a member, `(?run
-/// collection/member _)`, which a rule about syntax says of what a run
-/// of its pattern took.
-const MEMBER: &str = "collection/member";
 
 /// The tests a rule about syntax asks of a part beside its pattern:
 /// `(keyword ?k)` and the rest ([`is_shaped`]). `keyword` and `text`
@@ -458,38 +296,6 @@ impl Bound {
     }
 }
 
-/// The syntax a backtick holds, `` `tree `` as the reader gives it
-/// ([`crate::primitive::QUASIQUOTE`]); `None` for anything else.
-pub(crate) fn held(part: &Syntax) -> Option<&Syntax> {
-    let operand = part
-        .operand()
-        .filter(|_| part.applies() == Some(crate::primitive::QUASIQUOTE))?;
-    match operand.items.as_slice() {
-        [tree] if operand.terms.is_empty() => Some(tree),
-        _ => None,
-    }
-}
-
-/// The subject and the value of `fact`, where it is a fact of
-/// `relation`, `(?f :syntax/form value)`.
-fn fact_of<'a>(fact: &'a Syntax, relation: &str) -> Option<(&'a Syntax, &'a Syntax)> {
-    let Syntax::Application(subject, operand) = fact else {
-        return None;
-    };
-    match operand.items.as_slice() {
-        [name, value] if operand.terms.is_empty() && name.as_label() == Some(relation) => {
-            Some((subject, value))
-        }
-        _ => None,
-    }
-}
-
-/// Whether `conclusion` is what a rule about syntax concludes: the
-/// expansion of a form, or a refusal of it.
-fn concludes(conclusion: &Syntax) -> bool {
-    fact_of(conclusion, EXPANSION).is_some() || conclusion.applies() == Some("refusal")
-}
-
 /// What a form is expanded by: Dialog's own words ([`word`]), and the
 /// built-in macros, each tried before them for the forms of its word
 /// ([`Macro`]).
@@ -501,10 +307,6 @@ fn concludes(conclusion: &Syntax) -> bool {
 pub struct Words {
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
-    /// The number these rules are known by in a check form by form
-    /// ([`Words::id`]), worked out once a check, and again after the
-    /// rules change.
-    id: crate::pattern::Interned,
     /// Whether what these expand is what rules about syntax are lowered
     /// to, which the driver writes ([`Words::for_lowered`]).
     lowered: bool,
@@ -1169,7 +971,6 @@ impl Words {
     pub fn new() -> Words {
         Words {
             macros: vec![Arc::new(super::view::Html)],
-            id: crate::pattern::Interned::default(),
             lowered: false,
         }
     }
@@ -1182,7 +983,6 @@ impl Words {
     #[cfg(feature = "repository")]
     pub(crate) fn for_lowered(mut self) -> Words {
         self.lowered = true;
-        self.id = crate::pattern::Interned::default();
         self
     }
 
@@ -1229,7 +1029,6 @@ impl Words {
             ));
         }
         self.macros.push(Arc::new(expander));
-        self.id.reset();
         Ok(self)
     }
 
@@ -1425,13 +1224,8 @@ impl Words {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::walk(
-            || crate::pattern::account(form),
-            WORK,
-            grant(form),
-            || self.once(form, form, &Bound::of(form)),
-        )
-        .map_err(|refused| refused.0)
+        self.once(form, form, &Bound::of(form))
+            .map_err(|refused| refused.0)
     }
 
     /// One step at `form`, a step on the way from `written`: what is
@@ -1552,6 +1346,7 @@ impl Words {
         // none of the form carries, and past it after each step.
         let mut tag: Option<usize> = None;
         let mut placed: Vec<(Path, Path)> = Vec::new();
+        let mut copied = 0;
         // Past a bound is said of the form as written, where the form
         // inside that went past it was written.
         let endless = |past: String, through: Vec<String>, at: Option<Path>| {
@@ -1672,11 +1467,12 @@ impl Words {
                 return Err(endless(past, through, origin));
             }
             // The step keeps the form as it stands, a copy of it.
-            if !crate::pattern::burn_copy(&whole) {
+            copied += crate::pattern::copy_upto(&whole, COPIED);
+            if copied > COPIED {
                 return Err(endless(
                     format!(
-                        "the {WORK} units of budget the rules about syntax may spend on one walk \
-                         of a form, each step inside the form copying it"
+                        "the limit of {COPIED} on what its steps may copy, each step inside the form \
+                         copying it"
                     ),
                     through,
                     origin,
@@ -1762,57 +1558,6 @@ impl Words {
     /// [`walk`](Self::walk), saying too whether a built-in macro refused
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
-        // Where the forms are judged apart, a walk taken before by the
-        // same rules, every definition of them, is given again, burning
-        // nothing: a check form by form walks the forms again in each
-        // pass, and a form's budget lasts all of them
-        // (`crate::pattern::apart`). A built-in macro is then asked once
-        // for what it was asked before.
-        if !crate::pattern::judged_apart() {
-            return crate::pattern::walk(|| 0, WORK, grant(form), || self.walked_within(form));
-        }
-        let key = (crate::pattern::account(form), self.id());
-        if let Some(walk) = WALKED.with(|walked| {
-            walked
-                .borrow_mut()
-                .get_mut(&key)
-                .map(|kept| kept.hit().clone())
-        }) {
-            return walk;
-        }
-        let (walk, surplus) =
-            crate::pattern::walk_kept(|| key.0, WORK, grant(form), || self.walked_within(form));
-        WALKED.with(|walked| {
-            walked
-                .borrow_mut()
-                .insert(key, crate::pattern::Kept::new(walk.clone(), surplus))
-        });
-        walk
-    }
-
-    /// The number these rules are known by in a check form by form
-    /// ([`crate::pattern::intern`]): the text of every rule a document
-    /// defined, as it is defined, and the words of the built-in macros,
-    /// worked out once a check for each state of the rules. Two states of
-    /// one text expand every form alike; two that differ only in an order
-    /// their text does not fix, or in a float that is not a number, are
-    /// two numbers, which only walks them again.
-    fn id(&self) -> u32 {
-        self.id.get(|| {
-            let mut key = String::new();
-            if self.lowered {
-                key.push_str("lowered\u{0}");
-            }
-            for expander in &self.macros {
-                key.push_str(expander.word());
-                key.push('\u{0}');
-            }
-            key
-        })
-    }
-
-    /// [`walked`](Self::walked), within the work it bounds.
-    fn walked_within(&self, form: &Syntax) -> Walk {
         let bound = Bound::of(form);
         let mut steps: Vec<Expansion> = Vec::new();
         let mut seen = vec![facts(form)];

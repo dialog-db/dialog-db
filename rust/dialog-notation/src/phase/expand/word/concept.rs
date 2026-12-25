@@ -15,7 +15,9 @@ use crate::Error;
 use crate::phase::claim::attribute_shape;
 use crate::syntax::{Parameters, Syntax, tagged};
 
-use super::super::super::{apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped};
+use super::super::super::{
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
+};
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
 /// `(concept (?subject ?relation ?value) :key value… premise…)`, one step.

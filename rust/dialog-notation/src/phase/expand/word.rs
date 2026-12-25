@@ -20,8 +20,10 @@
 //! What a word makes is what its author could have written, in core forms
 //! or in other words, and it is expanded in turn.
 
+use std::collections::{BTreeSet, HashMap};
+
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, numbered};
 
 use super::super::member_key;
 use super::is_shaped;
@@ -72,9 +74,7 @@ pub(super) fn is_word(word: &str) -> bool {
 }
 
 /// What the word `form` applies makes of it in one step; `None` where it
-/// applies none of [`WORDS`], or stands as it is. Its work burns no
-/// budget: it is linear in the form but for a list a `concept` puts in its
-/// premises, which the bound of what a form may grow to holds.
+/// applies none of [`WORDS`], or stands as it is.
 pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
     let Some((_, expand)) = form
         .applies()
@@ -82,7 +82,7 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
     else {
         return Ok(None);
     };
-    crate::pattern::unbounded(|| expand(form, tag))
+    expand(form, tag)
 }
 
 /// The parts of `(word head :key value… part…)`.
@@ -138,7 +138,16 @@ fn is_fact(part: &Syntax) -> bool {
 
 /// The set of `members`, each once, in the order written.
 fn set(members: Vec<Syntax>) -> Syntax {
-    crate::pattern::written_set(members).unwrap_or_else(crate::select::empty_set)
+    let mut kept: Vec<Syntax> = Vec::with_capacity(members.len());
+    let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+    for member in members {
+        let alike = seen.entry(numbered(&member)).or_default();
+        if !alike.iter().any(|at| kept[*at] == member) {
+            alike.push(kept.len());
+            kept.push(member);
+        }
+    }
+    super::super::set(kept)
 }
 
 /// `(word {:when … … :key value…})`, `form` made the core form of `word`:
@@ -154,7 +163,7 @@ fn core(
         .into_iter()
         .map(|(key, value)| (member_key(key), value))
         .collect();
-    let mut said: std::collections::BTreeSet<String> = entries
+    let mut said: BTreeSet<String> = entries
         .iter()
         .filter_map(|(key, _)| super::super::member(key).map(str::to_string))
         .collect();

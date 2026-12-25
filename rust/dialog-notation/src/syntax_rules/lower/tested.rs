@@ -585,13 +585,11 @@ pub(super) fn tested(
             let mut named = Vec::new();
             premise.variables(&mut named);
             return match named.iter().find(|name| parts.holds(name)) {
-                Some(name) if formula != "=" => {
-                    Err(no_value(
-                        premise,
-                        name,
-                        "and a formula is of the value it writes, which it does not read",
-                    ))
-                }
+                Some(name) if formula != "=" => Err(no_value(
+                    premise,
+                    name,
+                    "and a formula is of the value it writes, which it does not read",
+                )),
                 _ => same(),
             };
         };
