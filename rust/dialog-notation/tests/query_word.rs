@@ -104,8 +104,7 @@ fn titling(word: &str, name: &str, title: &str) -> String {
 }
 
 /// A bare `query` macro is refused where it is defined, as a word
-/// without a namespace, the core's (D2): its use is then a form nothing
-/// defines, and the document holds nothing of the macro.
+/// without a namespace, the core's (D2), and the document with it.
 #[dialog_common::test]
 async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
@@ -117,26 +116,22 @@ async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     ))
     .await?;
     assert!(
-        matches!(refused.first(), Some(Error::Unnamespaced(word, why))
-            if word == "query" && why.contains("`app/query`")),
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains("the operator `query`, which is Dialog-DB's own")),
         "{refused:?}"
-    );
-    assert!(
-        matches!(refused.as_slice(), [_, Error::Unknown(_)]),
-        "the use reads as a form nothing defines: {refused:?}"
     );
     Ok(())
 }
 
-/// A document's rule for a word of the prelude is refused as the core's
-/// word (D2), naming the prelude, not as a second definition: the author
+/// A document's rule for one of Dialog's own words is refused as the core's
+/// word (D2), not as a second definition: the author
 /// wrote one definition, and the cure is a namespace.
 #[dialog_common::test]
-async fn a_rule_for_a_word_of_the_prelude_is_refused_as_the_cores() -> Result<()> {
+async fn a_rule_for_a_word_of_dialogs_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!("{CARDS}{}", titling("effect", "mine", "one"))).await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unnamespaced(word, why)]
-            if word == "effect" && why.contains("a written form of the prelude")),
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains("the operator `effect`, which is Dialog-DB's own")),
         "{refused:?}"
     );
     Ok(())
@@ -323,7 +318,7 @@ async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
         )
     };
     let mut analyzer = Analyzer::new()?;
-    let checked = driven::check(&analyzer, &document(":bare")).await?;
+    let checked = driven::check_forms(&analyzer, &document(":bare")).await?;
     analyzer.applied(&checked);
     let refused = refused_in(&checked);
     assert!(
@@ -346,7 +341,8 @@ async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
     Ok(())
 }
 
-/// However a clause is refused, it is refused alone: a `deduce` that is
+/// However a clause is refused, it is refused alone where a document is
+/// checked form by form: a `deduce` that is
 /// no rule about syntax as written (its `:assert` no set, a key no
 /// keyword), and one that writes a name the notation keeps. The sound
 /// clause beside it is taken, and a use of the word expands by it.
@@ -366,7 +362,7 @@ async fn a_clause_is_refused_alone_whatever_refuses_it() -> Result<()> {
             "dialog.n/x",
         ),
     ] {
-        let checked = driven::check(
+        let checked = driven::check_forms(
             &Analyzer::new()?,
             &format!(
                 "{CARDS}{}{bad}\n(app/title)",

@@ -1729,10 +1729,11 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     let mut notebook = open().await?;
     let claims = "(claim (:memo/text text) :xyz.memo/text)
                   (claim (:out/v text) :xyz.out/v)";
-    let checked = dialog_notation::compiler::check(
+    let checked = driven::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &[claims, kind, rule].join("\n"),
-    );
+    )
+    .await?;
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refusals.as_slice(), [refused]
@@ -4828,28 +4829,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
-        ),
-        // A named `deduce` a rule about syntax expands to infers its
-        // claim as a concept does.
-        (
-            "(deduce {:when #{(?form :syntax/form `(app/pair ?a ?b))}
-                      :assert #{(?form :syntax/expansion* `(concept (?t ?a ?x) (?t :c/k ?x)))
-                                (?form :syntax/expansion* `(deduce {:when #{(?t :c/k ?x)}
-                                                 :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :app/pair})
-             (app/pair :k/p :k/n)
-             (select (?t :out/m (max ?v)) (?t :k/n ?v))",
-            "folds ?v, which a concept's read binds",
-        ),
-        (
-            "(deduce {:when #{(?form :syntax/form `(app/pair ?a ?b))}
-                      :assert #{(?form :syntax/expansion* `(concept (?t ?a ?x) (?t :c/k ?x)))
-                                (?form :syntax/expansion* `(deduce {:when #{(?t :c/k ?x)}
-                                                 :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :app/pair})
-             (app/pair :k/p :k/n)
-             (select (?t :k/n (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
     ] {

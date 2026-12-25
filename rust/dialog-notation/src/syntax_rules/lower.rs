@@ -2218,6 +2218,15 @@ impl Lowering {
             self.concludes.push(conclusion);
         }
         let Some(template) = template else {
+            if !matches!(conclusion, Conclusion::Error | Conclusion::Warning)
+                && matches!(written, Syntax::Application(..))
+                && written.applies() != Some(QUOTE)
+            {
+                return Err(Error::Refused(format!(
+                    "{written} is the form `:{label}` gives, and a template is syntax, written \
+                     after a backtick: `(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))`"
+                )));
+            }
             return Ok(fact(
                 subject,
                 conclusion.concluded(),

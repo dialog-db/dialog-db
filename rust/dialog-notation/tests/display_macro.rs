@@ -191,9 +191,9 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
 }
 
 /// A document may write no rule about syntax for a display macro's word,
-/// a host's or `view/html`: the macro would be tried first, and the rule
-/// would never apply. It is refused at check, `Error::Builtin`, and
-/// nothing of the document is kept.
+/// a host's or `view/html`: the word is under a namespace of
+/// Dialog's own. It is refused at check, and nothing of the document is
+/// kept.
 #[dialog_common::test]
 async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
     for word in ["view/lines", "view/html"] {
@@ -208,8 +208,8 @@ async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
         assert!(
-            matches!(&refusal, Some(Error::Builtin(taken, why))
-                if taken == word && why.contains(&format!("`{word}`"))),
+            matches!(&refusal, Some(Error::Refused(why))
+                if why.contains(&format!("the operator `{word}`, which is Dialog-DB's own"))),
             "{word}: {refusal:?}"
         );
         assert_eq!(checked.steps().len(), 0);
@@ -377,7 +377,7 @@ async fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Re
     // replaced `(all form…)`), and the same reached through a rule whose
     // form is that rule's use: nested.
     const BOTH: &str = "(deduce {:when #{(?f :syntax/form `(app/both ?form))}
-                                 :assert #{(?f :syntax/expansion* `?form)
+                                 :assert #{(?f :syntax/expansion* ?form)
                                            (?f :syntax/expansion* `(assert (app:main :app/title \"Home\")))}
                                  :name :both})";
     let several = |form: &str| format!("{BOTH}\n(app/both {form})");

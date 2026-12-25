@@ -234,16 +234,19 @@ async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> 
             |e| matches!(e, Error::Refused(said) if said.contains("twice")),
         ),
     ];
+    // A description is a rule's own, and the stored form has no place for it
+    // yet.
+    let described = read(&form(r#":description "said""#)).await?;
+    assert!(
+        matches!(&described, Some(Error::Unsupported(why)) if why.contains("`:description`")),
+        "{described:?}"
+    );
     for (attributes, is) in cases {
         let form = form(attributes);
         let error = read(&form).await?;
         assert!(error.as_ref().is_some_and(is), "{form}: {error:?}");
     }
-    for attributes in [
-        "",
-        ":name :copied",
-        r#":name :a/copied :description "said""#,
-    ] {
+    for attributes in ["", ":name :copied", ":name :a/copied"] {
         let form = format!("{} (demo/copied z:1)", form(attributes));
         let error = read(&form).await?;
         assert!(error.is_none(), "{form}: {error:?}");

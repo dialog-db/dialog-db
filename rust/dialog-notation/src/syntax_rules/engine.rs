@@ -3743,7 +3743,10 @@ fn way(node: &Syntax, path: &[Segment]) -> Result<String, Error> {
 }
 
 /// The refusal of `written`, whose expansion does not end.
-fn endless(written: &Syntax, past: String, through: Vec<String>) -> Error {
+fn endless(written: &Syntax, past: String, mut through: Vec<String>) -> Error {
+    // Each rule once, in the order first met.
+    let mut met = BTreeSet::new();
+    through.retain(|rule| met.insert(rule.clone()));
     Error::Endless(Box::new(crate::Endless {
         form: written.to_string(),
         past,

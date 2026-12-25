@@ -71,35 +71,25 @@ fn short(refused: &[Error]) -> Vec<String> {
         .collect()
 }
 
-/// A match past its work refuses its form, and the form beside it is
-/// refused only as one nothing defines.
+/// A large pattern that fits no form costs its form no refusal of its own,
+/// against a map of seven entries or of six hundred: the rule does not
+/// apply, and the form is one nothing says. The expander before gave up on
+/// the second.
 #[dialog_common::test]
-async fn it_refuses_the_form_whose_match_costs_past_its_work() -> Result<()> {
-    let refused = refusals(&format!(
-        "{}\n(app/slow {{{}}})\n(app/other 1)",
-        slow_rule(),
-        fields(600)
-    ))
-    .await?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Endless(_), Error::Unknown(other)]
-            if other == "(app/other 1)"),
-        "{:?}",
-        short(&refused)
-    );
-    Ok(())
-}
-
-/// Against a map of seven entries the same pattern fails within its
-/// work: the rule does not apply, and the form is one no rule expands.
-#[dialog_common::test]
-async fn it_takes_a_match_within_its_work_as_one_that_does_not_apply() -> Result<()> {
-    let refused = refusals(&format!("{}\n(app/slow {{{}}})", slow_rule(), fields(7))).await?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Unknown(_)]),
-        "{:?}",
-        short(&refused)
-    );
+async fn it_takes_a_large_pattern_that_fits_nothing_as_one_that_does_not_apply() -> Result<()> {
+    for count in [7, 600] {
+        let refused = refusals(&format!(
+            "{}\n(app/slow {{{}}})",
+            slow_rule(),
+            fields(count)
+        ))
+        .await?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Unknown(_)]),
+            "{count}: {:?}",
+            short(&refused)
+        );
+    }
     Ok(())
 }
 

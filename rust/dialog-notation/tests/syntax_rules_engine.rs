@@ -117,7 +117,7 @@ fn tree(text: &str) -> Result<Syntax> {
 }
 
 /// What the expander before the driver gave of `form`, `kind` saying
-/// which of its answers: the form its last step gave (`last`), each core
+/// which of its answers: the forms its last step gave (`last`), each core
 /// form it came to (`cores`), or its one core form (`sets`).
 fn before(kind: &str, form: &str) -> Result<Vec<String>> {
     let given: BTreeMap<String, BTreeMap<String, Vec<String>>> =
@@ -1704,11 +1704,10 @@ fn core_rules(reversed: bool) -> String {
 /// The forms the expander before made of `form`: the one its last step
 /// gave, or each of the several that step held.
 fn before_forms(form: &str) -> Result<Vec<Syntax>> {
-    let last = before_last(form)?;
-    Ok(match (last.applies(), last.operand()) {
-        (Some(phase::expand::SEVERAL), Some(operand)) => operand.items.clone(),
-        _ => vec![last],
-    })
+    before("last", form)?
+        .iter()
+        .map(|form| tree(form))
+        .collect()
 }
 
 /// Check that the rules `text` writes make of `form` what the

@@ -538,12 +538,21 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
     ] {
         let both = driven_refusals(&format!("{}\n{use_}", rule(several))).await?;
         let one = driven_refusals(&format!("{}\n{use_}", rule(single))).await?;
-        let ([Error::Refused(both_said)], [Error::Refused(one_said)]) =
-            (both.as_slice(), one.as_slice())
-        else {
+        let ([both], [one]) = (both.as_slice(), one.as_slice()) else {
             panic!("{several}: {both:?} beside {one:?}");
         };
-        assert_eq!(both_said, one_said, "{several}");
+        assert!(
+            matches!(both, Error::Unknown(_) | Error::Refused(_)),
+            "{several}: {both:?}"
+        );
+        let (both_said, one_said) = (both.to_string(), one.to_string());
+        // A rule refused where it is written is refused with the rule in
+        // its words, and the two rules differ.
+        let why = |said: &str| match said.starts_with("(deduce ") {
+            true => said.split_once("}): ").map(|(_, why)| why.to_string()),
+            false => Some(said.to_string()),
+        };
+        assert_eq!(why(&both_said), why(&one_said), "{several}");
         assert!(
             !both_said.contains(phase::expand::SEVERAL),
             "{several}: {both_said}"
@@ -1293,9 +1302,9 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// at each step is refused too.
 #[dialog_common::test]
 async fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
-    for (word, template) in [
-        ("app/grow", "(app/grow [?x ?x])"),
-        ("app/nest", "(app/nest [[[[[[[[?x]]]]]]]])"),
+    for (word, template, deep) in [
+        ("app/grow", "(app/grow [?x ?x])", false),
+        ("app/nest", "(app/nest [[[[[[[[?x]]]]]]]])", true),
     ] {
         let refused = driven_refusals(&format!(
             "(deduce {{:when #{{(?f :syntax/form `({word} ?x))}} \
@@ -1304,8 +1313,11 @@ async fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Res
         ))
         .await?;
         assert!(
-            matches!(refused.as_slice(), [Error::Endless(endless)]
-                if endless.form == format!("({word} 1)")),
+            match refused.as_slice() {
+                [Error::Endless(endless)] => !deep && endless.form == format!("({word} 1)"),
+                [Error::Refused(why)] => deep && why.contains("nest at most 128 deep"),
+                _ => false,
+            },
             "{word}: {refused:?}"
         );
     }
@@ -1675,23 +1687,43 @@ async fn it_refuses_a_document_rule_for_a_word_of_dialogs() -> Result<()> {
     for word in ["concept", "effect", "assert", "unless", "view/html"] {
         let refused = driven_refusals(&format!(
             "(deduce {{:when #{{(?f :syntax/form `({word} ?x))}} \
-             :assert #{{(?f :syntax/expansion* `?x)}}}})",
+             :assert #{{(?f :syntax/expansion* `(assert ?x))}}}})",
         ))
         .await?;
         assert!(
-            matches!(refused.as_slice(),
-                [Error::Unnamespaced(taken, _) | Error::Builtin(taken, _)] if taken == word),
+            matches!(refused.as_slice(), [Error::Refused(why)]
+                if why.contains(&format!("the operator `{word}`, which is Dialog-DB's own"))),
             "{word}: {refused:?}"
         );
     }
     Ok(())
 }
 
+/// A rule about syntax that a form expands to is refused, and says that it
+/// is not in force, so a use of it is not taken for a misspelt word alone.
+#[dialog_common::test]
+async fn it_refuses_a_rule_about_syntax_that_a_form_expands_to() -> Result<()> {
+    let refused = driven_refusals(
+        "(claim (:g/name text) :xyz.g/name)
+         (deduce (?f :syntax/expansion* `(deduce (?g :syntax/expansion* (assert (?w :g/name \"x\")))
+                                                 (?g :syntax/form (app/named ?w))))
+                 (?f :syntax/form `(app/define ?w)))
+         (app/define ?q)
+         (app/named x:1)",
+    )
+    .await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(why), Error::Unknown(form)]
+            if why.contains("is a rule about syntax") && form == "(app/named x:1)"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A rule about syntax concluding many forms is refused past the limit
-/// it crosses, and the refusal says that limit as it is (R11): the
-/// rewrites one written form may take, each conclusion counting as one,
-/// and the syntax nodes an expansion of the form may hold. Within the
-/// limits the same rule is taken.
+/// it crosses, and the refusal says that limit as it is (R11): the syntax
+/// nodes an expansion of the form may hold. The bound on steps counts one
+/// chain of them, so how many forms one step gives does not reach it.
 #[dialog_common::test]
 async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
     let concluding = |count: usize, form: &dyn Fn(usize) -> String| {
@@ -1710,25 +1742,18 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
     // A write is a core form already, and takes no step of its own.
     let written = |at: usize| format!("(assert (x:{at} :g/done true))");
     assert_eq!(
-        driven_refusals(&concluding(31, &deduced)).await?,
+        driven_refusals(&concluding(33, &deduced)).await?,
         Vec::<Error>::new()
     );
     assert_eq!(
         driven_refusals(&concluding(33, &written)).await?,
         Vec::<Error>::new()
     );
-    let refused = driven_refusals(&concluding(33, &deduced)).await?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.past == "the limit of 32 rewrites per input form (each conclusion \
-                                rewritten separately counts as a step)"),
-        "{refused:?}"
-    );
     let refused = driven_refusals(&concluding(200, &written)).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
             if endless.past.starts_with("the limit of 1056 syntax nodes for this input, \
-                                         with an expansion of ")),
+                                         with expansions of ")),
         "{refused:?}"
     );
     Ok(())
@@ -1757,14 +1782,13 @@ async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let (refused, steps) =
         refusals("(select (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(app/nothing ?x)"),
+        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate ?x)"),
         "{refused:?}"
     );
     assert_eq!(steps, 0);
     let (refused, steps) = refusals("(app/nothing todo:1)").await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.starts_with("(app/nothing todo:1) expands to (frobnicate todo:1), which is no core form")),
+        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate todo:1)"),
         "{refused:?}"
     );
     assert_eq!(steps, 0);

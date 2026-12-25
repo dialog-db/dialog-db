@@ -58,7 +58,10 @@ fn the_spelling_before_is_no_rule_about_syntax() {
         "(deduce {:when #{(expand (app/overdue ?t))} \
          :assert #{(syntax (?t :todo/overdue true))}})",
     );
-    assert!(why.contains("is neither a rule about syntax"), "{why}");
+    assert!(
+        why.contains("a conclusion that is no fact of a form"),
+        "{why}"
+    );
 }
 
 /// A test is a premise beside the pattern: what a part is, and under

@@ -74,7 +74,7 @@ fn notation_names(name: &str) -> bool {
 /// The first part of `tree` that names what the notation names itself
 /// ([`notation_names`]), the way to it and the name as written; or a
 /// variable the notation makes, `?x[0]`, which the reader never reads.
-fn reserved(tree: &Syntax) -> Option<(Path, String)> {
+pub(crate) fn reserved(tree: &Syntax) -> Option<(Path, String)> {
     let mut open = vec![(Path::new(), tree)];
     while let Some((path, part)) = open.pop() {
         let at = |segment: Segment| {
@@ -147,17 +147,19 @@ fn reads_form(tree: &Syntax) -> bool {
 
 /// What is said of `tree`, a rule about syntax that reached the phases.
 /// The rule engine evaluates it, over a branch, before a form comes here
-/// (`syntax_rules`): what checks forms with no branch, `syntax/analyze`,
-/// cannot expand by it, and says so rather than call the relations it
-/// names undeclared.
+/// (`syntax_rules`). What checks forms with no branch, `syntax/analyze`,
+/// cannot expand by it, and one that a form expands to is not in force for
+/// its own document yet. Both are said, rather than that the relations it
+/// names are undeclared.
 fn about_syntax(tree: &Syntax) -> Error {
     Error::Unsupported(format!(
-        "{tree} is a rule about syntax, which only a check that reads a branch evaluates"
+        "{tree} is a rule about syntax, and nothing evaluates it here: a check that reads a \
+         branch evaluates one its document writes, and not one that a form of it expands to"
     ))
 }
 
-/// `trees` with each one that names what the notation names itself put out of the way, a blank in its place so the others
-/// keep theirs, and each of those refused as [`crate::Error::Reserved`]:
+/// `trees` with each one that names what the notation names itself put out
+/// of the way, a blank in its place so the others keep theirs, and each of those refused as [`crate::Error::Reserved`]:
 /// a document may not claim, write or read a name the notation writes
 /// itself, so nothing of it is declared or kept.
 fn hold(trees: &[Syntax]) -> (Vec<Syntax>, Vec<(usize, Refusal)>) {
@@ -178,8 +180,8 @@ fn hold(trees: &[Syntax]) -> (Vec<Syntax>, Vec<(usize, Refusal)>) {
 /// what it uses. What is refused is given back, by the tree. The forms
 /// are expanded by Dialog's own words, and by no rule about syntax.
 ///
-/// The built-in macros are `view/html` alone ([`Words::new`]): a macro a host registers with
-/// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
+/// The built-in macros are `view/html` alone ([`Words::new`]): a macro a
+/// host registers with [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`check`](super::Macro::check) is asked, so a
 /// handler's command is not checked. What the analyzer declares and
 /// refuses is [`crate::check`]'s.

@@ -582,7 +582,7 @@ last two passes do not share.
 
 As built on 2026-12-25, there is one pass. The stored rules, and the rules and
 claims that the source text writes, are in force for every form of it, in every
-order. A rule about syntax that a form comes to is refused, and not put in
+order, and so is a claim that a form comes to. A rule about syntax that a form comes to is refused, and not put in
 force: the decision that it is in force for its own source text ("Same
 document", 2026-12-23) is not built.
 
@@ -781,7 +781,8 @@ ends at. Compared are the values of `:syntax/expansion*`, `:syntax/claim*`,
 each is concluded under. Two rules differ about a form when each concluded such
 a value of it, and one concluded a value that the other did not.
 
-- One rule that concludes several values does not differ from itself.
+- One rule that concludes several values does not differ from itself, and two
+  rules that differ only in the names of their variables are one rule.
 - Two rules that conclude the same values do not differ, however many.
 - What an error or a warning says is not compared.
 - A rule that concludes nothing of a form is no party to it.

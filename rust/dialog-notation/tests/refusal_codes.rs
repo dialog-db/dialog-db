@@ -22,7 +22,7 @@ const GREET: &str = r#"
 (deduce {:when   #{(?f :syntax/form `(app/greet ?who)) (list ?who)}
          :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}
          :name   :app/greet})
-(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
+(deduce {:when   #{(?f :syntax/form `(app/greet ?who)) (unless (keyword ?who)) (unless (list ?who))}
          :assert #{(refusal ?who "is not greeted yet")}
          :name   :app/greet})
 "#;
