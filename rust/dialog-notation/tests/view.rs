@@ -2485,6 +2485,7 @@ async fn it_keeps_a_condition_on_what_no_row_shows_with_the_way_to_it() -> Resul
     for of in ["?p", "?c"] {
         finds(
             &[
+                "(?p :s/title _)",
                 "(?p :s/one ?c)",
                 "(?c :s/has* ?a)",
                 "(?a :s/has* ?x)",
@@ -3068,6 +3069,37 @@ async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> 
     Ok(())
 }
 
+/// The page's author has none of its tags for a name: a list of what they
+/// have is empty, and the page stands. A second list beside it asks the same,
+/// and takes nothing away, whatever the variables are called.
+#[dialog_common::test]
+async fn it_keeps_the_page_whatever_stands_beside_an_empty_list() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by e:1))
+        (assert (page:1 :s/tag* "x")) (assert (e:1 :s/name "y")) (assert (e:1 :s/has* e:2))
+        (assert (e:2 :s/tag* "r"))"#;
+    let one = "[:div ... #{[:p ?m]}]";
+    let two = "[:div ... #{[:p ?m]}] [:div ... #{[:p ?z]}]";
+    for [author, tag] in [["a", "t"], ["t", "a"]] {
+        for (lists, drawn) in [
+            (one, "<main><div></div></main>"),
+            (two, "<main><div></div><div></div></main>"),
+        ] {
+            let premises = [
+                "(?p :s/title _)".to_string(),
+                format!("(?p :s/by ?{author})"),
+                format!("(?p :s/tag* ?{tag})"),
+                format!("(?{author} :s/name ?{tag})"),
+                format!("(?{author} :s/has* ?m)"),
+                "(?m :s/tag* ?z)".to_string(),
+                format!("(?view = [:main {lists}])"),
+            ];
+            let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
+            finds_in(facts, &premises, drawn).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Rows whose variables hang together through what a list inside or beside
 /// uses: each program is the smallest that once drew a row too many, or one
 /// too few, or was refused.
@@ -3122,7 +3154,8 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
             ],
             "<main><div><p>e:1</p></div><div><p>e:2</p></div></main>",
         ),
-        // The same, and the log does not hold the page's author.
+        // The same, and the log does not hold the page's author. The second
+        // list asks that it does, as it would alone.
         (
             r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (page:1 :s/by e:1))
                (assert (e:0 :s/log {"b" e:3})) (assert (e:0 :s/has* e:2))"#,
@@ -3134,7 +3167,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?r :s/has* ?m)",
                 "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?m]}]])",
             ],
-            "<main><div></div><div><p>e:2</p></div></main>",
+            "<main><div></div><div></div></main>",
         ),
         // Two ways to a row, one through what a list inside shows and one
         // through what the list inside that needs.

@@ -76,7 +76,7 @@ struct Inside {
     /// What the parts inside it show, with how far inside: 1 for a list in
     /// the part's own row.
     shown: BTreeMap<String, usize>,
-    /// What several of them go through and it determines, read once, here.
+    /// What they go through, it determines and is nearer to it, read here.
     once: BTreeSet<String>,
     /// What it leaves to one of them, though its own ways could go through
     /// it as well, with how far inside that one is.
@@ -320,8 +320,8 @@ impl<'a> Ways<'a> {
         shown: &[BTreeSet<String>],
         subject: &[String],
     ) -> Vec<Reads> {
-        // What several parts go through and a part above them determines is
-        // read once, there.
+        // What parts inside one go through and lies nearer to what that one
+        // shows is read there, once.
         let mut once: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
         loop {
             let given = self.give_with(parts, shown, subject, &once);
@@ -1066,10 +1066,11 @@ impl<'a> Ways<'a> {
     }
 
     /// A variable that parts inside one go through, that no row shows, and
-    /// that the part determines: with several of them, or where it is no
-    /// further from what the part shows than from what they show, it is the
-    /// part's. Each with its part, and only those nearest to what the part
-    /// shows: with them read, the lists may go through others.
+    /// that the part determines: where it is no further from what the part
+    /// shows than from what they show, it is the part's. That several lists
+    /// go through it is no reason: the part would ask for them what one of
+    /// them alone asks itself. Each with its part, and only those nearest to
+    /// what the part shows: with them read, the lists may go through others.
     fn shared(
         &self,
         parts: &[Part],
@@ -1098,31 +1099,27 @@ impl<'a> Ways<'a> {
             let owners: BTreeSet<usize> = (0..parts.len())
                 .filter(|at| given[*at].on_way.contains(name))
                 .collect();
+            let mut had: Vec<usize> = Vec::new();
             for at in 0..parts.len() {
-                if owners.contains(&at) || !owners.iter().all(|owner| above(parts, at, *owner)) {
-                    continue;
-                }
-                let known = self.line(parts, subject, given, at);
-                if !determined(&known, self.premises, self.functional).contains(name) {
-                    continue;
-                }
-                let several = owners.len() > 1
-                    && !parts[at]
-                        .children
-                        .iter()
-                        .any(|child| owners.iter().all(|owner| above(parts, *child, *owner)));
+                // Each part for those inside it, whatever stands beside it.
+                let inside = |owner: &&usize| **owner != at && above(parts, at, **owner);
                 let least = owners
                     .iter()
+                    .filter(inside)
                     .filter_map(|owner| near[*owner].get(name))
                     .min();
                 let nearer = matches!(
                     (near[at].get(name), least),
                     (Some(here), Some(least)) if here <= least
                 );
-                if several || nearer {
+                if !nearer || owners.contains(&at) || had.iter().any(|had| above(parts, *had, at)) {
+                    continue;
+                }
+                let known = self.line(parts, subject, given, at);
+                if determined(&known, self.premises, self.functional).contains(name) {
                     let far = near[at].get(name).copied().unwrap_or(usize::MAX);
                     found.entry(far).or_default().insert((at, name.clone()));
-                    break;
+                    had.push(at);
                 }
             }
         }

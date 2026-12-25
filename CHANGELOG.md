@@ -2563,6 +2563,9 @@ What this changes for you:
   it. In the row of a room `?r` over `(?p :p/block* ?r) (?p :p/has* ?m) (?m
   :m/to* ?t) (?t :t/by ?r) (?m :m/name ?x)`, the names are of the room's own
   messages, also beside a list of the topics `?t`, and with one inside.
+- A list beside another takes neither the page nor a row of the other away,
+  also where both use one value: each draws what it draws alone, but for what
+  the other shows.
 - A row stands once where a list inside it leads back to it, a room with the
   messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
   (?m :m/by ?o) (?m :m/text ?x)`.

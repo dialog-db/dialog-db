@@ -226,18 +226,19 @@ of the premises nor how far one thing is from another plays a part.
    without what it gave up already. So a repeat put inside another, whose
    way is the other of two, takes no row away: where the outer one is empty,
    the row stands and the inner one is not there.
-5. A variable that the rows above determine (§3.1) and that several repeats
-   inside go through is read once, above them; so is one that is no further
-   from what the row above shows than from what a repeat inside does (so the
-   chat page keeps its channel `?c` at the root). It makes no difference to
-   which rows there are, only to whether the outer row is drawn where the
-   value is missing. (Not so yet for a condition on what lies between the row
-   and that value: the row asks it, and can be gone for a second repeat that
-   one alone leaves standing, #1769.) A condition on what it reads for them is
-   asked by each repeat that goes through it, and by the row itself where
-   none does or where its own ways go through it. What a repeat inside shows is that repeat's also where
-   the rows above determine it, so the row stands with an empty repeat where
-   it does not hold.
+5. A variable that the rows above determine (§3.1), that a repeat inside goes
+   through and that is no further from what the row above shows than from
+   what the repeat does is read once, by the row (so the chat page keeps its
+   channel `?c` at the root). It makes no difference to which rows there
+   are, only to whether the outer row is drawn where the value is missing.
+   A condition on what it reads for them is asked by each repeat that goes
+   through it, and by the row itself where none does or where its own ways
+   go through it. That two repeats go through one variable is no reason to
+   read it above them: each draws what it draws alone, but for what the other
+   shows, and a second repeat takes neither the row nor a row of the first
+   away (#1769). What a repeat inside shows is that repeat's also where the
+   rows above determine it, so the row stands with an empty repeat where it
+   does not hold.
 6. `unless` and a comparison bind nothing, so they are no way. Each is read
    where all it names is bound, the outermost such part of a line. What it
    names that the rows above determine is read there for it.
