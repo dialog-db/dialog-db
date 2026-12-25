@@ -26,6 +26,7 @@ use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 use std::mem::take;
 use std::pin::Pin;
+use std::pin::pin;
 
 /// An election winner: the fact and the standing it was stored with.
 type Winner = (Fact, Option<(Edition, [u8; 32])>);
@@ -1036,7 +1037,14 @@ impl AttributeQueryOnly {
                     });
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity, Option<Box<Value>>)> = HashSet::new();
-                    while let Some(candidate) = selection.during(candidates.next()).await? {
+                    loop {
+                        let found = {
+                            let next = pin!(candidates.next());
+                            selection.during(next).await?
+                        };
+                        let Some(candidate) = found else {
+                            break;
+                        };
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
                             // A cell is answered in each layer that holds its
