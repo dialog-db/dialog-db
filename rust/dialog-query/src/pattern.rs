@@ -386,6 +386,75 @@ impl Pattern {
         }
     }
 
+    /// Every leaf of this pattern beside its place: what tells one place
+    /// of the pattern from another, whatever its variables are called.
+    ///
+    /// A leaf's place is its number among the leaves ([`Self::terms`]),
+    /// but inside the set of what its parts are ([`SetPattern::of`]).
+    /// Such a set keeps its parts by how each is written, names among it,
+    /// so another naming puts `#{?a ?b}` in another order. Its parts are
+    /// told apart by what they are with no variable named, and those that
+    /// are then alike share their places.
+    pub(crate) fn places(&self) -> Vec<(String, &Term<Any>)> {
+        let mut placed = Vec::new();
+        self.place("", &mut 0, &mut placed);
+        placed
+    }
+
+    fn place<'a>(
+        &'a self,
+        within: &str,
+        next: &mut usize,
+        placed: &mut Vec<(String, &'a Term<Any>)>,
+    ) {
+        fn leaf<'a>(
+            term: &'a Term<Any>,
+            within: &str,
+            next: &mut usize,
+            placed: &mut Vec<(String, &'a Term<Any>)>,
+        ) {
+            placed.push((format!("{within}{next}"), term));
+            *next += 1;
+        }
+        match self {
+            Pattern::Term(term) => leaf(term, within, next, placed),
+            Pattern::Map(map) => {
+                for (_, pattern) in &map.entries {
+                    pattern.place(within, next, placed);
+                }
+                if let Some(rest) = map.rest() {
+                    leaf(rest, within, next, placed);
+                }
+            }
+            Pattern::List(list) => {
+                for pattern in &list.items {
+                    pattern.place(within, next, placed);
+                }
+                match (list.each(), list.run()) {
+                    (Some(each), _) => each.place(within, next, placed),
+                    (None, Some(run)) => leaf(run, within, next, placed),
+                    (None, None) => {}
+                }
+                for pattern in list.after() {
+                    pattern.place(within, next, placed);
+                }
+            }
+            Pattern::Set(set) if set.is_built() => {
+                let at = *next;
+                *next += 1;
+                for (kind, part) in set.kinds() {
+                    part.pattern()
+                        .place(&format!("{within}{at}/{kind}."), &mut 0, placed);
+                }
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    part.pattern().place(within, next, placed);
+                }
+            }
+        }
+    }
+
     /// The names of the variables inside this pattern, each once, in
     /// the order they are first written in.
     pub fn variables(&self) -> Vec<&str> {

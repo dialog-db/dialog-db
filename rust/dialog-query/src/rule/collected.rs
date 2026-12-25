@@ -14,6 +14,10 @@
 //! - under one run beside a variable another part took, whose items are
 //!   of other members.
 //!
+//! Such a run names no variable of a map's member that may be absent
+//! either: a member of the set without it would give nothing, and the
+//! lists would not line up.
+//!
 //! This is checked of every rule its writer compiles, whether through
 //! this crate, from a notation, or from a body a peer stored
 //! ([`TypeError::Collected`](crate::error::TypeError::Collected)). A rule
@@ -104,6 +108,20 @@ pub enum CollectedError {
         /// The relation concluded.
         relation: Box<str>,
     },
+    /// A run of a set names a variable of a map's member that may be
+    /// absent.
+    #[error(
+        "{premise} takes ?{name} of each member of a set by a run of a set pattern, and the \
+         member may be absent: one without it gives nothing, and what the others give would \
+         not line up. Leave the variable unnamed, or take the members that have it by a run \
+         of their own"
+    )]
+    Unaligned {
+        /// The variable.
+        name: Box<str>,
+        /// The premise that takes it, as displayed.
+        premise: Box<str>,
+    },
 }
 
 /// The runs a variable stands inside, the outermost first: which of the
@@ -118,6 +136,8 @@ struct Read {
     within: Site,
     named: Vec<(String, Site)>,
     rests: Vec<String>,
+    /// The first variable of a run of a set that may be absent.
+    unaligned: Option<String>,
 }
 
 impl Read {
@@ -138,9 +158,17 @@ impl Read {
         match pattern {
             Pattern::Term(term) => self.term(term),
             Pattern::Map(map) => {
-                map.entries()
-                    .iter()
-                    .for_each(|(_, part)| self.pattern(part));
+                let of_a_set = self.within.iter().any(|(_, unordered)| *unordered);
+                for (_, part) in map.entries() {
+                    if let Pattern::Term(term) = part
+                        && of_a_set
+                        && term.is_optional()
+                        && self.unaligned.is_none()
+                    {
+                        self.unaligned = term.name().map(str::to_string);
+                    }
+                    self.pattern(part);
+                }
                 map.rest().into_iter().for_each(|rest| self.term(rest));
             }
             Pattern::List(list) => {
@@ -308,6 +336,12 @@ pub(crate) fn check(
         }
         for (_, pattern) in parameters.shapes() {
             read.pattern(pattern);
+        }
+        if let Some(name) = read.unaligned {
+            return Err(CollectedError::Unaligned {
+                name: name.into(),
+                premise: premise.to_string().into(),
+            });
         }
         ends.push(read.named.len());
     }

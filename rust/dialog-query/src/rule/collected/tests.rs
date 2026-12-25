@@ -12,8 +12,8 @@ use crate::error::TypeError;
 use crate::rule::write::{Write, Writes};
 use crate::types::Any;
 use crate::{
-    AttributeDescriptor, ConceptDescriptor, DeductiveRule, InductiveRule, ListPattern, Parameters,
-    Pattern, Premise, Proposition, SetPart, Term,
+    AttributeDescriptor, ConceptDescriptor, DeductiveRule, InductiveRule, ListPattern, MapPattern,
+    Parameters, Pattern, Premise, Proposition, SetPart, Term,
 };
 
 fn var(name: &str) -> Pattern {
@@ -228,5 +228,51 @@ fn it_accepts_what_a_part_of_a_list_collected_anywhere() {
     };
     for is in [var("a"), listed(var("a")), spread(var("a"))] {
         compiled(is.clone(), premises()).unwrap_or_else(|error| panic!("{is}: {error}"));
+    }
+}
+
+/// A variable of a map's member that may be absent, in a run of a set:
+/// a member without it would leave its list short, so it is refused, and
+/// let be where it names nothing. A run of a list is let be, as what else
+/// a list's run takes is.
+#[dialog_common::test]
+fn it_refuses_a_run_that_names_a_member_that_may_be_absent() {
+    let may_be_absent = |name: Option<&str>| {
+        Pattern::Term(Term::<Any>::Variable {
+            name: name.map(Into::into),
+            descriptor: Any(Some(
+                crate::type_system::Type::from(crate::type_system::Primitive::ALL).optional(),
+            )),
+        })
+    };
+    let record = |second: Pattern| {
+        Pattern::Map(
+            MapPattern::new([
+                (Value::String("a".into()), var("a")),
+                (Value::String("b".into()), second),
+            ])
+            .expect("a map pattern"),
+        )
+    };
+    let why = refused(
+        spread(var("a")),
+        vec![effects([record(may_be_absent(Some("b")))])],
+    );
+    assert!(
+        matches!(&why, CollectedError::Unaligned { name, .. } if &**name == "b"),
+        "{why:?}"
+    );
+    for premises in [
+        vec![effects([record(may_be_absent(None))])],
+        vec![Premise::Assert(reads(
+            "order/steps",
+            listed(record(may_be_absent(Some("b")))),
+        ))],
+    ] {
+        let is = match &premises[0].to_string() {
+            steps if steps.contains("order/steps") => listed(var("a")),
+            _ => spread(var("a")),
+        };
+        compiled(is, premises).expect("a rule");
     }
 }

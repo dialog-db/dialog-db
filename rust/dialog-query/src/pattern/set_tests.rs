@@ -1198,3 +1198,79 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
     }
     Ok(())
 }
+
+/// A rule that builds a set of its variables is one rule whatever they
+/// are called, and its stored body reads back as the rule it is stored
+/// under: the names give the set's parts an order, and the identity does
+/// not see it.
+#[dialog_common::test]
+fn it_gives_a_rule_that_builds_a_set_one_identity_under_every_naming() {
+    let one = |name: &str| SetPart::one(var(name));
+    let run = |name: &str| SetPart::run(var(name));
+    let built = |parts: Vec<SetPart>| Pattern::set_of(parts);
+    type Head<'a> = &'a dyn Fn(&str, &str) -> Pattern;
+    let heads: [Head<'_>; 9] = [
+        &|x, y| built(vec![one(x), one(y)]),
+        &|x, y| built(vec![run(x), run(y)]),
+        &|x, y| built(vec![run(x), one(y)]),
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::list([var(x)])),
+                SetPart::one(Pattern::list([var(y)])),
+            ])
+        },
+        &|x, y| Pattern::list([built(vec![run(x), run(y)]), var(x)]),
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::list([var(x), built(vec![one(x), one(y)])])),
+                SetPart::one(Pattern::list([var(y), var(y)])),
+            ])
+        },
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::list([var(x), var(y)])),
+                SetPart::one(Pattern::list([var(y), var(y)])),
+                one(x),
+            ])
+        },
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::list([var(x), var(y)])),
+                SetPart::one(Pattern::list([var(y), var(x)])),
+            ])
+        },
+        &|x, y| built(vec![SetPart::one(built(vec![one(x), one(y)])), one(y)]),
+    ];
+    // `?x` and `?y` read alike, so that only the head tells them apart,
+    // and read apart.
+    for relations in [
+        ["order/first", "order/second"],
+        ["order/first", "order/first"],
+    ] {
+        for (at, head) in heads.iter().enumerate() {
+            let rules: Vec<DeductiveRule> = [("a", "b"), ("b", "a"), ("p", "zz"), ("zz", "p")]
+                .into_iter()
+                .map(|(x, y)| {
+                    let attribute: AttributeDescriptor = serde_json::from_value(
+                        serde_json::json!({ "the": "order/both", "cardinality": "many" }),
+                    )
+                    .expect("an attribute");
+                    DeductiveRule::deduce(
+                        vec![Write::new(attribute, Term::<Any>::var("this"), head(x, y))],
+                        vec![
+                            read(relations[0], "composite:list", var(x)),
+                            read(relations[1], "composite:list", var(y)),
+                        ],
+                    )
+                    .expect("compiles")
+                })
+                .collect();
+            for rule in &rules {
+                assert_eq!(rule.this(), rules[0].this(), "head {at} of {relations:?}");
+                assert_eq!(rule.encode(), rules[0].encode(), "head {at}");
+            }
+            let stored = DeductiveRule::decode(&rules[0].encode()).expect("reads back");
+            assert_eq!(stored.this(), rules[0].this(), "head {at} read back");
+        }
+    }
+}
