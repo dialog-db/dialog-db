@@ -3037,32 +3037,6 @@ What this changes for you:
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
 
-### A concept a rule concludes whole from itself answers one value for a field of one value
-
-For [#1292](https://github.com/dialog-db/dialog-db/issues/1292).
-
-A rule may conclude a concept of several fields from the same concept of
-another entity: `{mark, value}` of `?x` from `{mark, value}` of the `?y` next
-to it. Each field of one value now answers the value its relation answers, as
-it does where no rule goes round.
-
-What this changes for you:
-
-- Where a value was stored and a second derived, such a concept answered a row
-  for each, and with two such fields a row for each pairing. It answers one.
-- A value passed on through the concept is as new as it was where it came
-  from. It was taken to be as new as the newest field beside it, so a mark
-  written later could bring an older value back.
-
-Why: how a concept is derived says nothing of how many values its field
-holds.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. Two replicas of
-  different releases may answer such a concept differently until both are
-  upgraded.
-
 ### Breaking: an attribute on a form that nothing reads is refused
 
 [#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
@@ -3891,6 +3865,32 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### A concept a rule concludes whole from itself answers one value for a field of one value
+
+[#1674](https://github.com/dialog-db/dialog-db/pull/1674), for [#1292](https://github.com/dialog-db/dialog-db/issues/1292).
+
+A rule may conclude a concept of several fields from the same concept of
+another entity: `{mark, value}` of `?x` from `{mark, value}` of the `?y` next
+to it. Each field of one value now answers the value its relation answers, as
+it does where no rule goes round.
+
+What this changes for you:
+
+- Where a value was stored and a second derived, such a concept answered a row
+  for each, and with two such fields a row for each pairing. It answers one.
+- A value passed on through the concept is as new as it was where it came
+  from. It was taken to be as new as the newest field beside it, so a mark
+  written later could bring an older value back.
+
+Why: how a concept is derived says nothing of how many values its field
+holds.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
 
 ### Fields over one relation each read every value a rule derives for it
 
