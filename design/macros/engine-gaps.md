@@ -1890,8 +1890,8 @@ lowered.
    not to add one. The engine now also lets an optional member that names
    nothing (a variable the rule reads nowhere else) be left out.
 7. In a rule over data a record that is read takes the entries it does not
-   name. So `#{... {:a ?x} ... {:b ?y}}` there is two open records one
-   member can fit, and stays refused (`EqualSpecificity`). In a rule about
+   name, so in `#{... {:email ?e} ... {:phone ?n}}` one member can fit both
+   parts. It is in both ("A member in two parts" below). In a rule about
    syntax a record is closed and the two are apart, as #1685 asks.
 8. Under a key the list `(option x)` is always the mark. A form that
    holds that list under a key is matched by writing it quoted,
@@ -1974,6 +1974,34 @@ One thing reads oddly and is not changed. A rest is a value whose members
 are forms, not the form `[…]`, so a premise takes the rest of a list apart
 by `(?rest = [?first ... _])`, and the same pattern after a backtick fits
 nothing. A member is a form, and is taken apart after a backtick.
+
+### A member in two parts
+
+The maintainer, 2026-12-25, asked where a member with both keys goes in
+`(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})`: "I'd say in
+both groups". Until then the pattern was refused as `EqualSpecificity`.
+
+- A member is in every part it fits, except where another part it fits is
+  more specific. So the two rules stand together: `{:email ?e :phone ?n}`
+  beside `{:email ?e}` takes a member with both keys, as before; beside
+  both `{:email ?e}` and `{:phone ?n}` it takes that member from both; and
+  of `:a`, `:b`, `:c` and the record of `:a` and `:b`, a member with the
+  three keys is in the record of two and in `:c`.
+- Only a map has places with no left to decide by, so only two parts that
+  each say more than the other under some key share a member. The engine
+  calls the two `Specificity::Crossed`, which `Level` said before of these
+  and of parts written alike. It covers records with an entry in common
+  (`{:kind "x" :email ?e}` beside `{:kind "x" :phone ?n}`) and records
+  inside a list or a record.
+- Two parts written alike are still refused as `EqualSpecificity`: `... ?a
+  ... ?b`, `{:a ?x}` beside `{:a ?y}`, and `{:a ?x}` beside `{:a ?x :b
+  (option ?y)}`, which hold the same members.
+- A rule about syntax still puts a form in one part. Two open records there
+  (`{:a 1 ... _}` beside `{:b 2 ... _}`) are refused by both evaluators, in
+  the form's pattern and in a premise: `SetPattern::order`, which the
+  notation asks, stays strict where `SetPattern::new` is not.
+- No stored encoding changed. A replica of an older release reads such a
+  rule as one it cannot use, and sets it aside.
 
 ### What it costs
 
