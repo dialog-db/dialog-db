@@ -3282,7 +3282,10 @@ What this changes for you:
   refuses the head as before (`PushError::NonFastForward`), after the new
   blocks were uploaded and not before.
 - The first sync of a large layer no longer downloads all of it, so a later
-  one may fetch a leaf the replica would have held.
+  one may fetch a leaf the replica would have held, and wait a round trip
+  longer for it.
+- A sync merges the layers of a stack at once, where it waited for one after
+  another.
 
 Why: what a sync fetches should go by what was written since, and a layer
 only grows.

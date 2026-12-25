@@ -6,6 +6,7 @@ use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
+use futures_util::future::join_all;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
@@ -188,7 +189,6 @@ impl SyncStack<'_> {
                 return Err(error.into());
             }
         }
-        let mut merged = Changes::new();
         // Where the primary points the layers now. A layer its claims
         // contest is merged whether or not this pull moved the primary:
         // a plain pull, or a sync that failed after its pull, leaves the
@@ -225,6 +225,7 @@ impl SyncStack<'_> {
                 stack.schedule_poll();
             }
         }
+        let mut merging = Vec::new();
         for (at, layer) in layers.iter().enumerate() {
             let claims = after
                 .contested
@@ -249,8 +250,18 @@ impl SyncStack<'_> {
             if claims.is_empty() || blocked {
                 continue;
             }
-            let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
-            merged.merge(Box::pin(merging).await?);
+            merging.push(Box::pin(async {
+                let ours = ours;
+                merge(&durables, layer, claims, unread, ours.as_ref(), env).await
+            }));
+        }
+        // Each layer is merged beside the others: none reads what another
+        // writes, and one that waits for a block would keep the rest waiting.
+        // All are waited for, and the first of the layers that fails is the
+        // failure, whichever answers first.
+        let mut merged = Changes::new();
+        for pointers in join_all(merging).await {
+            merged.merge(pointers?);
         }
         stack.repoint(env).await?;
         // One dispatch writes the merged pointers and records, in
