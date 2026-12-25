@@ -15,6 +15,8 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
+#[cfg(test)]
+use crate::recall::fixpoints;
 use crate::selection::Match;
 use crate::selective::Ranking;
 use crate::session::ProgramAnalysis;
@@ -121,7 +123,7 @@ impl Exit {
             return Ok(exit);
         }
         #[cfg(test)]
-        crate::recall::fixpoints::note();
+        fixpoints::note();
         let rows = match rules.continuation() {
             Some(continuation) => continuation.rows(concept, analysis, env, descent).await?,
             None => fixpoint::evaluate_within(concept, analysis, env, descent).await?,
