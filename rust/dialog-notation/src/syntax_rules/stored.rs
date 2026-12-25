@@ -242,13 +242,44 @@ pub(super) async fn evaluate<E: Reader>(
     }
 }
 
+/// Why the driver refuses rules beside each other.
+struct Refusal {
+    error: Error,
+    /// How many claims stand before the rules, which the places of the error
+    /// count.
+    claims: usize,
+    /// The place among the rules of the one the error is said of, where it is
+    /// of one.
+    said_of: Option<usize>,
+}
+
+/// `rules` read by the driver together.
+fn beside_each_other(rules: &[&SyntaxRule]) -> Result<Rules, Refusal> {
+    let forms = told(rules.iter().copied()).map_err(|error| Refusal {
+        error,
+        claims: 0,
+        said_of: None,
+    })?;
+    let claims = forms.len() - rules.len();
+    let mut said_of = None;
+    match Rules::of_at(&forms, Eval::chosen(), &mut said_of) {
+        Ok(read) => Ok(read.told_as(rules.iter().map(|rule| rule.entity().clone()).collect())),
+        Err(error) => Err(Refusal {
+            error,
+            claims,
+            said_of: said_of.and_then(|place| place.checked_sub(claims)),
+        }),
+    }
+}
+
 /// `rules`, the oldest first, read by the driver, without those it refuses:
 /// each it refuses by itself, noted in `alone`, and the newest of those it
 /// refuses beside each other, given with why.
 ///
 /// The driver reads them all once where it refuses none, once more for each
 /// it refuses beside others, and each by itself where one is refused for
-/// itself.
+/// itself. Where a refusal does not say which rules it is of, halving finds the
+/// rule, in as many more reads as the count of rules halves.
 pub(super) fn together(
     rules: Vec<&SyntaxRule>,
     alone: &mut BTreeMap<Entity, Option<String>>,
@@ -260,14 +291,13 @@ pub(super) fn together(
     kept.retain(|rule| is_read(rule, alone));
     let mut refused = BTreeMap::new();
     loop {
-        let entities = kept.iter().map(|rule| rule.entity().clone()).collect();
-        let mut said_of = None;
-        let (error, claims) = match told(kept.iter().copied()) {
-            Err(error) => (error, 0),
-            Ok(forms) => match Rules::of_at(&forms, Eval::chosen(), &mut said_of) {
-                Ok(rules) => return Ok((rules.told_as(entities), refused)),
-                Err(error) => (error, forms.len() - kept.len()),
-            },
+        let Refusal {
+            error,
+            claims,
+            mut said_of,
+        } = match beside_each_other(&kept) {
+            Ok(rules) => return Ok((rules, refused)),
+            Err(refusal) => refusal,
         };
         let (newest, why) = match error {
             // A refusal names the forms it is about by their places, the
@@ -297,19 +327,36 @@ pub(super) fn together(
                 if read && kept.len() < before {
                     continue;
                 }
-                (None, error.to_string())
+                // Nothing says which rules it is about: a rule goes that is
+                // refused beside those before it, which are not without it,
+                // and what comes after has no part in that.
+                let (mut read, mut refusal) = (0, None);
+                let mut unread = kept.len();
+                while unread - read > 1 {
+                    let half = read + (unread - read) / 2;
+                    match beside_each_other(&kept[..half]) {
+                        Ok(_) => read = half,
+                        Err(why) => (unread, refusal) = (half, Some(why)),
+                    }
+                }
+                let why = match refusal {
+                    Some(refusal) => {
+                        said_of = refusal.said_of;
+                        refusal.error.to_string()
+                    }
+                    None => error.to_string(),
+                };
+                (unread.checked_sub(1), why)
             }
         };
-        // Where nothing says which rules it is about, the newest of all goes.
-        let newest = match newest.or(kept.len().checked_sub(1)) {
-            Some(newest) => kept.remove(newest),
-            None => return Err(Error::Refused(why)),
+        // Where a refusal names no rule of these, the newest of all goes.
+        let Some(newest) = newest.or(kept.len().checked_sub(1)) else {
+            return Err(Error::Refused(why));
         };
         // What is said may be of another rule than the one that goes: one that
         // tests a part is refused for what a newer one passes it.
-        let of = said_of
-            .and_then(|place| place.checked_sub(claims))
-            .and_then(|at| kept.get(at));
+        let of = said_of.filter(|at| *at != newest).map(|at| kept[at]);
+        let newest = kept.remove(newest);
         let why = match of {
             Some(older) => of_another(older, &why),
             None => as_stored(newest, why),

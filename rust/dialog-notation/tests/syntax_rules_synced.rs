@@ -1483,6 +1483,69 @@ async fn it_quotes_the_stored_rule_a_new_one_is_refused_beside() -> Result<()> {
     Ok(())
 }
 
+/// Of two stored rules the driver refuses beside each other the newer goes, and
+/// no rule after them that has no part in it: neither a stored one nor one of
+/// the text.
+#[dialog_common::test]
+async fn it_keeps_the_rules_that_are_newer_than_two_refused_together() -> Result<()> {
+    let claims = trees(&[CLAIM])?;
+    let rule = |text: &str| -> Result<SyntaxRule> { Ok(stored(&tree(text)?, &claims)?) };
+    let passes = rule(
+        "(deduce {:when   #{(?f :syntax/form `(app/ask ?what))}
+                  :assert #{(?f :app.do/part* ?what)}})",
+    )?;
+    let asks = rule(
+        "(deduce {:when   #{(?f :syntax/form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
+                  :assert #{(?f :syntax/expansion* `(app/one))}})",
+    )?;
+    let warns = |what: &str| {
+        format!(
+            "(deduce {{:when   #{{(?f :syntax/form `(app/ask _))}}
+                       :assert #{{(?f :syntax/warning* \"{what}\")}}}})"
+        )
+    };
+    let after = ["one", "two", "three"].map(|what| rule(&warns(what)));
+    let mut after = after.into_iter().collect::<Result<Vec<_>>>()?;
+    after.push(rule(
+        "(deduce {:when   #{(?f :syntax/form `(app/ask _))}
+                  :assert #{(?f :syntax/expansion* `(assert (person:1 :app/greeting \"hi\")))}})",
+    )?);
+    for [first, second] in [[&passes, &asks], [&asks, &passes]] {
+        let pair = vec![first.clone(), second.clone()];
+        let orders = [
+            [pair.clone(), after.clone()].concat(),
+            [after.clone(), pair.clone()].concat(),
+            [vec![first.clone()], after.clone(), vec![second.clone()]].concat(),
+        ];
+        for order in orders {
+            let (reader, branch) = replica(order).await?;
+            let text = format!("{NAMES}\n{}\n(app/ask 5)", warns("written"));
+            let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
+            let said: Vec<_> = (checked.diagnostics().iter())
+                .map(|said| said.message.as_str())
+                .collect();
+            let aside: Vec<_> = (said.iter())
+                .filter(|said| said.contains("takes no part"))
+                .collect();
+            let gone = format!("the stored rule {} about", second.entity());
+            assert!(
+                matches!(aside.as_slice(), [one] if one.contains(&gone)),
+                "{said:#?}"
+            );
+            assert_eq!(checked.refusals().count(), 0, "{said:#?}");
+            let of_another = said.iter().any(|said| said.contains("beside deduce:"));
+            assert_eq!(of_another, second.entity() == passes.entity(), "{said:#?}");
+            for what in ["one", "two", "three", "written"] {
+                assert!(
+                    said.iter().any(|said| said.contains(what)),
+                    "{what}: {said:#?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Two rules that give one relation values of two types take part together: a
 /// claim of `any` takes both.
 #[dialog_common::test]

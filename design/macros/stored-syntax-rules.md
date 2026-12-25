@@ -259,7 +259,8 @@ part of the form and has no answer. A text that writes one is refused at the
 rule. One a peer stored is set aside, and said at each form that leads to it.
 
 A rule refused beside the stored ones may be refused for what a stored one says:
-that one is then named and quoted, as it is stored.
+that one is then named and quoted, as it is stored. Rules newer than two that
+are refused together, and with no part in it, take part as before.
 
 ## Not done
 
