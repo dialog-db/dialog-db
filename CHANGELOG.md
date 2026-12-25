@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a commit reads the cells it writes to together
+
+[#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
+
+A write reads the cell it goes to, to find what it replaces. A commit read
+the cell of one fact before it asked for that of the next, so on a replica
+that holds part of a space it waited about once for each block. Where a cell
+is not held, it now reads what up to 256 facts need together, level by level.
+
+What this changes for you:
+
+- A commit of many facts takes far fewer round trips on a cold replica. One
+  fact costs what it did.
+- `CorpusWriter` has a new method, `open_ahead`, which does nothing unless a
+  writer gives it a body, and `write_instructions` asks for a writer that is
+  `ConditionalSync`.
+- `HitchhikerTree::open_ahead` reads the nodes that some ranges need together.
+- The facts, the stored tree and the errors are the same.
+
+Why: over a network the time of a commit is its round trips, and these reads
+do not depend on one another.
+
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
