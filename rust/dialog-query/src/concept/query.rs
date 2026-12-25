@@ -1106,7 +1106,7 @@ impl ConceptQuery {
                     stored: ConceptNarrowing::reads_stored(narrowing.as_deref()),
                 };
                 let exit =
-                    Box::pin(Exit::of(&app.predicate, &rules, analysis, reading, env, &descent))
+                    Box::pin(Exit::of(&app, &rules, analysis, reading, env, &descent))
                         .await?;
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
@@ -2168,7 +2168,7 @@ impl ConceptQuery {
             let first = first?;
             let reading = Exiting::Picked { ranking, lens: lens(&self.terms) };
             let exit =
-                Box::pin(Exit::of(&self.predicate, &rules, analysis, reading, env, &descent))
+                Box::pin(Exit::of(&self, &rules, analysis, reading, env, &descent))
                     .await?;
             let widen = self.widens();
             let rows = stream::iter([Ok(first)]).chain(selection);

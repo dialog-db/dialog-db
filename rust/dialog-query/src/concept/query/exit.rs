@@ -10,7 +10,7 @@
 use super::fixpoint::{self, Answer};
 use super::nesting::Descent;
 use super::rules::ConceptRules;
-use super::{Election, declared, pick_rows};
+use super::{ConceptQuery, Election, declared, pick_rows};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
@@ -100,11 +100,12 @@ pub(crate) struct Exit {
 }
 
 impl Exit {
-    /// What `reading` reads of `concept`, by the fixpoint of the cycle that
-    /// `rules` found it on in `analysis`, evaluated once a query. One kept
-    /// up by a subscription is carried over its changes instead.
+    /// What `reading` reads of the concept `query` asks for, by the fixpoint
+    /// of the cycle that `rules` found it on in `analysis`, evaluated once a
+    /// query. One kept up by a subscription is carried over its changes
+    /// instead.
     pub(crate) async fn of<'a, Env>(
-        concept: &ConceptDescriptor,
+        query: &ConceptQuery,
         rules: &ConceptRules,
         analysis: &Arc<ProgramAnalysis>,
         reading: Exiting,
@@ -114,6 +115,7 @@ impl Exit {
     where
         Env: crate::Scope<'a>,
     {
+        let concept = &query.predicate;
         let memo = env.memo().filter(|_| rules.continuation().is_none());
         if let Some(exit) = memo.and_then(|memo| memo.exit(concept, analysis, &reading)) {
             return Ok(exit);
@@ -399,6 +401,31 @@ mod tests {
             asked(Some(outside), of_each_document(text("folder/outside"))).await?;
         let expected: Vec<String> = (0..4).map(|at| format!("doc:{at} title {at}")).collect();
         assert_eq!(rows, expected);
+        assert_eq!(evaluated, 1);
+        Ok(())
+    }
+
+    /// The same for a read that asks for the layer each value lies in, whose
+    /// rules are evaluated within a layer.
+    #[dialog_common::test]
+    async fn it_evaluates_a_cycle_once_for_every_entity_asked_with_its_layer() -> Result<()> {
+        let titles = rule(
+            text("folder/titles"),
+            vec![
+                read(entity("folder/above"), "this", var("y")),
+                read(text("folder/title"), "y", var("is")),
+            ],
+            None,
+        )?;
+        let query = vec![
+            read(entity("doc/folder"), "d", var("x")),
+            json!({
+                "assert": { "the": { "symbol:": "folder/titles" }, "cardinality": "many" },
+                "where": { "of": var("x"), "is": var("is"), "in": var("layer") }
+            }),
+        ];
+        let (rows, evaluated) = asked(Some(titles), query).await?;
+        assert_eq!(rows.len(), FOLDERS * (FOLDERS - 1) / 2);
         assert_eq!(evaluated, 1);
         Ok(())
     }
