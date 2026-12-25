@@ -10,7 +10,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Declaration, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Declaration};
 use dialog_query::AttributeDescriptor;
 
 #[path = "support/session.rs"]

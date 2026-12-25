@@ -15,8 +15,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_html::Fired;
 use dialog_html::wire::{WireHost, WireOp};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, Segment, check};
+use dialog_notation::{Analyzer, Error, Segment};
 
 #[path = "support/session.rs"]
 mod session;
@@ -33,7 +34,7 @@ const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
 /// (`tests/relations.rs`).
 fn accepted() -> Result<String> {
     let analyzer = analyzer()?;
-    let checked = dialog_notation::check_forms(&analyzer, TODO);
+    let checked = dialog_notation::compiler::check_forms(&analyzer, TODO);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",

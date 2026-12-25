@@ -9,8 +9,10 @@
 //! definition ::= (deduce {:when set :assert set})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise)
-//! premise    ::= fact | formula | constraint | (type term)
+//! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
+//! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
+//!             |  (layer pick {:the relation :of term :is (distinct ?0)})
 //! write      ::= (layer pick {:the relation :of term :is shape})
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
@@ -24,13 +26,15 @@
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
-//! list       ::= (quasiquote (part ...))
+//! list       ::= (quasiquote (part ...)) | (quasiquote #{member ...})
 //! part       ::= item | `...` item                    in a list or a tuple
 //! item       ::= ?0 | _ | scalar | (part ...) | [part ...] | {key item ...}
+//!             |  {key item ... ?0 item} | {key item ... `...` {?0 item}}
 //!             |  #{member ...}
 //! member     ::= item | (`...` item)
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
+//! node       ::= keyword | application | list | set | map | variable | fact | relation
 //! constant   ::= scalar | (quote value)
 //! ```
 //!
@@ -55,6 +59,12 @@
 //! stands there too. It has no order, so in one `...` and the shape after it
 //! are one member, the list `(... ?0)`. A member that would be such a list
 //! itself has no value, and is refused.
+//!
+//! A map there may have one entry whose key is a variable, `{?0 ?1}`: an entry
+//! of any key. After `...` it is every entry not named, each such a one.
+//!
+//! A premise `(keyword ?0)` asks what kind of node of a form a part is, as it
+//! is written, and says nothing of a value: it stands in a rule about syntax.
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
@@ -102,7 +112,7 @@ mod write;
 
 pub use error::{CanonicalError, Part, ReadError, WriteError};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
-pub use word::TypeWord;
+pub use word::{NodeWord, TypeWord};
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
 /// they are written as one value, whatever order their parts are held in.
@@ -175,6 +185,15 @@ pub enum Premise {
     Constraint(Constraint),
     /// `(text ?0)`: the term is of a type. The term says which.
     Typed(Term),
+    /// A read of every value at once, `(distinct ?0)` or `(count ?0)`.
+    Gathered(Gathered),
+    /// `(keyword ?0)`: the term is a node of a form, of a kind.
+    Node {
+        /// Which kind.
+        kind: NodeWord,
+        /// A variable or a blank, of no type.
+        of: Term,
+    },
 }
 
 /// `(layer pick {:the … :of … :is … :deduced …})`: a read.
@@ -193,6 +212,23 @@ pub struct Fact {
     /// `:deduced`: whether the fact is one a rule concluded. Left out where
     /// the read takes both.
     pub deduced: Option<Term>,
+}
+
+/// `(layer pick {:the … :of … :is (distinct ?0)})`: a read of every value of a
+/// relation at once, as one value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gathered {
+    /// The layer it reads.
+    pub layer: Layer,
+    /// Which of the values it finds it takes.
+    pub pick: Pick,
+    /// `:the`: the relation.
+    pub the: The,
+    /// `:of`: the entity.
+    pub of: Term,
+    /// `:is`: what they are gathered into, a [`Fold::Count`] or a
+    /// [`Fold::Distinct`].
+    pub is: Fold,
 }
 
 /// `(layer pick {:the … :of … :is …})`: a fact a rule concludes, asserts or
@@ -329,8 +365,13 @@ pub enum Shape {
     Record {
         /// Its entries. A key is a constant that is no composite.
         entries: Vec<(Value, Shape)>,
-        /// `... ?1`: the entries not named, as a map.
-        rest: Option<Term>,
+        /// `{?0 ?1}` under a quasiquote: an entry of a key that is not named,
+        /// a variable or a blank.
+        each: Option<Box<(Term, Shape)>>,
+        /// `... ?1`: the entries not named, as a map. Under a quasiquote it may
+        /// be a [`Shape::Record`] of one `each` alone, `... {?0 ?1}`: each of
+        /// them.
+        rest: Option<Box<Shape>>,
     },
     /// `[?0 ?1 ... ?2]`: a tuple, taken apart from its start.
     Tuple(Items),
@@ -347,6 +388,17 @@ pub enum Shape {
     /// tuple one that is last and before a variable or a blank is
     /// [`Items::rest`], and is not written so.
     Spread(Box<Shape>),
+}
+
+impl Shape {
+    /// Whether it is a record of one entry whose key is not named and nothing
+    /// else, `{?0 ?1}`.
+    fn is_each(&self) -> bool {
+        matches!(
+            self,
+            Shape::Record { entries, each: Some(_), rest: None } if entries.is_empty()
+        )
+    }
 }
 
 /// The items of a tuple or a list.

@@ -5,8 +5,8 @@
 use super::canonical::blanked;
 use super::write::{member, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Pick, Premise,
-    Shape, Term, The, Write, WriteError, Written,
+    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member, Pick,
+    Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::Draft;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +42,11 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         let mut uses: BTreeMap<String, usize> = BTreeMap::new();
         for held in when.iter_mut() {
             let premise = premise_of(held);
-            if let Premise::Fact(Fact { layer, .. }) = premise
+            if let Some(Term::Variable { name, .. }) = gathers_into(premise) {
+                *uses.entry(name.clone()).or_default() += 1;
+            }
+            if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+                premise
                 && let Layer::Variable(name) = layer
             {
                 *uses.entry(name.clone()).or_default() += 1;
@@ -58,7 +62,8 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         for held in when.iter_mut() {
             let holds = matches!(held, Member::Holds(_));
             let premise = premise_of(held);
-            if let Premise::Fact(Fact { layer, pick, .. }) = premise
+            if let Premise::Fact(Fact { layer, pick, .. })
+            | Premise::Gathered(Gathered { layer, pick, .. }) = premise
                 && matches!(layer, Layer::Variable(name) if once(name))
                 // This one is asked for in each layer, and with `_` in all of
                 // them together. Under `unless` the two say the same.
@@ -87,7 +92,18 @@ fn premise_of(member: &mut Member) -> &mut Premise {
     premise
 }
 
-/// `each` of the terms of `premise`.
+/// The variable `premise` gathers the values of a relation into.
+fn gathers_into(premise: &Premise) -> Option<&Term> {
+    match premise {
+        Premise::Gathered(Gathered {
+            is: Fold::Count(of) | Fold::Distinct(of),
+            ..
+        }) => Some(of),
+        _ => None,
+    }
+}
+
+/// `each` of the terms of `premise`, but the one it [`gathers_into`].
 fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
     match premise {
         Premise::Fact(Fact {
@@ -112,7 +128,15 @@ fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
             terms_of(input, each);
             terms_of(output, each);
         }
-        Premise::Typed(term) => each(term),
+        Premise::Typed(term) | Premise::Node { of: term, .. } => each(term),
+        // What it gathers into is a variable however often it is named
+        // ([`gathers_into`]).
+        Premise::Gathered(Gathered { the, of, .. }) => {
+            if let The::Entry { name, .. } = the {
+                each(name);
+            }
+            each(of);
+        }
     }
 }
 
@@ -121,11 +145,19 @@ fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
         Shape::Term(term) => return each(term),
         Shape::Optional(held) | Shape::Spread(held) => return terms_of(held, each),
         Shape::Set(members) => return members.iter_mut().for_each(|held| terms_of(held, each)),
-        Shape::Record { entries, rest } => {
+        Shape::Record {
+            entries,
+            each: any,
+            rest,
+        } => {
             for (_, held) in entries {
                 terms_of(held, each);
             }
-            rest
+            if let Some(any) = any {
+                each(&mut any.0);
+                terms_of(&mut any.1, each);
+            }
+            return rest.iter_mut().for_each(|rest| terms_of(rest, each));
         }
         Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
             for held in first {
@@ -187,7 +219,7 @@ fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
                 }
             }
         }
-        Premise::Typed(_) => {}
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
     }
     Ok(())
 }
@@ -246,10 +278,18 @@ fn settled_parts(shape: &mut Shape) -> Option<Draft> {
         Shape::Term(_) => return None,
         Shape::Optional(held) | Shape::Spread(held) => (vec![held.as_mut()], true),
         Shape::Set(members) => (members.iter_mut().collect(), false),
-        Shape::Record { entries, rest } => (
-            entries.iter_mut().map(|(_, held)| held).collect(),
-            rest.is_some(),
-        ),
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
+            let open = each.is_some() || rest.is_some();
+            let mut parts: Vec<&mut Shape> = entries.iter_mut().map(|(_, held)| held).collect();
+            parts.extend(each.iter_mut().map(|each| &mut each.1));
+            // `... {?0 ?1}`: what stands in it, as it is no map of its own.
+            parts.extend(rest.iter_mut().map(|rest| rest.as_mut()));
+            (parts, open)
+        }
         Shape::Tuple(items) | Shape::List(items) => {
             (items.first.iter_mut().collect(), items.rest.is_some())
         }

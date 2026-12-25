@@ -207,7 +207,8 @@ mod record;
 mod spelling;
 
 #[doc(hidden)]
-pub use checked::{check, check_on};
+pub use checked::check_written;
+pub use checked::{StoredRules, check, check_forms, check_trees};
 
 pub use approval::Approvals;
 pub use engine::{Answers, Either, Expanded, Held, Outcome, Rules};

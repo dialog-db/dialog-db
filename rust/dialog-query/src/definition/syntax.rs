@@ -26,8 +26,8 @@
 use super::named::{NamedDefinition, NamedError};
 use super::word::word;
 use super::{
-    CanonicalError, Deduce, Definition, Fact, Items, Member, Premise, Shape, Term, The, Write,
-    Written,
+    CanonicalError, Deduce, Definition, Fact, Gathered, Items, Member, Premise, Shape, Term, The,
+    Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use crate::rule::statement::{derives_attr, on_entity, operator_attr, reads_attr, source_attr};
@@ -220,15 +220,17 @@ impl SyntaxRule {
         let mut opens = BTreeSet::new();
         for member in when {
             let (Member::Holds(premise) | Member::Unless(premise)) = member;
-            let Premise::Fact(Fact { the, is, .. }) = premise else {
-                continue;
+            let (the, is) = match premise {
+                Premise::Fact(Fact { the, is, .. }) => (the, Some(is)),
+                Premise::Gathered(Gathered { the, .. }) => (the, None),
+                _ => continue,
             };
             let Some(the) = relation(the) else {
                 continue;
             };
             about |= of_syntax(the);
             if the.as_str() == FORM {
-                let operator = operator(is).ok_or(SyntaxRuleError::NoOperator)?;
+                let operator = is.and_then(operator).ok_or(SyntaxRuleError::NoOperator)?;
                 if is_dialog_operator(&operator) {
                     return Err(SyntaxRuleError::DialogOperator { operator });
                 }
@@ -241,10 +243,11 @@ impl SyntaxRule {
                 });
             } else {
                 reads.insert(the.clone());
-                if matches!(member, Member::Unless(_)) {
+                // To gather every value is to need them all, as `unless` does.
+                if matches!(member, Member::Unless(_)) || is.is_none() {
                     denies.insert(the.clone());
                 }
-                if !matches!(is, Shape::Term(_)) {
+                if is.is_some_and(|is| !matches!(is, Shape::Term(_))) {
                     opens.insert(the.clone());
                 }
             }
@@ -322,7 +325,8 @@ impl SyntaxRule {
         &self.reads
     }
 
-    /// The relations among [`reads`](Self::reads) it says do not hold.
+    /// The relations among [`reads`](Self::reads) it needs whole: those it says
+    /// do not hold, and those it gathers every value of.
     pub fn denies(&self) -> &BTreeSet<Relation> {
         &self.denies
     }

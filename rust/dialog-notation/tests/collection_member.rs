@@ -3,7 +3,8 @@
 //! each member, and a test of membership where the member is given.
 
 use anyhow::{Result, bail};
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
 #[cfg(target_arch = "wasm32")]

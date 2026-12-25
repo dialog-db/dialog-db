@@ -12,8 +12,9 @@
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Entity, Selector};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::syntax_rules::{self, Approvals, Eval, Rules};
-use dialog_notation::{Analyzer, Error, Syntax, apply, check, read};
+use dialog_notation::{Analyzer, Error, Syntax, apply, read};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::attribute::AttributeStatement;
 use dialog_query::stream::TryStreamExt as _;
@@ -284,10 +285,10 @@ async fn a_text_approves_the_rules_it_defines() -> Result<()> {
     let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)");
     let warned = |checked: &dialog_notation::Checked| checked.diagnostics().len();
     let analyzer = Analyzer::new()?;
-    let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = syntax_rules::check_written(&analyzer, &text, &operator).await?;
     assert_eq!(warned(&checked), 1, "{:?}", checked.diagnostics());
     let text = format!("{text}\n{}", approval(&told[1], &told[0]));
-    let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = syntax_rules::check_written(&analyzer, &text, &operator).await?;
     assert_eq!(warned(&checked), 0, "{:?}", checked.diagnostics());
     assert_eq!(checked.steps().len(), 3, "both expansions and the approval");
     Ok(())
@@ -352,7 +353,7 @@ async fn a_text_approves_what_applying_it_stores() -> Result<()> {
     ] {
         let analyzer = Analyzer::new()?;
         let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)\n{written}");
-        let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
+        let checked = syntax_rules::check_written(&analyzer, &text, &operator).await?;
         assert_eq!(
             checked.diagnostics().len(),
             warned,
@@ -399,7 +400,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         ("(app/do (select (?a :syntax/approved-with* ?b)))", false),
     ] {
         let analyzer = Analyzer::new()?;
-        let checked = syntax_rules::check(&analyzer, &format!("{text}\n{form}"), &operator).await?;
+        let checked =
+            syntax_rules::check_written(&analyzer, &format!("{text}\n{form}"), &operator).await?;
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         match refused {
             true => assert!(

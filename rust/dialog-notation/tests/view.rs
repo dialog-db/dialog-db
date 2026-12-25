@@ -15,12 +15,13 @@
 use anyhow::Result;
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{HtmlMount, HtmlNode, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Broadcast, LevelRow, Mount, TextLog};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -1506,7 +1507,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&analyzer()?, &text);
+        let checked = dialog_notation::compiler::check_forms(&analyzer()?, &text);
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }

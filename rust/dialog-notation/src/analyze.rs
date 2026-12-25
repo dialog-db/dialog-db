@@ -799,12 +799,17 @@ impl Analyzer {
     /// document that only writes facts and asks makes no other out of date.
     /// A macro, a policy or a command the host gives the analyzer does.
     ///
-    /// ```
+    /// ```no_run
     /// # use dialog_notation::{Analyzer, check};
-    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// # async fn current<E: dialog_notation::live::Reader>(
+    /// #     branch: &dialog_repository::Branch,
+    /// #     env: &E,
+    /// # ) -> Result<(), dialog_notation::Error> {
     /// let mut analyzer = Analyzer::new()?;
-    /// let one = check(&analyzer, "(claim (:todo/title text) :app.todo/title)");
-    /// let other = check(&analyzer, "(claim (:todo/done boolean) :app.todo/done)");
+    /// let title = "(claim (:todo/title text) :app.todo/title)";
+    /// let one = check(&analyzer, branch, title, env).await?;
+    /// let done = "(claim (:todo/done boolean) :app.todo/done)";
+    /// let other = check(&analyzer, branch, done, env).await?;
     /// analyzer.applied(&one);
     /// assert!(!analyzer.is_current(&other));
     /// # Ok(())
@@ -1100,14 +1105,14 @@ impl Analyzer {
     /// stands, as a document checked after another replaces them.
     ///
     /// ```no_run
-    /// # use dialog_notation::{Analyzer, ApplyError, check, stage};
+    /// # use dialog_notation::{Analyzer, check, stage};
     /// # async fn submit<E: dialog_notation::apply::Writer>(
     /// #     analyzer: &mut Analyzer,
     /// #     branch: &dialog_repository::Branch,
     /// #     env: &E,
     /// #     document: &str,
-    /// # ) -> Result<(), ApplyError> {
-    /// let checked = check(analyzer, document);
+    /// # ) -> anyhow::Result<()> {
+    /// let checked = check(analyzer, branch, document, env).await?;
     /// let (transaction, _) = stage(branch.transaction(), analyzer, &checked, env).await?;
     /// transaction.commit().publish().perform(env).await?;
     /// analyzer.applied(&checked);
@@ -1732,8 +1737,9 @@ fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::check;
     use crate::written::{Point, Segment, Span};
-    use crate::{check, parse, parse_written};
+    use crate::{parse, parse_written};
 
     /// A warning says the way to the form it is about, which the
     /// mapping the parser gave turns into a place in the text. An
@@ -1881,7 +1887,7 @@ mod tests {
 (deduce (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
-        let checked = crate::check(&analyzer, mended);
+        let checked = crate::check::check(&analyzer, mended);
         let analysis = analyzer.analyze(&parse(mended)?);
         assert!(
             analysis.diagnostics.is_empty(),

@@ -33,9 +33,10 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Rule};
 use dialog_notation::syntax_rules::{Eval, Expanded, Outcome, Rules, lower};
-use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
+use dialog_notation::{Analyzer, Error, Step, Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
 
 #[cfg(target_arch = "wasm32")]
@@ -1637,7 +1638,7 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
 (claim (:due/late boolean) :xyz.due/late)"#;
     let mut trees = dialog_notation::parse(claims)?;
     trees.push(made.clone());
-    let checked = dialog_notation::check_trees(&analyzer, trees);
+    let checked = dialog_notation::compiler::check_trees(&analyzer, trees);
     analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("{made} is refused: {}", refused.message);
@@ -2154,7 +2155,7 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
         trees.extend(expanded?.forms);
     }
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::check_trees(&analyzer, trees);
+    let checked = dialog_notation::compiler::check_trees(&analyzer, trees);
     analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
@@ -2221,7 +2222,8 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
          :assert #{{(?i :item/name ?n)}}}})"#
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &defined, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&analyzer, &defined, &operator).await?;
     analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
@@ -2293,7 +2295,7 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let text = format!("{ITEMS}\n{}\n{RETAG}\n(app/nothing 1)", do_rules(false));
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
@@ -2320,7 +2322,8 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
 
     // A text that defines no rule about syntax is checked as it is.
     let plain = format!("{ITEMS}\n(app/nothing 1)");
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &plain, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&analyzer, &plain, &operator).await?;
     analyzer.applied(&checked);
     assert_eq!(
         checked
@@ -2345,7 +2348,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     let unguarded = r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#;
     let text = format!("{ITEMS}\n{}\n{warns}\n{unguarded}", do_rules(false));
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_none(),
@@ -2374,7 +2377,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
         rule(":greet/hello", "hello")
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_none(),
@@ -2402,7 +2405,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
         "{ITEMS}\n(deduce (?f :syntax/error* \"greet nobody\") (?f :syntax/form `(app/greet ?p)))\n(app/greet ?p)"
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
@@ -2415,7 +2418,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     let text = format!(
         "{ITEMS}\n(deduce (?f :syntax/expansion `(app/do {{:effect #{{(assert ?x)}}}})) (?f :syntax/form `(app/one ?x)))"
     );
-    let error = dialog_notation::syntax_rules::check(&analyzer, &text, &operator)
+    let error = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator)
         .await
         .err()
         .context("refused")?;
@@ -2452,7 +2455,8 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
   (unless (?t :todo/done true)))"#
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&analyzer, &defined, &operator).await?;
+    let checked =
+        dialog_notation::syntax_rules::check_written(&analyzer, &defined, &operator).await?;
     analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
