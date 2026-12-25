@@ -350,6 +350,12 @@ fn one(text: &str) -> Result<Syntax, Error> {
     }
 }
 
+/// Whether `part` is a name alone after a backtick.
+fn names(part: &Syntax) -> bool {
+    let quoted = (part.operand()).filter(|_| part.applies() == Some(QUASIQUOTE));
+    quoted.is_some_and(|quoted| matches!(quoted.items.as_slice(), [Syntax::Reference(_)]))
+}
+
 fn unsupported(form: &Syntax, what: &str) -> Error {
     Error::Unsupported(format!(
         "{form}: {what} of a rule about syntax is not stored yet"
@@ -433,6 +439,9 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         return match sides {
             Some(sides) if sides.iter().any(|side| side.applies() == Some(QUOTE)) => {
                 Err(unsupported(written, "a tree written after `'`"))
+            }
+            Some(sides) if sides.iter().any(|side| names(side)) => {
+                Err(unsupported(written, "a comparison with a name"))
             }
             None if !is_type() => Err(unsupported(written, "this premise")),
             _ => data(&written.form()),

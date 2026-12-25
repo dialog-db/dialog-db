@@ -746,6 +746,7 @@ async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
         ("(?x = `(foo 1))", [false, false, false, true, false]),
         ("(unless (?x = `(foo 1)))", [true, true, true, false, true]),
         ("(?x = [1])", [false, false, false, false, true]),
+        ("(?x = {:a 1})", [false; 5]),
     ] {
         let rule = tree(&testing(test))?;
         let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
@@ -770,7 +771,12 @@ async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
 /// is stored.
 #[dialog_common::test]
 fn it_refuses_to_store_a_test_it_cannot_say() -> Result<()> {
-    for test in ["(list ?x)", "(keyword ?x)", "(?x = '(foo 1))"] {
+    for test in [
+        "(list ?x)",
+        "(keyword ?x)",
+        "(?x = '(foo 1))",
+        "(?x = `foo)",
+    ] {
         let rule = tree(&testing(test))?;
         Rules::of(std::slice::from_ref(&rule))?;
         assert!(
