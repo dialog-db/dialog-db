@@ -12,6 +12,15 @@
 //! - One claim, or several a use can tell apart by type: used. Several it
 //!   cannot: the use is refused with the claims to choose from
 //!   ([`Error::Contested`](crate::Error::Contested)).
+//! - A concept no claim is written for is found by the rules that define it:
+//!   they derive into the relation its name makes, `concept.todo/card` of
+//!   `:todo/card*`. Two definitions, whoever wrote them, are of one relation.
+//!   A claim of the name under another relation beside it leaves the name
+//!   open; one written for that relation says what it holds.
+//!
+//! What is found is which relation a name means, and of a concept nothing
+//! more. The shape its definitions give is not taken, so a rule that reads it
+//! is one rule, whichever definitions have arrived.
 //!
 //! What applying the document reads first, whatever the names come to, is
 //! read beside the names: the index of the rules, and what the entities
@@ -33,8 +42,8 @@ use dialog_corpus::{Entity, Value};
 use dialog_query::Term;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
-use futures_util::future::{join, join_all, try_join_all};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
+use futures_util::future::{join, join_all, try_join, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::{Checked, check, check_forms};
@@ -44,7 +53,7 @@ use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
-use crate::phase::claim::{Claim, attribute_shape, bare};
+use crate::phase::claim::{Cardinality, Claim, INFERRED, Type, attribute_shape, bare};
 use crate::store::Read;
 use crate::syntax::Syntax;
 use crate::written::Segment;
@@ -158,7 +167,42 @@ async fn held<S: Read<E>, E: Reader>(
             Ok::<_, EvaluationError>((name.clone(), of))
         })
     });
-    let named: Vec<(String, BTreeSet<Entity>)> = try_join_all(named).await?;
+    // A concept no claim is written for keeps its rows under a relation of
+    // its own name, so its rules say it is there: nothing else is stored of
+    // it, and nothing is left of it once they are retracted.
+    let defined = names.iter().filter_map(|name| {
+        let on = on_entity(&concept_of(name).parse().ok()?)?;
+        let index = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(derives_attr())),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on)),
+            Term::var("cause"),
+        );
+        Some(async move {
+            let rows = store.read(index, &[], env).await?.rows;
+            let of: BTreeSet<Entity> = rows.into_iter().map(|row| row.of).collect();
+            Ok::<_, EvaluationError>((name, of))
+        })
+    });
+    let (named, defined): (Vec<(String, BTreeSet<Entity>)>, Vec<_>) =
+        try_join(try_join_all(named), try_join_all(defined)).await?;
+    let concepts = defined.iter().flat_map(|(name, of)| {
+        of.iter().map(move |of| async move {
+            let source = dialog_query::Relation::from(source_attr());
+            let body = AttributeQueryAll::new(
+                Term::from(source),
+                Term::from(of.clone()),
+                Term::var("is"),
+                Term::var("cause"),
+            );
+            let rows = store.read(body, &[], env).await?.rows;
+            let many = rows.iter().filter_map(|row| match &row.is {
+                Value::Bytes(body) => concept_in(name, of, body),
+                _ => None,
+            });
+            Ok::<_, EvaluationError>(many.map(|many| (*name, many)).collect::<Vec<_>>())
+        })
+    });
     let entities: BTreeSet<&Entity> = named.iter().flat_map(|(_, of)| of).collect();
     let values = entities.into_iter().filter_map(|of| {
         let query = query(CLAIM_VALUE, Term::from(of.clone()), Term::var("is"))?;
@@ -168,8 +212,20 @@ async fn held<S: Read<E>, E: Reader>(
             Ok::<_, EvaluationError>((of, values))
         })
     });
-    let values: BTreeMap<&Entity, Vec<Value>> = try_join_all(values).await?.into_iter().collect();
+    let (values, concepts) = try_join(try_join_all(values), try_join_all(concepts)).await?;
+    let values: BTreeMap<&Entity, Vec<Value>> = values.into_iter().collect();
     let mut held = Held::default();
+    // Several definitions of one concept are one relation.
+    let concepts: BTreeSet<(&String, bool)> = concepts.into_iter().flatten().collect();
+    for (name, many) in concepts {
+        // Which relation the name means, and not what its definitions give:
+        // a rule that reads it is the same rule whichever of them are here.
+        let concept = match many {
+            true => Claim::inferred(&format!("{name}*"), Type::Any, Cardinality::Many),
+            false => Claim::inferred(name, Type::Any, Cardinality::One),
+        };
+        held.claims.entry(name.clone()).or_default().push(concept);
+    }
     for (name, of) in &named {
         for this in of {
             let stored = values.get(this).map(Vec::as_slice).unwrap_or_default();
@@ -195,6 +251,28 @@ async fn held<S: Read<E>, E: Reader>(
         }
     }
     Ok(held)
+}
+
+/// The relation a concept called `name` keeps its rows under where no claim
+/// is written for it.
+fn concept_of(name: &str) -> String {
+    format!("{INFERRED}.{name}")
+}
+
+/// Whether the rule `body`, stored as `of`, derives into the concept
+/// `name`, and if so whether a subject may have several values of it.
+/// `None` too of what is no rule: it answers nothing, so it defines none.
+fn concept_in(name: &str, of: &Entity, body: &[u8]) -> Option<bool> {
+    let rule = dialog_query::DeductiveRule::decode(body).ok()?;
+    if !rule.stored_as(of) {
+        return None;
+    }
+    let the = concept_of(name);
+    rule.conclusion()
+        .with()
+        .iter()
+        .find(|(_, attribute)| attribute.the().to_string() == the)
+        .map(|(_, attribute)| attribute.cardinality() == dialog_query::Cardinality::Many)
 }
 
 /// How many of the names set aside are warned of one by one: a peer may

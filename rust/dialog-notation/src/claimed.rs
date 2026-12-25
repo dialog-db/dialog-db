@@ -25,7 +25,9 @@
 //! claim may have several, and one name may be several claims'.
 //!
 //! What a concept declares for itself is stored as no claim: no author
-//! wrote it, and it is worked out again whenever the concept is defined.
+//! wrote it, and it is worked out again whenever the concept is defined. A
+//! document that names the concept finds it by its rules
+//! ([`check_on`](crate::check_on)).
 
 use std::str::FromStr;
 

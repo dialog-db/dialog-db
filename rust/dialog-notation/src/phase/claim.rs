@@ -2149,16 +2149,21 @@ impl Relations {
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
+        // A concept is one whatever shape the definitions known here have.
+        let one = |claim: &Claim| match claim.concept {
+            true => claim.shaped(Type::Any),
+            false => claim.clone(),
+        };
         let mut all: BTreeMap<String, Claim> = held
             .flatten()
-            .filter(|claim| !claim.concept)
-            .map(|claim| (claim.refers(), claim.clone()))
+            .map(one)
+            .map(|claim| (claim.refers(), claim))
             .collect();
         let mut fresh = Vec::new();
         for claim in claims {
-            let entity = claim.refers();
-            if let std::collections::btree_map::Entry::Vacant(entry) = all.entry(entity) {
-                entry.insert(claim.clone());
+            let known = one(&claim);
+            if let std::collections::btree_map::Entry::Vacant(entry) = all.entry(known.refers()) {
+                entry.insert(known);
                 fresh.push(claim);
             }
         }
@@ -2181,8 +2186,9 @@ impl Relations {
             })
         });
         if open {
+            let lines: BTreeSet<String> = all.values().map(Claim::line).collect();
             self.contested
-                .insert(name.to_string(), all.values().map(Claim::line).collect());
+                .insert(name.to_string(), lines.into_iter().collect());
             return Vec::new();
         }
         for claim in &fresh {
@@ -2318,7 +2324,20 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let claims: Vec<&Claim> = self.claims(name).iter().collect();
+        let declared = self.claims(name);
+        // A claim written for the relation a concept derives into says what
+        // the relation holds: the concept is no second meaning of the name.
+        let written_for = |concept: &Claim| {
+            declared.iter().any(|claim| {
+                !claim.concept
+                    && claim.the == concept.the
+                    && claim.cardinality == concept.cardinality
+            })
+        };
+        let claims: Vec<&Claim> = declared
+            .iter()
+            .filter(|claim| !(claim.concept && written_for(claim)))
+            .collect();
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }

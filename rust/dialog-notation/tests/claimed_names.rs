@@ -204,21 +204,24 @@ on_both!(
     it_resolves_a_name_from_the_claims_a_filesystem_branch_holds
 );
 
-/// A concept is found by its name in a later document where a claim of it is
-/// written beside its definition. What a concept declares with no such claim
-/// is stored as none, so a later document defines it again.
+/// A concept is found by its name in a later document, with a claim of it
+/// written beside its definition or with none. A claim written once it was
+/// defined with none names another relation, so the name is open until the
+/// first definition is taken back.
 async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let card = "(concept (?t :todo/card* {:title ?x}) (?t :todo/title ?x))";
     let cards = "(select (?t :todo/card* ?r))";
     let milk = ["(todo:1 :todo/card* {:title \"milk\"})"];
+    let first = desk.check(&format!("{CLAIMS} {card} {MILK}")).await?;
     desk.submit(&format!("{CLAIMS} {card} {MILK}")).await?;
-    assert!(matches!(
-        desk.refused(cards).await?,
-        Error::Undeclared(name) if name == ":todo/card*"
-    ));
+    assert_eq!(desk.submit(cards).await?, milk);
     assert_eq!(desk.submit(&format!("{card} {cards}")).await?, milk);
     let claimed = format!("(claim (:todo/card* {{:title text}}) :app.todo/card) {card}");
     desk.submit(&claimed).await?;
+    assert!(matches!(desk.refused(cards).await?, Error::Contested(..)));
+    for rule in rules(&first) {
+        desk.submit(&format!("(retract {rule})")).await?;
+    }
     assert_eq!(desk.submit(cards).await?, milk);
     Ok(())
 }
@@ -259,12 +262,9 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.arrive(|changes| theirs.clone().assert(changes))
         .await?;
     let open = Error::Contested(":todo/title".into(), {
-        let mut lines = [stored(own)?, theirs.clone()].map(|claim| {
-            let line = if claim == theirs { other } else { own };
-            (claim.this.to_string(), line.to_string())
-        });
+        let mut lines = [own, other].map(str::to_string);
         lines.sort();
-        lines.map(|(_, line)| line).to_vec()
+        lines.to_vec()
     });
     // It is refused where it is read, written, derived from or into, the
     // document evaluated before among them.
@@ -499,6 +499,154 @@ on_both!(
     says_a_few,
     it_says_a_few_of_many_claims_a_peer_wrote_on_a_volatile_branch,
     it_says_a_few_of_many_claims_a_peer_wrote_on_a_filesystem_branch
+);
+
+const CARD: &str = "(concept (?t :todo/card* {:title ?x}) (?t :todo/title ?x))";
+const NOTED: &str =
+    "(concept (?t :todo/card* {:note ?x :title ?y}) (?t :todo/loud ?x :todo/title ?y))";
+const SAID: &str = "(claim (:todo/said* any) :app.todo/said)";
+const CARDS: &str = "(select (?t :todo/card* ?r))";
+
+/// What `text` is stored as a rule by, checked alone.
+async fn made<E: Writer>(desk: &Desk<'_, E>, text: &str) -> Result<Vec<Entity>> {
+    let checked = desk.check(text).await?;
+    assert_eq!(checked.refusals().next(), None, "{text}");
+    Ok(rules(&checked))
+}
+
+/// A concept no claim is written for is read by its name from a later
+/// document. Its name means its relation, and not the shape its definitions
+/// have: a rule that reads it is one rule with one of them there, with two,
+/// and written beside them.
+async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let claims = format!("{CLAIMS} {SAID}");
+    let readers = [
+        "(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))",
+        "(concept (?t :todo/shown* {:card ?r}) (?t :todo/card* ?r))",
+        "(effect (?t :todo/card* {:title ?x}) (assert (?t :todo/said* ?x)))",
+    ];
+    let first = format!("{claims} {CARD} {MILK}");
+    // What a rule written beside the definition is.
+    let mut beside = Vec::new();
+    for reader in readers {
+        let all = made(&desk, &format!("{claims} {CARD} {reader}")).await?;
+        let own = made(&desk, &format!("{CLAIMS} {CARD}")).await?;
+        beside.push(
+            all.into_iter()
+                .filter(|rule| !own.contains(rule))
+                .collect::<Vec<_>>(),
+        );
+    }
+    desk.submit(&first).await?;
+    assert_eq!(
+        desk.submit(CARDS).await?,
+        ["(todo:1 :todo/card* {:title \"milk\"})"]
+    );
+    assert_eq!(
+        desk.submit("(select (?t :todo/card* {:title ?x}))").await?,
+        ["(todo:1 :todo/card* {:title \"milk\"})"]
+    );
+    let checked = desk.check(CARDS).await?;
+    let [taken] = checked.taken() else {
+        panic!("{:?}", checked.taken());
+    };
+    // The line that pins it reads the same.
+    assert_eq!(
+        desk.submit(&format!("{} {CARDS}", taken.claim))
+            .await?
+            .len(),
+        1,
+        "{}",
+        taken.claim
+    );
+    let mut with_one = Vec::new();
+    for reader in readers {
+        with_one.push(made(&desk, reader).await?);
+    }
+    assert_eq!(with_one, beside);
+
+    // A peer's second definition, of another shape: one concept still.
+    let theirs = desk.check(&format!("{CLAIMS} {NOTED}")).await?;
+    let theirs: Vec<_> = theirs
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect();
+    let [noted] = theirs.as_slice() else {
+        panic!("{theirs:?}");
+    };
+    desk.arrive(|changes| noted.clone().assert(changes)).await?;
+    for (reader, one) in readers.into_iter().zip(&with_one) {
+        assert_eq!(&made(&desk, reader).await?, one, "{reader}");
+    }
+    assert_eq!(desk.submit(CARDS).await?.len(), 1);
+
+    // A star is part of how it is used, as in one document.
+    assert!(matches!(
+        desk.refused("(select (?t :todo/card ?r))").await?,
+        Error::Misnamed(..)
+    ));
+
+    // The concept goes with its rules, and leaves no name behind. The line
+    // that pinned it was a claim like any other, and is taken back as one.
+    desk.submit(&format!("(retract {})", taken.this)).await?;
+    desk.arrive(|changes| noted.clone().retract(changes))
+        .await?;
+    let own = made(&desk, &format!("{CLAIMS} {CARD}")).await?;
+    let [own] = own.as_slice() else {
+        panic!("{own:?}");
+    };
+    desk.submit(&format!("(retract {own})")).await?;
+    assert!(matches!(desk.refused(CARDS).await?, Error::Undeclared(_)));
+    Ok(())
+}
+
+on_both!(
+    a_concept_by_its_name,
+    it_reads_a_concept_by_its_name_on_a_volatile_branch,
+    it_reads_a_concept_by_its_name_on_a_filesystem_branch
+);
+
+/// A claim of a concept's name under another relation leaves the name open,
+/// and what was made before goes on.
+async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(&format!("{CLAIMS} {SAID} {CARD} {MILK}"))
+        .await?;
+    desk.submit("(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))")
+        .await?;
+    for claim in [
+        "(claim (:todo/card* {:title text}) :peer.todo/card)",
+        "(claim (:todo/card* any) :peer.todo/card)",
+    ] {
+        let theirs = stored(claim)?;
+        desk.arrive(|changes| theirs.clone().assert(changes))
+            .await?;
+        let refused = desk.refused(CARDS).await?;
+        let Error::Contested(_, lines) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(lines.iter().any(|line| line == claim), "{lines:?}");
+        // Each line it gives says which is meant.
+        let mut found = Vec::new();
+        for line in lines {
+            found.push(desk.submit(&format!("{line} {CARDS}")).await?.len());
+        }
+        found.sort();
+        assert_eq!(found, [0, 1], "{lines:?}");
+        assert_eq!(desk.submit("(select (?t :todo/said* ?x))").await?.len(), 1);
+        desk.arrive(|changes| theirs.clone().retract(changes))
+            .await?;
+    }
+    Ok(())
+}
+
+on_both!(
+    a_claim_beside_a_concept,
+    it_leaves_open_a_concept_a_peer_claims_the_name_of_on_a_volatile_branch,
+    it_leaves_open_a_concept_a_peer_claims_the_name_of_on_a_filesystem_branch
 );
 
 /// `@name` on a claim is a second short name of it: both are the one claim,

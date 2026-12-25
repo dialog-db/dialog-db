@@ -178,8 +178,9 @@ async fn it_asks_for_every_name_together() -> Result<()> {
     );
     assert!(many.serial <= one.serial, "{many:?} against {one:?}");
     assert!(
-        many.fetched <= one.fetched + 15 * 3,
-        "a further name is three fetches, down to the claim: {many:?} against {one:?}"
+        many.fetched <= one.fetched + 15 * 5,
+        "a further name is three fetches, down to the claim, and two to see that no concept is \
+         called it: {many:?} against {one:?}"
     );
     Ok(())
 }

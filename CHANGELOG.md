@@ -3184,10 +3184,8 @@ What this changes for you:
   reads makes no revision when it is evaluated again.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
   `Claim::refers` gives the entity the claim is stored as.
-- What a concept declares for itself is not stored as a claim. To use a
-  concept by its name in a later document, write a claim of it beside its
-  definition, `(claim (:todo/card* {:title text}) :app.todo/card)`, or define
-  it again there. A claim written later, under another relation, reads nothing.
+- What a concept declares for itself is not stored as a claim. The concept is
+  found by its rules (#PULL below).
 
 Why: what a name means belongs with the data it names, where every replica
 reads the same.
