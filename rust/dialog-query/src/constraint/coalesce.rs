@@ -277,10 +277,12 @@ impl Coalesce {
                     },
                 };
 
-                if let Some(value) = chosen {
-                    if let Some(given) = Self::give(&base, &is, value)? {
-                        yield given;
-                    }
+                let given = match chosen {
+                    Some(value) => Self::give(&base, &is, value)?,
+                    None => None,
+                };
+                if let Some(given) = given {
+                    yield given;
                 }
             }
         }
