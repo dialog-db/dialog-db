@@ -349,19 +349,43 @@ fn it_holds_data_under_a_backtick_bare() {
         (constant("..."), "(quote ...)"),
         (constant("(text ?0)"), "(quote (text ?0))"),
         (constant("[{:a #{_}}]"), "(quote [{\"a\" #{_}}])"),
-        (of_type(|kind| Term::Blank { kind }), "(text _)"),
-        (
-            of_type(|kind| Term::Variable {
-                name: "1".into(),
-                kind,
-            }),
-            "(text ?1)",
-        ),
         (Shape::Optional(Box::new(variable("1"))), "(option ?1)"),
     ] {
         for held in [part.clone(), Shape::Tuple(items(vec![part.clone()]))] {
             let refused = with_shape(beside(held)).write();
             assert_eq!(refused, Err(WriteError::Quoted(found.into())));
+        }
+    }
+}
+
+/// A type is no part of a list under a backtick. How to say it is not the same
+/// under `unless`, where a premise beside it has no room.
+#[dialog_common::test]
+fn it_says_where_the_type_of_a_part_goes() {
+    let kind = || TypeWord::new(ValueType::String).map(Kind::Type);
+    let named = Term::Variable {
+        name: "1".into(),
+        kind: kind(),
+    };
+    for (part, found) in [
+        (named, "(text ?1)"),
+        (Term::Blank { kind: kind() }, "(text _)"),
+    ] {
+        let part = Shape::Term(part);
+        for part in [part.clone(), Shape::Tuple(items(vec![part]))] {
+            let definition = with_shape(Shape::List(items(vec![part, variable("2")])));
+            let refused = definition.write();
+            assert_eq!(refused, Err(WriteError::QuotedType(found.into())));
+
+            let Definition::Deduce(mut rule) = definition else {
+                panic!("a deduction");
+            };
+            let Some(Member::Holds(held)) = rule.when.pop() else {
+                panic!("a premise");
+            };
+            rule.when.push(Member::Unless(held));
+            let refused = Definition::Deduce(rule).write();
+            assert_eq!(refused, Err(WriteError::AbsentQuotedType(found.into())));
         }
     }
 }
@@ -386,6 +410,22 @@ fn it_says_that_a_part_is_newer() {
         let refused = Definition::read(&reading(is));
         assert!(
             matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
+    }
+    // What no release is to write is malformed there too.
+    for (is, part) in [
+        ("[... ?1 ...]", Part::Rest),
+        ("[?1 ... ... ?2]", Part::Term),
+        ("`(?1 ... ?2 ...)", Part::Rest),
+        ("[?1 ... ?2 ?]", Part::Term),
+        ("[? ... ?1 ?2]", Part::Term),
+        ("[?1 ... [?]]", Part::Term),
+        ("#{... ?}", Part::Term),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
             "{is}: {refused:?}"
         );
     }
