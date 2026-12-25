@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription to what a branch reports of its rules follows the rules of a durable layer
+
+[#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
+
+A stack answers `dialog.rule/error`, `dialog.rule/invalid` and
+`dialog.rule/quarantined` over the rules of every layer it reads. A
+subscription to one of them did not see that a durable layer had moved to
+another tree, so a rule a peer wrote there and this release cannot use was
+in a read's rows and missing from the subscription's.
+
+What this changes for you:
+
+- A subscription to one of the three gives the row of such a rule at the next
+  poll after the layer moves, and gives it up once the rule is retracted.
+- So it does for a layer declared after the subscription was made.
+- A read answers as before, and so does a subscription over the primary.
+
+Why: what a replica sets aside is reported, to a standing read too.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
