@@ -232,11 +232,11 @@ fn it_writes_each_production_as_it_read_it() {
         "[... (entity _)]",
         "(option (text ?0))",
         "(option [?0])",
-        "`(app/greet ?0 ~(text ?1))",
+        "`(app/greet ?0 (text ?1) ~?1)",
         "`(1 ... ?1)",
-        "`(1 ... ~(text ?1))",
+        "`(1 (... ?1) ... _)",
         "`()",
-        "`((1 ?0) [2 ?1] {:a (3 _) ... _} ~(option ?2) ~'(4))",
+        "`((1 ?0) [2 ?1] {:a (3 _) ... _} (option ?2) '(4) #{5} unquote)",
         "'[1 2]",
         "'#{1 2}",
         "'{:a 1}",
@@ -297,8 +297,6 @@ fn it_holds_every_value_as_a_constant() {
         assert_eq!(read_back(&written), constant(), "{text}");
         for beside in [
             Shape::Tuple(items(vec![constant(), variable("1")])),
-            Shape::List(items(vec![constant(), variable("1")])),
-            Shape::List(items(vec![Shape::Tuple(items(vec![constant()]))])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
                 rest: None,
@@ -308,6 +306,87 @@ fn it_holds_every_value_as_a_constant() {
             let written = shape_written(beside.clone());
             assert_eq!(read_back(&written), beside, "{text} in {written:?}");
         }
+    }
+}
+
+/// Under a backtick all is data but a variable, a blank and `...`. What would
+/// be read as another thing there has no spelling beside a variable, and is
+/// refused by its own error.
+#[dialog_common::test]
+fn it_holds_data_under_a_backtick_bare() {
+    let constant = |text: &str| Shape::Term(Term::Constant(value(text)));
+    let beside = |part: Shape| Shape::List(items(vec![part, variable("1")]));
+    for text in [
+        "1",
+        "a",
+        ":a",
+        "()",
+        "(f 1)",
+        "([1 2] 3)",
+        "[]",
+        "{:a 1}",
+        "{:a 1 :a 2}",
+        "#{1 (2)}",
+        "quote",
+        "(quote a)",
+        "(unquote a)",
+        "(quasiquote (unquote a))",
+        "option",
+        "(text a)",
+    ] {
+        let written = shape_written(beside(constant(text)));
+        assert_eq!(written, reading(&format!("`({text} ?1)")), "{text}");
+        assert_eq!(read_back(&written), beside(constant(text)), "{text}");
+    }
+    let of_type = |term: fn(Option<Kind>) -> Term| {
+        let kind = TypeWord::new(ValueType::String).map(Kind::Type);
+        Shape::Term(term(kind))
+    };
+    for (part, found) in [
+        (constant("?0"), "(quote ?0)"),
+        (constant("_"), "(quote _)"),
+        (constant("..."), "(quote ...)"),
+        (constant("(text ?0)"), "(quote (text ?0))"),
+        (constant("[{:a #{_}}]"), "(quote [{\"a\" #{_}}])"),
+        (of_type(|kind| Term::Blank { kind }), "(text _)"),
+        (
+            of_type(|kind| Term::Variable {
+                name: "1".into(),
+                kind,
+            }),
+            "(text ?1)",
+        ),
+        (Shape::Optional(Box::new(variable("1"))), "(option ?1)"),
+    ] {
+        for held in [part.clone(), Shape::Tuple(items(vec![part.clone()]))] {
+            let refused = with_shape(beside(held)).write();
+            assert_eq!(refused, Err(WriteError::Quoted(found.into())));
+        }
+    }
+}
+
+/// What the grammar is to have is refused as newer, and not as malformed.
+#[dialog_common::test]
+fn it_says_that_a_part_is_newer() {
+    for (is, has) in [
+        ("[?1 ... ?2 ?3]", "items after the rest"),
+        ("[?1 ... _ 3]", "items after the rest"),
+        ("`(?1 ... ?2 ?3)", "items after the rest"),
+        ("`(f [?1 ... ?2 ?3])", "items after the rest"),
+        ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
+        ("[?1 ... {}]", "a pattern after `...`"),
+        ("[?1 ... 2]", "a pattern after `...`"),
+        ("`(f ... (?1 ?2))", "a pattern after `...`"),
+        ("`(f ... (?1 ?2) ?3)", "a pattern after `...`"),
+        ("#{... ?1}", "a pattern of a set"),
+        ("`#{:a ... (f ?1)}", "a pattern of a set"),
+        ("`(f #{... _})", "a pattern of a set"),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
     }
 }
 
@@ -324,6 +403,11 @@ fn variable(name: &str) -> Shape {
 
 /// The value of a definition that reads `is`.
 fn shape_written(is: Shape) -> Value {
+    with_shape(is).write().expect("a value")
+}
+
+/// A definition that reads `is`.
+fn with_shape(is: Shape) -> Definition {
     let Ok(Definition::Deduce(mut rule)) = Definition::read(&reading("_")) else {
         panic!("a deduction");
     };
@@ -331,7 +415,7 @@ fn shape_written(is: Shape) -> Value {
         panic!("a fact");
     };
     fact.is = is;
-    Definition::Deduce(rule).write().expect("a value")
+    Definition::Deduce(rule)
 }
 
 fn read_back(value: &Value) -> Shape {
@@ -398,17 +482,15 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
-        ("[... ?1 2]", Part::Rest),
+        ("[... ... ?1]", Part::Term),
         ("[1 ...]", Part::Rest),
-        ("[1 ... 2]", Part::Rest),
-        ("[1 ... [?1]]", Part::Rest),
+        ("`(1 ... )", Part::Rest),
+        ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
         ("`#{1}", Part::Shape),
-        ("`(1 ~(text ?1) ~)", Part::Shape),
+        ("`(1 ?)", Part::Term),
     ] {
-        // `~` alone cannot be typed in the test's own text.
-        let is = is.replace(" ~)", " (unquote))");
-        expected(reading(&is), part);
+        expected(reading(is), part);
     }
     for (is, part) in [
         ("(count 1)", Part::Fold),
@@ -580,7 +662,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
     let whole = value(
         "(induce {:when #{(:memory claim/one {:the {:domain :a.b :name ?0 :by :position} :of ?1
                                               :is {:a [(text ?2) ... _] ... ?3}})
-                          (unless (?2 = `(f ~(text _) [1])))
+                          (unless (?2 = `(f _ [1])))
                           ({:of ?2} text/length ?4)}
                   :assert #{(:memory claim/many {:the :c/d :of ?1 :is (list ?2 by ?0)})}
                   :retract #{(?5 claim/one {:the :c/d :of ?1 :is (option '(1))})}
@@ -682,17 +764,10 @@ fn it_refuses_another_way_to_write_a_definition() {
     for (is, at) in [
         ("'1", "(quote 1)"),
         ("[?1 '1]", "(quote 1)"),
-        ("`(1 ~'2)", "(quote 2)"),
         ("`1", "(quasiquote 1)"),
         ("`?1", "(quasiquote ?1)"),
         ("`[?1]", "(quasiquote [?1])"),
         ("`{:a ?1}", "(quasiquote {\"a\" ?1})"),
-        ("`~(text ?1)", "(quasiquote (unquote (text ?1)))"),
-        ("`(~?1)", "(unquote ?1)"),
-        ("`(~1)", "(unquote 1)"),
-        ("`(~[?1])", "(unquote [?1])"),
-        ("`(~`(?1))", "(unquote (quasiquote (?1)))"),
-        ("`(f unquote)", "unquote"),
         ("([:todo :done] ?1)", "[:todo :done]"),
         ("([:done :done] ?1)", "[:done :done]"),
     ] {

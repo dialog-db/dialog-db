@@ -103,6 +103,15 @@ pub enum ReadError {
         /// How it is written.
         instead: &'static str,
     },
+    /// A part the grammar is to have and this release does not read: one a
+    /// newer release wrote. The rule is not malformed.
+    #[error("{found} has {what}, which a newer release writes and this one does not read")]
+    Newer {
+        /// The part, cut short where it is long.
+        found: String,
+        /// What it has.
+        what: &'static str,
+    },
     /// A struct of the grammar lacks a key.
     #[error("{form} has no `:{key}`")]
     Missing {
@@ -128,6 +137,13 @@ impl ReadError {
         ReadError::Expected {
             expected,
             found: shown(found),
+        }
+    }
+
+    pub(super) fn newer(found: &Value, what: &'static str) -> Self {
+        ReadError::Newer {
+            found: shown(found),
+            what,
         }
     }
 
@@ -210,6 +226,14 @@ pub enum WriteError {
         /// What the definition holds there.
         found: String,
     },
+    /// A list with a variable in it holds what has no spelling there. Under a
+    /// backtick `?0`, `_` and `...` are a variable, a blank and the rest, and
+    /// any other part is data, `(text ?0)` too.
+    #[error(
+        "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, a type is said \
+         in a premise of its own, `(text ?0)`, and no part is optional"
+    )]
+    Quoted(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]
