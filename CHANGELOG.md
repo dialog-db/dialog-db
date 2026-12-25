@@ -2383,6 +2383,27 @@ anything it reads changed wrote at times its author did not name.
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
 
+### A sized number type is held to its size wherever a rule writes it
+
+[#1749](https://github.com/dialog-db/dialog-db/pull/1749), for [#1689](https://github.com/dialog-db/dialog-db/issues/1689).
+
+`(natural8 ?v)` beside a read, and `(option (natural8 ?v))` for a member of a
+record, were compiled to `natural`, without the size. A fact's own value and a
+member that has to be there kept it.
+
+What this changes for you:
+
+- `{:m (option ?v)}` under a claim of `{:m (option natural8)}` leaves out a
+  record whose `:m` is 300, as it leaves out one whose `:m` is a text. It gave
+  300. Under `float32` it gives the nearest `float32`, as the plain member does.
+- `(natural8 ?v)` alone does not hold of 300, and `(unless (natural8 ?v))`
+  keeps 300.
+- Both now read 2.5 as 2, as `{:m ?v}` under `{:m natural8}` does. They gave
+  no row for it, and the unsized `(natural ?v)` still gives none.
+- A rule with a sized type shows with it when it is read back.
+
+Why: a type means the same wherever it is written.
+
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
@@ -15197,6 +15218,11 @@ and names the rule.
   An entity an older release wrote through a parse whose rendering does
   not read back was already refused by its reads and stays so: this
   release refuses the parse instead. Nothing for an embedder to run.
+- A rule with a type of numbers of a size alone, or in a member that may be
+  missing, has another identity when it is written again. One stored by an
+  earlier build of 0.6 keeps its body, and answers without the size until it is
+  retracted. 0.5.0 stored none: its engine had no record patterns, and no
+  notation.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
