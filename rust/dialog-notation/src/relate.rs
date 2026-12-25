@@ -12,7 +12,8 @@
 //! fact of `dialog.meta/name`, which the engine alone writes
 //! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
 //! It and `@description "…"` are the only keys with no namespace: what
-//! is written under any other could not be taken back by a document.
+//! is written under any other could not be taken back by a document. A name
+//! is what a revoke finds an effect by ([`called`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,6 +57,11 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
+        // The name a revoke tells its effects by is a pattern, read where
+        // the revoke is (`phase::document`), and says nothing of a form.
+        if crate::phase::document::revoking(tree).is_some() {
+            continue;
+        }
         if let Syntax::Said(form, said) = tree {
             relations.insert(at, std::mem::take(said));
             *tree = std::mem::replace(&mut **form, Syntax::Blank);
@@ -287,15 +293,29 @@ fn relation_of(the: &str) -> Result<Relation, Error> {
         })
 }
 
+/// What `@name` takes, as a refusal says it.
+pub(crate) const NAME_TAKES: &str = "a keyword, `@name :app/greet`";
+
+/// The name `is` says, `app/greet` of the keyword `:app/greet`: the entity
+/// a keyword is kept as, or the symbol an effect's name was kept as while
+/// it was part of its body.
+pub(crate) fn called(is: &Value) -> Option<String> {
+    match is {
+        Value::Entity(name) => name.to_string().strip_suffix(':').map(str::to_string),
+        Value::Symbol(name) => Some(name.as_str().to_string()),
+        _ => None,
+    }
+}
+
 /// The value `node` gives the relation `@key` of the notation's own:
 /// `@name` takes a keyword, which is kept as the entity `app/greet:`, and
 /// `@description` a text.
 fn typed(key: &str, node: &Syntax) -> Result<Value, Error> {
     let is = constant(node)?;
     let takes = match (key, &is) {
-        ("name", Value::Entity(name)) if name.to_string().ends_with(':') => return Ok(is),
+        ("name", Value::Entity(_)) if called(&is).is_some() => return Ok(is),
         ("description", Value::String(_)) => return Ok(is),
-        ("name", _) => "a keyword, `@name :app/greet`",
+        ("name", _) => NAME_TAKES,
         _ => "a text, `@description \"…\"`",
     };
     Err(Error::SaidType(key.to_string(), takes, node.to_string()))

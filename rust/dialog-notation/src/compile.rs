@@ -95,14 +95,13 @@ pub enum Step {
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
     /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// :name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, whose body calls it `name`, or every one
-    /// firing on it where `name` is `None`, `:name _`. Each is retracted
-    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
-    /// the document is applied, by the `dialog.rule/trigger` index, and
-    /// told by the name the body holds, never by a `dialog.rule/name`
-    /// fact: a peer may have written one the body does not hold. None is
-    /// no error.
+    /// @name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, that is called `name`, or every one firing
+    /// on it where `name` is `None`, `@name _`. Each is retracted as
+    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
+    /// document is applied, by the `dialog.rule/trigger` index, and told
+    /// by the `dialog.meta/name` facts beside them: an effect of several
+    /// names is taken whole by any of them. None is no error.
     Revoke {
         /// The attribute the effects fire on.
         trigger: String,
@@ -1602,7 +1601,7 @@ fn compiled_under(
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
                 "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`"
+                 :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
     }
@@ -2052,6 +2051,21 @@ pub(crate) fn rule_of(
 /// command's.
 fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
+}
+
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
@@ -2792,14 +2806,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =

@@ -58,7 +58,6 @@ fn effect(on: Option<&str>, into: Option<&str>) -> Result<InductiveRule> {
         ]
     }))?;
     Ok(rule.labeled(Label {
-        name: Some("app/copy".into()),
         trigger: Some("cmd/done".into()),
     })?)
 }
