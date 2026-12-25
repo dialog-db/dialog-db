@@ -14,6 +14,45 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: rules about syntax are evaluated in one place, and the expander is gone
+
+For [#1461](https://github.com/dialog-db/dialog-db/issues/1461). `design/macros/expander-inventory.md` argues it.
+
+A rule about syntax could be evaluated twice over: by the rule engine
+(`dialog_notation::syntax_rules`), and by an expander of the notation's own,
+which matched and rewrote forms with rules of its own, Dialog's words among
+them. The expander is removed. The engine evaluates every rule a library or a
+document writes, and the four words that are Dialog's, `concept`, `effect` and
+the short `deduce` and `deduce*`, are expanded by Rust.
+
+What this changes for you:
+
+- `syntax/analyze` inside a query no longer expands a document's own rules
+  about syntax: it has no branch to evaluate them over. Such a rule is refused
+  there, `Error::Unsupported`, and a use of it is a form nothing says. A check
+  (`check`, `check_forms`, `check_trees`) expands them as before.
+- `dialog_notation::compiler` (feature `inspect`), the compiler alone, refuses
+  them the same way.
+- A document may give a rule any `:name`, `concept` and `effect` among them.
+  Such a name was refused as one of Dialog's rules.
+- A rule about syntax with `:on` is refused, `Error::Untriggerable`, and one
+  with a key nothing reads, `Error::Unread`. The engine's side ignored both.
+- Refusals of `concept`, `effect` and `deduce` read as they did.
+- Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching
+  written rules. `phase::Words` holds Dialog's words and the built-in macros,
+  and `Words::with_macro` adds one, as `Analyzer::with_macro` still does.
+
+Why: two evaluators of one kind of rule had to agree on every case, and each
+change was made twice. A macro defined for the first time costs more than it did
+and a later use of it about 2.5 times the instructions; making that cheaper
+comes after (the maintainer, 2026-12-25: "We can do a slow version then
+optimize, but two expanders aren't the route").
+
+#### Compatibility and migration
+
+- Nothing that is stored or synced changes: each of Dialog's words compiles to
+  the rule it did, by its identity (`tests/prelude_identities.rs`).
+
 ### Breaking: a document is checked by the rules about syntax its branch stores
 
 For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.

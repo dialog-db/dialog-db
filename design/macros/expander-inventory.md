@@ -15,6 +15,10 @@ driver is of the joined branch, `claude/project-thread-b95erw`, at
 - **The decisions** are `design-clauses.md` and specification 001 on
   `claude/project-thread-b95erw`.
 
+**The expander is removed** on `claude/project-thread-qu1iei`, 2026-12-25. The
+section "The removal" says what was done with each thing below that was missing.
+The rest is as it was found before that, and "today" in it is then.
+
 0.6 is new notation, so what a decision removed is marked to drop and not
 to port.
 
@@ -421,27 +425,49 @@ Each can be turned around by editing one entry of `corpus.rs`.
 - "Within twice" in #1462 is of the same rule in the map form, the cheaper
   of the two to define and so the stricter target.
 
-## For the maintainer
+## The removal
 
-Of three questions, the guide answers two. A concept "needs no claim: what
-its record holds follows from the claims its premises read"
-(`definitions.md`), so its rule gives none. An error has `:at` and
-`:reason` (`metaprogramming.md`), so codes go. One is left.
+Asked for by Irakli on 2026-12-25, which also answers the one question this
+document had for him, whether a form may take twice as long to expand: "We can
+do a slow version then optimize, but two expanders aren't the route."
 
-**Is a form that takes twice as long to expand acceptable?** #1462 says the
-driver has to be within twice of the old expander, a bound an agent
-proposed. You have said you do not accept a regression, and twice is one.
-Take the guide's
+None of what the driver could not do holds the removal up, because of what he
+said the same day: "macros for core forms could be builtin to speed those up".
 
-```clj
-(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax/form `(app/greet ?who ?text)))
-```
+| What was missing | What was done | What a rule needs first |
+|---|---|---|
+| A claim for `concept` | `concept` is Rust (`phase/expand/word/concept.rs`) and gives its claim as before | The claim inferred from what the premises read, or a rule that gives one beside its `deduce`; and one of `concept` and `deduce` stays Rust, since rules are written with them |
+| `max-field`, `min-field` | Part of the same module | The elector on the relation's claim (#1413) |
+| `effect` on the engine alone | Rust (`word/effect.rs`) | The engine alone reading a gathered set beside other members |
+| `deduce` of a head, `deduce*` | Rust (`word/deduce.rs`), until the last use is rewritten | Nothing: they go (#1625) |
+| `view/html` | A built-in macro, as it was (`phase/view.rs`) | A rule that checks a tree of any depth (#1238) |
+| `syntax/expand` inside a query, with no session | Expands Dialog's own words, as before | The rules in force handed to it |
 
-A form of a word used before now costs the driver 2.5 times what it costs
-the old expander in instructions (1.83 M beside 0.73 M), with two expansions
-on the way to the core form; it was 20 times. The first form of each word
-costs 8 times. "Within twice" lets the expander go near here, "no slower"
-does not. Recommended: within twice for removing the expander, and no
-slower as the goal after it, since a rule that is stored and synced does
-more than the one it replaces.
+The other way was to write each word as a rule now. It was not taken: the first
+two cannot be, and a word evaluated by the engine is slower in every document.
+Each word is one module and one line of a table (`phase/expand/word.rs`), so
+making it a rule later takes out both and touches nothing else.
+
+**One thing is lost.** `syntax/analyze`, a formula a query calls on the text of a
+document, expanded by the rules that text defined. It is given facts and no
+branch, so it cannot ask the engine. It refuses such a rule and says why. Only
+tests of this repository use it that way. To give it
+back, a query has to be able to evaluate rules inside a formula.
+
+**One thing decided earlier is not built**, by the driver or by this: a rule
+about syntax that an expansion gives is in force for its own document ("Same
+document", 2026-12-23). It is refused.
+
+What became of the tests:
+
+- **Moved to the driver:** the cases of `inner_forms.rs`, `rule_relations.rs`
+  and `match_bound.rs` that say what a form means, and every other test that
+  wrote a macro, through `tests/support/driven.rs`.
+- **Both fixtures** hold the rules in the spelling the driver reads.
+- **What the expander gave** for the forms that `syntax_rules_engine.rs`
+  compared it on is kept as `tests/fixtures/expander-before.json`, written by the
+  expander at the commit before its removal, and the driver is held to it.
+- **Dropped:** `spike_engine.rs`, whose finding is the driver; the bound on
+  trying a set pattern in every order, as such a pattern is refused where it is
+  written; the budgets of a document's walks; the refusal of a rule named
+  `concept` (#1481); and the timing beside the expander, whose numbers are above.
