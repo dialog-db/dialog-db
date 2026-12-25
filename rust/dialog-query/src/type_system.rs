@@ -67,7 +67,7 @@ impl Display for Primitive {
         if self.required() == Self::ALL {
             write!(f, "Value")?;
         } else {
-            const ATOMS: [ValueType; 12] = [
+            const ATOMS: [ValueType; 13] = [
                 ValueType::String,
                 ValueType::Boolean,
                 ValueType::UnsignedInt,
@@ -79,6 +79,7 @@ impl Display for Primitive {
                 ValueType::Symbol,
                 ValueType::Record,
                 ValueType::Map,
+                ValueType::Tuple,
                 ValueType::List,
             ];
             let mut first = true;
@@ -116,7 +117,7 @@ impl Primitive {
     /// variable that "accepts anything" still demands a Present
     /// value.
     pub const ALL: Self = Self {
-        bits: 0b1_1101_1111_1111,
+        bits: 0b11_1101_1111_1111,
     };
 
     /// Every shape including the `Nothing` atom: the broadest
@@ -192,12 +193,13 @@ impl Primitive {
             ValueType::Entity => 1 << 6,
             ValueType::Symbol => 1 << 7,
             ValueType::Record => 1 << 8,
-            // Position 9 is the `Nothing` atom. A composite is a map or a
-            // list, as a number is one of three; a record is a member of
+            // Position 9 is the `Nothing` atom. A composite is a map, a
+            // tuple or a list, as a number is one of three; a record is a member of
             // the map's, as a sized number type is of its storage type's.
             ValueType::Map | ValueType::CompositeRecord => 1 << 10,
-            ValueType::List => 1 << 11,
-            ValueType::Composite => (1 << 10) | (1 << 11),
+            ValueType::Tuple => 1 << 11,
+            ValueType::List => 1 << 13,
+            ValueType::Composite => (1 << 10) | (1 << 11) | (1 << 13),
             // Any number, including exact decimals.
             ValueType::Number => (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12),
             ValueType::Decimal | ValueType::DecimalPlaces(_) => 1 << 12,
@@ -353,8 +355,9 @@ fn value_type_for_bit(pos: u32) -> Option<ValueType> {
         8 => ValueType::Record,
         // 9 is the `Nothing` atom, which no value type is.
         10 => ValueType::Map,
-        11 => ValueType::List,
+        11 => ValueType::Tuple,
         12 => ValueType::Decimal,
+        13 => ValueType::List,
         _ => return None,
     })
 }

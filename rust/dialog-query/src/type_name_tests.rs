@@ -523,6 +523,33 @@ fn it_reads_an_infinite_bound_by_the_end_of_its_side() {
     }
 }
 
+/// Every type but a tuple is how a build before tuples wrote any type, and
+/// reads back so. A rule holding it would read back as another rule, so it
+/// is refused as it compiles, with absence admitted or not. Every type but
+/// one of the others is kept.
+#[dialog_common::test]
+fn it_refuses_every_type_but_a_tuple_which_reads_back_as_any() {
+    let but = |without: Type| {
+        let mut kept = Primitive::EMPTY;
+        for kind in Primitive::ALL.iter().filter(|kind| *kind != without) {
+            kept = kept.union(Primitive::from(kind));
+        }
+        kept
+    };
+    for kind in [but(Type::Tuple), but(Type::Tuple).union(Primitive::NOTHING)] {
+        let compiled = demanding_kind(Kind::from(kind));
+        assert!(
+            matches!(compiled, Err(TypeError::UnencodableConstant { .. })),
+            "{compiled:?}"
+        );
+    }
+    for without in Primitive::ALL.iter().filter(|kind| *kind != Type::Tuple) {
+        let rule = demanding_kind(Kind::from(but(without))).expect("compiles");
+        let read = DeductiveRule::decode(&rule.encode()).expect("reads back");
+        assert_eq!(read.this(), rule.this(), "every type but {without:?}");
+    }
+}
+
 /// An infinity at the end of its side beside a finite bound leaves the
 /// finite one: `{int} >= 5 <= inf` is `{int} >= 5`.
 #[dialog_common::test]

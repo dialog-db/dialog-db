@@ -79,7 +79,7 @@ use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinemen
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 13] = [
+const VARIANTS: [(&str, Option<ValueType>); 14] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -90,6 +90,7 @@ const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
+    ("tuple", Some(ValueType::Tuple)),
     ("list", Some(ValueType::List)),
     ("symbol", Some(ValueType::Symbol)),
     ("option", None),
@@ -947,7 +948,7 @@ fn decode_set(json: &Json) -> Result<Primitive, WireError> {
     for name in entries.keys() {
         primitive = primitive.union(member(name)?);
     }
-    Ok(primitive)
+    Ok(with_tuples(primitive))
 }
 
 /// [`decode_set`] for [`read`]: a key in a member's parameter record,
@@ -969,7 +970,40 @@ fn read_set(json: &Json) -> Result<Primitive, WireError> {
             _ => return Err(WireError::Malformed("type: a member's parameters")),
         }
     }
-    Ok(primitive)
+    Ok(with_tuples(primitive))
+}
+
+/// `set`, and tuples with it where it holds every other type: how a build
+/// of 0.6 from before a tuple and a list were told apart wrote any type. So
+/// every type but a tuple has no spelling of its own, and a rule holding it
+/// is refused when it compiles (see [`is_all_but_tuples`]).
+fn with_tuples(set: Primitive) -> Primitive {
+    match lacks_tuples_alone(set) {
+        true => set.union(Primitive::from(ValueType::Tuple)),
+        false => set,
+    }
+}
+
+fn lacks_tuples_alone(set: Primitive) -> bool {
+    let set = set.required();
+    set != Primitive::ALL && set.union(Primitive::from(ValueType::Tuple)) == Primitive::ALL
+}
+
+/// Whether `kind` is every type but a tuple, which a stored body reads back
+/// as any type (see [`with_tuples`]).
+pub(crate) fn is_all_but_tuples(kind: &Type) -> bool {
+    lacks_tuples_alone(kind.primitive_part())
+}
+
+/// Whether `names`, the members a stored type writes, are every type but a
+/// tuple, which reads as any type (see [`with_tuples`]).
+pub(crate) fn is_any_before_tuples<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+    let written: BTreeSet<&str> = names.collect();
+    VARIANTS.iter().all(|(name, kind)| match kind {
+        Some(ValueType::Tuple) => !written.contains(name),
+        Some(_) => written.contains(name),
+        None => true,
+    })
 }
 
 /// The set the variant `name` names.
@@ -1108,8 +1142,19 @@ mod tests {
         decode(&json).unwrap_or_else(|error| panic!("{json} failed to decode: {error}"))
     }
 
-    /// EVERY set of admissible types survives the round trip. This
-    /// walks every subset of the wire's variants (4096 of twelve): a
+    /// What a set of types reads back as: itself, but for every type but a
+    /// tuple, which is how any type was written before tuples were a type.
+    fn read_back(set: Primitive) -> Type {
+        let list_and_all_else = Primitive::ALL.bits & !Primitive::from(ValueType::Tuple).bits;
+        Type::from(match set.required().bits == list_and_all_else {
+            true => set.union(Primitive::from(ValueType::Tuple)),
+            false => set,
+        })
+    }
+
+    /// EVERY set of admissible types survives the round trip, but the one
+    /// [`read_back`] says. This
+    /// walks every subset of the wire's variants (16384 of fourteen): a
     /// variant whose wire name were missing or duplicated would show
     /// up here rather than the first time someone queried for it.
     #[dialog_common::test]
@@ -1128,7 +1173,7 @@ mod tests {
             let kind = Type::from(primitive);
             assert_eq!(
                 roundtrip(&kind),
-                kind,
+                read_back(primitive),
                 "type set {bits:#012b} did not survive the round trip"
             );
         }
@@ -1568,7 +1613,11 @@ mod tests {
             );
             let json: Json = serde_ipld_dagcbor::from_slice(&bytes).expect("decodes");
             assert_eq!(numbers(&json), Vec::<Json>::new(), "{json}");
-            assert_eq!(restored(&bytes), kind, "set {bits:#014b} reads back");
+            assert_eq!(
+                restored(&bytes),
+                read_back(primitive),
+                "set {bits:#014b} reads back"
+            );
         }
     }
 
@@ -1589,7 +1638,11 @@ mod tests {
             ),
             (
                 Type::from(ValueType::Composite),
-                Type::from(Primitive::from(ValueType::List).union(Primitive::from(ValueType::Map))),
+                Type::from(
+                    Primitive::from(ValueType::List)
+                        .union(Primitive::from(ValueType::Tuple))
+                        .union(Primitive::from(ValueType::Map)),
+                ),
             ),
             (
                 Type::from(ValueType::CompositeRecord),

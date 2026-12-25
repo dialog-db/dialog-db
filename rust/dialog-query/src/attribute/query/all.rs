@@ -645,7 +645,9 @@ impl AttributeQueryAll {
         match &placement.is {
             None => {}
             // The key records the stored type; only the number band, which
-            // does not record which number wrote it, is read to tell.
+            // does not record which number wrote it, and the composite one,
+            // which does not record a map, a tuple or a list, are read to
+            // tell.
             Some(kind @ Kind::Primitive(primitive)) => {
                 // A stored decimal under a kind that reads numbers only as
                 // decimals or integers is read through the view, which
@@ -653,7 +655,10 @@ impl AttributeQueryAll {
                 let decimal_only = !primitive.contains(Type::Float);
                 let admitted = match row.stored_type().map(Type::storage) {
                     Some(Type::Decimal) if decimal_only => false,
-                    Some(stored) if stored != Type::Number => primitive.contains(stored),
+                    Some(Type::Composite) if primitive.includes(Type::Composite.into()) => true,
+                    Some(stored) if !matches!(stored, Type::Number | Type::Composite) => {
+                        primitive.contains(stored)
+                    }
                     _ => row.value_view().map_or(true, |view| {
                         primitive.contains(view.data_type())
                             && !(decimal_only

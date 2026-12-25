@@ -278,7 +278,7 @@ impl Aggregator {
         let optional = input.is_optional();
         Some(match self {
             Aggregator::Count | Aggregator::CountDistinct => Type::from(ValueType::UnsignedInt),
-            // A list or a set, typed as a list, never optional: the
+            // A tuple or a set, typed as a tuple, never optional: the
             // empty one is its identity.
             Aggregator::Distinct | Aggregator::List => Type::from(ValueType::List),
             Aggregator::Sum => {

@@ -154,7 +154,7 @@ pub enum Term {
     Symbol(String),
     /// An application of a formula, standing for its `is:` value.
     Formula(Box<Formula>),
-    /// A struct, `{key value}`, a list, `[a b]`, or a quoted form,
+    /// A struct, `{key value}`, a tuple, `[a b]`, a list, `(1 2)`, or a quoted form,
     /// `'(todo ?t)`, the form as data. With no variable in it, it is a
     /// value; with one, a pattern. A quoted form holds none: its `?t` is
     /// a literal.
@@ -346,6 +346,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
         Syntax::Map(_) | Syntax::Tuple(_) => Term::Struct(node.clone()),
+        list if list.as_list().is_some() => Term::Struct(node.clone()),
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
         quoted if quoted.applies() == Some(QUOTE) => Term::Struct(node.clone()),
@@ -375,8 +376,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         }
         Syntax::Application(..) => {
             return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and a list where a value stands \
-                 is `[1 2 3]`"
+                "{node} is not a term: it applies no formula, and where a value stands a \
+                 tuple is `[1 2 3]` and a list `(1 2 3)`"
             )));
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),

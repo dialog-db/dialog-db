@@ -1196,8 +1196,8 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`, and a
-/// set as `#{a b}`.
+/// A value, as the tree that says it. A tuple is said as `[a b]`, a
+/// list as `(a b)` and a set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
@@ -1233,6 +1233,19 @@ pub(crate) fn written(value: &Value) -> Syntax {
         // keeps them.
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
+        }
+        // The empty list has no first item to stand where the parentheses
+        // take one, and no written form (see `Syntax::printed`).
+        Value::Composite(composite) if composite.is_list() && !composite.is_empty() => {
+            let mut items = composite.items().map(|item| written(&item));
+            let first = items.next().unwrap_or(Syntax::Blank);
+            Syntax::Application(
+                Box::new(first),
+                Parameters {
+                    items: items.collect(),
+                    ..Parameters::default()
+                },
+            )
         }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
@@ -2110,7 +2123,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// The pattern a struct, a tuple `[a b]` or a list `(?a ?b)` is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2152,10 +2165,11 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The tuple or the list `items` are, as `kind` makes it, and `... ?run`
+    /// after them for the ones after them, as one of the same kind.
     fn sequence(
         node: &Syntax,
+        kind: fn(Vec<Pattern>) -> ListPattern,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: bool,
@@ -2179,7 +2193,7 @@ fn shape(
             }
             None => None,
         };
-        let list = ListPattern::new(
+        let list = kind(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
@@ -2247,9 +2261,10 @@ fn shape(
                 }
                 .into()
             }
-            // `[a b]` is the list of what it holds: the data model has no
-            // tuple, so a tuple where a value stands is a list.
-            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
+            // `[a b]` is the tuple of what it holds.
+            Syntax::Tuple(items) => {
+                sequence(node, ListPattern::tuple, items.iter().collect(), name, open)?
+            }
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
@@ -2388,10 +2403,15 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            // `(?a ?b)` is the list of what it holds, another value than
+            // the tuple.
             Syntax::Application(..) => {
+                if let Some(items) = node.as_list() {
+                    return sequence(node, ListPattern::new, items, name, open);
+                }
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
-                     is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: a tuple is `[1 2 3]`, a list `(1 2 3)`, and \
+                     a form as data is quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is

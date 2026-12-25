@@ -50,7 +50,8 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
-use crate::identity::{NULL, RULE, field};
+use crate::corpus::Type as ValueType;
+use crate::identity::{NULL, RULE, field, type_name};
 use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::premise::Premise;
@@ -359,7 +360,11 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
             Type::MAP.map(shape)
         }
         Pattern::List(list) => {
-            let mut shape = vec![(text("list:"), parts(list.items())?)];
+            let kind = match list.is_tuple() {
+                true => "list:",
+                false => "composite-list:",
+            };
+            let mut shape = vec![(text(kind), parts(list.items())?)];
             if let Some(run) = list.run() {
                 shape.push((text("run"), term_reference(run)?));
             }
@@ -645,7 +650,7 @@ impl Node {
                 Type::MAP.map(
                     entries
                         .iter()
-                        .map(|(key, value)| (key.reference(), value.reference())),
+                        .map(|(key, value)| (keyed(key, value), value.reference())),
                 )
             }
             Node::List(items) => Type::LIST.list(items.iter().map(Node::reference)),
@@ -655,6 +660,24 @@ impl Node {
             Node::Bytes(bytes) => Reference::hash(bytes),
             Node::Unit => NULL.reference_of(&[]),
         }
+    }
+}
+
+/// The reference of a map's `key`, over `value`. A tuple and a list, as a
+/// member of a type and as the tag of a constant, go by the names they are
+/// identified by (see [`type_name`]) and not by the wire's words.
+/// Nothing else a wire form holds writes `tuple` or `list` over an empty map.
+fn keyed(key: &Node, value: &Node) -> Reference {
+    let Node::Text(word) = key else {
+        return key.reference();
+    };
+    let member = matches!(value, Node::Map(entries) if entries.is_empty());
+    match word.as_str() {
+        "tuple" if member => text("list"),
+        "list" if member => text("composite-list"),
+        "composite:tuple" => text(&type_name(ValueType::Tuple)),
+        "composite:list" => text(&type_name(ValueType::List)),
+        word => text(word),
     }
 }
 

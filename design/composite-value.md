@@ -7,6 +7,12 @@ replaces the draft #812, which reached a field by a scan of every name and
 wrote a nested composite again to read it, and the dag-cbor composite on
 the notation's line, which is decoded whole.
 
+**2026-12-24 (#1573): two kinds of sequence.** What this note calls a list
+is a **tuple**, `[a b]`; a **list**, `(a b)`, is a value of its own. A tuple
+kept the list's bytes (`seq(2)`) and its reference (`list:`), so no stored
+value moved. A list's body is `seq(4)`, its reference `composite-list:` and
+its type `composite:list`; a tuple's type is `composite:tuple` (byte 29).
+
 ## Goals, in order
 
 The maintainer's, stated 2026-11-23; every section below answers to them.
@@ -205,12 +211,16 @@ against a 10% bar, encoding 10 to 15% slower against 5%.
                                                composite and all it nests use,
                                                once, sorted by canonical bytes
  body      := seq(1) of (index · slot)*        a map: by key, then by value
-            | seq(2) of slot*                  a list: in order
+            | seq(2) of slot*                  a tuple: in order
+            | seq(3) of slot*                  a set: by member, each once
+            | seq(4) of slot*                  a list: in order
  slot      := 26 · index                        a scalar's place in the table
             | 22 · body                        a nested composite
  seq(kind) := head · count · size · offsets · items
- head      := kind | width << 2 | layout << 4    width: none, or 1, 2 or 4 bytes;
-                                               layout 0 (see Layouts)
+ head      := kind | width << 2 | high << 4      the kind's low two bits; width:
+                                               none, or 1, 2 or 4 bytes; high: the
+                                               rest of the kind, in the table's head
+                                               the layout, 0 (see Layouts)
 
  The table holds complete scalar key/value encodings. Every scalar slot in
  every nested body is a type-26 reference to that table; repeated strings

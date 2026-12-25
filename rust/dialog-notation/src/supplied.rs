@@ -189,7 +189,7 @@ fn expansion(tree: &Value) -> Output {
     };
     // A form nested as deep as a composite holds is one level too deep
     // in a list: that is said, and nothing given.
-    let (expanded, said) = match data::list(expanded) {
+    let (expanded, said) = match data::tuple(expanded) {
         Ok(expanded) => (expanded, said),
         Err(error) => (
             list(Vec::new()),
@@ -203,7 +203,7 @@ fn expansion(tree: &Value) -> Output {
 /// path. Where it would not, empty text, which the engine refuses as a
 /// mistyped output, so the query fails saying so.
 fn list(items: Vec<Value>) -> Value {
-    data::list(items).unwrap_or_else(|_| Value::String(String::new()))
+    data::tuple(items).unwrap_or_else(|_| Value::String(String::new()))
 }
 
 /// What `syntax/expand` says it refused: a record of its `code`,
@@ -292,7 +292,7 @@ fn way(path: &[Segment]) -> Value {
         Segment::Value(at) => Value::String(format!("value {at}")),
     });
     // A list of naturals and text always encodes.
-    Composite::list(segments).map_or(Value::String(String::new()), Value::Composite)
+    Composite::tuple(segments).map_or(Value::String(String::new()), Value::Composite)
 }
 
 /// The kind of what `diagnostic` says, as a word: its refusal's kind,

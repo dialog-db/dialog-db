@@ -283,7 +283,7 @@ pub fn told_with(text: &str, names: &BTreeMap<String, String>) -> String {
 
 /// The hash [`derived`] names the domain by.
 fn hashed(concept: &str, name: &str) -> Result<String, Error> {
-    let framed = data::list([data::text(concept), data::text(name)])?;
+    let framed = data::tuple([data::text(concept), data::text(name)])?;
     let reference = framed.reference();
     let bytes = reference.as_bytes();
     let mut hash = String::with_capacity(DERIVED_LENGTH);
@@ -890,7 +890,7 @@ fn node<'a>(
 }
 
 fn list(nodes: &[Syntax]) -> Result<Value, Error> {
-    data::list(
+    data::tuple(
         nodes
             .iter()
             .map(Syntax::value)
@@ -985,10 +985,10 @@ impl Syntax {
                                 "{self} says the {what} {twice} twice"
                             )));
                         }
-                        data::list(
+                        data::tuple(
                             pairs
                                 .into_iter()
-                                .map(|(key, value)| data::list([key, value]))
+                                .map(|(key, value)| data::tuple([key, value]))
                                 .collect::<Result<Vec<_>, Error>>()?,
                         )?
                     },
@@ -1046,6 +1046,24 @@ impl Syntax {
             Named::Reserved => !name.contains('/'),
             _ => false,
         })
+    }
+
+    /// The items of the list this is where a value stands, `(?a ?b)`:
+    /// parentheses that name no part and begin with neither a word nor a
+    /// keyword, which apply it, nor a tuple, which types a variable by its
+    /// cases, `([:done :todo] ?v)`, and is refused before anything else
+    /// (`crate::analyze`). `...` begins one, `(... ?all)`.
+    pub(crate) fn as_list(&self) -> Option<Vec<&Syntax>> {
+        let Syntax::Application(first, operand) = self else {
+            return None;
+        };
+        let applies = first.as_label().is_some()
+            || matches!(&**first, Syntax::Reference(word) if word != crate::pattern::REST)
+            || matches!(&**first, Syntax::Tuple(_));
+        if applies || !operand.terms.is_empty() {
+            return None;
+        }
+        Some(std::iter::once(&**first).chain(&operand.items).collect())
     }
 
     /// Whether this applies a formula: its operator is a label or a
@@ -1357,8 +1375,10 @@ pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
     Value::Float(float).same_number(value).then_some(float)
 }
 
-/// Whether `value` has no written form: bytes, a decimal no float is, or
-/// a map or a list that holds one of them.
+/// Whether `value` has no written form: bytes, a decimal no float is, a
+/// list that parentheses do not say (see [`Syntax::as_list`]): an empty
+/// one, and one that begins with a symbol, a keyword or a tuple, or a map, a tuple, a list or a set that holds one of
+/// them.
 fn unwritable(value: &Value) -> bool {
     match value {
         Value::Bytes(_) | Value::Record(_) => true,
@@ -1366,6 +1386,10 @@ fn unwritable(value: &Value) -> bool {
         Value::Composite(composite) if composite.is_map() => composite
             .entries()
             .any(|(key, value)| unwritable(&key) || unwritable(&value)),
+        Value::Composite(composite) if composite.is_list() => {
+            crate::compile::written(value).as_list().is_none()
+                || composite.items().any(|item| unwritable(&item))
+        }
         Value::Composite(composite) => composite.items().any(|item| unwritable(&item)),
         _ => false,
     }
@@ -1373,15 +1397,16 @@ fn unwritable(value: &Value) -> bool {
 
 impl Syntax {
     /// The text that says this and reads back as it, or `Unsupported`
-    /// where it holds a value the notation has no written form for, bytes
-    /// or a decimal no float is. A map or a list reads back as the tree it
+    /// where it holds a value the notation has no written form for, bytes,
+    /// a decimal no float is or a list parentheses do not say. A map or a list reads back as the tree it
     /// is answered as.
     pub fn printed(&self) -> Result<String, Error> {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
                 Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
-                    "bytes, and a decimal no number literal reads back as, have no written \
-                     form, so a tree that holds them is not printed"
+                    "bytes, a decimal no number literal reads back as, and a list that is \
+                     empty or begins with a word, a keyword or a tuple have no written form, so a tree \
+                     that holds them is not printed"
                         .into(),
                 )),
                 Syntax::Application(operator, operand) => {
@@ -1676,7 +1701,7 @@ mod tests {
                     ("type", keyword("parameters")),
                     (
                         "items",
-                        data::list([data::record([
+                        data::tuple([data::record([
                             ("type", keyword("variable")),
                             ("name", data::text("t")),
                         ])?])?,
@@ -1937,7 +1962,7 @@ mod tests {
             Err(Error::Read("a node with no type".into()))
         );
         assert_eq!(
-            Syntax::try_from(&data::list([keyword("verb")])?),
+            Syntax::try_from(&data::tuple([keyword("verb")])?),
             Err(Error::Read("a node with no type".into()))
         );
         assert_eq!(
@@ -2167,7 +2192,7 @@ mod tests {
             ("title", data::text("Buy milk")),
             (
                 "tags",
-                data::list([data::text("errand"), data::text("home")])?,
+                data::tuple([data::text("errand"), data::text("home")])?,
             ),
         ])?;
         for value in [
@@ -2180,7 +2205,7 @@ mod tests {
             data::entity("open:")?,
             data::symbol("xyz.todo/text")?,
             map.clone(),
-            data::list([map, data::list([])?, Value::UnsignedInt(1u64.into())])?,
+            data::tuple([map, data::tuple([])?, Value::UnsignedInt(1u64.into())])?,
         ] {
             let printed = Syntax::Constant(value.clone()).printed()?;
             assert_eq!(
@@ -2192,7 +2217,7 @@ mod tests {
         for bytes in [
             Value::Bytes(vec![1, 2]),
             Value::Record(vec![3]),
-            data::list([Value::Bytes(vec![4])])?,
+            data::tuple([Value::Bytes(vec![4])])?,
         ] {
             assert!(
                 matches!(
@@ -2348,6 +2373,35 @@ mod tests {
             assert!(
                 refused.as_deref().is_some_and(|said| said.starts_with(why)),
                 "{name}: {refused:?}"
+            );
+        }
+    }
+
+    /// A list is printed where parentheses say it, and refused where they
+    /// would say a call or nothing.
+    #[test]
+    fn it_prints_a_list_only_where_it_reads_back() {
+        let list = |items: Vec<Value>| {
+            Syntax::Constant(Value::Composite(Composite::list(items).expect("a list")))
+        };
+        let tuple = Value::Composite(Composite::tuple([Value::Boolean(true)]).expect("a tuple"));
+        let entity = |uri: &str| Value::Entity(uri.parse().expect("an entity"));
+        for (items, said) in [
+            (vec![Value::UnsignedInt(1), entity("done:")], "(1 :done)"),
+            (vec![entity("a:1"), tuple.clone()], "(a:1 [true])"),
+        ] {
+            assert_eq!(list(items).printed().expect("printed"), said);
+        }
+        for items in [
+            vec![],
+            vec![tuple, Value::UnsignedInt(1)],
+            vec![entity("done:"), Value::UnsignedInt(1)],
+            vec![Value::Symbol("math/add".parse().expect("a symbol"))],
+        ] {
+            let refused = list(items.clone()).printed();
+            assert!(
+                matches!(refused, Err(Error::Unsupported(_))),
+                "{items:?}: {refused:?}"
             );
         }
     }

@@ -250,7 +250,7 @@ async fn it_refuses_prefix_and_labelled_formulas_and_unequal() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why == &format!("{call} is not a term: it applies no formula, and a list where a value stands is `[1 2 3]`")),
+                if why == &format!("{call} is not a term: it applies no formula, and where a value stands a tuple is `[1 2 3]` and a list `(1 2 3)`")),
             "{operator}: {refusal:?}"
         );
     }
