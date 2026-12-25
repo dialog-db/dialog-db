@@ -36,6 +36,11 @@ fn relation(kind: &str) -> String {
     format!("{IS}{kind}*")
 }
 
+/// Whether `relation` is one a test is read by ([`relation`]).
+pub(super) fn is_test(relation: &str) -> bool {
+    relation.starts_with(IS)
+}
+
 /// The attribute the parts of a form that are what `kind` says are kept
 /// under.
 pub(in crate::syntax_rules) fn attribute(kind: &str) -> String {
@@ -449,6 +454,24 @@ pub(super) fn tested(
             member.form.variables(&mut computed);
         }
     }
+    // By another name too, `(?y = ?z)`.
+    loop {
+        let before = computed.len();
+        for member in &rule.when {
+            if let Some((Syntax::Variable(one), "=", Syntax::Variable(other))) =
+                phase::formula_parts(&member.form)
+            {
+                match (computed.contains(one), computed.contains(other)) {
+                    (true, false) => computed.push(other.clone()),
+                    (false, true) => computed.push(one.clone()),
+                    _ => {}
+                }
+            }
+        }
+        if computed.len() == before {
+            break;
+        }
+    }
     // What a side of a premise says, a variable by what it is said to be.
     let said = |side: &Syntax| -> Syntax {
         let known = match side {
@@ -576,14 +599,20 @@ pub(super) fn tested(
         let other = &said(other);
         let how = Compared::of(formula, constant_first);
         if matches!(how, Some(Compared::Equal)) {
-            // Anything is a blank, a run is empty by its value, and a part
-            // another rule passed on is a tree, as what is quoted is.
-            let empty = matches!(other, Syntax::Tuple(items) if items.is_empty());
-            let tree = held(other).or_else(|| after_quote(other)).is_some();
-            if matches!(other, Syntax::Blank)
-                || (run(&name) && empty)
-                || (parts.passed.contains(&name) && tree)
+            // A run is empty by its value, which a stored rule writes
+            // after a backtick.
+            let empty = written_out(other)
+                .filter(|written| matches!(written, Syntax::Tuple(items) if items.is_empty()));
+            if let Some(empty) = empty
+                && run(&name)
             {
+                let run = Syntax::Variable(name);
+                return Ok(vec![phase::apply_parts(run, "=", empty.clone())]);
+            }
+            // Anything is a blank, and a part another rule passed on is a
+            // tree, as what is quoted is.
+            let tree = held(other).or_else(|| after_quote(other)).is_some();
+            if matches!(other, Syntax::Blank) || (parts.passed.contains(&name) && tree) {
                 return same();
             }
         }

@@ -763,6 +763,12 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
+            if !list.is_tuple() {
+                return Err(Error::Unsupported(format!(
+                    "the list {pattern}: parentheses are not data without a quote, so a \
+                     pattern of a list has no written form"
+                )));
+            }
             // Among a tuple's items `...` and what takes the items
             // after them are one node.
             match list.each() {
@@ -773,12 +779,6 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
             // The last items stand after what takes the ones between.
             for last in list.after() {
                 items.push(shape(last)?);
-            }
-            if !list.is_tuple() {
-                return Err(Error::Unsupported(format!(
-                    "the list {pattern}: parentheses are not data without a quote, so a \
-                     pattern of a list has no written form"
-                )));
             }
             Ok(Syntax::Tuple(items))
         }

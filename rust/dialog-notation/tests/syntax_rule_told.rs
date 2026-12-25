@@ -1,9 +1,9 @@
 //! A rule about syntax is told from another by its entity and never by
 //! its name (`dialog_notation::syntax_rules`, issue #1481).
 //!
-//! The entity is the one of the ordinary rule the rule is on the engine
-//! alone: the canonical entity of a rule, which is the same for every
-//! spelling of it. So one rule written under two names, under no name,
+//! The entity is the one the rule is stored under, that of its canonical
+//! definition, which is the same for every spelling of it and says nothing
+//! of how the driver evaluates it. So one rule written under two names, under no name,
 //! with other names for its variables and with its premises in another
 //! order is one rule, both where the engine evaluates the rules whole
 //! and where the inversion does; two rules with one entity that take one
@@ -15,8 +15,7 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Entity;
-use dialog_notation::syntax_rules::lower::whole::FORM_CLAIMS;
-use dialog_notation::syntax_rules::{CLAIMS, Eval, Expanded, Rules};
+use dialog_notation::syntax_rules::{Eval, Expanded, Rules, stored};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -144,7 +143,7 @@ fn told(text: &str, eval: Eval) -> Result<Entity> {
 /// The first characters of `entity` a rule is said by.
 fn segment(entity: &Entity) -> Result<String> {
     let entity = entity.to_string();
-    let hash = entity.strip_prefix("rule:").context("a rule's entity")?;
+    let (_, hash) = entity.rsplit_once(':').context("a rule's entity")?;
     Ok(hash.chars().take(6).collect())
 }
 
@@ -160,7 +159,6 @@ async fn expanded(text: &str, form: &str, eval: Eval) -> Result<Result<Expanded,
 /// evaluating and the same entity in both, and `other` by another.
 fn one_entity(before: &str, spellings: &[&str], other: &str) -> Result<Entity> {
     let first = told(&format!("{before}\n{}", spellings[0]), Eval::Engine)?;
-    assert!(first.to_string().starts_with("rule:"), "{first}");
     for eval in WAYS {
         for spelling in spellings {
             assert_eq!(
@@ -179,9 +177,8 @@ fn one_entity(before: &str, spellings: &[&str], other: &str) -> Result<Entity> {
 }
 
 /// The smallest rule is one entity under two names, under no name and
-/// with other names for its variables, and the entity is the canonical
-/// entity of the ordinary rule it is compiled to on the engine alone.
-/// A rule that concludes something else is another.
+/// with other names for its variables, and the entity is the one it is
+/// stored under. A rule that concludes something else is another.
 #[dialog_common::test]
 fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
     let entity = one_entity(
@@ -196,24 +193,34 @@ fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
         ANOTHER,
     )?;
     for spelling in [SMALLEST, SMALLEST_OTHER_NAME, SMALLEST_NO_NAME] {
-        // The ordinary rule it is lowered to, compiled here as any rule
-        // is and not by the driver, which compiles a copy of it that
-        // also says which rule concluded.
-        let rules = Rules::read_by(spelling, Eval::Engine)?;
-        let mut text = format!("{CLAIMS}{FORM_CLAIMS}");
-        for rule in rules.lowered() {
-            text.push_str(&rule.text());
-        }
-        let checked = check(&Analyzer::new()?, &text);
-        let compiled: Vec<Entity> = checked
-            .steps()
-            .iter()
-            .filter_map(|step| match step {
-                Step::Deduce(rule) => Some(rule.this()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(compiled, std::slice::from_ref(&entity), "{spelling}");
+        let stored = stored(&tree(spelling)?, &[])?;
+        assert_eq!(stored.entity(), &entity, "{spelling}");
+    }
+    Ok(())
+}
+
+/// A rule with no stored form, for a test of what kind of node a part is.
+const LISTED: &str = "(deduce (?f :syntax/expansion* `(app/listed ?x))
+  (?f :syntax/form `(app/list ?x)) (list ?x))";
+
+/// The entity of a rule is a part of what replicas sync: an approval names
+/// two rules by theirs. A change of these is a change of what is stored, and
+/// undoes every approval written before it.
+#[dialog_common::test]
+fn the_entity_of_a_rule_does_not_change() -> Result<()> {
+    let known = [
+        (
+            SMALLEST,
+            "deduce:1:Asng9YLBy79odBU4DcneuzXbAhnQh92Ei1eTSpX3gzhd",
+        ),
+        (
+            NARROWED,
+            "deduce:1:GaYLcoWdhBCTU77WF2yL7swPCWeXDACM31t7oVzjipqb",
+        ),
+        (LISTED, "rule:3MAXiimZZyvT6nXZvcmo4PDwf7H768wYmBGSjMeDGGpz"),
+    ];
+    for (rule, entity) in known {
+        assert_eq!(told(rule, Eval::Inverted)?.to_string(), entity, "{rule}");
     }
     Ok(())
 }
@@ -236,18 +243,21 @@ fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection/member ?effect)
   (?effect = `(retract ?fact)))"#;
-    one_entity(DO_CLAIMS, &[SET, SET_RESPELLED, SET_NO_NAME], retract)?;
+    let set = one_entity(DO_CLAIMS, &[SET, SET_RESPELLED, SET_NO_NAME], retract)?;
+    assert!(set.to_string().starts_with("deduce:1:"), "{set}");
 
     let before = format!("{DO_CLAIMS}\n{DO_PARTS}");
     let without = r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts}))
   :name :app.do/induce
   (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts)))"#;
-    one_entity(
+    // A premise that gathers has no stored form, so it is told as written.
+    let induce = one_entity(
         &before,
         &[INDUCE, INDUCE_RESPELLED, INDUCE_NO_NAME],
         without,
     )?;
+    assert!(induce.to_string().starts_with("rule:"), "{induce}");
     Ok(())
 }
 
@@ -517,9 +527,7 @@ const PARTED_NARROWED_RESPELLED: &str =
 /// the same, whatever its variables are called and whatever order its
 /// premises are written in, and the rows of a form's origin name it by
 /// that entity (the review of the origin relation, F4). The entity is
-/// of the rule as it was written, so neither lowering is in it. When the
-/// engine alone comes to say these rules, they are told by the rule it
-/// compiles, as every other rule is, and the first assertion here goes.
+/// of the rule as it was written, so neither lowering is in it.
 #[dialog_common::test]
 async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> Result<()> {
     for text in [PARTED, PARTED_NARROWED] {
@@ -529,7 +537,7 @@ async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> R
         );
     }
     let parted = told(PARTED, Eval::Inverted)?;
-    assert!(parted.to_string().starts_with("rule:"), "{parted}");
+    assert!(parted.to_string().starts_with("deduce:1:"), "{parted}");
     assert_eq!(told(PARTED_RENAMED, Eval::Inverted)?, parted);
     let narrowed = told(PARTED_NARROWED, Eval::Inverted)?;
     assert_ne!(narrowed, parted);
@@ -559,7 +567,7 @@ async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> R
 }
 
 /// A rule told by how it was written is told by what its relations are
-/// kept under, as a rule the engine alone says is: one name claimed at two
+/// kept under, as a stored rule is: one name claimed at two
 /// attributes makes two rules, and two names claimed at one make one. The
 /// members of its set are in no order.
 #[dialog_common::test]
@@ -569,20 +577,17 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
             "(claim (:{name} any) :{the})
 (deduce (?f :syntax/expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
   (?f :syntax/form `(app/part {set}))
-  (?f :{name} ?z))"
+  (?f :{name} (distinct ?z)))"
         )
     };
     let set = "#{... {:the ?t :b (option _)} ... (assert ?x)}";
     let text = rule("app/m*", "demo.app/one", set);
-    assert!(
-        Rules::read_by(&text, Eval::Engine).is_err(),
-        "the engine alone says it: it is told by the rule compiled there"
-    );
     let told = |text: &str| -> Result<Entity> {
         let rules = Rules::read_by(text, Eval::Inverted)?;
         Ok(rules.told().first().context("a rule")?.clone())
     };
     let one = told(&text)?;
+    assert!(one.to_string().starts_with("rule:"), "it is stored: {one}");
     assert_ne!(told(&rule("app/m*", "demo.app/two", set))?, one);
     assert_eq!(told(&rule("app/n*", "demo.app/one", set))?, one);
     let turned = "#{... (assert ?x) ... {:b (option _) :the ?t}}";

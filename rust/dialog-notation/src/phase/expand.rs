@@ -2082,6 +2082,7 @@ impl Rules {
     /// lists the driver wrote, and may read what a list's part collected
     /// in another premise. What a set's part collected the engine
     /// refuses there all the same.
+    #[cfg(feature = "repository")]
     pub(crate) fn for_lowered(mut self) -> Rules {
         self.lowered = true;
         self.id = crate::pattern::Interned::default();

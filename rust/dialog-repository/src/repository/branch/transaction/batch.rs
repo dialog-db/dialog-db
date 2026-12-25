@@ -48,6 +48,8 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
+use crate::rules::source_attr;
+use crate::rules::syntax::refuse_joint;
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -1733,6 +1735,8 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
+    // The rules about syntax it writes that the line holds.
+    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -1741,9 +1745,9 @@ where
     // can act. Only a commit writing a deductive rule pays for the look,
     // and its rules are held by the boxed check alone.
     {
-        let typed = {
-            let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
-            (!rules.is_empty() && !changes.restates()).then(|| {
+        let (typed, syntax) = {
+            let (rules, syntax) = refuse_invalid_rules(&changes, &view.rule_cache())?;
+            let typed = (!rules.is_empty() && !changes.restates()).then(|| {
                 Box::pin(refuse_typed_recursion(
                     &composite,
                     shared_metadata(from_ref(&view), &operator),
@@ -1751,8 +1755,22 @@ where
                     rules,
                     env,
                 ))
-            })
+            });
+            let source = source_attr();
+            let withdrawn = || {
+                let retracted = |(the, of, change): &(CorpusRelation, Entity, Change)| {
+                    let gone = *the == source && matches!(change, Change::Retract(_));
+                    gone.then(|| of.clone())
+                };
+                changes.log().iter().filter_map(retracted).collect()
+            };
+            let syntax = (!syntax.is_empty())
+                .then(|| Box::pin(refuse_joint(view.to_source(), syntax, withdrawn(), env)));
+            (typed, syntax)
         };
+        if let Some(syntax) = syntax {
+            standing = syntax.await?;
+        }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
@@ -1896,6 +1914,10 @@ where
         env,
     ))
     .await?;
+    // One the line holds keeps the claim it has, and its age with it.
+    for rule in &standing {
+        changes.take_cell(&source_attr(), rule);
+    }
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {

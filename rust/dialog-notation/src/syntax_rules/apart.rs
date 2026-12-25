@@ -39,27 +39,27 @@ pub(super) const OTHER: &str = "other";
 /// Nor are two a member approved together ([`Approvals`](super::Approvals)).
 /// A pair may come both ways round, and the driver tells it once; so it
 /// gives each approval both ways round.
-const RULES: &str = r#"
+pub(super) const RULES: &str = r#"
 (claim (:syntax-rule/compiled* any) :syntax.rule/compiled)
 (claim (:syntax-rule/apart* any) :syntax.rule/apart)
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule})
-  (?form :syntax/expansion* ?made))
+  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax/expansion* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule})
-  (?form :syntax/claim* ?made))
+  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax/claim* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule})
-  (?form :syntax/deduction* ?made))
+  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax/deduction* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule})
-  (?form :syntax/induction* ?made))
+  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax/induction* ?made :in :session))
 (deduce (?form :syntax-rule/apart* {:one ?one :other ?other})
   (?form :syntax-rule/compiled* {:concluded ?made :rule ?one})
   (?form :syntax-rule/compiled* {:concluded ?its :rule ?other})
   (?same = {:concluded ?made :rule ?other})
   (unless (?form :syntax-rule/compiled* ?same))
-  (unless (?one :syntax/approved-with* ?other)))
+  (unless (?one :syntax/approved-with* ?other :in :session)))
 (select (?form :syntax-rule/apart* ?pair :in ?layer))
 "#;
 

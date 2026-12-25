@@ -37,6 +37,8 @@ pub mod claim;
 pub mod concept;
 /// Constraint system for filtering and validating variable bindings.
 pub mod constraint;
+/// A rule in its primitive form, as a type and as a value.
+pub mod definition;
 /// Static descriptor trait for attribute and concept metadata.
 pub mod descriptor;
 
