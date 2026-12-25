@@ -304,6 +304,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_numbers.rs"]
+mod sized_numbers;
 #[path = "star.rs"]
 mod star;
 #[path = "store.rs"]

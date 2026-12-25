@@ -267,6 +267,26 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
+### A quotient of a sized whole number is the quotient of the number
+
+[#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
+
+A quotient divides the number a `natural8`, an `integer16` or any other sized
+whole number holds, as it does a `natural` or an `integer`. The quotient and
+the number divided were read through the size, so both were cut to whole
+numbers.
+
+What this changes for you:
+
+- `({:of ?x :by 2} math/quotient ?r)` with `?x` a `natural8` 3 gives `1.5`. It
+  gave `1.0`. By `?x`, `2` divided gives `0.6666666666666666` and gave `0.0`.
+- A select that divides such a number answers the field as it is stored, `3`.
+  It answered `3.0`.
+
+Why: `=` gives two variables one type. A sized whole number is read from a
+number of any type, so what it shared with the float of a quotient was a float
+read as a whole number.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
