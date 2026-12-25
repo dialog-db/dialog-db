@@ -16,6 +16,7 @@ use dialog_search_tree::nodes;
 
 use super::{CorpusNode, CorpusWriter, Stamp};
 use crate::history::Version;
+use crate::history::named::Naming;
 use crate::key::{claim_of_record, coverage_key_of, history_key_of};
 use crate::{Datum, DialogCorpusError, Key, State};
 
@@ -106,6 +107,12 @@ impl Replaced {
             .unwrap_or_default()
     }
 
+    /// The claim at `by` stands, and the batch replaced several to put it
+    /// there: more than its record can name, so each is to be retracted.
+    pub(super) fn retract_each(&mut self, by: &Key) {
+        self.withdraw(by);
+    }
+
     /// Whether there is nothing to retract.
     pub(super) fn is_settled(&self) -> bool {
         self.0
@@ -134,12 +141,15 @@ impl Replaced {
         for (claim, mut versions) in take(&mut claims.withdrawn) {
             let key = history_key_of(&claim, &version);
             let mut retraction = true;
+            let mut naming = Naming::withdrawing(true);
             // What an earlier pass recorded of the claim is folded into, as
             // any record of an amended commit is.
             if matches!(stamp, Stamp::Amend(_))
                 && let Some(State::Added(stored)) = tree.read(&key, storage).await?
             {
                 retraction = stored.retraction;
+                let covers = !stored.supersedes.is_empty();
+                (naming, _) = naming.then(Naming::stored(retraction, covers, stored.named()));
                 versions.splice(0..0, stored.supersedes);
             }
             let mut datum = Datum::default();
@@ -151,6 +161,9 @@ impl Replaced {
                 }
             }
             datum.retraction = retraction;
+            if !retraction {
+                datum.set_named(naming.settle());
+            }
             if datum.supersedes.is_empty() {
                 continue;
             }

@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ValueType;
 
-use crate::{Fact, history::Version};
+use crate::Fact;
+use crate::history::Version;
+use crate::history::named::Named;
 
 #[cfg(doc)]
 use crate::{Entity, Relation, tree::Corpus, tree::Stamp};
@@ -41,11 +43,18 @@ use crate::{Entity, Relation, tree::Corpus, tree::Stamp};
 // stays public.
 #[allow(clippy::partial_pub_fields)]
 pub struct Datum {
-    /// Reserved: the slot that held the per-fact cause, a hash reference to
-    /// a predecessor fact. No constructor sets it and nothing reads its
-    /// content; only whether it is filled is looked at, to size the entry.
-    /// It stays so that every stored entry keeps its archived and serde
-    /// layout (the slot is first, named `cause` on the wire). A filled slot,
+    /// In a history or coverage record of an assertion, which claims it
+    /// takes out of those at the versions it supersedes (a [`Named`]). Empty
+    /// in one that supersedes nothing, and in one of an older release, which
+    /// takes out all of them (#1419).
+    ///
+    /// In any other entry it is reserved: the slot held the per-fact cause, a
+    /// hash reference to a predecessor fact. No write fills it there and
+    /// nothing reads it; only whether it is filled is looked at, to size the
+    /// entry. The slot is first and named `cause` on the wire, so that every
+    /// stored entry keeps its archived and serde layout, and a release that
+    /// knows the slot as the cause reads the record as one without it. A
+    /// filled slot of a fact,
     /// read from an entry a writer of the per-fact cause stored, is kept by
     /// a clone, by [`Datum::absorb_versions`] and [`Datum::retire_covered`],
     /// and by a write beside its entry. A merge of two entries at one key
@@ -131,11 +140,24 @@ impl Datum {
         Self::default()
     }
 
-    /// Whether the reserved slot holds anything, which only an entry
-    /// written with a per-fact cause can. For sizing an entry; the content
-    /// is never read.
+    /// Whether the reserved slot holds anything: an entry written with a
+    /// per-fact cause, or a record that names a claim it replaced. For
+    /// sizing an entry.
     pub(crate) fn has_reserved(&self) -> bool {
         self.reserved.is_some()
+    }
+
+    /// Which claims at the versions it supersedes this record of an
+    /// assertion takes out, when it says so. One that does not takes out all
+    /// of them.
+    pub(crate) fn named(&self) -> Option<Named> {
+        let Reserved(bytes) = self.reserved.as_ref()?;
+        Named::from_bytes(bytes)
+    }
+
+    /// Say which claims this record of an assertion takes out.
+    pub(crate) fn set_named(&mut self, named: Option<Named>) {
+        self.reserved = named.map(|named| Reserved(named.to_bytes()));
     }
 
     /// Every claim version this entry stands for: the primary

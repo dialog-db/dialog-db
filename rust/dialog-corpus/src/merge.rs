@@ -25,8 +25,8 @@
 //!   local live set: for each covered version still live locally, a
 //!   guarded remove is emitted. This is how a deletion reaches a replica
 //!   whose sync base never covered the fact (e.g. an empty-base pull),
-//!   with no tombstone anywhere. A retraction takes out the value it
-//!   retracts and no other that the same commit wrote ([`taken`]).
+//!   with no tombstone anywhere. A record takes out the value it retracts
+//!   or replaced and no other that the same commit wrote ([`taken`]).
 //!
 //! # Two passes, in this order
 //!
@@ -287,8 +287,10 @@ pub fn surviving(covered: impl IntoIterator<Item = Covered>) -> Vec<(Key, Option
 /// for the entry. When the version did write the retracted value, the record
 /// names it for that value, and the entry stays.
 ///
-/// A replacement does not say which value it succeeded, so it takes out
-/// every entry standing at a version it names (#1419).
+/// The record of an assertion holds another value than the one it replaced,
+/// so it says which it takes out ([`Named`](crate::history::named::Named)).
+/// One of a release that did not say it takes out every entry standing at a
+/// version it names (#1419).
 ///
 /// `named` is every entry of the record's cell ([`coverage_range`]) the
 /// receiver holds that stands at a version the record names
@@ -335,9 +337,10 @@ impl Settled {
         // The versions known to have written the retracted value.
         let wrote: Vec<Version> = named
             .iter()
-            .filter(|(key, _)| record.retraction && is_retracted(record_key, key))
+            .filter(|(key, _)| record.retraction && is_of_record(record_key, key))
             .flat_map(|(_, held)| held.versions().copied())
             .collect();
+        let named_by = record.named().filter(|_| !record.retraction);
         let mut settled = Self {
             covered: Vec::with_capacity(named.len()),
             unsettled: Vec::new(),
@@ -348,7 +351,12 @@ impl Settled {
                 .filter(|version| record.supersedes.contains(version))
                 .copied()
                 .collect();
-            if record.retraction && !is_retracted(record_key, &key) {
+            if let Some(named) = named_by {
+                let own = is_of_record(record_key, &key);
+                if !(if own { named.own } else { named.takes(&key) }) {
+                    continue;
+                }
+            } else if record.retraction && !is_of_record(record_key, &key) {
                 taken.retain(|version| !wrote.contains(version));
                 for version in &taken {
                     if !settled.unsettled.contains(version) {
@@ -384,7 +392,7 @@ impl Settled {
             let wrote = wrote_retracted(record_key, self.unsettled, tree, storage).await?;
             let mut covered = self.covered;
             covered.retain_mut(|Covered { key, taken, .. }| {
-                if !is_retracted(record_key, key) {
+                if !is_of_record(record_key, key) {
                     taken.retain(|version| !wrote.contains(version));
                 }
                 !taken.is_empty()
@@ -398,9 +406,9 @@ impl Settled {
 type ByHistory<'a> =
     Pin<Box<dyn ConditionalSendFuture<Output = Result<Vec<Covered>, DialogSearchTreeError>> + 'a>>;
 
-/// Whether the entry at `key` holds the value the retraction at `record_key`
-/// retracts, for an entry of the cell the record is of.
-fn is_retracted(record_key: &Key, key: &Key) -> bool {
+/// Whether the entry at `key` holds the value of the record at `record_key`,
+/// the one a retraction retracts, for an entry of the cell the record is of.
+fn is_of_record(record_key: &Key, key: &Key) -> bool {
     if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
         key.as_ref().get(1..) == record_key.as_ref().get(RECORDED_CLAIM..)
     } else {
