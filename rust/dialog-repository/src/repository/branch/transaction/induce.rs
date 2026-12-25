@@ -2435,7 +2435,7 @@ impl Scratch {
 /// Make the reads the first round makes for the effects that `arrived`, what
 /// came into each layer, wakes beside `changes`, and drop what they find: the
 /// round then finds them held. The effects are fired as the round fires them,
-/// into nothing.
+/// into nothing: those of `only`, where it names some.
 async fn foresee<Env: RuleEnv>(
     dispatch: &Dispatch<'_>,
     Reads {
@@ -2445,6 +2445,7 @@ async fn foresee<Env: RuleEnv>(
     }: Reads<'_>,
     changes: &Changes,
     arrived: Vec<(Entity, Vec<Instruction>)>,
+    only: Option<&BTreeSet<Entity>>,
     env: &Env,
 ) -> Result<(), CommitError> {
     let mut stimulus = Stimulus::default();
@@ -2469,7 +2470,10 @@ async fn foresee<Env: RuleEnv>(
         .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
         .await?;
     let probes = touched.iter().flat_map(Reach::probes);
-    let woken = dispatch.rules(Watch::On, probes, &overlay, env).await?;
+    let mut woken = dispatch.rules(Watch::On, probes, &overlay, env).await?;
+    if let Some(only) = only {
+        woken.retain(|rule, _| only.contains(rule));
+    }
     if woken.is_empty() {
         return Ok(());
     }

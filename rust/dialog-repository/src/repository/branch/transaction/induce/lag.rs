@@ -33,7 +33,7 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
-use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, select, try_join, try_join_all, try_join3};
 
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
 use crate::placement::{
@@ -265,13 +265,34 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             ..Arrivals::default()
         });
     }
+    let now = Stand {
+        at: watermark.clone(),
+        owed,
+    };
+    // A layer behind that the stack does not hold any more has no rules.
+    let mut behind: BTreeMap<Entity, Behind> = behind
+        .into_iter()
+        .map(|behind| (behind.layer.clone(), behind))
+        .collect();
+    let waited = behind.remove(&memory_layer());
     let since = Since {
         watermark: (!still).then_some(&watermark.tree),
-        owed: &owed,
+        owed: &now.owed,
     };
     let entered = layers(view, reads, changes, since, &archive, env);
+    // What the rules of the primary that waited run over is read beside what
+    // the others do, so catching up puts none of its reads behind theirs.
+    let resumed = async {
+        match waited {
+            Some(behind) => {
+                let resumed = resumed(view, reads, changes, behind, &now, head, &archive, env);
+                Box::pin(resumed).await.map(Some)
+            }
+            None => Ok(None),
+        }
+    };
     // Boxed, so a commit nothing arrived before does not carry it.
-    let (primary, mut entered) = Box::pin(try_join(primary, entered)).await?;
+    let (primary, mut entered, resumed) = Box::pin(try_join3(primary, entered, resumed)).await?;
     let dated = installs(from_ref(&primary));
     entered.dated.extend(within(&memory_layer(), dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));
@@ -287,20 +308,15 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         },
         stand: None,
     };
-    let now = Stand {
-        at: watermark,
-        owed,
-    };
-    if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
+    if behind.is_empty()
+        && resumed.is_none()
+        && entered.passed.is_empty()
+        && !reads.durables.iter().any(in_part)
+    {
         arrivals.stand = Some(now);
         return Ok(arrivals);
     }
 
-    // A layer behind that the stack does not hold any more has no rules.
-    let mut behind: BTreeMap<Entity, Behind> = behind
-        .into_iter()
-        .map(|behind| (behind.layer.clone(), behind))
-        .collect();
     let mut lags = Vec::new();
     for durable in reads.durables {
         let behind = behind.remove(&durable.layer);
@@ -313,9 +329,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         }
     }
     let mut caught = Vec::new();
-    if let Some(behind) = behind.remove(&memory_layer()) {
-        let resumed = resumed(view, reads, changes, behind, &now, head, &archive, env);
-        let (lagging, turns) = Box::pin(resumed).await?;
+    if let Some((lagging, turns)) = resumed {
         arrivals.owing.behind.push(lagging);
         caught.extend(turns);
     }
@@ -569,11 +583,25 @@ async fn resumed<Env: RuleEnv>(
         let turn = turn(
             view, reads, changes, &rules, &stand, &layer, head, archive, env,
         );
-        Ok::<_, CommitError>((turn.await?, rules, stand))
+        let turned = turn.await?;
+        if let Turned::Runs { turn, .. } = &turned {
+            // What fails here is left to the firing, which reads it.
+            let rows = turn.rows.iter().map(|(layer, rows)| (layer.clone(), rows));
+            let rows = beyond(rows, &[]);
+            if let Ok(lines) = Dispatch::over(view.clone(), reads.composite, env).await {
+                let foreseen = foresee(&lines, reads, changes, rows, Some(&rules), env);
+                let _ = Box::pin(foreseen).await;
+            }
+        }
+        Ok::<_, CommitError>((turned, rules, stand))
     });
     let mut ran = Vec::new();
     let mut caught = Vec::new();
-    for (turned, rules, stand) in try_join_all(turns).await? {
+    // They fire, and a firing reads one thing after another. Where the commit
+    // writes is read beside that, so that the write waits for none of it.
+    let landing = landing(changes, &head.tree, archive, erased(env));
+    let (turns, ()) = join(try_join_all(turns), landing).await;
+    for (turned, rules, stand) in turns? {
         match turned {
             Turned::Joins => {}
             Turned::Waits => behind.mark(rules, stand),
@@ -636,35 +664,41 @@ async fn turn<Env: RuleEnv>(
     let still = *then == head.tree;
     let gone = AtomicBool::new(false);
     let before = Noting { store, gone: &gone };
-    let primary = match still {
-        true => Difference::default(),
-        false => match difference(archive, Some(then), &head.tree, &before, store).await {
-            Ok(difference) => difference,
-            Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
-                tracing::warn!(
-                    layer = %layer,
-                    reason = %read_failure(&error),
-                    "the tree the rules of a layer last ran at is gone: what came since fires none of them"
-                );
-                return Ok(Turned::Joins);
-            }
-            Err(error) => {
-                let locally = difference(archive, Some(then), &head.tree, &local, &local);
-                match judge(error, locally).await? {
-                    Ok(difference) => difference,
-                    Err(why) => {
-                        pass_over(layer, &why);
-                        return Ok(Turned::Waits);
-                    }
-                }
-            }
-        },
-    };
     let since = Since {
         watermark: (!still).then_some(then),
         owed: &stand.owed,
     };
-    let entered = layers(view, reads, changes, since, archive, env).await?;
+    let primary = async {
+        match still {
+            true => Ok(Difference::default()),
+            false => difference(archive, Some(then), &head.tree, &before, store).await,
+        }
+    };
+    // Read together. What the primary says of a tree that is gone comes first.
+    let entered = layers(view, reads, changes, since, archive, env);
+    let (primary, entered) = join(primary, entered).await;
+    let primary = match primary {
+        Ok(difference) => difference,
+        Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
+            tracing::warn!(
+                layer = %layer,
+                reason = %read_failure(&error),
+                "the tree the rules of a layer last ran at is gone: what came since fires none of them"
+            );
+            return Ok(Turned::Joins);
+        }
+        Err(error) => {
+            let locally = difference(archive, Some(then), &head.tree, &local, &local);
+            match judge(error, locally).await? {
+                Ok(difference) => difference,
+                Err(why) => {
+                    pass_over(layer, &why);
+                    return Ok(Turned::Waits);
+                }
+            }
+        }
+    };
+    let entered = entered?;
     if entered.passed.contains(layer) {
         return Ok(Turned::Waits);
     }
@@ -862,7 +896,7 @@ async fn layers<'a, Env: RuleEnv>(
             });
             let rest = beyond(rest, foreseen);
             if !rest.is_empty() {
-                let _ = Box::pin(foresee(&rules, reads, changes, rest, env)).await;
+                let _ = Box::pin(foresee(&rules, reads, changes, rest, None, env)).await;
             }
         }
         received
@@ -936,7 +970,7 @@ async fn ahead<Env: RuleEnv>(
         }
     }
     if !arrived.is_empty() {
-        foresee(rules, reads, changes, arrived.clone(), env).await?;
+        foresee(rules, reads, changes, arrived.clone(), None, env).await?;
     }
     Ok(arrived)
 }

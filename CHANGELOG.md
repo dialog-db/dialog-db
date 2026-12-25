@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A save lands while a layer an effect reads is away, and the effect fires once it reads
 
-For [#1598](https://github.com/dialog-db/dialog-db/issues/1598).
+[#1782](https://github.com/dialog-db/dialog-db/pull/1782), for [#1598](https://github.com/dialog-db/dialog-db/issues/1598).
 
 An effect that names no layer reads all of them. While one of them did not
 read, as on a replica that is offline and has not fetched it, a save that woke
@@ -43,7 +43,9 @@ What this changes for you:
 - A save that itself writes into the layer that does not read is refused as
   before, with `CommitError::LayerUnread`.
 - Where nothing holds a block of the layer any more, the effects that read it
-  wait for good. `Stack::set_aside` names the layer.
+  wait for good. `Stack::set_aside` names the layer and why it does not read.
+- New: `Stack::waiting` lists the effects that wait, each with the layer that
+  holds it and the layers it waits for, also in a stack opened again.
 - `UnreadLayer` now comes out by its own variant where a commit's rules met the
   layer while probing or while settling a cell of one value, which gave
   `CommitError::Induction` or `CommitError::Succession` with the error as text.

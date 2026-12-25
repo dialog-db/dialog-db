@@ -5,7 +5,7 @@ use dialog_corpus::DialogCorpusError;
 
 use super::behind::{LOG, commit_without, root};
 use super::*;
-use crate::CommitError;
+use crate::{CommitError, WaitingEffect};
 
 const CHANNEL: &str = "channel:";
 const SESSION: &str = "session:";
@@ -50,6 +50,24 @@ async fn after<S: PeerSpace>(
     Ok(rows)
 }
 
+/// What a stack opened anew on the branch `name`, where `faults` stand in the
+/// way, says waits.
+async fn waiting<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+    faults: &[(dialog_common::Blake3Hash, Fault)],
+) -> Result<Vec<WaitingEffect>> {
+    HeldCaches::of(operator).clear();
+    let failing = Failing::new(operator.clone());
+    for (block, fault) in faults {
+        failing.fault(block.clone(), *fault);
+    }
+    let branch = repo.branch(name).open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    Ok(stack.waiting().perform(&failing).await?)
+}
+
 fn gone(of: &str) -> Result<Changes> {
     let mut changes = Changes::new();
     changes.dissociate("cmd/done".parse()?, of.parse()?, Value::String("a".into()));
@@ -84,12 +102,36 @@ async fn lands<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
         if alone {
             alone!(branch, &operator, note("doc:8")?);
         }
+        // The layer away may hold effects too, which nobody can name.
+        let held = |layers: &[&str]| -> Result<Vec<WaitingEffect>> {
+            let layers = layers.iter().map(|layer| Ok(layer.parse()?));
+            let layers = layers.collect::<Result<Vec<Entity>>>()?;
+            let named = Some(effect(None, None)?.this());
+            Ok(vec![
+                WaitingEffect {
+                    effect: named,
+                    held_in: PRIMARY.parse()?,
+                    layers: layers.clone(),
+                },
+                WaitingEffect {
+                    effect: None,
+                    held_in: OTHER.parse()?,
+                    layers,
+                },
+            ])
+        };
+        let waits = waiting(&repo, &operator, case, &away).await?;
+        assert_eq!(waits, held(&[OTHER])?, "{case}: away");
+        let waits = waiting(&repo, &operator, case, &[]).await?;
+        assert_eq!(waits, held(&[])?, "{case}: back, and nothing committed");
         HeldCaches::of(&operator).clear();
         let branch = repo.branch(case).open().perform(&operator).await?;
         assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: before");
         let fires = after(&branch, &operator).await?;
         let once = [vec![row("doc:1", "a"), row("doc:2", "a")], vec![]];
         assert_eq!(fires, once, "{case}");
+        let waits = waiting(&repo, &operator, case, &[]).await?;
+        assert_eq!(waits, [], "{case}: fired");
         stacked!(branch, &operator, done(&["doc:3"])?);
         let then = fired(&branch, &operator).await?;
         assert_eq!(then, [row("doc:3", "a")], "{case}: on what comes then");
@@ -196,6 +238,9 @@ async fn refuses<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         );
         branch.refresh(&operator).await?;
         assert_eq!(branch.revision(), before, "{case}: nothing is written");
+        let held = waiting(&repo, &operator, case, &away).await?;
+        let named = held.iter().filter(|waiting| waiting.effect.is_some());
+        assert_eq!(named.count(), usize::from(waits), "{case}: {held:?}");
         HeldCaches::of(&operator).clear();
         let fires = after(&branch, &operator).await?;
         let owed: &[String] = &[row("doc:2", "a")];
