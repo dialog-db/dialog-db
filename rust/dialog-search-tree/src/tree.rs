@@ -5,7 +5,7 @@ use std::{marker::PhantomData, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{StreamExt as _, future::try_join, stream};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -360,8 +360,10 @@ where
     /// is never rounded up to that child (a point range in one leaf counts
     /// as one). At most two blocks per level are read, and they are the
     /// blocks a scan of the range reads first and last anyway; a leaf is
-    /// counted exactly. Returns `None` for an empty tree that was never
-    /// persisted; a stored empty tree is its zero-entry node and counts 0.
+    /// counted exactly. The two of a level are asked for together, so the
+    /// estimate waits a round trip a level. Returns `None` for an empty tree
+    /// that was never persisted; a stored empty tree is its zero-entry node
+    /// and counts 0.
     ///
     /// Interior scales are estimates, so the whole is an upper bound, not
     /// an exact count: it answers "is this range large or small" for a
@@ -383,50 +385,74 @@ where
         // Each pending node is bounded on the sides the range cuts through
         // it: `None` on a side means the range runs past that side, so the
         // node's whole extent on it counts.
-        let mut pending: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        // A level holds one node while both edges run through it, and two
+        // from where they part.
+        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
         let mut total = 0u64;
-        while let Some((hash, lower, upper)) = pending.pop() {
-            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
-            let index = match node.as_index() {
-                Ok(index) => index,
-                Err(_) => {
-                    let segment = node.as_segment()?;
-                    let mut keys = segment.keys::<Key>()?;
-                    while let Some((_, key)) = keys.next_key()? {
-                        if upper.is_some_and(|upper| key >= upper) {
-                            break;
-                        }
-                        if lower.is_none_or(|lower| key >= lower) {
-                            total += 1;
-                        }
-                    }
-                    continue;
+        while let Some((hash, lower, upper)) = level.pop() {
+            let mut next = Vec::new();
+            let other = level.pop();
+            let node = match &other {
+                None => self.reading.node(storage, &hash).await?,
+                Some((beside, from, to)) => {
+                    let (node, beside) = try_join(
+                        self.reading.node(storage, &hash),
+                        self.reading.node(storage, beside),
+                    )
+                    .await?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
+                    total = total.saturating_add(counted);
+                    node
                 }
             };
-            let start = index.route(lower.unwrap_or(&[]))?;
-            let end = match upper {
-                Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
-                None => index.len(),
-            };
-            if end <= start {
-                continue;
-            }
-            // Whole children between the edges count by scale; the edge
-            // children carry the cut on their side down a level. A single
-            // spanning child carries both cuts.
-            for at in start..end {
-                let first = at == start;
-                let last = at + 1 == end;
-                let cut_lower = if first { lower } else { None };
-                let cut_upper = if last { upper } else { None };
-                if cut_lower.is_none() && cut_upper.is_none() {
-                    total = total.saturating_add(index.scale_at(at)?.estimate());
-                } else {
-                    pending.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
-                }
-            }
+            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
+            total = total.saturating_add(counted);
+            level = next;
         }
         Ok(Some(total))
+    }
+
+    /// How many entries of `node` between `lower` and `upper` can be told
+    /// from the node alone: each of a leaf, and of an index node the scales
+    /// of the children the range covers whole. The children an edge cuts
+    /// are added to `next`, a single one with both cuts.
+    fn estimate_node<'k>(
+        node: &PersistentNode<Key, Value>,
+        (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
+        next: &mut Vec<Cut<'k>>,
+    ) -> Result<u64, DialogSearchTreeError> {
+        let mut total = 0u64;
+        let index = match node.as_index() {
+            Ok(index) => index,
+            Err(_) => {
+                let segment = node.as_segment()?;
+                let mut keys = segment.keys::<Key>()?;
+                while let Some((_, key)) = keys.next_key()? {
+                    if upper.is_some_and(|upper| key >= upper) {
+                        break;
+                    }
+                    if lower.is_none_or(|lower| key >= lower) {
+                        total += 1;
+                    }
+                }
+                return Ok(total);
+            }
+        };
+        let start = index.route(lower.unwrap_or(&[]))?;
+        let end = match upper {
+            Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
+            None => index.len(),
+        };
+        for at in start..end {
+            let cut_lower = if at == start { lower } else { None };
+            let cut_upper = if at + 1 == end { upper } else { None };
+            if cut_lower.is_none() && cut_upper.is_none() {
+                total = total.saturating_add(index.scale_at(at)?.estimate());
+            } else {
+                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
+            }
+        }
+        Ok(total)
     }
 
     /// Read the nodes that the route to `one` and the route to `other` have

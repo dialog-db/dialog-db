@@ -1,5 +1,7 @@
 /// Base EAV scan query (Cardinality::Many).
 pub mod all;
+/// Reading on while a question about the read is on its way.
+pub(crate) mod beside;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
 /// Winner-selecting attribute query (Cardinality::One).
@@ -19,8 +21,8 @@ use async_stream::try_stream;
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Holding, Likelihood, Lookahead, Preload, PreloadRequest, Selector};
-use futures_util::StreamExt as _;
+use dialog_corpus::{Holding, Likelihood, Lookahead, Outlook, Preload, PreloadRequest, Selector};
+use futures_util::{FutureExt as _, StreamExt as _};
 
 use crate::error::EvaluationError;
 use crate::selection::{Match, Selection};
@@ -43,6 +45,52 @@ fn held_ahead(taken: usize, others: usize) -> usize {
     match taken <= others {
         true => FIRST,
         false => PROBE_LOOKAHEAD,
+    }
+}
+
+/// How many rows a premise told `env` it holds ahead ([`Lookahead`]).
+///
+/// They are taken back when this is dropped, by a read that ended or one its
+/// reader let go of: rows nobody holds would count against how far the
+/// evaluation's other premises look ahead.
+struct Held<'a, Env: Provider<Lookahead>> {
+    env: &'a Env,
+    rows: usize,
+}
+
+impl<Env: Provider<Lookahead>> Held<'_, Env> {
+    /// Say that `rows` are held from now on.
+    async fn hold(&mut self, rows: usize) {
+        if rows != self.rows {
+            let holds = Holding {
+                before: self.rows,
+                now: rows,
+            };
+            self.rows = rows;
+            Provider::<Lookahead>::execute(self.env, holds).await;
+        }
+    }
+
+    /// What the env makes of looking ahead with the rows held now.
+    async fn outlook(&self) -> Outlook {
+        let holding = Holding {
+            before: self.rows,
+            now: self.rows,
+        };
+        Provider::<Lookahead>::execute(self.env, holding).await
+    }
+}
+
+impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
+    fn drop(&mut self) {
+        if self.rows > 0 {
+            let ends = Holding {
+                before: self.rows,
+                now: 0,
+            };
+            // An env counts rows without waiting for anything.
+            let _ = Provider::<Lookahead>::execute(self.env, ends).now_or_never();
+        }
     }
 }
 
@@ -81,7 +129,7 @@ where
         let mut offered = None;
         let mut refused = false;
         let mut taken: usize = 0;
-        let mut holding = Holding::default();
+        let mut held = Held { env, rows: 0 };
         // Why the upstream ended, once it has.
         let mut ended: Option<Result<(), EvaluationError>> = None;
         loop {
@@ -94,7 +142,7 @@ where
                 },
             };
             if offered.is_none() && !refused {
-                offered = Provider::<Lookahead>::execute(env, holding).await.likelihood;
+                offered = held.outlook().await.likelihood;
             }
             let hold = match offered {
                 None => 0,
@@ -102,15 +150,9 @@ where
                 // how far it will read: the rows the other premises hold are
                 // left out of what is counted as taken.
                 Some(Likelihood::Needed) => {
-                    let asked = Holding { before: holding.now, now: holding.now };
-                    let held = Provider::<Lookahead>::execute(env, asked).await.held;
-                    let others = held.saturating_sub(holding.now);
+                    let others = held.outlook().await.held.saturating_sub(held.rows);
                     let hold = held_ahead(taken, others);
-                    if hold != holding.now {
-                        let holds = Holding { before: holding.now, now: hold };
-                        Provider::<Lookahead>::execute(env, holds).await;
-                        holding = Holding { before: hold, now: hold };
-                    }
+                    held.hold(hold).await;
                     hold
                 }
                 Some(_) => PROBE_LOOKAHEAD - 1,
@@ -149,10 +191,7 @@ where
             yield base;
             taken += 1;
         }
-        if holding.now > 0 {
-            let ends = Holding { before: holding.now, now: 0 };
-            Provider::<Lookahead>::execute(env, ends).await;
-        }
+        drop(held);
         if let Some(ended) = ended {
             ended?;
         }
@@ -176,7 +215,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialog_corpus::Outlook;
     use futures_util::stream;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -288,6 +326,23 @@ mod tests {
         );
         while read.next().await.transpose()?.is_some() {}
         assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
+        Ok(())
+    }
+
+    /// A read its reader lets go of gives up the rows it held, however far it
+    /// got: they would keep another premise from looking ahead.
+    #[dialog_common::test]
+    async fn it_holds_no_rows_once_it_is_let_go_of() -> anyhow::Result<()> {
+        let env = Listening::to(Some(Likelihood::Needed));
+        for taken in 1..=3 {
+            let mut read = Box::pin(pipelined(rows(1000), &env, probe));
+            for _ in 0..taken {
+                read.next().await.expect("a row")?;
+            }
+            assert!(*env.held.lock().expect("no panic") >= 16, "it looks ahead");
+            drop(read);
+            assert_eq!(*env.held.lock().expect("no panic"), 0, "{taken} taken");
+        }
         Ok(())
     }
 

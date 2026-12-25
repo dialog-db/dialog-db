@@ -24,6 +24,7 @@ use std::fmt;
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::beside::Beside;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::matching;
@@ -47,15 +48,17 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
+use dialog_common::ConditionalSend;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
+use futures_util::future::{Either, select};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
-use std::future;
+use std::future::{self, Future};
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -935,7 +938,18 @@ impl ConceptQuery {
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            let mut question = Provider::<SelectRules>::execute(env, query.predicate.clone());
+            let known = future::poll_fn(|cx| Poll::Ready(Pin::new(&mut question).poll(cx))).await;
+            let (rules, under_way) = match known {
+                Poll::Ready(rules) => (rules?, None),
+                // The stored rows are read whatever the rules are, so their
+                // scan sets out while the rules are on their way. A question
+                // answered from memory has nothing read beside it.
+                Poll::Pending => {
+                    let stored = query.stored(&first, env, ranges.clone(), narrowing.clone());
+                    Box::pin(ask_beside(question, stored)).await?
+                }
+            };
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -1001,6 +1015,9 @@ impl ConceptQuery {
                 None => Rows::Alone(rows),
                 Some(identity) => Rows::Nested(Nested::within(descent, identity, rows).admitted()),
             };
+            if under_way.is_some() {
+                unsorted = Rows::Beside(Beside::new(Box::pin(unsorted), under_way));
+            }
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
                 let key = |row: &Match| {
@@ -1060,6 +1077,33 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// The scan of the stored rows this read of an attribute concept makes
+    /// for `row` whatever its rules are, to set out before they are known.
+    /// `None` for a concept that is no attribute's, whose rules say what is
+    /// read, and for a read that asks for a fact's layer.
+    fn stored<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+        ranges: Option<Arc<Ranges>>,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+    ) -> Option<Pin<Box<dyn Selection + 'a>>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if self.predicate.attribute_field().is_none() || !self.layer_free() {
+            return None;
+        }
+        let row = row.clone();
+        let input = Box::pin(stream::once(async move { Ok(row) }));
+        let rules = ConceptRules::new(&self.predicate);
+        let descent = Descent::default();
+        let read = self.clone();
+        Some(Box::pin(read.evaluate_unsorted(
+            rules, input, env, ranges, narrowing, descent,
+        )))
     }
 
     /// [`evaluate`](Self::evaluate) with the rules already resolved,
@@ -3002,11 +3046,32 @@ fn merge_candidate(
     Ok(Some(merged))
 }
 
+/// The answer of `question`, a pending ask for a concept's rules, with
+/// `stored` driven to its first row meanwhile, and given back where the
+/// answer comes first: it is to be driven on beside the read
+/// ([`Beside`]), which asks for the same blocks.
+async fn ask_beside<'a>(
+    question: impl Future<Output = Result<ConceptRules, EvaluationError>> + ConditionalSend,
+    stored: Option<Pin<Box<dyn Selection + 'a>>>,
+) -> Result<(ConceptRules, Option<Pin<Box<dyn Selection + 'a>>>), EvaluationError> {
+    let Some(mut stored) = stored else {
+        return Ok((question.await?, None));
+    };
+    match select(pin!(question), stored.next()).await {
+        Either::Left((rules, _)) => Ok((rules?, Some(stored))),
+        // An error of the scan is met again by the read itself.
+        Either::Right((_, question)) => Ok((question.await?, None)),
+    }
+}
+
 /// Rows of a concept read: polled directly when the read is alone (no
-/// descent and no rules), or through [`Nested`] on its descent otherwise.
+/// descent and no rules), or through [`Nested`] on its descent otherwise,
+/// and with the scan that set out before its rules were known where that is
+/// still under way.
 enum Rows<'a, S> {
     Alone(Pin<Box<S>>),
     Nested(Nested<'a, S>),
+    Beside(Beside<'a>),
 }
 
 impl<'a, S> Stream for Rows<'a, S>
@@ -3019,6 +3084,7 @@ where
         match self.get_mut() {
             Rows::Alone(rows) => rows.as_mut().poll_next(cx),
             Rows::Nested(nested) => Pin::new(nested).poll_next(cx),
+            Rows::Beside(rows) => Pin::new(rows).poll_next(cx),
         }
     }
 }
