@@ -85,7 +85,7 @@ impl Replica {
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
         let checked = check(&self.analyzer, select);
-        for refused in checked.refusals() {
+        if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
         let query = checked
