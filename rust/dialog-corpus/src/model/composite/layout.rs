@@ -11,11 +11,21 @@ use crate::ValueDataType;
 pub(super) const TABLE: u8 = 0;
 /// A map: entries, each a key's place in the table and a value's slot.
 pub(super) const MAP: u8 = 1;
-/// A list: items, each a value's slot.
-pub(super) const LIST: u8 = 2;
+/// A tuple: items, each a value's slot.
+pub(super) const TUPLE: u8 = 2;
 /// A set: members, each a value's slot, in the order the encoder sorts
 /// them, each once.
 pub(super) const SET: u8 = 3;
+/// A list: items, each a value's slot.
+pub(super) const LIST: u8 = 4;
+
+/// The bits of a head that hold the low part of a sequence's kind. What is
+/// left of the kind stands above the two bits of the width.
+const KIND_BITS: u8 = 0b11;
+/// Where the width's code stands in a head.
+const WIDTH_SHIFT: u32 = 2;
+/// Where the high part of the kind stands in a head.
+const KIND_SHIFT: u32 = 4;
 
 /// The layout this release writes and reads, in the high four bits of a
 /// composite's first byte, its table's head. A later layout takes another
@@ -36,7 +46,7 @@ const WIDTHS: [usize; 4] = [0, 1, 2, 4];
 /// A sequence's head, read: where its parts sit in the buffer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Seq {
-    /// [`TABLE`], [`MAP`], [`LIST`] or [`SET`].
+    /// [`TABLE`], [`MAP`], [`TUPLE`], [`SET`] or [`LIST`].
     pub kind: u8,
     /// How many items it holds.
     pub count: usize,
@@ -57,7 +67,7 @@ pub(super) fn head(kind: u8, width: usize) -> u8 {
         .iter()
         .position(|w| *w == width)
         .expect("a width offsets are written in") as u8;
-    kind | code << 2
+    kind & KIND_BITS | code << WIDTH_SHIFT | (kind >> 2) << KIND_SHIFT
 }
 
 pub(super) fn varint(mut n: usize, out: &mut Vec<u8>) {
@@ -94,11 +104,15 @@ pub(super) fn read_varint(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// The sequence whose head is at `at`.
+/// The sequence whose head is at `at`. A head of a kind this release does
+/// not know is refused.
 pub(super) fn seq(bytes: &[u8], at: usize) -> Option<Seq> {
     let head = *bytes.get(at)?;
-    let kind = head & 0b11;
-    let width = *WIDTHS.get(usize::from(head >> 2))?;
+    let kind = head & KIND_BITS | (head >> KIND_SHIFT) << 2;
+    if kind > LIST {
+        return None;
+    }
+    let width = WIDTHS[usize::from(head >> WIDTH_SHIFT & 0b11)];
     let (count, after_count) = read_varint(bytes, at + 1)?;
     let (size, offsets) = read_varint(bytes, after_count)?;
     let end = offsets.checked_add(size)?;

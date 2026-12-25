@@ -358,6 +358,53 @@ What this changes for you:
 Why: what a claim may declare, a read has to be able to name, or the claim
 cannot be read once its name is shared.
 
+### Breaking: a history says which revisions it has no record of, and a dropped merge leaves its record
+
+For [#1507](https://github.com/dialog-db/dialog-db/issues/1507).
+
+Two replicas that merge each other at the same moment settle on the greater
+merge, and the writer of the lesser drops its own. A third replica may have
+taken the lesser one in between, and then names it as a parent. The writer's
+next revision stood for the dropped merge without its record, so the history of
+whoever merged the two named a revision that no tree holds. Such a head was
+read and pulled as any other, but `PreparedPull::novelty` failed on it, and
+with it whoever checks each new revision before admitting it.
+
+The writer's next revision now carries the record of the merge it dropped, in a
+branch and in a durable layer alike. So does a commit built on that merge by
+another process, when it merges with the head that won or is tried again on it.
+A history that already
+has such a hole is read past it, and the answer names what is missing.
+
+What this changes for you:
+
+- `PreparedPull::novelty`, and `novelty` and `context_of` of
+  `dialog_corpus::history`, answer a `Walked`: what the walk found, and the
+  revisions `missing` from it. `Walked::whole` gives the answer only where
+  nothing is missing, and fails with `IncompleteHistory` otherwise, as
+  `novelty` did. `Walked::into_parts` gives both.
+- A missing revision may state anything, a revocation among it. A caller that
+  admits revisions by what they state takes `whole`, or decides itself what to
+  do about those missing.
+- `PreparedPull::recovered` asks a later pull for the revisions that were
+  missing from an earlier one.
+- `common_ancestor` still fails with `IncompleteHistory` where its walk meets a
+  missing revision.
+
+Why: one missing record made a head unreadable for good to whoever checks what
+it admits, and nothing said which one it was.
+
+#### Compatibility and migration
+
+- A replica keeps the records of dropped merges in its local `bases` cell until
+  a revision carries them. The cell is not synced.
+- A revision that carries a record has it in its tree as any other record, and
+  counts it in the context it signs.
+- A history that has a hole keeps it: nothing rewrites it, and there is nothing
+  to run.
+- A history that 0.5.0 wrote with such a hole is opened, read, pulled and
+  merged past it.
+
 ### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
 
 [#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
@@ -842,6 +889,27 @@ read in, and a reader asking where a claim is held was not told.
   layer elsewhere, answers by layer from the upgrade on. One that uses
   the layer variable nowhere else answers as before.
 
+### A commit reads for the layers it writes to together
+
+[#1651](https://github.com/dialog-db/dialog-db/pull/1651), for [#1620](https://github.com/dialog-db/dialog-db/issues/1620).
+
+A commit that writes to several durable layers read each layer's tree in turn,
+so a replica that holds little of them waited for the remote once more for
+each. The layers are read together now, up to 16 at once.
+
+What this changes for you:
+
+- A cold commit of ten facts, one in each of ten layers, takes 4 round trips
+  where it took 40; a hundred facts over three layers take 8 where they took 21. It
+  fetches the same blocks.
+- A commit stays all or nothing: refused for one layer, it moves no layer and
+  not the primary, and the error is that of the first layer that fails, in the
+  order of the writes. That layer alone is then set aside; what was found out
+  about the layers behind it is dropped, and they read as before.
+
+Why: what one layer's writes read does not depend on what another's do, so
+nothing has to wait.
+
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246).
@@ -876,6 +944,32 @@ change an answer.
 #### Compatibility and migration
 
 - Nothing a replica stores changes, and nothing is rewritten.
+
+### A batch on a branch reads the branch's metadata
+
+[#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
+
+A read of a branch answers what the branch says of itself, such as
+`dialog.branch/revision`. A transaction batch of a branch without a stack did
+not, so a rule that joins it stored rows for the first link of a batch and
+none for the later ones, with no error.
+
+What this changes for you:
+
+- A rule that joins the branch's metadata fires in every link of a batch, as it
+  does when the links are published one at a time, each with its own revision.
+- A rule that joins a session fact still loses rows in the later links of a
+  batch on a branch without a stack
+  ([#1633](https://github.com/dialog-db/dialog-db/issues/1633)).
+- `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
+  the batch's next transaction, answer the branch's metadata, with the tip of
+  the batch as its revision. This holds for a batch of a stack from its first
+  link, where it held from the second.
+- Rows an earlier release left out are not added: the rule fires on writes made
+  from now on.
+
+Why: what a branch says of itself does not depend on whether its commits are
+published at once or link by link.
 
 ### Breaking: a member taken out of a value of `any` is narrowed to where it is written
 
@@ -1048,6 +1142,49 @@ What this changes for you:
 
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.
+
+### Breaking: which facts a read by key or pattern asks for, and the layer a conformed concept is read in, are part of a rule's identity
+
+[#1621](https://github.com/dialog-db/dialog-db/pull/1621), for [#1600](https://github.com/dialog-db/dialog-db/issues/1600) and [#1595](https://github.com/dialog-db/dialog-db/issues/1595).
+
+A rule's entity names one rule. Five things were wrong with that:
+
+- A read by key, or one whose value is a pattern, left a constant `deduced`
+  out. The rule reading written facts alone, the one reading deduced facts
+  alone and the one reading both had one entity.
+- A field whose value conforms to a concept left out the layers that concept
+  is read in, so rules differing only there had one entity.
+- What a conformed concept calls its fields decided how the rule's variables
+  were numbered, so one rule written with two such names could have two
+  entities.
+- A layer variable of a conformed concept named like one of its fields
+  (`in: ?a` beside a field `a`), or `this`, was joined with that field's
+  value. The entity said so by the field's attribute alone, so two rules that
+  differ in which of two fields they named had one entity.
+- A field of a premise's concept, or of one it conforms to, named `this`, or
+  `<field>/key` beside a collection field `<field>`, was joined with the entity
+  or with the key. The stored body does not say so, so the rule answered
+  otherwise once it was read back.
+
+What this changes for you:
+
+- A rule of the first two kinds is stored under an entity of its own, so two
+  that differ only there can both be installed, retracted and reported.
+- A rule with a field that conforms to a concept may have another entity than
+  a build of 0.6 gave it, also where that concept names no layer. Its body
+  spells the concept's fields by what they read, `#0`, `#1`.
+- A layer variable of a conformed concept is a layer nothing else binds,
+  whatever it is called, as it is in a premise since #974. A concept that names
+  one like its field accepts an entity whose fact is in any layer, where it
+  asked for the layer the field's value names. A layer read from a field's
+  value is written as a premise of its own: `in: ?s` with `s: ?w` and `a: ?w`.
+- A rule reading a concept with a field named `this`, or `<field>/key` beside a
+  collection field `<field>`, is refused as it compiles, with
+  `TypeError::ReservedField`. Name the field otherwise.
+- Every other rule keeps its identity.
+
+Why: two rules under one entity answer differently on two replicas, and one
+rule under two entities is held twice.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
@@ -1451,6 +1588,29 @@ What this changes for you:
 Why: the test needs a GET that has read and not answered, and it used to
 win that moment only by chance (#1103, #1146). Keeping the hold behind a
 feature keeps it out of the read path of every build that ships.
+
+### A listing in what is written is refused with a reason of its own
+
+[#1634](https://github.com/dialog-db/dialog-db/pull/1634), for [#1522](https://github.com/dialog-db/dialog-db/issues/1522).
+
+`([:done :todo] ?v)` says which cases `?v` is read as, so it stands in a
+premise. In what a form writes, the `:assert` or `:retract` of an `induce`, the
+head of a `deduce`, an `effect`'s writes or the markup of a view, nothing is
+read, and it was refused as a sentinel that is not built.
+
+What this changes for you:
+
+- It is refused still, `Error::TypesNoRead` in place of `Error::Unbuilt`, by the
+  code `types-no-read`. The message names the listing and says what to write
+  instead: its variable there and the listing in the premise that reads it, or
+  the value, in an `assert` or a `retract` that is a statement of its own.
+- A listing in the head of a concept, or typing a layer, keeps
+  `Error::Unbuilt`.
+
+Why: a refusal says what its author can do about it.
+
+Compatibility: nothing stored or synced changes, and the same documents are
+taken.
 
 ### Breaking: a read naming no layer reads where it is evaluated, and a claim says no layer
 
@@ -2663,6 +2823,39 @@ Compatibility: nothing stored is rewritten, and what replicas exchange is the
 same. A replica that is in this state when it is upgraded pulls once more, as
 it had to.
 
+### Breaking: a tuple and a list are two values
+
+[#1653](https://github.com/dialog-db/dialog-db/pull/1653), for [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+
+A composite value has two kinds of sequence: a tuple, written `[1 2]`, and a
+list, which the notation does not write yet. They are two values, told apart by
+their bytes, their order, their reference, their type and their JSON.
+
+What this changes for you:
+
+- What was a list is a tuple. `Composite::list`, `CompositeKind::List`,
+  `Composite::is_list`, `Pattern::list`, `ListPattern::new`,
+  `ValueDataType::List` and `composite:list` now mean the new kind. The kind
+  they meant is `Composite::tuple`, `CompositeKind::Tuple`, `is_tuple`,
+  `Pattern::tuple`, `ListPattern::tuple`, `ValueDataType::Tuple` and
+  `composite:tuple`. In `dialog-notation`, `data::list` is `data::tuple`.
+- JSON says `{"tuple": […]}` for a tuple and `{"list": […]}` for a list, in a
+  value and in a pattern alike.
+- In the notation parentheses are not data without a quote: `(1 2)` where a
+  value stands and `(?a ?b)` where a pattern stands are refused, as before, and
+  the error says to write `[1 2 3]`. So a list has no written form. An answer
+  holds the value, text shows it as `…`, as it shows bytes, and
+  `Syntax::printed` refuses it.
+- A read typed as one kind of composite, by its variable or by the field's
+  declared type, finds that kind alone. One typed `composite:map` in either
+  way also gave lists before.
+- The `list` aggregate gives the value it gave, which is a tuple now, of the
+  type `composite:tuple`. `distinct` gives a set, as before, and a set is still
+  of the type `composite:list`.
+
+Why: with one kind, a form kept as a value needs a mark to tell a call from a
+tuple.
+
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
@@ -2717,6 +2910,41 @@ labels, which are part of what a form is.
   release. Do not rely on where it is.
 - An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
   can no longer be written as a word.
+
+### A rule may take a value of a one-valued relation from the relation it concludes
+
+[#1646](https://github.com/dialog-db/dialog-db/pull/1646), for
+[#1448](https://github.com/dialog-db/dialog-db/issues/1448).
+
+A thing takes a value from its parent by a rule that reads the relation it
+concludes: `(deduce (?p :k/a ?v) (?p :p/up ?q) (?q :k/a ?v))`. Where the
+relation holds one value the rule was accepted and then set aside, as one
+that "closes a cycle with an absence test", and only the things with a value
+of their own had one. It runs now, as it did for a starred relation and for a
+keyed collection.
+
+What this changes for you:
+
+- A rule already stored that was set aside for this answers, with no change
+  to it, and is no longer reported under `:dialog.rule/error`. A relation may
+  answer more rows than before.
+- A thing with a value of its own beside its parent's has the newer one.
+- A rule that decides on the value (compares it, joins on it, names it, reads
+  it under `unless`) or makes another of it (a sum, a record that holds it) is
+  set aside and reported as before.
+- The same holds for the whole cycle: where any rule on it makes another value
+  of what it reads there, a rule that passes a one-valued relation's value
+  along is judged as before. Such a cycle could make values without end.
+- Two relations of one value that take their values from each other keep both
+  rules. One of them was set aside.
+- A rule that closes a cycle through an absence test by itself is set aside
+  before any other of the cycle, whether the relation holds one value or
+  many. A rule beside it that closes none answers, where it could be set
+  aside too for having been saved last.
+
+Why: a read of one value counted as an absence test whatever the rule did
+with it. Only a rule that acts on the value needs to know which one is
+elected.
 
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
@@ -2848,6 +3076,33 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### Breaking: what an equality takes out of a record is held to the claim it is written into
+
+[#1654](https://github.com/dialog-db/dialog-db/pull/1654), for [#1641](https://github.com/dialog-db/dialog-db/issues/1641).
+
+`(deduce (?x :out/n* {:v ?a}) (?x :ty/t* ?w) (?w = {:a ?a}))`, with `:ty/t*`
+claimed as `{:a text}` and `:out/n*` as `{:v natural}`, is refused, as it is
+with the member read in place, `(?x :ty/t* {:a ?a})`. It was taken, and
+concluded a text.
+
+What this changes for you:
+
+- Such a rule, effect or send of a page is refused at the check,
+  `Error::Mistyped`, whichever side of the `=` the pattern is on and through any
+  chain of `=`.
+- Some that were refused are taken, as nothing said what the equality took out:
+  a member of a listing written where the claim takes that listing, and the
+  record a pattern leaves, `(?w = {:a _ ... ?r})`, where the claim takes it.
+- A write of what a concept's definition takes out so is warned of, as one of
+  what it reads in place is.
+
+Why: a value has the type its claim gives it, however it is read.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no rule has another identity. A rule stored before
+  that is refused now runs as it did; written again it is refused.
 
 ### A form refused late leaves nothing behind for the other forms
 
@@ -3479,6 +3734,40 @@ manifest showed with `value_encoding`.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
+
+### Breaking: a fallback is judged only in the rows it is given in
+
+[#1668](https://github.com/dialog-db/dialog-db/pull/1668), for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
+
+A fallback read of a value of `any`, `({:source ?s :fallback ?d} coalesce ?t)`
+with `?t` written where the claim takes a text, was judged in every row or in
+none. Read alone, one of another type took away the row whose source was
+there. Taken out by a pattern or by an equality, it was concluded, or stored,
+as it was. What the `coalesce` gives is judged now: a row with its source is
+given it, whatever the fallback, and a row with none and a fallback of another
+type is no match.
+
+What this changes for you:
+
+- A row that was missing is given, and one that held a value its claim does not
+  take is gone. A number is read as the claim's type, as one read alone is.
+- `Coalesce` reads what it gives through the kind of its `is`, where that has
+  one. A value of another kind failed the read with
+  `EvaluationError::KindMismatch`, and is no match now.
+
+Why: the maintainer's ruling of 2026-12-14 narrows `any` to the type it is sent
+to, and what is sent is what the `coalesce` gives.
+
+#### Compatibility and migration
+
+- A rule whose fallback comes out of a value of `any` and goes where a type is
+  claimed has another identity: its `coalesce` names the type of what it gives.
+  Every other rule is the one it was. v0.5.0 has no notation, so only a replica
+  written with a build between releases can hold one. There the stored rule
+  stands beside the one written again, and answers as it did, until it is
+  retracted.
+- Nothing is rewritten. An older build reads the new rule, and a row whose
+  value does not fit fails the read there.
 
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
@@ -6722,6 +7011,12 @@ What this changes for you:
   its order now puts it; a row moved to another parent is one
   `Edit::Move`. Rows two entries would order are refused as
   `ShapeError::Ordered`.
+- A rule that passes along a value of the one-valued relation it concludes
+  ([#1646](https://github.com/dialog-db/dialog-db/pull/1646)) is stored as
+  before. Nothing is rewritten and there is nothing to run: one already
+  stored starts to answer on upgrade. An earlier build holds the same rule
+  and sets it aside, so two replicas of different builds answer differently
+  until both are upgraded.
 - A repeat that writes `key:` or `by:` after its row is refused as
   `ShapeError::Malformed`. Order a repeat by keeping its rows in a keyed
   collection, as the layered todo sidebar keeps its layers in
@@ -14387,6 +14682,25 @@ and names the rule.
 - A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
   nothing stored changes, and nothing has to be run.
 
+- A tuple and a list: a stored `[1 2]` keeps its bytes, its keys and its
+  reference, and reads as the tuple it is. A rule a build of 0.6 stored that
+  says `list` for a tuple, in a pattern, in the type of a variable (one that
+  lists every type among them) or in the type of an attribute, reads as a rule
+  over lists, which its entity does not name: it is set aside, reported under
+  `dialog.rule/invalid`, and left so by `Branch::upgrade_rules`, which reports
+  it as undecodable. Save it again. A stored declaration of an attribute typed
+  `composite:list` is no longer the attribute its entity names either. A
+  stored rule that folds with `list` keeps its entity and concludes what it
+  concluded. 0.5.0 has neither composites nor patterns. A build from before
+  does not read a list, nor a body that says `tuple`.
+- A rule reading by key or by a pattern with a constant `deduced`, or with a
+  field conforming to a concept, as a build of 0.6 stored it: where its entity
+  moved, the body is set aside and reported under `dialog.rule/invalid`, and
+  answers nothing until `Branch::upgrade_rules` installs it under its own
+  entity. 0.5.0 has neither `deduced` nor reads by key or pattern; its rules
+  over a conformed concept move on the upgrade as every rule of it does.
+  Nothing is rewritten without the upgrade, and a build from before sets such
+  a rule of this one aside in the same way.
 - A replica may already hold two bodies under a rule's entity. Nothing is rewritten: the rule answers again as soon as this release opens the replica, and the other body is reported. An older release reads what this one writes, and still reads the smallest body there. Nothing to run.
 - From this release on, a later one may store a rule's body in a format this one does not read beside the body in format 6, under the same entity: this release goes on answering from the body it reads, and reports the other as `beside`. A release before this one may read the other body in the rule's place, and then the rule answers nothing there.
 - A query's report: nothing stored or synced changes. An embedder runs

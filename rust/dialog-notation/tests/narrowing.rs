@@ -490,41 +490,180 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
     Ok(())
 }
 
-/// A fallback of another type takes no row away whose source is there: what a
-/// pattern takes out as the fallback of a `coalesce` alone is not narrowed.
-/// Where the source is missing it is written as it is, as before (#1640).
+/// What a `coalesce` takes its fallback from, each a value of `any`: read
+/// alone, by two reads tied, taken out by a pattern or by an equality, and each
+/// renamed.
+const FALLBACKS: [&str; 7] = [
+    "(?x :any/one* ?f) (?x :any/two* ?g) (?f = ?g)",
+    "(?x :any/one* ?f)",
+    "(?x :any/one* ?g) (?f = ?g)",
+    "(?x :any/odd* {:a ?f})",
+    "(?x :any/odd* {:a ?g}) (?f = ?g)",
+    "(?x :any/odd* ?w) (?w = {:a ?f})",
+    "(?x :any/odd* ?w) (?w = {:a ?g}) (?g = ?f)",
+];
+
+/// Four subjects: `x:1` and `x:3` with no source, `x:2` and `x:4` with one.
+/// The fallback is no text of the first two, and one of the last two.
+const FALLING: &str = r#"
+(claim (:any/one* any) :demo.any/one)
+(claim (:any/two* any) :demo.any/one)
+(claim (:any/odd* any) :demo.any/odd)
+(claim (:out/o text) :demo.out/none)
+(claim (:out/t* {:v text}) :demo.out/t)
+(claim (:do/copy {:on entity}) :demo.do/copy)
+(assert (x:1 :any/one* 1)) (assert (x:1 :any/odd* {:a 1}))
+(assert (x:2 :any/one* 1)) (assert (x:2 :any/odd* {:a 1})) (assert (x:2 :out/o "here"))
+(assert (x:3 :any/one* "f")) (assert (x:3 :any/odd* {:a "f"}))
+(assert (x:4 :any/one* "f")) (assert (x:4 :any/odd* {:a "f"})) (assert (x:4 :out/o "here"))"#;
+
+/// What a `coalesce` gives is judged by what it gives in each row (#1640). A
+/// fallback of another type than the claim's takes no row away whose source
+/// is there, and gives none where the source is missing: nothing is concluded
+/// or stored. However the fallback is read, and through a second `coalesce`.
 #[dialog_common::test]
-async fn it_keeps_the_row_of_a_source_whose_fallback_does_not_fit() -> Result<()> {
-    for read in [
-        "(?x :any/odd* {:a ?f})",
-        "(?x :any/odd* {:a ?g}) (?f = ?g)",
-        "(?x :any/odd* ?w) (?w = {:a ?f})",
-    ] {
+async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
+    let write = "(?x :out/t* {:v ?a})";
+    for read in FALLBACKS {
+        for coalesce in [
+            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?a)",
+            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?b) (?a = ?b)",
+            "(?x :out/o (option ?u)) (?x :none/o (option ?n)) \
+             ({:source ?n :fallback ?f} coalesce ?m) ({:source ?u :fallback ?m} coalesce ?a)",
+        ] {
+            let body = format!("{read} {coalesce}");
+            for rule in [
+                format!("(deduce {write} {body})"),
+                format!("(induce {{:when #{{{body}}} :assert #{{{write}}}}})"),
+                format!(
+                    "(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {body} (assert {write}))"
+                ),
+            ] {
+                let mut notebook = Notebook::open().await?;
+                notebook
+                    .submit("(claim (:none/o text) :demo.none/o)")
+                    .await?;
+                notebook.submit(FALLING).await?;
+                notebook.submit(&rule).await?;
+                notebook
+                    .submit(
+                        "(assert (d:1 :do/copy! {:on x:1})) (assert (d:2 :do/copy! {:on x:2}))
+                         (assert (d:3 :do/copy! {:on x:3})) (assert (d:4 :do/copy! {:on x:4}))",
+                    )
+                    .await?;
+                let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+                assert_eq!(
+                    rows,
+                    [
+                        r#"(x:2 :out/t* {:v "here"})"#,
+                        r#"(x:3 :out/t* {:v "f"})"#,
+                        r#"(x:4 :out/t* {:v "here"})"#,
+                    ],
+                    "{rule}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A standing read follows the same: a source written gives the row its
+/// fallback could not, and one taken back takes it away again.
+#[dialog_common::test]
+async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
+    for read in FALLBACKS {
         let mut notebook = Notebook::open().await?;
-        notebook.submit(RECORDS).await?;
-        notebook
-            .submit(
-                "(assert (x:2 :any/odd* {:a 1})) (assert (x:2 :out/o \"here\"))
-                 (assert (x:3 :any/odd* {:a \"f\"}))",
-            )
-            .await?;
+        notebook.submit(FALLING).await?;
         notebook
             .submit(&format!(
-                "(deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
-                   ({{:source ?u :fallback ?f}} coalesce ?a))"
+                "(deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u)) \
+                 ({{:source ?u :fallback ?f}} coalesce ?a))"
             ))
             .await?;
-        let (mut rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
-        rows.sort();
-        assert_eq!(
-            rows,
-            [
-                "(x:1 :out/t* {:v 1})",
-                r#"(x:2 :out/t* {:v "here"})"#,
-                r#"(x:3 :out/t* {:v "f"})"#,
-            ],
-            "{read}"
+        let query = notebook.select("(select (?x :out/t* ?v))")?;
+        let _standing =
+            dialog_notation::live::Live::new(notebook.branch.clone()).standing(&query)?;
+        let mut live = notebook.branch.subscribe(query.select.clone());
+        for (write, asserted, retracted) in [
+            ("", 3, 0),
+            ("(assert (x:1 :out/o \"late\"))", 1, 0),
+            ("(retract (x:1 :out/o \"late\"))", 0, 1),
+            ("(retract (x:4 :out/o \"here\"))", 1, 1),
+        ] {
+            notebook.submit(write).await?;
+            let delta = live.poll(&notebook.operator).await?;
+            let delta = delta.ok_or_else(|| anyhow::anyhow!("{read} {write}: no change"))?;
+            let changed = (delta.asserted.len(), delta.retracted.len());
+            assert_eq!(changed, (asserted, retracted), "{read} {write}");
+        }
+    }
+    Ok(())
+}
+
+/// A fallback is read into the claim's type as any read of `any` is: a
+/// natural into a float is that float, a negative into a natural is none.
+#[dialog_common::test]
+async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
+    for kind in ["natural", "integer", "float", "float32", "keyword", "text"] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                r#"(claim (:any/one* any) :demo.any/one) (claim (:no/o {kind}) :demo.no/o)
+                   (claim (:out/a* {kind}) :demo.out/a) (claim (:out/b* {kind}) :demo.out/b)
+                   (assert (x:1 :any/one* 3)) (assert (x:2 :any/one* -3))
+                   (assert (x:3 :any/one* 2.5)) (assert (x:4 :any/one* "t"))
+                   (assert (x:5 :any/one* :kw)) (assert (x:6 :any/one* {{:a 1}}))
+                   (assert (x:7 :any/one* 0.1))
+                   (induce {{:when #{{(?x :any/one* ?f)}} :assert #{{(?x :out/a* ?f)}}}})
+                   (induce {{:when #{{(?x :any/one* ?f) (?x :no/o (option ?u))
+                                    ({{:source ?u :fallback ?f}} coalesce ?a)}}
+                            :assert #{{(?x :out/b* ?a)}}}})"#
+            ))
+            .await?;
+        let (alone, _) = notebook.submit("(select (?x :out/a* ?v))").await?;
+        let (given, _) = notebook.submit("(select (?x :out/b* ?v))").await?;
+        let given: Vec<String> = given
+            .iter()
+            .map(|row| row.replace("out/b", "out/a"))
+            .collect();
+        assert!(!alone.is_empty(), "{kind}");
+        assert_eq!(given, alone, "{kind}");
+    }
+    Ok(())
+}
+
+/// The type is said of what a `coalesce` gives only where its fallback may be
+/// of another: under a claim of `any`, or with a fallback a claim types, by a
+/// read or by an equality, the rule is the one it was.
+#[dialog_common::test]
+fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Result<()> {
+    let identity = |into: &str, read: &str| -> Result<String> {
+        let text = format!(
+            "(claim (:any/odd* any) :demo.any/odd) (claim (:out/o text) :demo.out/none)
+             (claim (:ty/t* {{:a text}}) :demo.ty/t) (claim (:out/t* {{:v {into}}}) :demo.out/t)
+             (deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
+               ({{:source ?u :fallback ?f}} coalesce ?a))"
         );
+        let checked = check(&Analyzer::new()?, &text);
+        assert_eq!(checked.refusals().next(), None, "{text}");
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{text} is a rule"))
+    };
+    let open = "(?x :any/odd* {:a ?f})";
+    assert_ne!(identity("text", open)?, identity("any", open)?);
+    for typed in [
+        "(?x :ty/t* {:a ?f})",
+        "(?x :ty/t* ?w) (?w = {:a ?f})",
+        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text/concatenate ?f)",
+        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text/concatenate ?f)",
+    ] {
+        assert_eq!(identity("text", typed)?, identity("any", typed)?, "{typed}");
     }
     Ok(())
 }
@@ -594,6 +733,93 @@ fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
         typed.replace("?a", "(text ?a)")
     ))?;
     assert_ne!(asked, named, "a type is added where the claim says it");
+    Ok(())
+}
+
+/// What an equality takes out of a record of a claimed type is of the type
+/// the claim gives the member, as the member read in place is: written where
+/// its claim holds none of it, the rule is refused, `Error::Mistyped`, naming
+/// the variable. Whichever side the pattern is on, whatever `=` ties the
+/// record to and however many equalities stand between.
+#[dialog_common::test]
+fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Result<()> {
+    let claims = "(claim (:ty/t* {:a text :n (option integer)}) :demo.ty/t)
+         (claim (:c/n* natural) :demo.c/n) (claim (:out/n* {:v natural}) :demo.out/n)
+         (claim (:out/l* {:n (option integer)}) :demo.out/l) (claim (:out/t* {:v text}) :demo.out/t)
+         (claim (:do/copy {:on entity}) :demo.do/copy)";
+    let refusal = |rule: &str| -> Result<Option<Error>> {
+        let checked = check(&Analyzer::new()?, &format!("{claims} {rule}"));
+        Ok(checked.refusals().find_map(|said| said.refusal.clone()))
+    };
+    let written = |into: &str, body: &str| {
+        [
+            format!("(deduce (?x {into} {{:v ?a}}) {body})"),
+            format!("(induce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
+            format!(
+                "(effect (?x :do/copy! {{:on _}}) @name :demo.do/run {body} \
+                 (assert (?x {into} {{:v ?a}})))"
+            ),
+        ]
+    };
+    for body in [
+        "(?x :ty/t* {:a ?a})",
+        "(?x :ty/t* ?w) (?w = {:a ?a})",
+        "(?x :ty/t* ?w) ({:a ?a} = ?w)",
+        "({:a ?a} = ?w) (?x :ty/t* ?w)",
+        "(?x :ty/t* ?u) (?u = ?v) (?v = ?w) (?w = {:a ?a})",
+        "(?x :ty/t* ?w) (?w = {:a ?b}) (?a = ?b)",
+        "(?x :ty/t* ?w) (?w = {:n (option ?n) :a ?a})",
+    ] {
+        for rule in written(":out/n*", body) {
+            let refused = refusal(&rule)?;
+            assert!(
+                matches!(
+                    &refused,
+                    Some(Error::Mistyped(misfit))
+                        if misfit.variable == "?a"
+                            && misfit.bound == "text"
+                            && misfit.declared == "natural"
+                ),
+                "{rule}: {refused:?}"
+            );
+        }
+        for rule in written(":out/t*", body) {
+            assert_eq!(refusal(&rule)?, None, "{rule}");
+        }
+    }
+    // What the pattern leaves is a record of the members it does not name.
+    for (into, taken) in [(":out/l*", true), (":out/t*", false)] {
+        let rule = format!("(deduce (?x {into} ?r) (?x :ty/t* ?w) (?w = {{:a _ ... ?r}}))");
+        match refusal(&rule)? {
+            None => assert!(taken, "{rule}"),
+            Some(Error::Mistyped(misfit)) => assert!(!taken && misfit.variable == "?r", "{rule}"),
+            Some(other) => panic!("{rule}: {other:?}"),
+        }
+    }
+    // An integer is no natural, and one a natural read gives too is one.
+    let number = "(?x :ty/t* ?w) (?w = {:a _ :n ?a})";
+    for rule in written(":out/n*", number) {
+        let refused = refusal(&rule)?;
+        assert!(matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.bound == "integer"));
+    }
+    for rule in written(":out/n*", &format!("{number} (?x :c/n* ?a)")) {
+        assert_eq!(refusal(&rule)?, None, "{rule}");
+    }
+    // A value written out, or made by a formula, that is no text is held to
+    // the claim beside the text it is tied to.
+    for beside in ["(?a = 3)", "({:of 1 :with 2} math/sum ?a)"] {
+        let body = format!("(?x :ty/t* ?w) (?w = {{:a ?a}}) {beside}");
+        for rule in written(":out/t*", &body) {
+            let refused = refusal(&rule)?;
+            assert!(
+                matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.variable == "?a"),
+                "{rule}: {refused:?}"
+            );
+        }
+    }
+    for rule in written(":out/t*", "(?x :ty/t* ?w) (?w = {:a ?a}) (?a = \"x\")") {
+        assert_eq!(refusal(&rule)?, None, "{rule}");
+    }
     Ok(())
 }
 
