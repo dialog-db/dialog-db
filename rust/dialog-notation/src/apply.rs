@@ -517,6 +517,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         })
         .collect();
     claims.sort_by_key(|(at, _)| *at);
+    let standing = crate::names::standing(checked, &transaction, env).await;
     let mut claims = claims.into_iter().peekable();
     // The claims up to a form are stored before what the form comes to, so
     // one retracted and then claimed again stands.
@@ -526,7 +527,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 && report.refused.is_none()
             {
                 report.did.push(Did::Claimed(stored.clone()));
-                transaction = transaction.assert(stored.clone());
+                // One the store holds is not written again, so a document
+                // of claims that are there and reads makes no revision.
+                if !standing.contains(&(stored.this.clone(), stored.name.clone())) {
+                    transaction = transaction.assert(stored.clone());
+                }
             }
         }
         transaction

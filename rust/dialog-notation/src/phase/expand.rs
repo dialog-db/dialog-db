@@ -444,6 +444,7 @@ pub struct Rule {
 
 impl Rule {
     /// What a form it takes becomes: its templates, as written.
+    #[cfg(feature = "repository")]
     pub(crate) fn templates(&self) -> &[Syntax] {
         match &self.answer {
             Answer::Syntax(templates) => templates,

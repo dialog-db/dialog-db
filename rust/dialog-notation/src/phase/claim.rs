@@ -1251,6 +1251,25 @@ impl Claim {
     }
 }
 
+/// Whether writing its type in a use of `value`, which writes none, is
+/// enough to choose any one of `claims`: each is of a type of one word, and
+/// a variable of that type fits no other of them.
+fn told_apart(claims: &[&Claim], value: &Syntax) -> bool {
+    matches!(value, Syntax::Variable(_) | Syntax::Blank)
+        && claims.iter().all(|claim| {
+            let word = match &claim.value {
+                Type::Word(word) => word.as_str(),
+                Type::Keyword => "keyword",
+                _ => return false,
+            };
+            let typed = super::apply(word, vec![Syntax::Variable("x".into())]);
+            let mut fits = claims
+                .iter()
+                .filter(|claim| claim.value.misfit(&typed).is_none());
+            fits.next().is_some() && fits.next().is_none()
+        })
+}
+
 /// The listing of every case `kinds` list, sorted, so neither the order
 /// of `kinds` nor of a listing's cases changes it. `None` where one of
 /// them is no listing.
@@ -2126,29 +2145,36 @@ impl Relations {
     /// type and different relations, or of one relation, one value a
     /// subject and many. Which claims those are does not turn on the order
     /// they are given in, nor on which this analyzer held.
+    #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
+        // A concept is one whatever shape the definitions known here have.
+        let one = |claim: &Claim| match claim.concept {
+            true => claim.shaped(Type::Any),
+            false => claim.clone(),
+        };
         let mut all: BTreeMap<String, Claim> = held
             .flatten()
-            .filter(|claim| !claim.concept)
-            .map(|claim| (claim.refers(), claim.clone()))
+            .map(one)
+            .map(|claim| (claim.refers(), claim))
             .collect();
         let mut fresh = Vec::new();
         for claim in claims {
-            let entity = claim.refers();
-            if let std::collections::btree_map::Entry::Vacant(entry) = all.entry(entity) {
-                entry.insert(claim.clone());
+            let known = one(&claim);
+            if let std::collections::btree_map::Entry::Vacant(entry) = all.entry(known.refers()) {
+                entry.insert(known);
                 fresh.push(claim);
             }
         }
-        let cases = |kind: &Type| match kind {
-            Type::Enum(cases) => Some(cases.iter().cloned().collect::<BTreeSet<_>>()),
-            _ => None,
-        };
-        let alike = |one: &Type, other: &Type| match (cases(one), cases(other)) {
-            (Some(one), Some(other)) => one == other,
-            _ => one == other,
+        // One type is one whatever order its cases and members are in, at
+        // any depth, as the value it is stored as says.
+        let alike = |one: &Type, other: &Type| {
+            one == other
+                || matches!(
+                    (crate::claimed::data(one), crate::claimed::data(other)),
+                    (Ok(one), Ok(other)) if one == other
+                )
         };
         let open = all.values().enumerate().any(|(at, one)| {
             all.values().skip(at + 1).any(|other| {
@@ -2160,8 +2186,9 @@ impl Relations {
             })
         });
         if open {
+            let lines: BTreeSet<String> = all.values().map(Claim::line).collect();
             self.contested
-                .insert(name.to_string(), all.values().map(Claim::line).collect());
+                .insert(name.to_string(), lines.into_iter().collect());
             return Vec::new();
         }
         for claim in &fresh {
@@ -2278,6 +2305,13 @@ impl Relations {
     /// it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
     ///
+    /// That choice by type is between claims the author wrote. Where one of
+    /// those the use fits came from the database ([`supply`](Self::supply)),
+    /// none is chosen: a peer may have written it since, and what the
+    /// document reads and writes would change with nothing said. It is
+    /// [`Error::Contested`], unless a type tells the claims apart and only
+    /// has to be written.
+    ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
@@ -2290,7 +2324,20 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let claims: Vec<&Claim> = self.claims(name).iter().collect();
+        let declared = self.claims(name);
+        // A claim written for the relation a concept derives into says what
+        // the relation holds: the concept is no second meaning of the name.
+        let written_for = |concept: &Claim| {
+            declared.iter().any(|claim| {
+                !claim.concept
+                    && claim.the == concept.the
+                    && claim.cardinality == concept.cardinality
+            })
+        };
+        let claims: Vec<&Claim> = declared
+            .iter()
+            .filter(|claim| !(claim.concept && written_for(claim)))
+            .collect();
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
@@ -2319,6 +2366,15 @@ impl Relations {
                 None,
                 Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
+            (several, _)
+                if several.iter().any(|claim| self.supplied.contains(claim))
+                    && !told_apart(several, value) =>
+            {
+                Err((
+                    None,
+                    Error::Contested(format!(":{name}"), listed(several, &Claim::line)),
+                ))
+            }
             (several, _) => {
                 // A type written is the claim's of exactly that type:
                 // `(text ?x)` is held by a claim of `any` too.

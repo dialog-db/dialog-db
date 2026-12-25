@@ -1,36 +1,49 @@
 //! A claim as it is stored, so that a document that does not write it can
 //! be read against the database that holds it.
 //!
-//! What is stored is one map of plain data, no form of the notation: the
-//! relation in full, whether it holds many values a subject, and the type
-//! of a value.
+//! What is stored is one map of plain data, no form of the notation, of
+//! three entries, each key a text:
+//!
+//! | key | value |
+//! |---|---|
+//! | `"the"` | the relation in full, a symbol: `app.todo/title`. A keyed collection is kept in a domain and has no name of its own: the symbol is the domain after a slash, `/app.todo.list` |
+//! | `"many"` | a boolean: whether a subject holds many values |
+//! | `"type"` | the type of a value, as data |
 //!
 //! | a type | as data |
 //! |---|---|
 //! | a word, `any`, `keyword` | its text, `"integer"` |
-//! | an enum, `[:todo :done]` | the set of its cases |
+//! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
 //! | a keyed collection, `{text entity}` | `{"key" "text" "value" "entity"}` |
 //!
 //! The entity is `claim:` and the reference of that map, so a claim is one
 //! claim whatever it is called and in whatever order its members were
-//! written. Its short name is a fact beside it, `dialog.meta/name`, with
+//! written. `tests/claimed_names.rs` holds the entity of a claim of each
+//! type, spelled out. Its short name is a fact beside it, `dialog.meta/name`, with
 //! neither the star, which the map says, nor the `!` of the channel. A
 //! claim may have several, and one name may be several claims'.
 //!
 //! What a concept declares for itself is stored as no claim: no author
-//! wrote it, and it is worked out again whenever the concept is defined.
+//! wrote it, and it is worked out again whenever the concept is defined. A
+//! document that names the concept finds it by its rules
+//! ([`check_on`](crate::check_on)).
 
 use std::str::FromStr;
 
 use base58::ToBase58;
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
-use dialog_corpus::{Cardinality as Kept, Composite, CompositeKind, Entity, Relation, Value};
+use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
-use crate::phase::claim::{Cardinality, Field, Type, bare};
-use crate::phase::{Claim, apply, keyword};
+use crate::phase::claim::{Cardinality, Type, bare};
+use crate::phase::{Claim, keyword};
 use crate::{Error, Syntax};
+
+#[cfg(feature = "repository")]
+mod read;
+#[cfg(feature = "repository")]
+pub(crate) use read::read;
 
 /// The scheme of the entity a claim is stored as.
 const SCHEME: &str = "claim:";
@@ -146,104 +159,8 @@ pub(crate) fn called(name: &str) -> Option<Value> {
     }
 }
 
-/// The claim stored under `this` as `value`, by the short name `name`.
-///
-/// Whoever wrote it, it is taken only where it is a claim a document could
-/// have written, and `this` is the entity that claim is stored as.
-pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, Aside> {
-    if entity(value).ok().as_ref() != Some(this) {
-        return Err(Aside::Foreign);
-    }
-    let claim = form(name, value)
-        .and_then(|form| Claim::read(&form).ok())
-        .ok_or(Aside::Unread)?;
-    match StoredClaim::of(&claim) {
-        Ok(stored) if stored.this == *this => Ok(claim),
-        _ => Err(Aside::Unread),
-    }
-}
-
-/// The form of the claim `value` is, by the short name `name`: `None`
-/// where it is none.
-fn form(name: &str, value: &Value) -> Option<Syntax> {
-    let (Value::Symbol(the), Value::Boolean(many), kind) = (
-        member(value, "the")?,
-        member(value, "many")?,
-        member(value, "type")?,
-    ) else {
-        return None;
-    };
-    let name = match many {
-        true => format!("{name}*"),
-        false => name.to_string(),
-    };
-    let head = Syntax::Application(
-        Box::new(keyword(&name)),
-        crate::syntax::Parameters {
-            items: vec![kind_of(&kind)?.form()],
-            terms: Default::default(),
-        },
-    );
-    let the = the.as_str();
-    let the = keyword(the.strip_prefix('/').unwrap_or(the));
-    Some(apply("claim", vec![head, the]))
-}
-
-/// The type `value` says, by [`data`]. What it gives is read again as a
-/// claim's before it is used, so a word that is none is found there.
-fn kind_of(value: &Value) -> Option<Type> {
-    if let Value::String(word) = value {
-        return Some(match word.as_str() {
-            "any" => Type::Any,
-            "keyword" => Type::Keyword,
-            word => Type::Word(word.to_string()),
-        });
-    }
-    let Value::Composite(composite) = value else {
-        return None;
-    };
-    if composite.kind() == CompositeKind::Set {
-        let cases = composite.items().map(|case| match case {
-            Value::Entity(case) => case.as_str().strip_suffix(':').map(str::to_string),
-            _ => None,
-        });
-        return cases.collect::<Option<Vec<_>>>().map(Type::Enum);
-    }
-    if let Some(Value::Composite(members)) = member(value, "record") {
-        let mut fields = Vec::new();
-        for (name, held) in members.entries() {
-            let Value::String(name) = name else {
-                return None;
-            };
-            let option = member(&held, "option");
-            let optional = option.is_some();
-            // A claim's record holds no record: a member's type is a word
-            // or a set, and what nests deeper is none.
-            let kind = match option.unwrap_or(held) {
-                kind @ Value::String(_) => kind_of(&kind)?,
-                Value::Composite(cases) if cases.kind() == CompositeKind::Set => {
-                    kind_of(&Value::Composite(cases))?
-                }
-                _ => return None,
-            };
-            fields.push((name, Field { kind, optional }));
-        }
-        return Some(Type::Record(fields));
-    }
-    let (Value::String(key), held) = (member(value, "key")?, member(value, "value")?) else {
-        return None;
-    };
-    if member(&held, "key").is_some() || member(&held, "record").is_some() {
-        return None;
-    }
-    Some(Type::Keyed {
-        key,
-        value: Box::new(kind_of(&held)?),
-    })
-}
-
 /// `kind` as plain data.
-fn data(kind: &Type) -> Result<Value, Error> {
+pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
     let text = |word: &str| Value::String(word.to_string());
     Ok(match kind {
         Type::Any => text("any"),
@@ -298,15 +215,4 @@ fn map<const N: usize>(entries: [(&str, Value); N]) -> Result<Value, Error> {
 fn composite(made: Result<Composite, dialog_corpus::CompositeError>) -> Result<Value, Error> {
     made.map(Value::Composite)
         .map_err(|error| Error::Refused(error.to_string()))
-}
-
-/// What the map `value` holds under `key`.
-fn member(value: &Value, key: &str) -> Option<Value> {
-    let Value::Composite(composite) = value else {
-        return None;
-    };
-    composite
-        .entries()
-        .find(|(held, _)| matches!(held, Value::String(held) if held == key))
-        .map(|(_, value)| value)
 }

@@ -12,6 +12,15 @@
 //! - One claim, or several a use can tell apart by type: used. Several it
 //!   cannot: the use is refused with the claims to choose from
 //!   ([`Error::Contested`](crate::Error::Contested)).
+//! - A concept no claim is written for is found by the rules that define it:
+//!   they derive into the relation its name makes, `concept.todo/card` of
+//!   `:todo/card*`. Two definitions, whoever wrote them, are of one relation.
+//!   A claim of the name under another relation beside it leaves the name
+//!   open; one written for that relation says what it holds.
+//!
+//! What is found is which relation a name means, and of a concept nothing
+//! more. The shape its definitions give is not taken, so a rule that reads it
+//! is one rule, whichever definitions have arrived.
 //!
 //! What applying the document reads first, whatever the names come to, is
 //! read beside the names: the index of the rules, and what the entities
@@ -33,16 +42,18 @@ use dialog_corpus::{Entity, Value};
 use dialog_query::Term;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
-use futures_util::future::{join, join_all, try_join_all};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
+use futures_util::future::{join, join_all, try_join, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::{Checked, check, check_forms};
 use crate::claimed::{self, Aside, SetAside, Taken};
+use crate::compile::Step;
+use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
-use crate::phase::claim::{Claim, attribute_shape, bare};
+use crate::phase::claim::{Cardinality, Claim, INFERRED, Type, attribute_shape, bare};
 use crate::store::Read;
 use crate::syntax::Syntax;
 use crate::written::Segment;
@@ -101,7 +112,7 @@ async fn against<S: Read<E>, E: Reader>(
         }
     }
     let mut checked = check(supplied.as_ref().unwrap_or(analyzer), text);
-    for aside in &held.set_aside {
+    for aside in held.set_aside.iter().take(WARNED) {
         let path = wanted
             .get(&aside.name)
             .map(|at| vec![Segment::Item(*at)])
@@ -109,6 +120,15 @@ async fn against<S: Read<E>, E: Reader>(
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);
         checked.diagnostics.push(warning);
+    }
+    if let Some(more @ 1..) = held.set_aside.len().checked_sub(WARNED) {
+        let message = format!(
+            "{more} more names in the database that name no claim this document could use are set \
+             aside"
+        );
+        checked
+            .diagnostics
+            .push(Diagnostic::warned(None, Vec::new(), message));
     }
     checked.taken = taken;
     checked.set_aside = held.set_aside;
@@ -147,7 +167,42 @@ async fn held<S: Read<E>, E: Reader>(
             Ok::<_, EvaluationError>((name.clone(), of))
         })
     });
-    let named: Vec<(String, BTreeSet<Entity>)> = try_join_all(named).await?;
+    // A concept no claim is written for keeps its rows under a relation of
+    // its own name, so its rules say it is there: nothing else is stored of
+    // it, and nothing is left of it once they are retracted.
+    let defined = names.iter().filter_map(|name| {
+        let on = on_entity(&concept_of(name).parse().ok()?)?;
+        let index = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(derives_attr())),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on)),
+            Term::var("cause"),
+        );
+        Some(async move {
+            let rows = store.read(index, &[], env).await?.rows;
+            let of: BTreeSet<Entity> = rows.into_iter().map(|row| row.of).collect();
+            Ok::<_, EvaluationError>((name, of))
+        })
+    });
+    let (named, defined): (Vec<(String, BTreeSet<Entity>)>, Vec<_>) =
+        try_join(try_join_all(named), try_join_all(defined)).await?;
+    let concepts = defined.iter().flat_map(|(name, of)| {
+        of.iter().map(move |of| async move {
+            let source = dialog_query::Relation::from(source_attr());
+            let body = AttributeQueryAll::new(
+                Term::from(source),
+                Term::from(of.clone()),
+                Term::var("is"),
+                Term::var("cause"),
+            );
+            let rows = store.read(body, &[], env).await?.rows;
+            let many = rows.iter().filter_map(|row| match &row.is {
+                Value::Bytes(body) => concept_in(name, of, body),
+                _ => None,
+            });
+            Ok::<_, EvaluationError>(many.map(|many| (*name, many)).collect::<Vec<_>>())
+        })
+    });
     let entities: BTreeSet<&Entity> = named.iter().flat_map(|(_, of)| of).collect();
     let values = entities.into_iter().filter_map(|of| {
         let query = query(CLAIM_VALUE, Term::from(of.clone()), Term::var("is"))?;
@@ -157,8 +212,20 @@ async fn held<S: Read<E>, E: Reader>(
             Ok::<_, EvaluationError>((of, values))
         })
     });
-    let values: BTreeMap<&Entity, Vec<Value>> = try_join_all(values).await?.into_iter().collect();
+    let (values, concepts) = try_join(try_join_all(values), try_join_all(concepts)).await?;
+    let values: BTreeMap<&Entity, Vec<Value>> = values.into_iter().collect();
     let mut held = Held::default();
+    // Several definitions of one concept are one relation.
+    let concepts: BTreeSet<(&String, bool)> = concepts.into_iter().flatten().collect();
+    for (name, many) in concepts {
+        // Which relation the name means, and not what its definitions give:
+        // a rule that reads it is the same rule whichever of them are here.
+        let concept = match many {
+            true => Claim::inferred(&format!("{name}*"), Type::Any, Cardinality::Many),
+            false => Claim::inferred(name, Type::Any, Cardinality::One),
+        };
+        held.claims.entry(name.clone()).or_default().push(concept);
+    }
     for (name, of) in &named {
         for this in of {
             let stored = values.get(this).map(Vec::as_slice).unwrap_or_default();
@@ -186,6 +253,33 @@ async fn held<S: Read<E>, E: Reader>(
     Ok(held)
 }
 
+/// The relation a concept called `name` keeps its rows under where no claim
+/// is written for it.
+fn concept_of(name: &str) -> String {
+    format!("{INFERRED}.{name}")
+}
+
+/// Whether the rule `body`, stored as `of`, derives into the concept
+/// `name`, and if so whether a subject may have several values of it.
+/// `None` too of what is no rule: it answers nothing, so it defines none.
+fn concept_in(name: &str, of: &Entity, body: &[u8]) -> Option<bool> {
+    let rule = dialog_query::DeductiveRule::decode(body).ok()?;
+    if !rule.stored_as(of) {
+        return None;
+    }
+    let the = concept_of(name);
+    rule.conclusion()
+        .with()
+        .iter()
+        .find(|(_, attribute)| attribute.the().to_string() == the)
+        .map(|(_, attribute)| attribute.cardinality() == dialog_query::Cardinality::Many)
+}
+
+/// How many of the names set aside are warned of one by one: a peer may
+/// have written any number. [`Checked::set_aside`](crate::Checked::set_aside)
+/// has them all.
+const WARNED: usize = 8;
+
 /// How many entities a document writes are read ahead. A document of more
 /// waits for the rest as it is applied, one round trip together.
 const AHEAD: usize = 64;
@@ -211,15 +305,53 @@ async fn ahead<S: Read<E>, E: Reader>(
     else {
         return;
     };
-    let rules = [on_attr(), derives_attr()].map(|index| {
-        AttributeQueryAll::new(
-            Term::from(dialog_query::Relation::from(index)),
-            Term::var("of"),
-            Term::Constant(Value::Entity(on.clone())),
-            Term::var("cause"),
-        )
+    // What the document claims itself is asked for when it is applied
+    // ([`standing`]).
+    let claims = trees.iter().filter_map(|tree| {
+        let form = match tree {
+            Syntax::Said(form, _) => form,
+            form => form,
+        };
+        (form.applies() == Some("claim")).then_some(())?;
+        let stored = claimed::StoredClaim::of(&Claim::read(form).ok()?).ok()?;
+        Some(facts_of(&stored.this))
     });
-    let entities = written(trees).into_iter().take(AHEAD).filter_map(|of| {
+    let claims = join_all(claims.map(|query| async move {
+        let _ = store.read(query, &[], env).await;
+    }));
+    join(warm([on], written(trees), store, env), claims).await;
+}
+
+/// Every fact of `of`.
+fn facts_of(of: &Entity) -> AttributeQueryAll {
+    AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(of.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    )
+}
+
+/// Read the entries of the rules' indexes for each of `on`, and one fact of
+/// each of `written`, all together: what a commit and an answer read first.
+/// What it answers is dropped, as is a failure.
+async fn warm<S: Read<E>, E: Reader>(
+    on: impl IntoIterator<Item = Entity>,
+    written: BTreeSet<Entity>,
+    store: &S,
+    env: &E,
+) {
+    let rules = on.into_iter().flat_map(|on| {
+        [on_attr(), derives_attr()].map(|index| {
+            AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(index)),
+                Term::var("of"),
+                Term::Constant(Value::Entity(on.clone())),
+                Term::var("cause"),
+            )
+        })
+    });
+    let entities = written.into_iter().take(AHEAD).filter_map(|of| {
         Some(AttributeQueryAll::new(
             Term::from(META_NAME.parse::<dialog_query::Relation>().ok()?),
             Term::from(of),
@@ -232,6 +364,71 @@ async fn ahead<S: Read<E>, E: Reader>(
         let _ = store.read(query, &[], env).await;
     }))
     .await;
+}
+
+/// The claims `checked` makes that `store` holds, each by its entity and
+/// its short name: a claim is named by what it says, so one that is there
+/// need not be written again, and a document that claims what is claimed
+/// already and only reads changes nothing.
+///
+/// They are asked for together, and beside them what applying the document
+/// reads first, so that asking makes no round trip of its own
+/// (`tests/evaluation_trips.rs`). One the document also retracts is not
+/// asked for, nor is one held where the read fails: both are written.
+pub(crate) async fn standing<S: Read<E>, E: Reader>(
+    checked: &Checked,
+    store: &S,
+    env: &E,
+) -> BTreeSet<(Entity, String)> {
+    let retracted: BTreeSet<&Entity> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Unrule(of) => Some(of),
+            _ => None,
+        })
+        .collect();
+    let claims: Vec<_> = checked
+        .declarations()
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Claim(claim) if !retracted.contains(&claim.stored.this) => Some(claim),
+            _ => None,
+        })
+        .collect();
+    if claims.is_empty() {
+        return BTreeSet::new();
+    }
+    let held = join_all(claims.iter().map(|claim| async move {
+        let stored = &claim.stored;
+        let facts = store
+            .read(facts_of(&stored.this), &[], env)
+            .await
+            .ok()?
+            .rows;
+        let named = claimed::called(&stored.name)?;
+        let holds = |the: &str, is: &Value| {
+            facts
+                .iter()
+                .any(|fact| fact.the().to_string() == the && fact.is == *is)
+        };
+        (holds(CLAIM_VALUE, &stored.value) && holds(META_NAME, &named))
+            .then(|| (stored.this.clone(), stored.name.clone()))
+    }));
+    let on = claims
+        .iter()
+        .take(AHEAD)
+        .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?));
+    let written = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+            _ => None,
+        })
+        .collect();
+    let (held, ()) = join(held, warm(on, written, store, env)).await;
+    held.into_iter().flatten().collect()
 }
 
 /// The entities `trees` write facts about by their own name, each once.

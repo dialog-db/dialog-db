@@ -34,6 +34,9 @@ const HELD: usize = 400;
 /// storing them leaves the tree as deep as it was.
 const FACTS: usize = 20;
 
+/// A concept no claim is written for.
+const CONCEPT: &str = "(concept (?t :k7/card* {:v ?x}) (?t :k7/v ?x))\n";
+
 /// Where a document's names come from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Names {
@@ -58,6 +61,35 @@ fn uses(at: usize) -> String {
     format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at}-3 :k{at}/v ?x))\n")
 }
 
+fn reads(at: usize) -> String {
+    format!("(select (id:{at}-3 :k{at}/v ?x))\n")
+}
+
+/// The documents that claim names the database holds claims of, each beside
+/// the same document without them.
+fn claiming() -> Vec<(&'static str, String, String)> {
+    let names = || (0..16).map(|at| at * 23);
+    let all = |form: fn(usize) -> String| -> (String, String) {
+        (
+            names().map(|at| claim(at) + &form(at)).collect(),
+            names().map(form).collect(),
+        )
+    };
+    let (reads_all, only_reads) = all(reads);
+    let (uses_all, only_uses) = all(uses);
+    vec![
+        ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
+        ("16 claims, 16 selects", reads_all, only_reads),
+        ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
+        ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
+        (
+            "1 claim, another name read",
+            claim(7) + &reads(99),
+            reads(99),
+        ),
+    ]
+}
+
 /// The documents measured.
 fn documents() -> Vec<(&'static str, String)> {
     let names = || (0..16).map(|at| at * 23);
@@ -67,6 +99,14 @@ fn documents() -> Vec<(&'static str, String)> {
             names().map(|at| claim(at) + &uses(at)).collect(),
         ),
         ("one name", uses(7)),
+        (
+            "a concept by its name",
+            "(select (id:7-3 :k7/card* ?r))".to_string(),
+        ),
+        (
+            "a concept and a write",
+            uses(9) + "(select (id:7-3 :k7/card* {:v ?x}))",
+        ),
         ("16 names", names().map(uses).collect()),
         (
             "rule and effect",
@@ -121,7 +161,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let claims: String = (0..HELD).map(claim).collect();
+    let claims: String = (0..HELD).map(claim).collect::<String>() + CONCEPT;
     let mut held = claims.clone();
     held.push_str("(assert (id:0 :k0/v \"first\"))");
     let mut author = Analyzer::new()?;
@@ -276,6 +316,36 @@ async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
                 println!("{layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}");
                 if stored.trips > told.trips {
                     dearer.push((layers, name, stored.trips - told.trips));
+                }
+            }
+        }
+    }
+    assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A document that claims names the database holds the claims of already
+/// takes no more round trips than the same document without the claims, by
+/// an analyzer told them: a claim that is there is asked for beside what
+/// the document reads, and not written again.
+#[tokio::test(start_paused = true)]
+async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut dearer = Vec::new();
+    for layers in [1, 3] {
+        for ahead in [false, true] {
+            for (name, claims, without) in claiming() {
+                let without = cost(&without, Names::Told, layers, ahead).await?;
+                for names in [Names::Told, Names::Stored] {
+                    let with = cost(&claims, names, layers, ahead).await?;
+                    // Seen with `--nocapture`.
+                    println!(
+                        "{layers} layers, ahead {ahead}, {name}, {names:?}: without {without:?}, \
+                         with {with:?}"
+                    );
+                    if with.trips > without.trips {
+                        dearer.push((layers, ahead, name, names, with.trips - without.trips));
+                    }
                 }
             }
         }

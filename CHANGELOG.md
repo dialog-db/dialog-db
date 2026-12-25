@@ -3163,7 +3163,11 @@ What this changes for you:
   `Error::Contested`, with the claims to choose from: two of one type under
   different relations, or one relation claimed one value a subject and many.
   Write the one you mean in the document. Claims of different types stand
-  beside each other, told apart by a use as in one document.
+  beside each other, told apart by a use that fits one of them, `(text ?x)`
+  of a claim of `text` and one of `natural`. A use that fits two is refused
+  too, though it writes the type of one: `(text ?x)` where one is of `text`
+  and one of `any`. In one document the claim of that type is taken, as
+  before.
 - **A claim a peer syncs can make a name ambiguous.** That refuses text checked
   anew that uses the name without claiming it, a document you evaluated before
   included. No stored rule, open query or stored fact changes. A host that
@@ -3176,12 +3180,12 @@ What this changes for you:
   either. It takes neither a `*` nor a `!`. It and `@my/tag` on a claim are said
   of the claim's own entity, `claim:…`, no longer of the attribute's.
 - `(retract claim:…)` takes a claim back, with its names.
+- A claim that is stored is not written again, so a document of claims and
+  reads makes no revision when it is evaluated again.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
   `Claim::refers` gives the entity the claim is stored as.
-- What a concept declares for itself is not stored as a claim. To use a
-  concept by its name in a later document, write a claim of it beside its
-  definition, `(claim (:todo/card* {:title text}) :app.todo/card)`, or define
-  it again there. A claim written later, under another relation, reads nothing.
+- What a concept declares for itself is not stored as a claim. The concept is
+  found by its rules ([#1670](https://github.com/dialog-db/dialog-db/pull/1670)).
 
 Why: what a name means belongs with the data it names, where every replica
 reads the same.
@@ -3772,6 +3776,35 @@ What this changes for you:
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
+
+### A concept is found by its name in a later document
+
+[#1670](https://github.com/dialog-db/dialog-db/pull/1670), for [#1652](https://github.com/dialog-db/dialog-db/issues/1652).
+
+`check_on` finds a concept no claim is written for by the rules that define it:
+
+```clj
+; one document
+(claim (:todo/title text) :app.todo/title)
+(concept (?t :todo/card* {:title ?x}) (?t :todo/title ?x))
+
+; a later one, on this replica or on another that synced it
+(select (?t :todo/card* ?r))
+```
+
+What this changes for you:
+
+- A concept needs no claim to be used by its name. Its name goes when its rules
+  are retracted.
+- Several definitions of one name, whoever wrote them, are one relation. A rule
+  that reads it is the same rule whichever of them have arrived.
+- A claim of the name under another relation beside the concept leaves the name
+  open, `Error::Contested`. That is so too where you defined the concept with no
+  claim and later claim it under a relation of your own: retract the first
+  definition, or write in the document the line the refusal gives.
+
+Why: the name of a concept was known only to the document that defined it, and
+the refusal's advice, to declare a claim, answered nothing.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 
