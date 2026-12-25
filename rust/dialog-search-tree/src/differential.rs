@@ -241,6 +241,26 @@ pub enum Prefetch {
     Eager,
 }
 
+/// Which changes of a comparison its caller wants
+/// ([`PersistentTree::compare_within`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wanted {
+    /// All of them: what turns the source into the target.
+    #[default]
+    Difference,
+    /// The entries the target holds and the source does not, or holds with
+    /// another value, as [`Change::Add`]s.
+    ///
+    /// No block of the source is fetched for it: where one is not in the
+    /// local archive, the entries of the target it could have been compared
+    /// with are all reported, those both trees hold among them. So this costs
+    /// no block more than reading the target whole, and what a caller gets is
+    /// a superset of what differs, which suits one that applies the entries to
+    /// the source or screens them against it. What the source alone holds is
+    /// not reported.
+    Additions,
+}
+
 /// How [`TreeDifference`]'s comparison acquires the blocks it reads: the
 /// public [`Prefetch`] choices, and in tests the walk reading block by block
 /// that planning replaced, kept as the reference the planned walk must match
@@ -2420,16 +2440,16 @@ where
     }
 
     /// [`compute_within_with`](Self::compute_within_with) for a caller that
-    /// wants only what the target adds to the source: the source is read as
-    /// far as the local archive holds it ([`MissingBlocks::Boundary`]) and
+    /// wants what `wanted` says. For [`Wanted::Additions`] the source is read
+    /// as far as the local archive holds it ([`MissingBlocks::Boundary`]) and
     /// none of it is fetched.
-    pub(crate) async fn compute_additions<D>(
+    pub(crate) async fn compute_wanted<D>(
         source_tree: &PersistentTree<Key, Value, D>,
         target_tree: &PersistentTree<Key, Value, D>,
-        source_storage: &'a Env,
-        target_storage: &'a Env,
+        (source_storage, target_storage): (&'a Env, &'a Env),
         scope: &[core::ops::RangeInclusive<Key>],
         prefetch: Prefetch,
+        wanted: Wanted,
     ) -> Result<TreeDifference<'a, Key, Value, Env>, DialogSearchTreeError>
     where
         D: Distribution,
@@ -2441,7 +2461,10 @@ where
             target_storage,
             Some(Scope::new(scope)),
             MissingPolicy {
-                source: MissingBlocks::Boundary,
+                source: match wanted {
+                    Wanted::Difference => MissingBlocks::Deny,
+                    Wanted::Additions => MissingBlocks::Boundary,
+                },
                 target: MissingBlocks::Deny,
             },
             prefetch.into(),
@@ -8533,7 +8556,14 @@ mod tests {
                     theirs.store(block.clone());
                 }
                 let additions: Vec<_> = source
-                    .additions_within(&target, &everything, held, &theirs, Prefetch::Eager)
+                    .compare_within(
+                        &target,
+                        &everything,
+                        held,
+                        &theirs,
+                        Prefetch::Eager,
+                        crate::Wanted::Additions,
+                    )
                     .try_collect()
                     .await?;
                 let read = theirs.take_journal();
