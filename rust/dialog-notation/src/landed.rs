@@ -7,7 +7,7 @@ use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::source_attr;
-use dialog_query::{Relation, Term};
+use dialog_query::{Relation, Term, the};
 use dialog_repository::Branch;
 use futures_util::future::try_join_all;
 
@@ -17,7 +17,7 @@ use crate::diagnostic::{Diagnostic, Severity};
 use crate::live::Reader;
 use crate::store::Read;
 use crate::written::Segment;
-use crate::{Error, Syntax, parse_document};
+use crate::{Error, Meta, Syntax, parse_document};
 
 /// The forms of a document set aside, with what was said of each.
 type Aside = BTreeMap<usize, Vec<Diagnostic>>;
@@ -70,12 +70,14 @@ const ANEW: usize = 4;
 /// wrote is on the branch, however its text would read now. Nor is a form for
 /// what is said of it, `@key value`, which are facts too.
 ///
-/// Of the branch it asks only whether it holds the rules the documents come
-/// to, all together. Where forms are not in force as first read, it asks the
-/// same, in one round more, of the rules that each comes to when read by the
-/// other claims of the names it writes, at most 64 ways a document, whether
-/// or not one reads what another defines. A few rounds may follow, where what
-/// is found changes how others read.
+/// Of the branch it asks whether it holds the rules the documents come to,
+/// all together, and what the effects among them are called, which a revoke
+/// finds them by: a text says a name that may be taken since. Where forms are
+/// not in force as first read, it asks the first, in one round more, of the
+/// rules that each comes to when read by the other claims of the names it
+/// writes, at most 64 ways a document, whether or not one reads what another
+/// defines. A few rounds may follow, where what is found changes how others
+/// read.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: of a word of the notation, or of a view's shape, that two
@@ -194,7 +196,12 @@ pub async fn landed<E: Reader>(
             again |= aside.len() > set;
         }
         if !again {
+            let effects = settled.documents.iter();
+            let effects = effects.flat_map(|document| document.landing.effects());
+            let effects = effects.filter(|rule| held.get(*rule) == Some(&true));
+            let names = called(branch, effects.cloned().collect(), env).await?;
             *analyzer = settled.analyzer;
+            names.into_iter().for_each(|said| analyzer.call(said));
             let mut documents = settled.documents;
             for (document, forms) in documents.iter_mut().zip(&readings.says) {
                 let silent = |said: &Diagnostic| {
@@ -255,6 +262,33 @@ async fn holding<E: Reader>(
         Ok((rule, !found.rows.is_empty()))
     }))
     .await
+}
+
+/// What `branch` says that each of `effects` is called, all asked for
+/// together: a revoke by a name finds an effect by it.
+async fn called<E: Reader>(
+    branch: &Branch,
+    effects: BTreeSet<Entity>,
+    env: &E,
+) -> Result<Vec<Meta>, EvaluationError> {
+    let names = try_join_all(effects.into_iter().map(|effect| async move {
+        let names = AttributeQueryAll::new(
+            Term::from(the!("dialog.meta/name")),
+            Term::from(effect),
+            Term::var("is"),
+            Term::var("cause"),
+        );
+        branch.read(names, &[], env).await
+    }))
+    .await?;
+    let names = names.into_iter().flat_map(|read| read.rows);
+    Ok(names
+        .map(|claim| Meta {
+            the: claim.the.clone().into(),
+            of: claim.of.clone(),
+            is: claim.is.clone(),
+        })
+        .collect())
 }
 
 /// Set aside each form of `document`, of its `trees`, that comes to rules

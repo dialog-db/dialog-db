@@ -867,6 +867,54 @@ async fn it_keeps_a_concept_written_again_whose_name_is_claimed_since() -> Resul
     Ok(())
 }
 
+/// A host that opens the branch knows what its effects are called: what the
+/// branch says, not what the texts do, as a name may be taken since. So a
+/// revoke by a name takes of them what it takes for the host that stayed open.
+#[dialog_common::test]
+async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
+    let claims = "(claim (:task/done boolean) :app.task/done)
+(claim (:task/end {:item entity}) :app.task/end)";
+    let effect = |name: &str| {
+        format!(
+            "(effect (?c :task/end! {{:item ?t}}) @name :app.e/{name} (assert (?t :task/done true)))"
+        )
+    };
+    let (first, second) = (effect("first"), effect("second"));
+    let gone = "(retract (effect :task/end! @name :app.e/first))";
+    let texts = [claims, &first, &second, gone];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut open = Analyzer::new()?;
+    for text in texts {
+        let checked = taken(check(&open, text))?;
+        apply(&mut open, &branch, &checked, &env).await?;
+    }
+    let send = "(assert (:task/end! {:item t:1}))";
+    let warned = |analyzer: &Analyzer| check(analyzer, send).diagnostics().len();
+    for order in orders(&texts) {
+        let mut opened = Analyzer::new()?;
+        for document in landed(&mut opened, &branch, &order, &env).await? {
+            taken(document)?;
+        }
+        assert_eq!(warned(&opened), 0, "{order:?}");
+        // The name taken already takes nothing, and the last one all.
+        for (name, left) in [("first", 0), ("second", 1)] {
+            let revoke = format!("(retract (effect :task/end! @name :app.e/{name}))");
+            let mut kept = open.clone();
+            for analyzer in [&mut opened, &mut kept] {
+                let checked = taken(check(analyzer, &revoke))?;
+                analyzer.applied(&checked);
+                assert_eq!(warned(analyzer), left, "{name}: {order:?}");
+            }
+            if name == "first" {
+                open = kept;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Documents that one branch holds and a host that opens it once lost, or
 /// read as another author's, each shrunk from a random branch: every form of
 /// them stands, and comes to the rule its author stored.
@@ -883,7 +931,7 @@ async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
             "(claim (:a/x text) :app.one/ax)",
             "(claim (:a/y text) :app.one/ay)",
             "(concept (?t :b/z ?n) (?t :a/x ?n))",
-            r#"(effect (?t :b/z _) :name :app.e/bz (assert (?t :a/y "e")))"#,
+            r#"(effect (?t :b/z _) @name :app.e/bz (assert (?t :a/y "e")))"#,
             "(concept (?t :a/y ?n) (?t :b/z {:left ?n}))",
         ]],
         &[
@@ -989,7 +1037,7 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
                         )
                     }
                     1 | 2 => format!(
-                        r#"(effect (?t :{read} _) :name :app.e/{own} (assert (?t :{name} "e")))"#
+                        r#"(effect (?t :{read} _) @name :app.e/{own} (assert (?t :{name} "e")))"#
                     ),
                     _ => {
                         let mut value = || ["?n", "?n", "{:left ?n}"][dice.roll(3)];

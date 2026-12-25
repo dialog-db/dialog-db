@@ -554,9 +554,18 @@ impl Landing {
             .iter()
             .filter_map(|ruled| match ruled {
                 Ruled::Keeps { at, rules, .. } => Some(rules.iter().map(|rule| (*at, rule))),
-                Ruled::Revokes(_) => None,
+                _ => None,
             })
             .flatten()
+    }
+
+    /// The effects it keeps on the branch.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &dialog_corpus::Entity> {
+        let effects = self.rules.iter().filter_map(|ruled| match ruled {
+            Ruled::Keeps { rules, tree, .. } if tree.applies() == Some("induce") => Some(rules),
+            _ => None,
+        });
+        effects.flatten()
     }
 
     /// The forms of the document that give other than they did in `before`,
@@ -621,7 +630,8 @@ impl Landing {
                 rules.retain(|rule| !gone.contains(rule));
                 !rules.is_empty()
             }
-            Ruled::Revokes(_) => true,
+            Ruled::Uncalls(rule) => !gone.contains(rule),
+            Ruled::Revokes(_) | Ruled::Calls(_) => true,
         });
         self
     }
@@ -1325,6 +1335,13 @@ impl Analyzer {
             self.rule(&called);
             self.ruled.push(called);
         }
+    }
+
+    /// Keep the name `said` gives an effect on the branch, as
+    /// [`keep_name`](Self::keep_name) keeps one a document says.
+    #[cfg(feature = "repository")]
+    pub(crate) fn call(&mut self, said: crate::Meta) {
+        self.rule(&Ruled::Calls(said));
     }
 
     /// Forget what `rule` was called: it was retracted, and every name
