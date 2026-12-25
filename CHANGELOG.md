@@ -203,6 +203,8 @@ What this changes for you:
   other, stays installed as before. The retraction takes back the
   earlier write, so the rule then counts from the save, on every replica
   alike.
+- A rule laid over a query that the branch already holds keeps its place
+  there too. It counted as the newest.
 - `ConceptRules::install_at` keeps the first install of a rule installed
   twice, not the last.
 - New: `FactView::first_standing`, since when a fact has held.
