@@ -1131,14 +1131,15 @@ pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
 ///
-/// A form refused for what is said of it defines nothing for the others
+/// A form refused once the document is analyzed, by the compiler, for what
+/// it clashes with or for what is said of it, defines nothing for the others
 /// either: they are read again without it, until a read refuses none so.
 fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usize>) -> Checked {
-    let mut unsaid: Vec<Vec<(usize, Diagnostic)>> = Vec::new();
+    let mut late: Vec<Vec<(usize, Diagnostic)>> = Vec::new();
     loop {
         match read_forms(analyzer, text, &passed) {
             Ok(mut checked) => {
-                for (at, mut diagnostic) in unsaid.into_iter().rev().flatten() {
+                for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
                     checked.say(diagnostic, at);
                 }
@@ -1146,14 +1147,14 @@ fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usi
             }
             Err(refused) => {
                 passed.extend(refused.iter().map(|(at, _)| *at));
-                unsaid.push(refused);
+                late.push(refused);
             }
         }
     }
 }
 
 /// One read of the forms of `text` but `passed`: what they come to, or the
-/// refusals of what is said of some of them, each with its form.
+/// refusals of those refused once all were analyzed, each with its form.
 fn read_forms(
     before: &Analyzer,
     text: &str,
@@ -1187,8 +1188,10 @@ fn read_forms(
                 _ => None,
             }),
     );
-    let failed = checked.declare(&trees, analyzer, &refused.union(passed).copied().collect());
-    refused.extend(failed);
+    let before_late = checked.diagnostics.len();
+    refused.extend(checked.declare(&trees, analyzer, &refused.union(passed).copied().collect()));
+    // The refusals from here on, for which the others are read again.
+    let mut late = checked.diagnostics.split_off(before_late);
     let mut compiled: Vec<(usize, Syntax, Vec<Step>)> = Vec::new();
     let described_trees: Vec<(Syntax, usize)> = analysis
         .analyzed
@@ -1217,9 +1220,7 @@ fn read_forms(
             Err(error) => {
                 refused.insert(*origin);
                 let shown = tree.to_string();
-                checked
-                    .diagnostics
-                    .push(compile_refusal(error, &shown, &trees, *origin));
+                late.push(compile_refusal(error, &shown, &trees, *origin));
             }
         }
     }
@@ -1232,47 +1233,32 @@ fn read_forms(
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
-        if !diagnostics.is_empty() {
-            let names = names(&analysis.analyzed);
-            return Err(diagnostics
-                .into_iter()
-                .map(|mut diagnostic| {
-                    spell(&mut diagnostic, &names);
-                    let at = match diagnostic.path.first() {
-                        Some(Segment::Item(at)) => *at,
-                        _ => 0,
-                    };
-                    (at, diagnostic)
-                })
-                .collect());
-        }
+        late.extend(diagnostics);
         facts = said;
     }
-    let kept = compiled
-        .iter()
-        .filter(|(origin, _, _)| !refused.contains(origin))
-        .flat_map(|(origin, _, steps)| steps.iter().map(|step| (step, *origin)));
-    for (origin, error) in clashes(kept, &trees) {
-        refused.insert(origin);
-        checked.diagnostics.push(Diagnostic::refused(
-            trees.get(origin).cloned(),
-            vec![Segment::Item(origin)],
-            error,
-        ));
+    // Only forms that stand clash.
+    if late.is_empty() {
+        let steps = compiled
+            .iter()
+            .flat_map(|(origin, _, steps)| steps.iter().map(|step| (step, *origin)));
+        late.extend(clashes(steps, &trees).into_iter().map(|(origin, error)| {
+            let written = trees.get(origin).cloned();
+            Diagnostic::refused(written, vec![Segment::Item(origin)], error)
+        }));
     }
-    // A shaped rule of a form refused is not kept for the selects after;
-    // one of a form kept is, though a refused form named its relation too.
-    for (origin, _, steps) in &compiled {
-        if refused.contains(origin) {
-            for step in steps {
-                if let Step::Shaped(shaped) = step {
-                    match prior.get(&shaped.name) {
-                        Some(kept) => analyzer.keep_shape(kept),
-                        None => analyzer.forget_shape(&shaped.name),
-                    }
-                }
-            }
-        }
+    if !late.is_empty() {
+        let names = names(&analysis.analyzed);
+        return Err(late
+            .into_iter()
+            .map(|mut diagnostic| {
+                spell(&mut diagnostic, &names);
+                let at = match diagnostic.path.first() {
+                    Some(Segment::Item(at)) => *at,
+                    _ => 0,
+                };
+                (at, diagnostic)
+            })
+            .collect());
     }
     // A form that asks lays the rules of its folds over its read alone
     // (`lay_folds`): nothing of it is kept on the branch.

@@ -464,6 +464,92 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
+/// A retraction may take back what no claim of the name types, so with a
+/// claim a peer wrote beside ours it says which it means, whichever of the
+/// two types the value.
+async fn a_retraction<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    for (at, (ours, theirs, value)) in [
+        ("integer", "text", "\"old\""),
+        ("integer", "text", "3"),
+        ("{:a text}", "{:a text :b text}", "{:a \"old\" :b \"old\"}"),
+        ("[:off :on]", "[:gone :on]", ":gone"),
+        ("any", "text", "\"old\""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ours = format!("(claim (:r{at}/v {ours}) :app.r{at}/v)");
+        let theirs = format!("(claim (:r{at}/v {theirs}) :peer.r{at}/v)");
+        desk.submit(&format!(
+            "(claim (:w{at}/ours any) :app.r{at}/v) (claim (:w{at}/theirs any) :peer.r{at}/v)
+             (assert (r:{at} :w{at}/ours {value} :w{at}/theirs {value})) {ours}"
+        ))
+        .await?;
+        let claim = stored(&theirs)?;
+        desk.arrive(|changes| claim.clone().assert(changes)).await?;
+        let retraction = format!("(retract (r:{at} :r{at}/v {value}))");
+        let before = desk.branch.revision();
+        let refused = desk.refused(&retraction).await?;
+        let mut lines = vec![ours.clone(), theirs.clone()];
+        lines.sort();
+        assert!(
+            matches!(&refused, Error::Contested(_, said) if *said == lines),
+            "{retraction}: {refused:?}"
+        );
+        assert_eq!(desk.branch.revision(), before);
+        // With the claim meant in the text, it takes back that one's alone.
+        desk.submit(&format!("{ours} {retraction}")).await?;
+        let left = |name: &str| format!("(select (r:{at} :w{at}/{name} ?x))");
+        assert_eq!(desk.submit(&left("ours")).await?.len(), 0, "{ours}");
+        assert_eq!(desk.submit(&left("theirs")).await?.len(), 1, "{ours}");
+    }
+    Ok(())
+}
+
+on_both!(
+    a_retraction,
+    it_refuses_a_retraction_a_peers_claim_could_take_on_a_volatile_branch,
+    it_refuses_a_retraction_a_peers_claim_could_take_on_a_filesystem_branch
+);
+
+/// A claim only a session layer holds goes with the session, so a document
+/// that claims it writes it.
+async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let title = "(claim (:todo/title text) :app.todo/title)";
+    let loud = "(claim (:todo/loud any) :app.todo/loud)";
+    let held = |claim: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        stored(claim)?.assert(&mut changes);
+        Ok(changes)
+    };
+    // In a stack's own layer.
+    let stack = desk.branch.stack().perform(desk.operator).await?;
+    let layer = dialog_repository::SESSION.parse::<Entity>()?;
+    stack.session(&layer)?.apply(held(title)?)?;
+    let analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &stack, title, desk.operator).await?;
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &analyzer, &checked, desk.operator).await?;
+    transaction.commit().perform(desk.operator).await?;
+    let titles = check_on(&analyzer, stack.primary(), TITLES, desk.operator).await?;
+    no_refusal(&titles);
+    // And in a branch's session overlay.
+    desk.branch.overlay().apply(held(loud)?)?;
+    desk.submit(loud).await?;
+    let gone = desk.branch.overlay().clone();
+    let mut changes = Changes::new();
+    stored(loud)?.retract(&mut changes);
+    gone.apply(changes)?;
+    no_refusal(&desk.check("(select (?t :todo/loud ?x))").await?);
+    Ok(())
+}
+
+on_both!(
+    a_claim_in_session,
+    it_writes_a_claim_a_session_alone_holds_on_a_volatile_branch,
+    it_writes_a_claim_a_session_alone_holds_on_a_filesystem_branch
+);
+
 on_both!(
     writes_a_claim_once,
     it_writes_a_claim_once_on_a_volatile_branch,

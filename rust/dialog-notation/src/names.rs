@@ -380,10 +380,11 @@ async fn warm<S: Read<E>, E: Reader>(
     .await;
 }
 
-/// The claims `checked` makes that `store` holds, each by its entity and
-/// its short name: a claim is named by what it says, so one that is there
-/// need not be written again, and a document that claims what is claimed
-/// already and only reads changes nothing.
+/// The claims `checked` makes that the primary of `store` holds, where a
+/// document writes them, each by its entity and its short name: a claim is
+/// named by what it says, so one that is there need not be written again,
+/// and a document that claims what is claimed already and only reads
+/// changes nothing.
 ///
 /// They are asked for together, and beside them what applying the document
 /// reads first, so that asking makes no round trip of its own
@@ -413,13 +414,15 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     if claims.is_empty() {
         return BTreeSet::new();
     }
+    let Ok(primary) = dialog_repository::MEMORY.parse::<Entity>() else {
+        return BTreeSet::new();
+    };
+    let primary = &primary;
     let held = join_all(claims.iter().map(|claim| async move {
         let stored = &claim.stored;
-        let facts = store
-            .read(facts_of(&stored.this), &[], env)
-            .await
-            .ok()?
-            .rows;
+        // What a session layer holds goes with the session.
+        let facts = facts_of(&stored.this).with_layer(Term::from(primary.clone()));
+        let facts = store.read(facts, &[], env).await.ok()?.rows;
         let named = claimed::called(&stored.name)?;
         let holds = |the: &str, is: &Value| {
             facts

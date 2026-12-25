@@ -23,7 +23,7 @@ use crate::try_stream;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Environment, Premise, Term};
+use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
 use futures_util::TryStreamExt;
@@ -583,6 +583,14 @@ where
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
+    // A number written out is met by what is stored, which the relation's
+    // rows, read through its type, no longer say.
+    if candidates
+        .iter()
+        .any(|candidate| shared.iter().any(|name| candidate.written(name)))
+    {
+        return Ok(None);
+    }
     let Ok(mut plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
         return Ok(None);
     };
@@ -599,8 +607,10 @@ where
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
-            let value = row.value_of(name)?;
-            let encoded = serde_ipld_dagcbor::to_vec(value).ok()?;
+            // The value's identity: two reads of one number under two types
+            // meet here as they do where a row is matched
+            // ([`Asked::met_by`](crate::matching::Asked::met_by)).
+            let encoded = row.value_of(name)?.identity_key();
             bytes.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
             bytes.extend_from_slice(&encoded);
         }
@@ -796,8 +806,12 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             let maybe = *boxed;
             match maybe.is().name().and_then(|name| types.get(name)) {
                 Some(kind) if !kind.is_optional() => {
-                    let kind = kind.clone();
-                    Proposition::Attribute(Box::new(maybe.into_query().with_type(kind)))
+                    let query = maybe.into_query();
+                    let query = match query.is().kind() {
+                        Some(own) if own.is_optional() => query.with_type(own.required()),
+                        _ => query,
+                    };
+                    Proposition::Attribute(Box::new(narrow_attribute(query, types)))
                 }
                 _ => Proposition::OptionalAttribute(Box::new(maybe)),
             }
@@ -811,16 +825,24 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             // boundary is the consuming premise's job: a narrowed
             // variable arriving Absent is filtered by whichever
             // scalar slot demanded it.)
-            let terms =
-                query
-                    .terms
-                    .map_terms(|term| match term.name().and_then(|name| types.get(name)) {
-                        Some(kind) => Term::typed_var(
-                            term.name().unwrap_or_default().to_string(),
-                            kind.clone(),
-                        ),
-                        None => term.clone(),
-                    });
+            // A field of a number type keeps it where the rule meets it
+            // with another, as an attribute read does ([`narrow_attribute`]).
+            let mut terms = Parameters::new();
+            for (param, term) in query.terms.iter() {
+                let stamped = term.name().and_then(|name| {
+                    let kind = types.get(name)?;
+                    let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
+                    let kind = match own {
+                        Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
+                            true => own.optional(),
+                            false => own,
+                        },
+                        _ => kind.clone(),
+                    };
+                    Some(Term::typed_var(name.to_string(), kind))
+                });
+                terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
+            }
             Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: query.predicate,
@@ -923,20 +945,30 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
         .kind()
         .is_some_and(|own| crosses_number_types(&own, kind))
     {
-        return query.exact_numbers();
+        return query;
     }
     query.with_type(kind.clone())
+}
+
+/// The type the field `name` of `concept` declares, when it declares one.
+fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
+    let (_, field) = concept.with().iter().find(|(field, _)| *field == name)?;
+    field.content_type().map(Kind::from)
 }
 
 /// Whether `inferred` holds numbers of none of the number types `own`
 /// holds, so it is the meet of `own` with another number type
 /// ([`Primitive::meet_values`]) and not a narrowing of it.
 fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
-    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
     match (numbers(own), numbers(inferred)) {
         (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
         _ => false,
     }
+}
+
+/// The number types `kind` holds, if any.
+fn numbers(kind: &Kind) -> Option<Primitive> {
+    kind.primitive_part().intersect(Primitive::NUMERIC)
 }
 
 #[cfg(test)]
