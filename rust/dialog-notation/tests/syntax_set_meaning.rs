@@ -222,7 +222,7 @@ async fn a_row_for_each_member_is_asked_for() -> Result<()> {
 }
 
 /// The variables of one part stay paired: spread together, one item for
-/// each member the part took, into a set and into a map.
+/// each member the part took, into a set.
 #[dialog_common::test]
 async fn the_variables_of_a_part_stay_paired() -> Result<()> {
     comes_to(
@@ -405,4 +405,146 @@ async fn parts_that_require_different_keys_are_apart() -> Result<()> {
         ],
     )
     .await
+}
+
+/// A part names no variable under a key its members may leave out, a
+/// set's part or a list's: a member without the key would give nothing
+/// to line up. A blank there lets the key be.
+#[dialog_common::test]
+async fn a_part_names_no_variable_a_member_may_leave_out() -> Result<()> {
+    for (pattern, template) in [
+        ("#{... {:a ?x :b (option ?y)}}", "#{... ?x}"),
+        ("[... {:a ?x :b (option ?y)}]", "[... ?x]"),
+        ("#{... (item a: ?x b: (option ?y))}", "#{... ?x}"),
+    ] {
+        let why = refused(&rule(pattern, template))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::Unaligned { name, .. }) if &**name == "y"
+            ),
+            "{pattern}: {why:?}"
+        );
+    }
+    // The engine alone reads no key a member may leave out yet, and says
+    // so (`design/macros/engine-gaps.md`).
+    let blank = rule("#{... {:a ?x :b (option _)}}", "#{... ?x}");
+    comes_to_by(
+        &[Eval::Inverted],
+        &blank,
+        &[
+            ("#{{:a 1 :b 2} {:a 3}}", Some("#{1 3}")),
+            ("#{{:b 2}}", None),
+        ],
+    )
+    .await?;
+    let why = Rules::read_by(&blank, Eval::Engine).map(|_| ());
+    assert!(
+        matches!(&why, Err(Error::Refused(why)) if why.contains("not yet supported on the engine")),
+        "{why:?}"
+    );
+    Ok(())
+}
+
+/// A variable under `(option …)` is one form or nothing. A conclusion
+/// that writes one nothing else binds is refused; a premise that reads it
+/// does not hold where it is nothing; and nothing is no form, so the
+/// variable written in another place does not fit there.
+#[dialog_common::test]
+async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> {
+    let premised = |premise: &str, template: &str| {
+        format!(
+            "(deduce (?f :syntax/expansion `(app/out {template}))\n  \
+             (?f :syntax/form `(app/in {{:a (option ?x) ... _}}))\n  {premise})"
+        )
+    };
+    for rules in [
+        rule("{:a (option ?x) ... _}", "?x"),
+        rule("{:a (option (seen ?x)) ... _}", "[?x]"),
+        premised("(unless (?x = `1))", "?x"),
+    ] {
+        let why = refused(&rules)?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::MayBeNothing { name, .. }) if &**name == "x"
+            ),
+            "{rules}: {why:?}"
+        );
+    }
+    for template in [":taken", "?x"] {
+        let one = template.replace("?x", "1");
+        comes_to(
+            &premised("(?x = `1)", template),
+            &[("{:a 1}", Some(&one)), ("{:a 2}", None), ("{:b 1}", None)],
+        )
+        .await?;
+    }
+    comes_to(
+        &rule("{:a (option ?x) :b ?x}", "?x"),
+        &[
+            ("{:a 1 :b 1}", Some("1")),
+            ("{:a 2 :b 1}", None),
+            ("{:b 1}", None),
+        ],
+    )
+    .await?;
+    comes_to(
+        &rule("{:a (option ?x) :b (option ?x) ... _}", ":taken"),
+        &[
+            ("{:a 1 :b 1}", Some(":taken")),
+            ("{:a 1 :b 2}", None),
+            ("{:a 1}", None),
+            ("{:b 1}", None),
+            ("{:c 1}", Some(":taken")),
+        ],
+    )
+    .await
+}
+
+/// A form that holds the list `(option x)` under a key is matched by
+/// writing it quoted: unquoted it is the mark.
+#[dialog_common::test]
+async fn a_quoted_option_under_a_key_is_the_list() -> Result<()> {
+    comes_to(
+        &rule("{:a '(option x) ... _}", ":taken"),
+        &[
+            ("{:a (option x)}", Some(":taken")),
+            ("{:a x}", None),
+            ("{:b 1}", None),
+        ],
+    )
+    .await?;
+    comes_to(
+        &rule("(inner {:a '(option ?x) ... _})", "?x"),
+        &[
+            ("(inner {:a (option 5)})", Some("5")),
+            ("(inner {:a 5})", None),
+        ],
+    )
+    .await
+}
+
+/// A member of a set is taken apart by any pattern, one with `...` of its
+/// own among them.
+#[dialog_common::test]
+async fn a_member_read_by_a_premise_is_taken_apart_with_dots() -> Result<()> {
+    for (pattern, template, given, expected) in [
+        ("(assert ... ?a)", "[... ?a]", "#{(assert 1 2)}", "[1 2]"),
+        ("[... ?a]", "[... ?a]", "#{[2 1]}", "[2 1]"),
+        (
+            "(assert #{... (x ?a)})",
+            "#{... ?a}",
+            "#{(assert #{(x 1) (x 2)}) (retract 3)}",
+            "#{1 2}",
+        ),
+    ] {
+        let rules = format!(
+            "(deduce (?f :syntax/expansion `(app/out {template}))\n  \
+             (?f :syntax/form `(app/in #{{... ?s}}))\n  \
+             (?s collection/member ?m)\n  (?m = `{pattern}))"
+        );
+        comes_to(&rules, &[(given, Some(expected)), ("#{5}", None)]).await?;
+    }
+    Ok(())
 }

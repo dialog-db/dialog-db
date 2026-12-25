@@ -351,7 +351,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     );
     // A rule for every form there is, or for every form of any word, is
     // no rule about syntax.
-    for pattern in ["?send", "(?core {:assert #{?fact}})"] {
+    for pattern in ["?send", "(?core {:assert #{... ?fact}})"] {
         let refused = phase::Rule::read(&one(&format!(
             "(deduce {{:when #{{(?f :syntax/form `{pattern})}} :assert #{{(?f :syntax/expansion* `(app/x 1))}} :name :app/x}})"
         )));

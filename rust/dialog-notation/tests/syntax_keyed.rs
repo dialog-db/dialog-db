@@ -224,10 +224,11 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
          of_those_apply_a_word={worded} a_keyword_twice={twice}"
     );
     // All but nine of the calls with pairs are facts, `(?e :name ?n)`:
-    // a keyword and its value after a subject that is no word.
+    // a keyword and its value after a subject that is no word. The
+    // `(option …)` around a key a form may leave out is a call too.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (377, 9, 1457, 538, 9, 0)
+        (377, 9, 1483, 538, 9, 0)
     );
     Ok(())
 }

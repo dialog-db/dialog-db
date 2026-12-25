@@ -30,6 +30,17 @@
 //! the engine builds a list of a list. In neither does it line up with
 //! what a part collected.
 //!
+//! A key a member may leave out, `(option PATTERN)`, holds no named
+//! variable inside a part: the members that leave it out would give
+//! nothing, and what the others gave would line up with the wrong ones.
+//! A blank there says only that the key may be there.
+//!
+//! In a rule about syntax a variable under `(option …)` outside any part
+//! holds one form or nothing. What the rule concludes does not write it,
+//! since there may be nothing to write, unless something that must hold
+//! names it as well, which nothing fits. A rule over data is refused the
+//! same where it is compiled.
+//!
 //! Each is refused where the rule is defined ([`check`]), for a rule
 //! about syntax and for a rule over data alike. What a set's part
 //! collected is refused again by the engine, for a rule that was never
@@ -123,6 +134,35 @@ pub enum CollectedError {
         /// The `... TEMPLATE` that writes both.
         spread: Box<str>,
     },
+    /// A part names a variable under a key its members may leave out.
+    #[error(
+        "`{part}` takes several members, and `?{name}` stands under `(option …)` in it: a \
+         member that leaves the key out gives nothing for `?{name}`, and what the others \
+         give would not line up. Leave the key out of the pattern, with `...` at the end of \
+         the map to let other keys be, or write a part of its own for the members that have \
+         it"
+    )]
+    Unaligned {
+        /// The variable.
+        name: Box<str>,
+        /// The part, as written.
+        part: Box<str>,
+    },
+    /// A rule about syntax concludes a variable that holds nothing where
+    /// the form leaves its key out.
+    #[error(
+        "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it: where the form \
+         leaves the key out there is nothing to write. Write the key without `(option …)` in \
+         a rule of its own, for the forms that have it"
+    )]
+    MayBeNothing {
+        /// The variable.
+        name: Box<str>,
+        /// The pattern of the key, as written.
+        option: Box<str>,
+        /// The conclusion that writes it.
+        conclusion: Box<str>,
+    },
 }
 
 /// One `... PATTERN` a variable stands inside.
@@ -174,6 +214,10 @@ struct Named {
     plain: Vec<String>,
     /// Those that alone took the rest of a set, with the part.
     rests: Vec<(String, Level)>,
+    /// Those under a key that may be left out, with its pattern.
+    optional: Vec<(String, String)>,
+    /// Those named where something must be there.
+    required: Vec<String>,
 }
 
 /// The walk over the premises of a rule.
@@ -183,6 +227,10 @@ struct Premises {
     parts: usize,
     /// The parts it stands inside.
     within: Vec<Level>,
+    /// The pattern of the key that may be left out it stands under.
+    option: Option<String>,
+    /// The first variable found under such a key inside a part.
+    unaligned: Option<CollectedError>,
 }
 
 fn is_set(node: &Syntax) -> bool {
@@ -207,7 +255,11 @@ impl Premises {
                         let level = self.level(node, true);
                         named.rests.push((name.clone(), level));
                     }
+                    // It holds what was taken, none where the key is
+                    // left out, and so is always something.
+                    let option = self.option.take();
                     self.read(repeated, false, named);
+                    self.option = option;
                 }
                 Syntax::Blank => {}
                 pattern => {
@@ -220,7 +272,13 @@ impl Premises {
             return;
         }
         match node {
-            Syntax::Variable(name) if self.within.is_empty() => named.plain.push(name.clone()),
+            Syntax::Variable(name) if self.within.is_empty() => {
+                named.plain.push(name.clone());
+                match &self.option {
+                    Some(option) => named.optional.push((name.clone(), option.clone())),
+                    None => named.required.push(name.clone()),
+                }
+            }
             Syntax::Variable(name) => named
                 .collected
                 .push((name.clone(), Site(self.within.clone()))),
@@ -231,17 +289,45 @@ impl Premises {
                 .for_each(|(_, member)| self.read(member, true, named)),
             Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
                 self.read(key, false, named);
-                self.read(value, false, named);
+                self.under_key(value, named);
             }),
             Syntax::Application(operator, operand) => {
                 self.read(operator, false, named);
                 operand
                     .items
                     .iter()
-                    .chain(operand.terms.values())
                     .for_each(|item| self.read(item, false, named));
+                operand
+                    .terms
+                    .values()
+                    .for_each(|item| self.under_key(item, named));
             }
         }
+    }
+
+    /// Read the pattern of a key, which may say that the key may be left
+    /// out.
+    fn under_key(&mut self, pattern: &Syntax, named: &mut Named) {
+        let (may_be_absent, held) = crate::phase::under_key(pattern);
+        if !may_be_absent {
+            return self.read(held, false, named);
+        }
+        if let Some(part) = self.within.first() {
+            let mut names = Vec::new();
+            held.variables(&mut names);
+            if let Some(name) = names.first()
+                && self.unaligned.is_none()
+            {
+                self.unaligned = Some(CollectedError::Unaligned {
+                    name: name.as_str().into(),
+                    part: part.written.as_str().into(),
+                });
+            }
+        }
+        let outer = self.option.clone();
+        self.option.get_or_insert_with(|| pattern.to_string());
+        self.read(held, false, named);
+        self.option = outer;
     }
 }
 
@@ -263,6 +349,9 @@ struct Conclusion<'a> {
     over: Over,
     collected: &'a BTreeMap<String, Site>,
     rests: &'a BTreeMap<String, Level>,
+    /// The variables only a key that may be left out binds, with its
+    /// pattern.
+    optional: &'a BTreeMap<String, String>,
     whole: &'a Syntax,
     within: Vec<Spread>,
 }
@@ -297,6 +386,13 @@ impl Conclusion<'_> {
     }
 
     fn variable(&mut self, name: &str) -> Result<(), CollectedError> {
+        if let Some(option) = self.optional.get(name) {
+            return Err(CollectedError::MayBeNothing {
+                name: name.into(),
+                option: option.as_str().into(),
+                conclusion: self.whole.to_string().into(),
+            });
+        }
         if let Some(rest) = self.rests.get(name) {
             let Some(spread) = self.within.first() else {
                 return Ok(());
@@ -390,23 +486,42 @@ impl Conclusion<'_> {
 }
 
 /// Refuse a rule that uses a variable of `... PATTERN` for anything but
-/// writing it back under `...` in what it concludes: `premises` are
-/// what must hold and what must not, `conclusions` what the rule
-/// asserts, retracts or concludes. See the [module](self).
+/// writing it back under `...` in what it concludes, or that concludes a
+/// variable that may hold nothing: `when` are what must hold, `unless`
+/// what must not, `conclusions` what the rule asserts, retracts or concludes. See the [module](self).
 pub(crate) fn check<'a>(
     over: Over,
-    premises: impl Iterator<Item = &'a Syntax>,
+    when: impl Iterator<Item = &'a Syntax>,
+    unless: impl Iterator<Item = &'a Syntax>,
     conclusions: impl Iterator<Item = &'a Syntax>,
 ) -> Result<(), CollectedError> {
     let mut walk = Premises::default();
-    let read: Vec<(&Syntax, Named)> = premises
+    let mut must = 0;
+    let read: Vec<(&Syntax, Named)> = when
+        .inspect(|_| must += 1)
+        .chain(unless)
         .map(|form| {
             let mut named = Named::default();
             walk.read(form, false, &mut named);
             (form, named)
         })
         .collect();
-    if walk.parts == 0 {
+    if let Some(unaligned) = walk.unaligned {
+        return Err(unaligned);
+    }
+    // The engine refuses such a variable of a rule over data itself, and
+    // reads an optional premise, which this does not.
+    let mut optional: BTreeMap<String, String> = BTreeMap::new();
+    if over == Over::Syntax {
+        let (must, _) = read.split_at(must);
+        optional.extend(must.iter().flat_map(|(_, named)| named.optional.clone()));
+        for (_, named) in must {
+            for name in &named.required {
+                optional.remove(name);
+            }
+        }
+    }
+    if walk.parts == 0 && optional.is_empty() {
         return Ok(());
     }
     let mut collected: BTreeMap<String, Site> = BTreeMap::new();
@@ -438,6 +553,7 @@ pub(crate) fn check<'a>(
             over,
             collected: &collected,
             rests: &rests,
+            optional: &optional,
             whole,
             within: Vec::new(),
         }

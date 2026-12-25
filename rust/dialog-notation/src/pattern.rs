@@ -40,6 +40,10 @@ pub enum Binding<'t> {
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
     Row(BTreeMap<String, Cow<'t, Syntax>>),
+    /// Nothing: the variable stands under `(option …)`, and the tree
+    /// leaves the key out. It is no tree, so the variable written in
+    /// another place of the pattern does not fit there.
+    Nothing,
 }
 
 impl Binding<'_> {
@@ -56,6 +60,7 @@ impl Binding<'_> {
                     .map(|(label, tree)| (label, owned(tree)))
                     .collect(),
             ),
+            Binding::Nothing => Binding::Nothing,
         }
     }
 }
@@ -863,6 +868,7 @@ fn same_binding(a: &Binding, b: &Binding) -> Option<bool> {
             }
             Some(true)
         }
+        (Binding::Nothing, Binding::Nothing) => Some(true),
         _ => Some(false),
     }
 }
@@ -1334,7 +1340,9 @@ pub(crate) fn bounded_with<T>(
 /// `...` then took no member, and any other variable of it is bound to
 /// nothing.
 fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
-    let inner = crate::phase::option(pattern)?;
+    let (true, inner) = crate::phase::under_key(pattern) else {
+        return None;
+    };
     // The pattern is walked for what its runs name.
     if !burn_bulk(inner) {
         return None;
@@ -1343,7 +1351,8 @@ fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<
 }
 
 /// `bindings` with every run of `pattern`, `... p`, having taken no
-/// member: what a part that may be left out binds where it is.
+/// member and every other variable of it nothing: what a part that may
+/// be left out binds where it is.
 fn no_members<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
     if let Some(repeated) = rest_of(pattern) {
         return repeat(std::iter::empty(), repeated, bindings, order);
@@ -1368,6 +1377,7 @@ fn no_members<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Opt
             .iter()
             .chain(operand.terms.values())
             .try_fold(bindings, |bindings, item| no_members(item, bindings, order)),
+        Syntax::Variable(name) => bind(bindings, name, Binding::Nothing),
         _ => Some(bindings),
     }
 }
@@ -1375,7 +1385,7 @@ fn no_members<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Opt
 /// The pattern a part under a key is matched by where the key is
 /// there: what `(option PATTERN)` wraps, or the part itself.
 fn present(pattern: &Syntax) -> &Syntax {
-    crate::phase::option(pattern).unwrap_or(pattern)
+    crate::phase::under_key(pattern).1
 }
 
 /// Whether `key` is the key that takes a map's other entries, `...`.
@@ -1808,6 +1818,7 @@ impl<'a> Scope<'a> {
             Binding::Many(trees) => Took::Many(trees),
             Binding::Set(trees) => Took::Set(trees),
             Binding::Row(_) => Took::Row,
+            Binding::Nothing => return None,
         })
     }
 }

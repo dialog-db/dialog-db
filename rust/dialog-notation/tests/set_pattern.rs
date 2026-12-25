@@ -312,7 +312,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
             "{pattern}: {refused:?}"
         );
         // The message says what to write.
-        if told == variable {
+        if matches!(refused.as_slice(), [Error::SetPattern(_, why)] if variable(why)) {
             let said = refused[0].to_string();
             assert!(said.contains("collection/member"), "{said}");
         }
@@ -361,6 +361,8 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
     let bare: Told = |why| matches!(why, CollectedError::Bare { name, .. } if &**name == "a");
     let ordered: Told = |why| matches!(why, CollectedError::Ordered { name, .. } if &**name == "a");
     let two: Told = |why| matches!(why, CollectedError::TwoParts { .. });
+    let unaligned: Told =
+        |why| matches!(why, CollectedError::Unaligned { name, .. } if &**name == "y");
     let asserts = r#"(?o :order/effects #{... ["assert" ?a] ...})"#;
     let both = r#"(?o :order/effects #{... ["assert" ?a] ... ["retract" ?r]})"#;
     for (when, concluded, told) in [
@@ -384,6 +386,16 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
         (asserts.to_string(), "[... ?a]", ordered),
         (asserts.to_string(), "[... [1 ?a]]", ordered),
         (both.to_string(), "#{... [?a ?r]}", two),
+        (
+            "(?o :order/effects #{... {:a ?x :b (option ?y)}})".to_string(),
+            "#{... ?x}",
+            unaligned,
+        ),
+        (
+            "(?o :order/steps [... {:a ?x :b (option ?y)}])".to_string(),
+            "[... ?x]",
+            unaligned,
+        ),
     ] {
         let rule =
             format!("(deduce {{:when #{{{when}}} :assert #{{(?o :order/first {concluded})}}}})");
@@ -405,6 +417,7 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
         );
     }
     for (when, concluded) in [
+        ("(?o :order/effects #{... {:a ?x ...}})", "#{... ?x}"),
         (asserts, "#{... ?a}"),
         (asserts, "#{1 ... [?a 2]}"),
         (both, "[#{... ?a} #{... ?r}]"),
@@ -420,6 +433,63 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
         let checked = checked(&rule)?;
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{rule}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// A rule that concludes a set of its variables is one rule whatever they are called, and installs under every
+/// naming.
+#[dialog_common::test]
+async fn a_rule_that_builds_a_set_is_one_rule_under_every_naming() -> Result<()> {
+    let claims = "(claim (:n/x any) :app.n/x) (claim (:n/y any) :app.n/y) \
+                  (claim (:n/z any) :app.n/z)\n\
+                  (assert (n:1 :n/x #{1 2})) (assert (n:1 :n/y #{3}))";
+    for (rule, expected) in [
+        (
+            "(deduce {:when #{(?o :n/x X) (?o :n/y Y)} :assert #{(?o :n/z #{X Y})}})",
+            "#{#{1 2} #{3}}",
+        ),
+        (
+            "(deduce {:when #{(?o :n/x X) (?o :n/y Y)} :assert #{(?o :n/z #{... X ... Y})}})",
+            "#{1 2 3}",
+        ),
+        (
+            "(deduce {:when #{(?o :n/x X) (?o :n/y Y)} :assert #{(?o :n/z #{[X] [Y]})}})",
+            "#{[#{1 2}] [#{3}]}",
+        ),
+        (
+            "(deduce {:when #{(?o :n/x X) (?o :n/y Y)} :assert #{(?o :n/z [#{... X ... Y} Y])}})",
+            "[#{1 2 3} #{3}]",
+        ),
+    ] {
+        let mut entities = Vec::new();
+        for (x, y) in [("?a", "?b"), ("?b", "?a"), ("?p", "?q"), ("?q", "?p")] {
+            let rule = rule.replace('X', x).replace('Y', y);
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let mut analyzer = Analyzer::new()?;
+            let written = format!("{claims}\n{rule}\n(select (n:1 :n/z {expected}))");
+            let checked = check(&mut analyzer, &written);
+            if let Some(refused) = checked.refusals().next() {
+                bail!("{rule}: {}", refused.message);
+            }
+            entities.extend(checked.steps().iter().filter_map(|step| match step {
+                dialog_notation::Step::Deduce(rule) => Some(rule.this()),
+                _ => None,
+            }));
+            let applied = apply(&branch, &checked, &operator).await?;
+            let mut answered = 0;
+            for form in applied.answers.forms {
+                answered += form.answered?.len();
+            }
+            assert_eq!(answered, 1, "{rule}: {expected}");
+        }
+        assert_eq!(entities.len(), 4, "{rule}: one rule each");
+        assert!(
+            entities.iter().all(|entity| *entity == entities[0]),
+            "{rule}: {entities:?}"
+        );
     }
     Ok(())
 }

@@ -628,7 +628,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                 .collect(),
         };
         for (key, pattern) in fields {
-            if let Some(inner) = phase::option(pattern) {
+            if let (true, inner) = phase::under_key(pattern) {
                 optional.push((at, key.to_string(), Optional::of(inner)));
             }
         }
@@ -656,11 +656,13 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     'choices: for choice in 0..(1usize << optional.len()) {
         let mut core = rule.clone();
         let mut absent = Vec::new();
-        for (bit, (at, key, named)) in optional.iter().enumerate() {
+        for (bit, (at, key, _)) in optional.iter().enumerate() {
             if choice & (1 << bit) == 0 {
                 // The key is there, and read by the pattern.
                 if let Some(operand) = under(&mut core, *at) {
                     let unwrap = |pattern: &mut Syntax| {
+                        // A quoted `'(option x)` stays quoted, and is
+                        // read where the key is lowered.
                         if let Some(inner) = phase::option(pattern).cloned() {
                             *pattern = inner;
                         }
@@ -689,6 +691,11 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                         |(name, _)| !matches!(name, Syntax::Reference(name) if name == key),
                     );
                 }
+            }
+        }
+        for (bit, (at, _, named)) in optional.iter().enumerate() {
+            if choice & (1 << bit) == 0 {
+                continue;
             }
             // A variable bound to nothing: a rule that names it
             // anywhere else concludes nothing of such a form.
@@ -1451,7 +1458,7 @@ impl Lowering {
                          (a key a form may leave out)"
                     )));
                 }
-                named.push((key.as_str(), self.pattern(pattern)?));
+                named.push((key.as_str(), self.pattern(phase::under_key(pattern).1)?));
             }
             // A struct that says no `...` is read by the reader as the
             // call's named parts, so one here says it.
@@ -1506,7 +1513,7 @@ impl Lowering {
                      key a form may leave out)"
                 )));
             }
-            named.push((label.as_str(), self.pattern(term)?));
+            named.push((label.as_str(), self.pattern(phase::under_key(term).1)?));
         }
         let terms = match named.is_empty() {
             true => others,
@@ -1807,7 +1814,7 @@ impl Lowering {
                              out)"
                         )));
                     }
-                    keyed.push((key, value));
+                    keyed.push((key, phase::under_key(value).1));
                 }
                 let entries = match rest {
                     // Exactly these entries, in the order the value

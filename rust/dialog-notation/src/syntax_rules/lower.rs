@@ -6,7 +6,9 @@
 //!
 //! ```clj
 //! (deduce (?f :app.do/assert* ?fact)
-//!   (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))
+//!   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+//!   (?effects collection/member ?effect)
+//!   (?effect = `(assert ?fact)))
 //! ```
 //!
 //! Nothing in it says how a form is kept, and how it is kept is not as
@@ -572,10 +574,8 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     // `...` in what the rule concludes, and read nowhere else.
     crate::pattern::collected::check(
         crate::pattern::collected::Over::Syntax,
-        core.when
-            .iter()
-            .chain(&core.unless)
-            .map(|member| &member.form),
+        core.when.iter().map(|member| &member.form),
+        core.unless.iter().map(|member| &member.form),
         core.assert.iter().map(|member| &member.form),
     )
     .map_err(Error::Collected)?;
@@ -957,7 +957,12 @@ fn matched_members(rule: &Core) -> Core {
             let [taken] = named.as_slice() else {
                 return None;
             };
-            if matches!(shape, Syntax::Variable(_)) || uses(&core, member) != 2 {
+            // A pattern that takes several of a member, or lets it leave
+            // a key out, is no part under `...`: the engine reads it.
+            if matches!(shape, Syntax::Variable(_))
+                || uses(&core, member) != 2
+                || takes_several_or_none(shape)
+            {
                 return None;
             }
             let (read, set) =
@@ -1000,6 +1005,27 @@ fn matched_members(rule: &Core) -> Core {
         core.when.remove(at);
     }
     core
+}
+
+/// Whether `pattern` holds `...` or a key that may be left out,
+/// `(option …)`, at any depth.
+fn takes_several_or_none(pattern: &Syntax) -> bool {
+    let key = |held: &Syntax| phase::under_key(held).0 || takes_several_or_none(held);
+    if rest_of(pattern).is_some() {
+        return true;
+    }
+    match pattern {
+        Syntax::Tuple(items) => items.iter().any(takes_several_or_none),
+        Syntax::Map(entries) => entries.iter().any(|(name, held)| {
+            matches!(name, Syntax::Reference(name) if name == REST) || key(held)
+        }),
+        Syntax::Application(operator, operand) => {
+            takes_several_or_none(operator)
+                || operand.items.iter().any(takes_several_or_none)
+                || operand.terms.values().any(key)
+        }
+        _ => false,
+    }
 }
 
 /// Put `run` and `...` in the place of `... ?set` in the set of `node`
@@ -1180,7 +1206,7 @@ impl Lowering {
                 return Err(Error::Refused(format!(
                     "{at}: ?{name} takes the members of a set in one place of a pattern and \
                      another thing in another, and a variable is one thing wherever it stands: \
-                     no form fits the pattern"
+                     give the two different names"
                 )));
             }
             (Some(Reads::Part(Takes::One)), _) | (Some(Reads::Part(_)), Takes::One) => {

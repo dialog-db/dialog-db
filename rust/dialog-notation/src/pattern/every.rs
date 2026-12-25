@@ -70,7 +70,7 @@ mod tests {
                                 .join(" ")
                         ),
                         Some(Binding::Row(rows)) => format!("{} rows", rows.len()),
-                        None => "-".to_string(),
+                        Some(Binding::Nothing) | None => "-".to_string(),
                     })
                     .collect()
             })

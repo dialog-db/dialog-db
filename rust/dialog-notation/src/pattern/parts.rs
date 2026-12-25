@@ -204,23 +204,6 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
         }
     }
     let order = SetPattern::order(&open).map_err(refused)?;
-    // A part written alone binds a variable to what it took of its one
-    // member, a run to what it took of each: one name is not both.
-    for part in parts.iter().filter(|part| !part.run) {
-        let mut named = Vec::new();
-        part.pattern.variables(&mut named);
-        for run in parts.iter().filter(|part| part.run) {
-            let mut also = Vec::new();
-            run.pattern.variables(&mut also);
-            if let Some(name) = named.iter().find(|name| also.contains(name)) {
-                return Err(SetPatternError::SharedVariable {
-                    name: name.as_str().into(),
-                    part: written(part).into(),
-                    run: written(run).into(),
-                });
-            }
-        }
-    }
     Ok(order.into_iter().map(|at| placed[at].0).collect())
 }
 
@@ -457,14 +440,14 @@ impl Shape {
     fn keyed(&mut self, named: Vec<(Value, &Syntax)>, open: bool) -> Option<Pattern> {
         let mut entries = Vec::with_capacity(named.len());
         for (key, value) in named {
-            let value = match crate::phase::option(value) {
-                Some(Syntax::Variable(name)) => optional(name),
-                Some(Syntax::Blank) => {
+            let value = match crate::phase::under_key(value) {
+                (true, Syntax::Variable(name)) => optional(name),
+                (true, Syntax::Blank) => {
                     self.blanks += 1;
                     optional(&format!("\u{0}{}", self.blanks))
                 }
-                Some(_) => return None,
-                None => self.of(value),
+                (true, _) => return None,
+                (false, held) => self.of(held),
             };
             entries.push((key, value));
         }

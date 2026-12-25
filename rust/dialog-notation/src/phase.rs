@@ -282,6 +282,23 @@ pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")
 }
 
+/// What a pattern of a form asks of a key: whether the key may be left
+/// out, `(option PATTERN)`, and the pattern of what it holds.
+///
+/// The mark stands for itself nowhere under a key, so a form that holds
+/// the list `(option x)` there is matched by writing it quoted,
+/// `'(option x)`.
+pub(crate) fn under_key(written: &Syntax) -> (bool, &Syntax) {
+    let (may_be_absent, held) = match option(written) {
+        Some(inner) => (true, inner),
+        None => (false, written),
+    };
+    match wrapped(held, "quote").filter(|quoted| option(quoted).is_some()) {
+        Some(quoted) => (may_be_absent, quoted),
+        None => (may_be_absent, held),
+    }
+}
+
 /// The type word and the term of a typed term, `(text ?x)`.
 pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
     match written {

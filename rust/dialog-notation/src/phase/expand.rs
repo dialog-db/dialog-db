@@ -896,10 +896,8 @@ impl Rule {
         // under `...` in what the rule concludes, and read nowhere else.
         if let Err(error) = crate::pattern::collected::check(
             crate::pattern::collected::Over::Syntax,
-            core.when
-                .iter()
-                .chain(&core.unless)
-                .map(|member| &member.form),
+            core.when.iter().map(|member| &member.form),
+            core.unless.iter().map(|member| &member.form),
             core.assert
                 .iter()
                 .chain(&core.retract)
@@ -1141,6 +1139,7 @@ impl Rule {
             let some = match bindings.get(name) {
                 Some(Binding::Many(taken) | Binding::Set(taken)) => !taken.is_empty(),
                 Some(Binding::Row(row)) => !row.is_empty(),
+                Some(Binding::Nothing) => false,
                 Some(Binding::One(taken)) => match &**taken {
                     Syntax::Tuple(items) => !items.is_empty(),
                     set @ Syntax::Map(entries) => {
@@ -3183,10 +3182,8 @@ impl Rules {
             if !self.lowered
                 && let Err(error) = crate::pattern::collected::check(
                     crate::pattern::collected::Over::Data,
-                    core.when
-                        .iter()
-                        .chain(&core.unless)
-                        .map(|member| &member.form),
+                    core.when.iter().map(|member| &member.form),
+                    core.unless.iter().map(|member| &member.form),
                     core.assert
                         .iter()
                         .chain(&core.retract)
