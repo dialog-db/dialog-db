@@ -7,6 +7,7 @@ use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _,
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::types::Any;
 use dialog_query::{
@@ -20,6 +21,10 @@ use crate::{Branch, LayerDeclaration, LayerType, Stack};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
+}
+
+fn typed(name: &str, kind: &str) -> Json {
+    json!({ "?": { "name": name, "type": { "type": { kind: {} } } } })
 }
 
 fn deduce(rule: Json) -> Result<DeductiveRule> {
@@ -198,7 +203,32 @@ async fn t1275() -> Result<()> {
                 let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
                 answers.push(listed(&rows, &["v"]));
             }
-            if answers[0] != answers[1] {
+            let read = || {
+                PremiseQuery::new(
+                    vec![Premise::from(AttributeQuery::new(
+                        Term::from(Relation::from(the.clone())),
+                        Term::var("e"),
+                        Term::var("v"),
+                        Term::blank(),
+                        Some(Cardinality::Many),
+                    ))],
+                    ["e", "v"],
+                )
+            };
+            let last = dialog_query::Fold::new(
+                read()?,
+                read()?,
+                Reduce::new(
+                    vec!["e".into()],
+                    vec![ReduceEntry::new("last", Aggregator::Last, Term::var("v"))],
+                ),
+            );
+            let rows = stack.query().select(last).perform(env).try_vec().await?;
+            answers.push(rows.iter().map(|row| said(row.get("last"))).collect());
+            if at == 0 {
+                println!("1275 {answers:?}");
+            }
+            if answers.iter().any(|answer| *answer != answers[0]) {
                 differ.push((at, answers));
             }
         }
@@ -354,8 +384,8 @@ fn rules_1297() -> Result<Vec<(&'static str, DeductiveRule)>> {
             "when": [{ "assert": many("x/v", "integer:"), "where": bound },
                      { "assert": "==", "where": { "this": var("v/key"), "is": "c" } }] }))?),
         ("C", deduce(json!({ "deduce": many("x/v", "integer:"),
-            "when": [{ "assert": { "the": "k.d/c", "as": "integer:", "cardinality": "many" },
-                       "where": { "of": var("this"), "is": var("v") } }] }))?),
+            "when": [{ "assert": { "the": { "symbol:": "k.d/c" }, "cardinality": "many" },
+                       "where": { "of": var("this"), "is": typed("v", "integer") } }] }))?),
         ("D", deduce(json!({ "deduce": many("k.d/c", "text:"),
             "when": [{ "assert": one("x/s", "text:"), "where": bound },
                      { "assert": one("q/d", "text:"), "where": { "this": var("this"), "v": { "?": {} } } }] }))?),
@@ -369,12 +399,15 @@ async fn t1329() -> Result<()> {
         Some(as_) => json!({ "the": "d/p", "as": as_, "cardinality": "many" }),
         None => json!({ "the": "d/p", "cardinality": "many" }),
     };
-    let attribute = |the: Json, of: &str, is: &str| json!({ "assert": the, "where": { "of": var(of), "is": var(is) } });
+    let attribute = |the: &str, of: &str, is: Json| {
+        json!({ "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                "where": { "of": var(of), "is": is } })
+    };
     let first = [
         json!({ "deduce": { "with": { "v": p(None) } },
-                "when": [attribute(json!({ "the": "b/f", "cardinality": "many" }), "v", "this")] }),
+                "when": [attribute("b/f", "v", typed("this", "entity"))] }),
         json!({ "deduce": { "with": { "v": p(None) } },
-                "when": [attribute(p(Some("text:")), "v", "this")] }),
+                "when": [attribute("d/p", "v", typed("this", "text"))] }),
     ];
     for order in [[0, 1], [1, 0]] {
         let repo = test_repo(env, peer).await;
@@ -399,7 +432,7 @@ async fn t1329() -> Result<()> {
         reports(&branch, env).await;
     }
     let second = json!({ "deduce": { "with": { "v": p(None) } },
-        "when": [attribute(json!({ "the": "b/g", "cardinality": "many" }), "this", "v"), attribute(p(None), "v", "x")] });
+        "when": [attribute("b/g", "this", typed("v", "entity")), attribute("d/p", "v", var("x"))] });
     let repo = test_repo(env, peer).await;
     let branch = repo.branch("main").open().perform(env).await?;
     branch
