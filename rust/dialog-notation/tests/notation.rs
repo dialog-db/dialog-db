@@ -19,6 +19,8 @@ use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, Term};
 use serde_json::json;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -4851,7 +4853,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "a concept's relation",
         ),
     ] {
-        let checked = dialog_notation::compiler::check(
+        let checked = driven::check(
             &dialog_notation::Analyzer::new()?,
             &format!(
                 "(claim (:c/v* integer) :xyz.c/v)
@@ -4859,7 +4861,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                  (claim (:out/m integer) :xyz.out/m)
                  {document}"
             ),
-        );
+        )
+        .await?;
         let refusals: Vec<_> = checked.refusals().map(|found| &found.refusal).collect();
         assert!(
             matches!(refusals.as_slice(),

@@ -24,8 +24,7 @@ pub(crate) struct Phased {
     /// The primitive forms each tree in the agreed spelling came to, by
     /// the tree: what is compiled.
     pub primitive: BTreeMap<usize, Vec<Syntax>>,
-    /// The trees that declare and give no rule: claims, and rules about
-    /// syntax in the agreed spelling.
+    /// The trees that declare and give no rule: claims.
     pub claims: BTreeSet<usize>,
     /// Author-declared claims, paired with the index of the pre-expansion form.
     pub declared: Vec<(usize, Claim)>,
@@ -123,6 +122,40 @@ fn reserved(tree: &Syntax) -> Option<(Path, String)> {
     None
 }
 
+/// The relation a rule about syntax reads the form it is about by.
+const FORM: &str = "syntax/form";
+
+/// Whether a fact of `tree`, a rule, reads a form as a rule about syntax
+/// does, outside a backtick and a quote.
+fn reads_form(tree: &Syntax) -> bool {
+    if matches!(tree.applies(), Some("quasiquote" | "quote")) {
+        return false;
+    }
+    match tree {
+        Syntax::Application(_, operand) => {
+            operand.items.first().and_then(Syntax::as_label) == Some(FORM)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(reads_form)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| reads_form(value)),
+        _ => false,
+    }
+}
+
+/// What is said of `tree`, a rule about syntax that reached the phases.
+/// The rule engine evaluates it, over a branch, before a form comes here
+/// (`syntax_rules`): what checks forms with no branch, `syntax/analyze`,
+/// cannot expand by it, and says so rather than call the relations it
+/// names undeclared.
+fn about_syntax(tree: &Syntax) -> Error {
+    Error::Unsupported(format!(
+        "{tree} is a rule about syntax, which only a check that reads a branch evaluates"
+    ))
+}
+
 /// `trees` with each one that names what the notation names itself put out of the way, a blank in its place so the others
 /// keep theirs, and each of those refused as [`crate::Error::Reserved`]:
 /// a document may not claim, write or read a name the notation writes
@@ -196,7 +229,7 @@ fn concepts_of(trees: &[Syntax], words: &Words) -> (BTreeSet<String>, Vec<Claim>
     (named, held)
 }
 
-/// Whether `tree` expands, by `rules`, through the rule of a concept:
+/// Whether `tree` expands, by `words`, through the word of a concept:
 /// what declares the claim it derives into, or is refused for having
 /// none. A display macro's view is one, once it is expanded.
 fn derives(tree: &Syntax, words: &Words) -> bool {
@@ -218,7 +251,7 @@ struct Made {
     by_macro: bool,
 }
 
-/// What a tree is on its way through `rules`, form by form.
+/// What a tree is on its way through `words`, form by form.
 struct Traced<'r> {
     /// The forms a built-in macro expanded on the way, wherever on the
     /// way it reached them ([`Macroed`]).
@@ -239,7 +272,7 @@ fn forms_of(form: &Syntax) -> Vec<Syntax> {
         .unwrap_or_else(|| vec![form.clone()])
 }
 
-/// `tree` traced through `rules` ([`Traced`]): which forms a built-in
+/// `tree` traced through `words` ([`Traced`]): which forms a built-in
 /// macro took, whether one refused, and, for each form it stood for at
 /// its last step, whether a macro made it. A step at one
 /// of `(all form…)` makes what it gives of that one; a step at the whole
@@ -351,7 +384,7 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
     }
 }
 
-/// [`declare`], expanding by `rules`.
+/// [`declare`], expanding by `words`.
 fn declare_with(
     trees: &[Syntax],
     relations: &mut Relations,
@@ -841,7 +874,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        if let Some(error) = super::core::unwritten(tree) {
+        let about_syntax = || {
+            let rule = matches!(tree.applies(), Some("deduce" | "concept"));
+            (rule && reads_form(tree)).then(|| about_syntax(tree))
+        };
+        if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         }
@@ -1314,7 +1351,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 }
 
 /// The word of an effect: `(effect head @name … premise… (assert …))`
-/// defines one (`prelude.clj`), and `(retract (effect trigger @name …))`
+/// defines one (`expand/word/effect.rs`), and `(retract (effect trigger @name …))`
 /// revokes the effects stored on a trigger under a name.
 pub(crate) const EFFECT: &str = "effect";
 

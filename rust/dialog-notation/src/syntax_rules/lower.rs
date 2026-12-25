@@ -994,7 +994,7 @@ pub(super) fn mentions(form: &Syntax, relation: &str) -> bool {
         }
 }
 
-/// The word a rule is written by beside `deduce`: the prelude brings a
+/// The word a rule is written by beside `deduce`: Dialog's word brings a
 /// `concept` to the `deduce` it is, named by the relation it defines.
 pub(super) const CONCEPT: &str = "concept";
 
@@ -1065,6 +1065,9 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
             "{written} is no rule about syntax: a rule about syntax is a `deduce`"
         )));
     }
+    if let Some(error) = phase::resolve::unread_by_syntax(&core) {
+        return Err(error);
+    }
     // A set pattern whose parts do not say which of them holds a
     // member is refused here, where the rule is written.
     for member in core.when.iter().chain(&core.unless) {
@@ -1111,7 +1114,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
         (None, Syntax::Constant(Value::String(text))) => text.clone(),
         (None, other) => other.to_string(),
     });
-    // The name the prelude gives a `concept` is the relation it defines,
+    // The name a `concept` is given is the relation it defines,
     // which every rule that concludes the relation would share.
     let name = name.filter(|_| written.applies() != Some(CONCEPT));
     Ok(Read {

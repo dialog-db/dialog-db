@@ -18,8 +18,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
 use dialog_notation::Analyzer;
-use dialog_notation::compiler::check;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -29,51 +30,6 @@ const EFFECTS: &str = include_str!("fixtures/core-form.clj");
 
 /// The core form with a key for each kind of effect.
 const KEYS: &str = include_str!("fixtures/core-form-keys.clj");
-
-/// The rules of either shape for a `do` that only deduces or only writes, as a
-/// branch reads them. There every rule that takes a form has its say, where the
-/// expander the fixtures were written for lets the more specific one alone take
-/// it, and does not read these.
-const ALONE: &str = "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
-                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?deduce collection/member _)
-                   (unless (?assert collection/member _))
-                   (unless (?retract collection/member _))}
-         :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
-                                    :assert #{... ?deduce}}))}
-         :name   :do/deduce})
-
-; Writing alone. One that asserts and retracts is taken by both, which say
-; one `induce` of it.
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
-                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?assert collection/member _)
-                   (unless (?deduce collection/member _))}
-         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
-                                    :assert  #{... ?assert}
-                                    :retract #{... ?retract}}))}
-         :name   :do/write})
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
-                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?retract collection/member _)
-                   (unless (?deduce collection/member _))}
-         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
-                                    :assert  #{... ?assert}
-                                    :retract #{... ?retract}}))}
-         :name   :do/write-retracting})";
-
-/// `shape` with [`ALONE`] in the place of its rules of the kind.
-fn on_a_branch(shape: &str) -> Result<String> {
-    let (before, after) = shape
-        .split_once("; Deducing alone.")
-        .context("the rules of one kind")?;
-    let (_, after) = after
-        .split_once("; A form over `do` writes")
-        .context("the forms over it")?;
-    Ok(format!(
-        "{before}\n{ALONE}\n\n; A form over `do` writes{after}"
-    ))
-}
 
 /// Items, their tags, what is derived of them, and the commands that add
 /// one and retag one.
@@ -119,9 +75,9 @@ const RETAG_KEYS: &str = r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?
 /// The primitive core forms `text` comes to, as text, after `ITEMS`:
 /// each `induce` and `deduce` of the items, every fact written
 /// `(layer claim/one {:the … :of … :is …})`.
-fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
+async fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
     let analyzer = Analyzer::new()?;
-    let checked = check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
+    let checked = driven::check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}")).await?;
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -152,9 +108,10 @@ fn counted(forms: &[String], part: &str) -> usize {
 /// `derive` a `deduce`, `derive-each` one `deduce` of every fact, and a
 /// `do` that asserts one fact and retracts another one `induce` of both.
 #[dialog_common::test]
-fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind() -> Result<()> {
+async fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind() -> Result<()>
+{
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
-        let forms = expanded(shape, &rules(retag))?;
+        let forms = expanded(shape, &rules(retag)).await?;
         let kinds: Vec<&str> = forms
             .iter()
             .map(|form| form.split([' ', '{']).next().unwrap_or_default())
@@ -223,7 +180,6 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
             "(app/do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
         ),
     ] {
-        let shape = on_a_branch(shape)?;
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!("{ITEMS}\n{shape}\n{asserting}\n{retracting}"))
@@ -271,25 +227,20 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 /// them to the `do` as keys, whatever the keywords: a `do` that keeps
 /// them, here as a record it asserts, is given `:name` and `:doc`.
 #[dialog_common::test]
-fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
-    let lets_be =
-        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
-                                :when (option #{... ?premise}) ... _}))}
-         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
-                                    :assert  #{... ?assert}
-                                    :retract #{... ?retract}}))}
-         :name   :do/write})";
-    assert!(KEYS.contains(lets_be));
-    let keeps = KEYS.replace(
-        lets_be,
-        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :when (option #{... ?premise}) ... ?keys}))}
-         :assert #{(?f :syntax/expansion* `(induce {:assert #{(x:1 :item/made {... ?keys})}}))}
-         :name   :do/write})",
+async fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
+    let (_, over) = KEYS
+        .split_once("; A form over `do` writes")
+        .context("the forms over it")?;
+    let keeps = format!(
+        "(deduce {{:when   #{{(?f :syntax/form `(app/do {{:assert (option #{{... ?assert}}) :when (option #{{... ?premise}}) ... ?keys}}))}}
+         :assert #{{(?f :syntax/expansion* `(induce {{:assert #{{(x:1 :item/made {{... ?keys}})}}}}))}}}})
+; A form over `do` writes{over}"
     );
     let rules = expanded(
         &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
         r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
-    )?;
+    )
+    .await?;
     assert_eq!(
         rules,
         vec![
@@ -303,8 +254,8 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
 /// and one more, which parts the effects of its set by their kind.
 #[dialog_common::test]
 fn it_counts_the_rules_each_shape_takes() {
-    assert_eq!(definitions(KEYS), 8);
-    assert_eq!(definitions(EFFECTS), 9);
+    assert_eq!(definitions(KEYS), 9);
+    assert_eq!(definitions(EFFECTS), 10);
 }
 
 /// The example run on a branch: adding an item names it and tags it new
@@ -314,7 +265,6 @@ fn it_counts_the_rules_each_shape_takes() {
 #[dialog_common::test]
 async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
-        let shape = on_a_branch(shape)?;
         let mut notebook = Notebook::open().await?;
         let (_, said) = notebook
             .submit(&format!("{ITEMS}\n{shape}\n{}", rules(retag)))

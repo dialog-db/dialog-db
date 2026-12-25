@@ -868,10 +868,10 @@ impl Analyzer {
     /// for a display macro; nothing after expansion asks which macro it
     /// was.
     ///
-    /// A macro for a word the prelude's rules about syntax expand, or a
-    /// built-in macro already registered expands, `view/html`, is
+    /// A macro for a word of Dialog's own, or one a built-in
+    /// macro already registered expands, `view/html`, is
     /// refused, [`Error::Builtin`], and nothing is registered: it would
-    /// take every form of the word from the rule, or silently replace
+    /// take every form of the word from the other, or silently replace
     /// the macro ([`crate::phase::Words::with_macro`]).
     pub fn with_macro(
         mut self,

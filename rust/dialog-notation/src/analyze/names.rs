@@ -190,7 +190,7 @@ mod tests {
         // The select is found though it reads another relation, as only the
         // last part of a name counts.
         let touched = names().touched(&BTreeSet::from([1]));
-        assert_eq!(touched, Some(BTreeSet::from([1, 2, 4])));
+        assert_eq!(touched, BTreeSet::from([1, 2, 4]));
         // A refusal of a relation called `name` touches its readers alone.
         let named = Names::of(
             &crate::parse(
@@ -202,9 +202,9 @@ mod tests {
             &Words::new(),
         );
         let touched = named.touched(&BTreeSet::from([0]));
-        assert_eq!(touched, Some(BTreeSet::from([0, 3])));
+        assert_eq!(touched, BTreeSet::from([0, 3]));
         // A write defines nothing.
-        assert_eq!(names().touched(&BTreeSet::from([3])), Some(BTreeSet::new()));
+        assert_eq!(names().touched(&BTreeSet::from([3])), BTreeSet::new());
     }
 
     #[dialog_common::test]

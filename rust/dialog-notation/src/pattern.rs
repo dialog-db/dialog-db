@@ -49,6 +49,7 @@ pub enum Binding<'t> {
 impl Binding<'_> {
     /// The binding owning what it took, each tree it borrowed copied:
     /// what outlives the tree matched.
+    #[cfg(test)]
     pub fn into_owned(self) -> Binding<'static> {
         let owned = |tree: Cow<'_, Syntax>| Cow::Owned(tree.into_owned());
         match self {
@@ -705,47 +706,6 @@ fn weigh(tree: &Syntax, part: usize, most: usize) -> usize {
         }
     }
     size
-}
-
-/// How many parts `tree` has, itself among them, counted no further than
-/// past `most`: a leaf is one part however long its name or constant.
-/// What a walk of a form is granted by ([`crate::phase::expand::grant`]),
-/// so a long string or name earns a walk no more than a short one.
-pub(crate) fn parts_upto(tree: &Syntax, most: usize) -> usize {
-    let mut parts = 0;
-    let mut open = vec![tree];
-    while let Some(tree) = open.pop() {
-        parts += 1;
-        if parts > most {
-            return parts;
-        }
-        match tree {
-            Syntax::Application(operator, operand) => {
-                open.push(operator);
-                open.extend(operand.items.iter());
-                open.extend(operand.terms.values());
-            }
-            Syntax::Map(entries) => {
-                for (key, value) in entries {
-                    open.push(key);
-                    open.push(value);
-                }
-            }
-            Syntax::Tuple(items) => open.extend(items.iter()),
-            Syntax::Said(form, said) => {
-                open.push(form);
-                open.extend(said.iter().flat_map(|said| &said.values));
-            }
-            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
-        }
-    }
-    parts
-}
-
-/// How many bytes the names and constants at `tree`'s leaves hold,
-/// labels among them, counted no further than past `most`.
-pub(crate) fn bytes_upto(tree: &Syntax, most: usize) -> usize {
-    weigh(tree, 0, most)
 }
 
 /// The bytes of `tree`'s own name or constant, where it is a leaf: what

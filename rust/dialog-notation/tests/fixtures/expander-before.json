@@ -1,0 +1,123 @@
+{
+ "cores": {
+  "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+  ],
+  "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+  ],
+  "(app/assert-each #{(?i :item/name ?n)} :name :add :doc \"an item\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n)}})"
+  ],
+  "(app/derive (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))": [
+   "(deduce {:when #{(?i :item/name ?n) (?i :item/tag* \"new\")} :assert #{(?i :item/fresh ?n)}})"
+  ],
+  "(app/derive-each #{(?i :item/named ?n) (?i :item/known ?n)} (?i :item/name ?n))": [
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})"
+  ],
+  "(app/do assert: #{(?i :item/tag* ?b)} retract: #{(?i :item/tag* ?a)} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do assert: #{(?i :item/tag* ?n)} deduce: #{(?i :item/named ?n)} when: #{(?i :item/name ?n)})": [
+   "(induce {:when #{(?i :item/name ?n)} :assert #{(?i :item/tag* ?n)}})",
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n)}})"
+  ],
+  "(app/do deduce: #{(?i :item/known ?n)} retract: #{(?i :item/tag* ?n)} when: #{(?i :item/fresh ?n)})": [
+   "(induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* ?n)}})",
+   "(deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} when: #{(?i :item/name ?n)})": [
+   "(induce {:when #{(?i :item/name ?n)} :assert #{(?i :item/tag* ?n)}})",
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n)}})"
+  ],
+  "(app/do effect: #{(assert (item:1 :item/name \"milk\"))})": [
+   "(induce {:assert #{(item:1 :item/name \"milk\")}})"
+  ],
+  "(app/do effect: #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} when: #{(?i :item/name ?n)})": [
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})"
+  ],
+  "(app/do effect: #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} when: #{(?i :item/fresh ?n)})": [
+   "(induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* ?n)}})",
+   "(deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}})"
+  ],
+  "(app/retract-each #{(?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) (?i :item/name ?n))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) (?i :item/name ?n)} :retract #{(?i :item/tag* \"new\")}})"
+  ]
+ },
+ "last": {
+  "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+  ],
+  "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
+   "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+  ],
+  "(app/derive (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))": [
+   "(deduce {:when #{(?i :item/name ?n) (?i :item/tag* \"new\")} :assert #{(?i :item/fresh ?n)}})"
+  ],
+  "(app/derive-each #{(?i :item/named ?n) (?i :item/known ?n)} (?i :item/name ?n))": [
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?b)) (assert (?i :item/name \"seen\")) (retract (?i :item/tag* ?a))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b) (?i :item/name \"seen\")} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b}) (?i :item/name ?n)})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b}) (?i :item/name ?n)} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?b))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)}})"
+  ],
+  "(app/do effect: #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} when: #{(?i :item/name ?n)})": [
+   "(dialog.n.several (induce {:when #{(?i :item/name ?n)} :assert #{(?i :item/tag* ?n)}}) (deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n)}}))"
+  ],
+  "(app/do effect: #{(assert (item:1 :item/name \"milk\"))})": [
+   "(induce {:assert #{(item:1 :item/name \"milk\")}})"
+  ],
+  "(app/do effect: #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} when: #{(?i :item/name ?n)})": [
+   "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})"
+  ],
+  "(app/do effect: #{(retract (?i :item/tag* ?a))} when: #{(_ :item/retag! {:item ?i :from ?a :to ?b})})": [
+   "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :retract #{(?i :item/tag* ?a)}})"
+  ],
+  "(app/do effect: #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} when: #{(?i :item/fresh ?n)})": [
+   "(dialog.n.several (induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* ?n)}}) (deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}}))"
+  ],
+  "(app/retract-each #{(?i :item/tag* \"new\") (?i :item/name ?n)} (?i :item/fresh ?n))": [
+   "(induce {:when #{(?i :item/fresh ?n)} :retract #{(?i :item/tag* \"new\") (?i :item/name ?n)}})"
+  ]
+ },
+ "sets": {
+  "(app/outer (app/inner 1))": [
+   "(deduce {:assert #{(thing:1 :app/seen 1)}})"
+  ],
+  "(app/when-late (?t :app/late true) (app/overdue ?t))": [
+   "(deduce {:when #{(?t :todo/overdue true)} :assert #{(?t :app/late true)}})"
+  ],
+  "(deduce (?t :app/fine true) (?t :todo/title ?x) (app/neither (app/stale ?t) (?t :todo/done true)))": [
+   "(deduce {:when #{(?t :todo/title ?x) (unless (?t :todo/overdue true)) (unless (?t :todo/done true))} :assert #{(?t :app/fine true)}})"
+  ],
+  "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))": [
+   "(deduce {:when #{(?t :todo/title ?x) (?t :todo/overdue true)} :assert #{(?t :app/late true)}})"
+  ],
+  "(deduce (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))": [
+   "(deduce {:when #{(?t :todo/title ?x) (unless (?t :todo/overdue true))} :assert #{(?t :app/on-time true)}})"
+  ],
+  "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) (?t :todo/title ?x))": [
+   "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :app/row {:html [:li [:span {:class \"badge\"} ?x] [:b [:span {:class \"badge\"} \"new\"]]]})}})"
+  ],
+  "(deduce (?x :app/known true) (app/total (app/cost ?x 1)))": [
+   "(deduce {:when #{(?x :app/total 1)} :assert #{(?x :app/known true)}})"
+  ],
+  "(deduce (?x :app/known true) (app/total (app/price ?x)))": [
+   "(deduce {:when #{(app/total (app/cost ?x 1))} :assert #{(?x :app/known true)}})"
+  ],
+  "(effect (?todo :todo/toggle! {}) :name :app.todo/flip (app/open ?todo) (assert (?todo :todo/done true)))": [
+   "(induce {:when #{(?todo :todo/toggle! {}) (?todo :todo/done false)} :assert #{(?todo :todo/done true)} :name :app.todo/flip :on :todo/toggle!})"
+  ]
+ }
+}

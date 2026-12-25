@@ -1,6 +1,9 @@
 //! Rules about syntax evaluated by the rule engine
-//! (`dialog_notation::syntax_rules`), beside today's expander
-//! (`dialog_notation::phase::Words`), which they are checked against.
+//! (`dialog_notation::syntax_rules`), checked against what the expander
+//! before it gave. That one matched a rule about syntax itself, with no
+//! engine, and is gone; `fixtures/expander-before.json` holds what it
+//! made of each form these tests compare, written down by it at
+//! `db7a60c4a`, the commit before it was removed.
 //!
 //! An author writes a rule as the notation spells any rule: it reads a
 //! form by a pattern after a backtick and concludes facts about the
@@ -11,7 +14,7 @@
 //! driver's, and so are its bounds.
 //!
 //! A pattern is matched by the notation's matcher and a template
-//! filled by the notation's fill, the ones today's expander uses, so
+//! filled by the notation's fill, the ones that expander used, so
 //! the rules of `fixtures/core-form.clj` are written here with the
 //! fixture's own patterns and templates and checked form for form.
 //!
@@ -30,11 +33,12 @@
 
 #![allow(deprecated)]
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::compiler::check;
-use dialog_notation::phase::{self, Rule};
+use dialog_notation::phase;
 use dialog_notation::syntax_rules::{Eval, Expanded, Outcome, Rules, lower};
 use dialog_notation::{Analyzer, Error, Step, Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
@@ -112,31 +116,24 @@ fn tree(text: &str) -> Result<Syntax> {
     Ok(Syntax::try_from(form)?)
 }
 
-/// Today's expander with the rules of `fixtures/core-form.clj` defined.
-fn expander() -> Result<phase::Words> {
-    let mut rules = phase::Words::new();
-    let trees: Vec<Syntax> = read(include_str!("fixtures/core-form.clj"))?
-        .iter()
-        .map(Syntax::try_from)
-        .collect::<Result<_, _>>()?;
-    let written: Vec<(usize, &Syntax)> = trees
-        .iter()
-        .enumerate()
-        .filter(|(_, tree)| Rule::is(tree))
-        .collect();
-    let refused = rules.define_all(written);
-    if !refused.is_empty() {
-        bail!("the fixture's rules were refused: {refused:?}");
-    }
-    Ok(rules)
+/// What the expander before the driver gave of `form`, `kind` saying
+/// which of its answers: the form its last step gave (`last`), each core
+/// form it came to (`cores`), or its one core form (`sets`).
+fn before(kind: &str, form: &str) -> Result<Vec<String>> {
+    let given: BTreeMap<String, BTreeMap<String, Vec<String>>> =
+        serde_json::from_str(include_str!("fixtures/expander-before.json"))?;
+    let form = tree(form)?.to_string();
+    given
+        .get(kind)
+        .and_then(|given| given.get(&form))
+        .cloned()
+        .with_context(|| format!("the expander before was not asked for {kind} of {form}"))
 }
 
-/// What today's expander makes of `form`: the form its last step gives.
-fn todays(rules: &phase::Words, form: &Syntax) -> Result<Syntax> {
-    let steps = rules
-        .steps(form)
-        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
-    Ok(steps.last().context("a step")?.form.clone())
+/// The form the last step of the expander before gave of `form`.
+fn before_last(form: &str) -> Result<Syntax> {
+    let given = before("last", form)?;
+    tree(given.first().context("a form")?)
 }
 
 /// How two results are compared: each is printed and read again, so
@@ -251,7 +248,6 @@ fn a_rule_lowers_to_ordinary_rules() -> Result<()> {
             assert_eq!(tree(&text)?, *made, "{text} reads back as it was made");
             assert!(!text.contains('`'), "{text} holds no syntax");
             assert!(!text.contains(":syntax/form"), "{text}");
-            assert!(!Rule::is(made), "{text} is no rule of today's expander");
         }
         assert_eq!(lowered.words, ["app/do"]);
     }
@@ -263,20 +259,19 @@ fn a_rule_lowers_to_ordinary_rules() -> Result<()> {
     Ok(())
 }
 
-/// `app/do` comes to the `induce` today's expander gives with the
+/// `app/do` comes to the `induce` the expander before gave with the
 /// fixture's rules, whichever order the rules are written in.
 #[dialog_common::test]
-async fn app_do_comes_to_the_induce_todays_expander_gives() -> Result<()> {
-    let todays_rules = expander()?;
+async fn app_do_comes_to_the_induce_the_expander_before_gave() -> Result<()> {
     for reversed in [false, true] {
         let rules = do_rules(reversed);
         for form in [RETAG, TWO_ASSERTS, NO_RETRACT, NO_ASSERT, TWO_PREMISES] {
             let made = one(&rules, form).await?;
-            let expected = todays(&todays_rules, &tree(form)?)?;
+            let expected = before_last(form)?;
             assert_eq!(
                 normal(&made)?,
                 normal(&expected)?,
-                "reversed={reversed}: {form}\n engine: {made}\n today: {expected}"
+                "reversed={reversed}: {form}\n engine: {made}\n before: {expected}"
             );
         }
     }
@@ -316,12 +311,12 @@ async fn a_form_with_no_retract() -> Result<()> {
 }
 
 /// A form that leaves `:when` out is taken by the pattern that names it
-/// as a set of whatever members, as today's matcher takes it.
+/// as a set of whatever members, as the matcher before took it.
 #[dialog_common::test]
 async fn a_form_that_leaves_a_key_out() -> Result<()> {
     let form = "(app/do {:effect #{(assert (item:1 :item/name \"milk\"))}})";
     let made = one(&do_rules(false), form).await?;
-    let expected = todays(&expander()?, &tree(form)?)?;
+    let expected = before_last(form)?;
     assert_eq!(normal(&made)?, normal(&expected)?, "{made} and {expected}");
     Ok(())
 }
@@ -397,10 +392,10 @@ async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
     )?;
     assert_eq!(normal(made)?, normal(&expected)?, "{made}");
 
-    // It is what today's expander makes of the form with the fixture's
+    // It is what the expander before made of the form with the fixture's
     // rules, and it compiles.
-    let todays = todays(&expander()?, &tree(form)?)?;
-    assert_eq!(normal(made)?, normal(&todays)?, "{made} and {todays}");
+    let expected = before_last(form)?;
+    assert_eq!(normal(made)?, normal(&expected)?, "{made} and {expected}");
     let mut analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{ITEMS}\n{made}"));
     analyzer.applied(&checked);
@@ -433,8 +428,8 @@ async fn the_forms_of_a_text_are_asked_about_together() -> Result<()> {
     Ok(())
 }
 
-/// A form that expands to itself is refused as a cycle, with today's
-/// error, and so is one that comes back to a form it was.
+/// A form that expands to itself is refused as a cycle, and
+/// so is one that comes back to a form it was.
 #[dialog_common::test]
 async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
     let itself = r#"(deduce (?f :syntax/expansion* `(app/same ?x)) :name :same
@@ -460,8 +455,8 @@ async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
     Ok(())
 }
 
-/// A form still expanding after the steps today's expander allows one
-/// form is refused with today's error.
+/// A form still expanding after the steps `STEPS` allows one
+/// form is refused with its own error.
 #[dialog_common::test]
 async fn a_chain_longer_than_the_limit_is_refused() -> Result<()> {
     let deeper = r#"(deduce (?f :syntax/expansion* `(app/deeper [?x])) :name :deeper
@@ -482,8 +477,8 @@ async fn a_chain_longer_than_the_limit_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// A form that grows past what today's expander lets a form grow to is
-/// refused with today's error, long before the limit of steps.
+/// A form that grows past what the driver lets a form grow to is
+/// refused with its own error, long before the limit of steps.
 #[dialog_common::test]
 async fn a_form_that_grows_without_end_is_refused() -> Result<()> {
     let wider = r#"(deduce (?f :syntax/expansion* `(app/wider [?x ?x ?x ?x])) :name :wider
@@ -656,7 +651,7 @@ async fn expansions_that_double_at_each_step_are_refused() -> Result<()> {
 }
 
 /// A form of a word no rule takes is left for the compiler, which
-/// refuses it as it does today; a form of a word a rule takes that no
+/// refuses it as unknown; a form of a word a rule takes that no
 /// rule concludes anything about is refused the same way.
 #[dialog_common::test]
 async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
@@ -676,7 +671,7 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
     };
     let after = refused(&expanded.forms[0].to_string())?;
     assert!(matches!(&after, Some(Error::Unknown(_))), "{after:?}");
-    assert_eq!(after, refused(form)?, "as today");
+    assert_eq!(after, refused(form)?);
 
     // `app/same` is taken by a rule whose pattern this form does not
     // fit.
@@ -800,7 +795,7 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
   (?f :syntax/form `(?word ?x)))"#,
             "a pattern that does not apply a word",
         ),
-        // A refusal concluded as today's rules conclude one.
+        // A refusal concluded as a rule concluded one before.
         (
             r#"(deduce (refusal "no")
   (?f :syntax/form `(app/one ?x)))"#,
@@ -1105,10 +1100,6 @@ async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
 const OVERDUE: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
   (?f :syntax/form `(app/overdue ?t)))"#;
 
-/// The same as today's expander is told it (`tests/inner_forms.rs`).
-const OVERDUE_TODAY: &str = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t))} \
-     :assert #{(?f :syntax/expansion* `(?t :todo/overdue true))} :name :app/overdue})";
-
 /// The members of each set of the core form `form` is, as text, each set
 /// in order: its premises, what must not hold, what it concludes and
 /// what it retracts. A form written as the notation spells a rule is
@@ -1134,25 +1125,15 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
     ])
 }
 
-/// What today's expander makes of `form` with the rules `today` beside
-/// the notation's own: the sets of its core form.
-fn todays_sets(today: &[&str], form: &str) -> Result<[Vec<String>; 4]> {
-    let mut rules = phase::Words::new();
-    for rule in today {
-        rules
-            .define(&tree(rule)?)
-            .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
-    }
-    let core = rules
-        .expand(&tree(form)?)
-        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
-        .with_context(|| format!("{form} is no core form"))?;
-    sets(&core.form())
+/// The sets of the core form the expander before made of `form`.
+fn before_sets(form: &str) -> Result<[Vec<String>; 4]> {
+    let given = before("sets", form)?;
+    sets(&tree(given.first().context("a form")?)?)
 }
 
 /// A form a rule takes, written among the premises of a rule, is
 /// expanded in its place: the head and the other premises are as
-/// written. It is what today's expander gives.
+/// written. It is what the expander before gave.
 #[dialog_common::test]
 async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
     let form = "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))";
@@ -1175,7 +1156,7 @@ async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
         ],
         "{made}"
     );
-    assert_eq!(sets(made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+    assert_eq!(sets(made)?, before_sets(form)?);
     Ok(())
 }
 
@@ -1189,12 +1170,10 @@ async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
     let [when, unless, ..] = sets(&made)?;
     assert_eq!(when, ["(?t :todo/title ?x)"]);
     assert_eq!(unless, ["(?t :todo/overdue true)"]);
-    assert_eq!(sets(&made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+    assert_eq!(sets(&made)?, before_sets(form)?);
 
     let badge = r#"(deduce (?f :syntax/expansion* `[:span {:class "badge"} ?text]) :name :app/badge
   (?f :syntax/form `(app/badge ?text)))"#;
-    let badge_today = "(deduce {:when #{(?f :syntax/form `(app/badge ?text))} \
-         :assert #{(?f :syntax/expansion* `[:span {:class \"badge\"} ?text])} :name :app/badge})";
     let form = "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) \
                 (?t :todo/title ?x))";
     let mut expanded = expanded(badge, &[form]).await?;
@@ -1206,7 +1185,7 @@ async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
         ["(?t :app/row {:html [:li [:span {:class \"badge\"} ?x] \
           [:b [:span {:class \"badge\"} \"new\"]]]})"]
     );
-    assert_eq!(sets(made)?, todays_sets(&[badge_today], form)?);
+    assert_eq!(sets(made)?, before_sets(form)?);
     Ok(())
 }
 
@@ -1252,7 +1231,7 @@ async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
 
 /// A form inside that expands to a form a rule takes is expanded again
 /// in its place, and the forms inside what it expands to after it. It is
-/// what today's expander gives, through the same rules in the same
+/// what the expander before gave, through the same rules in the same
 /// order.
 #[dialog_common::test]
 async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
@@ -1263,13 +1242,6 @@ async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
 (deduce (?f :syntax/expansion* `(unless ?a ?b)) :name :app/neither
   (?f :syntax/form `(app/neither ?a ?b)))"#
     );
-    let today = [
-        OVERDUE_TODAY,
-        "(deduce {:when #{(?f :syntax/form `(app/stale ?t))} \
-         :assert #{(?f :syntax/expansion* `(app/overdue ?t))} :name :app/stale})",
-        "(deduce {:when #{(?f :syntax/form `(app/neither ?a ?b))} \
-         :assert #{(?f :syntax/expansion* `(unless ?a ?b))} :name :app/neither})",
-    ];
     let form = "(deduce (?t :app/fine true) (?t :todo/title ?x) \
                 (app/neither (app/stale ?t) (?t :todo/done true)))";
     let mut expanded = expanded(&rules, &[form]).await?;
@@ -1283,13 +1255,13 @@ async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
         sets(made)?[1],
         ["(?t :todo/done true)", "(?t :todo/overdue true)"]
     );
-    assert_eq!(sets(made)?, todays_sets(&today, form)?);
+    assert_eq!(sets(made)?, before_sets(form)?);
     Ok(())
 }
 
 /// The form around a form inside is not asked about again: a rule takes
 /// a form as its author wrote it, or as an expansion wrote it, and never
-/// as the expansion of one of its parts left it. As today's expander.
+/// as the expansion of one of its parts left it. As the expander before.
 #[dialog_common::test]
 async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> {
     let rules = r#"
@@ -1297,12 +1269,6 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
   (?f :syntax/form `(app/total (app/cost ?a ?b))))
 (deduce (?f :syntax/expansion* `(app/cost ?x 1)) :name :app/price
   (?f :syntax/form `(app/price ?x)))"#;
-    let today = [
-        "(deduce {:when #{(?f :syntax/form `(app/total (app/cost ?a ?b)))} \
-         :assert #{(?f :syntax/expansion* `(?a :app/total ?b))} :name :app/total})",
-        "(deduce {:when #{(?f :syntax/form `(app/price ?x))} \
-         :assert #{(?f :syntax/expansion* `(app/cost ?x 1))} :name :app/price})",
-    ];
     // As a premise, the part is expanded in place, and the form around
     // it stays as that left it.
     let premise = "(deduce (?x :app/known true) (app/total (app/price ?x)))";
@@ -1313,19 +1279,19 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
         sets(&expanded.forms[0])?[0],
         ["(app/total (app/cost ?x 1))"]
     );
-    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, premise)?);
+    assert_eq!(sets(&expanded.forms[0])?, before_sets(premise)?);
     // Written as the rule's pattern has it, the rule takes it.
     let written = "(deduce (?x :app/known true) (app/total (app/cost ?x 1)))";
     let made = one(rules, written).await?;
     assert_eq!(sets(&made)?[0], ["(?x :app/total 1)"]);
-    assert_eq!(sets(&made)?, todays_sets(&today, written)?);
+    assert_eq!(sets(&made)?, before_sets(written)?);
     Ok(())
 }
 
 /// A rule reads the parts of its form as written: the rule for the form
 /// around applies, and the rule for the form inside does not. And what
-/// an expansion left in place is expanded afterwards. As today's
-/// expander.
+/// an expansion left in place is expanded afterwards. As the
+/// expander before.
 #[dialog_common::test]
 async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     let rules = r#"
@@ -1333,47 +1299,34 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
   (?f :syntax/form `(app/outer (app/inner ?x))))
 (deduce (?f :syntax/expansion* `(thing:1 :app/inner ?x)) :name :app/inner
   (?f :syntax/form `(app/inner ?x)))"#;
-    let today = [
-        "(deduce {:when #{(?f :syntax/form `(app/outer (app/inner ?x)))} \
-         :assert #{(?f :syntax/expansion* `(deduce (thing:1 :app/seen ?x)))} :name :app/outer})",
-        "(deduce {:when #{(?f :syntax/form `(app/inner ?x))} \
-         :assert #{(?f :syntax/expansion* `(thing:1 :app/inner ?x))} :name :app/inner})",
-    ];
     let form = "(app/outer (app/inner 1))";
     let mut expanded = expanded(rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(went(rules, &expanded)?, ["app/outer"]);
     assert_eq!(sets(&expanded.forms[0])?[2], ["(thing:1 :app/seen 1)"]);
-    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+    assert_eq!(sets(&expanded.forms[0])?, before_sets(form)?);
 
     let rules = format!(
         r#"{OVERDUE}
 (deduce (?f :syntax/expansion* `(deduce ?head ?premise)) :name :app/when-late
   (?f :syntax/form `(app/when-late ?head ?premise)))"#
     );
-    let today = [
-        OVERDUE_TODAY,
-        "(deduce {:when #{(?f :syntax/form `(app/when-late ?head ?premise))} \
-         :assert #{(?f :syntax/expansion* `(deduce ?head ?premise))} :name :app/when-late})",
-    ];
     let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
     let mut expanded = self::expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(went(&rules, &expanded)?, ["app/when-late", "app/overdue"]);
     assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/overdue true)"]);
-    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+    assert_eq!(sets(&expanded.forms[0])?, before_sets(form)?);
     Ok(())
 }
 
 /// A premise of an `effect` is expanded once the effect is its core
-/// form, as today's expander does, and one of a `select` where it stands.
+/// form, as the expander before did, and one of a `select` where it stands.
 /// A form inside any other form that is no core form is left alone.
 #[dialog_common::test]
 async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
     let rules = r#"(deduce (?f :syntax/expansion* `(?t :todo/done false)) :name :app/open
   (?f :syntax/form `(app/open ?t)))"#;
-    let today = ["(deduce {:when #{(?f :syntax/form `(app/open ?t))} \
-         :assert #{(?f :syntax/expansion* `(?t :todo/done false))} :name :app/open})"];
     let form = "(effect (?todo :todo/toggle! {}) :name :app.todo/flip \
                 (app/open ?todo) (assert (?todo :todo/done true)))";
     let made = one(rules, form).await?;
@@ -1385,7 +1338,7 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
         ["(?todo :todo/done false)", "(?todo :todo/toggle! {})"]
     );
     assert_eq!(assert, ["(?todo :todo/done true)"]);
-    assert_eq!(sets(&made)?, todays_sets(&today, form)?);
+    assert_eq!(sets(&made)?, before_sets(form)?);
 
     let asked = one(rules, "(select (?t :todo/title ?x) (app/open ?t))").await?;
     let expected = tree("(select (?t :todo/title ?x) (?t :todo/done false))")?;
@@ -1748,27 +1701,27 @@ fn core_rules(reversed: bool) -> String {
     format!("{CORE_CLAIMS}\n{}", rules.join("\n"))
 }
 
-/// The forms today's expander makes of `form`: the one its last step
-/// gives, or each of the several that step holds.
-fn todays_forms(rules: &phase::Words, form: &Syntax) -> Result<Vec<Syntax>> {
-    let last = todays(rules, form)?;
+/// The forms the expander before made of `form`: the one its last step
+/// gave, or each of the several that step held.
+fn before_forms(form: &str) -> Result<Vec<Syntax>> {
+    let last = before_last(form)?;
     Ok(match (last.applies(), last.operand()) {
         (Some(phase::expand::SEVERAL), Some(operand)) => operand.items.clone(),
         _ => vec![last],
     })
 }
 
-/// Check that the rules `text` writes make of `form` what today's
-/// expander makes of it with the fixture's rules, form for form.
-async fn same_as_today(text: &str, form: &str) -> Result<Vec<Syntax>> {
+/// Check that the rules `text` writes make of `form` what the
+/// expander before made of it with the fixture's rules, form for form.
+async fn same_as_before(text: &str, form: &str) -> Result<Vec<Syntax>> {
     let mut expanded = expanded(text, &[form]).await?;
     let made = expanded.remove(0)?.forms;
-    let expected = todays_forms(&expander()?, &tree(form)?)?;
+    let expected = before_forms(form)?;
     let shown = |forms: &[Syntax]| forms.iter().map(Syntax::to_string).collect::<Vec<_>>();
     assert_eq!(
         made.iter().map(normal).collect::<Result<Vec<_>>>()?,
         expected.iter().map(normal).collect::<Result<Vec<_>>>()?,
-        "{form}\n engine: {:#?}\n today: {:#?}",
+        "{form}\n engine: {:#?}\n before: {:#?}",
         shown(&made),
         shown(&expected)
     );
@@ -1807,31 +1760,31 @@ fn the_rules_of_the_core_form_lower_to_ordinary_rules() -> Result<()> {
     Ok(())
 }
 
-/// The core form and the forms over it come to what today's expander
-/// gives with the rules of `fixtures/core-form.clj`, for every case
+/// The core form and the forms over it come to what the expander
+/// before gave with the rules of `fixtures/core-form.clj`, for every case
 /// `tests/core_form.rs` writes but the keyword pairs after the effects
 /// of a form over `do`, whichever order the rules are written in: a `do`
 /// that writes one `induce`, one that derives one `deduce`, one of both
 /// the two, the `induce` first; each form over `do` the `do` it stands
 /// for.
 #[dialog_common::test]
-async fn the_core_form_comes_to_what_todays_expander_gives() -> Result<()> {
+async fn the_core_form_comes_to_what_the_expander_before_gave() -> Result<()> {
     for reversed in [false, true] {
         let rules = core_rules(reversed);
         // Writing alone.
         for form in [RETAG, TWO_ASSERTS, NO_RETRACT, NO_ASSERT, TWO_PREMISES] {
-            let made = same_as_today(&rules, form).await?;
+            let made = same_as_before(&rules, form).await?;
             assert_eq!(made.len(), 1, "{form}");
             assert_eq!(made[0].applies(), Some("induce"), "{form}");
         }
         // Deriving alone.
         let deriving = "(app/do {:effect #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/name ?n)}})";
-        let made = same_as_today(&rules, deriving).await?;
+        let made = same_as_before(&rules, deriving).await?;
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].applies(), Some("deduce"));
         // Both: the `induce`, then the `deduce`.
         for form in [ASSERTING, RETRACTING] {
-            let made = same_as_today(&rules, form).await?;
+            let made = same_as_before(&rules, form).await?;
             let kinds: Vec<Option<&str>> = made.iter().map(Syntax::applies).collect();
             assert_eq!(kinds, [Some("induce"), Some("deduce")], "{form}");
         }
@@ -1845,7 +1798,7 @@ async fn the_core_form_comes_to_what_todays_expander_gives() -> Result<()> {
                 "induce",
             ),
         ] {
-            let made = same_as_today(&rules, form).await?;
+            let made = same_as_before(&rules, form).await?;
             assert_eq!(made.len(), 1, "{form}");
             assert_eq!(made[0].applies(), Some(kind), "{form}");
         }
@@ -1945,7 +1898,7 @@ const PORT_DO: [(&str, &str); 11] = [
 /// style: each is sugar for an `app/do`, so each concludes the one form
 /// compiled in its place, by the fixture's own pattern and template.
 /// `app/derive` leaves out the fixture's `(fact ?fact)`, a test of
-/// today's expander that is no relation a rule reads.
+/// the expander before that is no relation a rule reads.
 const PORT_OVER: [(&str, &str); 4] = [
     (
         "app/assert-each",
@@ -2056,13 +2009,13 @@ const PORT_FORMS: [(&str, &str); 14] = [
     ),
 ];
 
-/// The core forms today's expander makes of `form` with the fixture's
+/// The core forms the expander before made of `form` with the fixture's
 /// rules, in order, each compared as [`normal`] says.
-fn todays_cores(rules: &phase::Words, form: &Syntax) -> Result<Vec<String>> {
-    let cores = rules
-        .expand_all(form)
-        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
-    cores.iter().map(|core| normal(&core.form())).collect()
+fn before_cores(form: &str) -> Result<Vec<String>> {
+    before("cores", form)?
+        .iter()
+        .map(|core| normal(&tree(core)?))
+        .collect()
 }
 
 /// The port is fifteen rules, each lowered to one rule.
@@ -2080,22 +2033,21 @@ fn the_port_of_the_core_form_lowers_a_rule_to_a_rule() -> Result<()> {
 
 /// The port, with the patterns and templates of `fixtures/core-form.clj`
 /// as the fixture writes them, makes of every form of
-/// `tests/core_form.rs` the core forms today's expander makes of it with
+/// `tests/core_form.rs` the core forms the expander before made of it with
 /// the fixture's rules, in the same order, whichever order the rules are
 /// written in.
 #[dialog_common::test]
-async fn the_port_of_the_core_form_gives_what_todays_expander_gives() -> Result<()> {
-    let todays_rules = expander()?;
+async fn the_port_of_the_core_form_gives_what_the_expander_before_gave() -> Result<()> {
     let forms: Vec<&str> = PORT_FORMS.iter().map(|(_, form)| *form).collect();
     for reversed in [false, true] {
         let expanded = expanded(&port(reversed), &forms).await?;
         for ((what, form), expanded) in PORT_FORMS.iter().zip(expanded) {
-            let expected = todays_cores(&todays_rules, &tree(form)?)?;
-            assert!(!expected.is_empty(), "{what}: today's expander takes it");
+            let expected = before_cores(form)?;
+            assert!(!expected.is_empty(), "{what}: the expander before took it");
             let expanded = expanded.map_err(|error| anyhow::anyhow!("{what}: {error}"))?;
             let made: Vec<String> = expanded.forms.iter().map(normal).collect::<Result<_>>()?;
             println!(
-                "SLICE port reversed={reversed} form=\"{what}\" forms={} through={:?} same_as_today={}",
+                "SLICE port reversed={reversed} form=\"{what}\" forms={} through={:?} same_as_before={}",
                 expanded.forms.len(),
                 expanded.through,
                 made == expected
@@ -2124,7 +2076,7 @@ async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> 
   (_ :item/add! {:name ?n})
   ({:name ?n} entity/from ?i))"#;
     for reversed in [false, true] {
-        let made = same_as_today(&port(reversed), form).await?;
+        let made = same_as_before(&port(reversed), form).await?;
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].applies(), Some("induce"));
         let text = made[0].to_string();
@@ -2137,7 +2089,7 @@ async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> 
 
 /// The example of `tests/core_form.rs`, written with the forms over
 /// `do`, compiles to an `induce`, two `deduce`s and an `induce`, as it
-/// does through today's expander.
+/// did through the expander before.
 #[dialog_common::test]
 async fn the_example_of_the_core_form_compiles() -> Result<()> {
     let expanded = expanded(&core_rules(false), &[ADD, FRESH, NAMED, RETAG]).await?;
@@ -2228,9 +2180,9 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
-    let mut todays = Analyzer::new()?;
-    let expected = check(&todays, &by_hand);
-    todays.applied(&expected);
+    let mut plain = Analyzer::new()?;
+    let expected = check(&plain, &by_hand);
+    plain.applied(&expected);
     if let Some(refused) = expected.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -2288,7 +2240,8 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
     Ok(())
 }
 
-/// A text that uses a form no rule of it defines is refused as today:
+/// A text that uses a form no rule of it defines is refused as
+/// it is with no rules:
 /// nothing says the meaning of the form.
 #[dialog_common::test]
 async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
@@ -2305,9 +2258,9 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
     );
     // It is what `check` says of the form, said at the form in this
     // text.
-    let mut todays = Analyzer::new()?;
-    let expected = check(&todays, "(app/nothing 1)");
-    todays.applied(&expected);
+    let mut plain = Analyzer::new()?;
+    let expected = check(&plain, "(app/nothing 1)");
+    plain.applied(&expected);
     assert_eq!(
         expected
             .refusals()
@@ -2461,9 +2414,9 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
-    let mut todays = Analyzer::new()?;
-    let expected = check(&todays, &by_hand);
-    todays.applied(&expected);
+    let mut plain = Analyzer::new()?;
+    let expected = check(&plain, &by_hand);
+    plain.applied(&expected);
     assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
     assert_eq!(compiled(&checked), compiled(&expected));
     assert_eq!(checked.declarations().len(), expected.declarations().len());
@@ -2632,11 +2585,11 @@ fn counts() -> Vec<usize> {
     }
 }
 
-/// What the slice costs beside today's expander, printed and not
-/// asserted: the rules read once, then 1, 10, 100 and 1000 distinct
-/// `app/do` forms through the driver, whole and stage by stage, and
-/// through today's expander with the fixture's rules. Reading the text
-/// of the forms is the same work on both sides and is not timed.
+/// What the slice costs, printed and not asserted: the rules read once,
+/// then 1, 10, 100 and 1000 distinct `app/do` forms through the driver,
+/// whole and stage by stage. Reading the text of the forms is not timed.
+/// What the expander before took beside it is in
+/// `design/macros/expander-inventory.md`.
 #[dialog_common::test]
 async fn it_reports_what_the_slice_costs() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
@@ -2649,7 +2602,7 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         .iter()
         .map(|rule| tree(rule))
         .collect::<Result<_>>()?;
-    let (mut lowering, mut reading, mut defining) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lowering, mut reading) = (Vec::new(), Vec::new());
     for _ in 0..5 {
         let started = Instant::now();
         for rule in &written {
@@ -2659,9 +2612,6 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         let started = Instant::now();
         Rules::read(&text)?;
         reading.push(started.elapsed());
-        let started = Instant::now();
-        expander()?;
-        defining.push(started.elapsed());
     }
     let rules = Rules::read(&text)?;
     let lowered: usize = rules.lowered().iter().map(|rule| rule.rules.len()).sum();
@@ -2675,36 +2625,20 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         DO_RULES.len(),
         spread(&mut reading)
     );
-    println!(
-        "SLICE once todays_expander (prelude and the fixture's rules defined) {}",
-        spread(&mut defining)
-    );
-
-    let todays_rules = expander()?;
     for count in counts() {
         let runs = if count >= 1000 { 3 } else { 5 };
         let forms: Vec<Vec<Syntax>> = (0..=runs)
             .map(|run| (0..count).map(|at| tree(&nth(run, at))).collect())
             .collect::<Result<_>>()?;
 
-        // A run of forms no timed run holds, to warm both sides.
+        // A run of forms no timed run holds, to warm up.
         rules.expand(&forms[0], &operator).await?;
-        for form in &forms[0] {
-            todays(&todays_rules, form)?;
-        }
 
         let mut whole = Vec::new();
-        let mut today = Vec::new();
         let (mut held, mut stored, mut asked, mut concluded) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut answers = 0;
         for forms in &forms[1..] {
-            let started = Instant::now();
-            for form in forms {
-                todays(&todays_rules, form)?;
-            }
-            today.push(started.elapsed());
-
             let started = Instant::now();
             let expanded = rules.expand(forms, &operator).await?;
             whole.push(started.elapsed());
@@ -2738,16 +2672,7 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
                 "every form has one result"
             );
         }
-        // One form checked against today's result, as the tests above
-        // compare them.
-        let made = rules.expand(&forms[1][..1], &operator).await?.remove(0)?;
-        assert_eq!(
-            normal(&made.forms[0])?,
-            normal(&todays(&todays_rules, &forms[1][0])?)?
-        );
-
         println!("SLICE n={count} driver_whole {}", spread(&mut whole));
-        println!("SLICE n={count} todays_expander {}", spread(&mut today));
         println!(
             "SLICE n={count} stage values_and_entities {}",
             spread(&mut held)
@@ -2760,10 +2685,8 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         println!("SLICE n={count} stage decoding {}", spread(&mut concluded));
         let median = |times: &[Duration]| times[times.len() / 2];
         println!(
-            "SLICE n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
-            median(&whole).as_secs_f64() * 1e6 / count as f64,
-            median(&today).as_secs_f64() * 1e6 / count as f64,
-            median(&whole).as_secs_f64() / median(&today).as_secs_f64()
+            "SLICE n={count} per_form_us driver={:.1}",
+            median(&whole).as_secs_f64() * 1e6 / count as f64
         );
     }
     Ok(())
@@ -2802,17 +2725,13 @@ fn nth_of_the_port(run: usize, at: usize) -> String {
     }
 }
 
-/// What the fifteen rules of the port cost beside today's expander with
-/// the fixture's rules, printed and not asserted: 1, 10, 100 and 1000
-/// distinct forms, the five kinds `tests/core_form.rs` writes in turn,
-/// through the driver whole and through today's expander
-/// (`expand_all`, every core form a form stands for). The two sides are
-/// checked to give the same for each form of the first run.
+/// What the fifteen rules of the port cost, printed and not asserted: 1,
+/// 10, 100 and 1000 distinct forms, the five kinds `tests/core_form.rs`
+/// writes in turn, through the driver.
 #[dialog_common::test]
 async fn it_reports_what_the_port_costs() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let rules = Rules::read(&port(false))?;
-    let todays_rules = expander()?;
     for count in counts() {
         let runs = if count >= 1000 { 3 } else { 5 };
         let forms: Vec<Vec<Syntax>> = (0..=runs)
@@ -2823,26 +2742,15 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
             })
             .collect::<Result<_>>()?;
 
-        // A run of forms no timed run holds, to warm both sides and to
-        // check them against each other.
-        let warm = rules.expand(&forms[0], &operator).await?;
-        for (form, expanded) in forms[0].iter().zip(warm) {
-            let made: Vec<String> = expanded?.forms.iter().map(normal).collect::<Result<_>>()?;
-            assert_eq!(made, todays_cores(&todays_rules, form)?, "{form}");
+        // A run of forms no timed run holds, to warm up.
+        for expanded in rules.expand(&forms[0], &operator).await? {
+            expanded?;
         }
 
-        let (mut whole, mut today) = (Vec::new(), Vec::new());
+        let mut whole = Vec::new();
         let (mut held, mut stored, mut asked, mut concluded) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for forms in &forms[1..] {
-            let started = Instant::now();
-            for form in forms {
-                todays_rules
-                    .expand_all(form)
-                    .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
-            }
-            today.push(started.elapsed());
-
             let started = Instant::now();
             let expanded = rules.expand(forms, &operator).await?;
             whole.push(started.elapsed());
@@ -2867,10 +2775,6 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
         }
         println!("SLICE port n={count} driver_whole {}", spread(&mut whole));
         println!(
-            "SLICE port n={count} todays_expander {}",
-            spread(&mut today)
-        );
-        println!(
             "SLICE port n={count} first_round stage values_and_entities {}",
             spread(&mut held)
         );
@@ -2888,10 +2792,8 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
         );
         let median = |times: &[Duration]| times[times.len() / 2];
         println!(
-            "SLICE port n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
-            median(&whole).as_secs_f64() * 1e6 / count as f64,
-            median(&today).as_secs_f64() * 1e6 / count as f64,
-            median(&whole).as_secs_f64() / median(&today).as_secs_f64()
+            "SLICE port n={count} per_form_us driver={:.1}",
+            median(&whole).as_secs_f64() * 1e6 / count as f64
         );
     }
     Ok(())
@@ -2938,9 +2840,7 @@ fn nth_use(at: usize) -> String {
 /// the three rules of `app/do` and `rules` rules of as many words, read
 /// by the driver (`Rules::read`: parse, lower, check, compile), then
 /// the first form compiled after it, of one word, and a second of
-/// another; beside it, today's expander defining the same rules after
-/// the fixture's (`define_all`) and expanding the same two forms. The
-/// two sides are checked to give the same.
+/// another.
 #[dialog_common::test]
 async fn it_reports_what_reading_many_rules_costs() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
@@ -2984,38 +2884,8 @@ async fn it_reports_what_reading_many_rules_costs() -> Result<()> {
             spread(&mut later),
         );
 
-        let written: Vec<Syntax> = (0..count)
-            .map(|at| tree(&nth_rule(at)))
-            .collect::<Result<_>>()?;
-        let mut todays_rules = expander()?;
-        let started = Instant::now();
-        let refused = todays_rules.define_all(written.iter().enumerate());
-        let defining = started.elapsed();
-        if !refused.is_empty() {
-            bail!("today's expander refused the rules: {refused:?}");
-        }
-        let started = Instant::now();
-        let todays_first = todays_cores(&todays_rules, &first)?;
-        let todays_first_compile = started.elapsed();
-        let started = Instant::now();
-        let todays_second = todays_cores(&todays_rules, &second)?;
-        let todays_second_compile = started.elapsed();
-        println!(
-            "SLICE rules={} todays_expander define_ms={} per_rule_us={:.1} \
-             first_compile_ms={} second_compile_ms={}",
-            count + DO_RULES.len(),
-            ms(defining),
-            defining.as_secs_f64() * 1e6 / count as f64,
-            ms(todays_first_compile),
-            ms(todays_second_compile),
-        );
-        for (expanded, today) in one
-            .into_iter()
-            .chain(two)
-            .zip([todays_first, todays_second])
-        {
-            let made: Vec<String> = expanded?.forms.iter().map(normal).collect::<Result<_>>()?;
-            assert_eq!(made, today);
+        for expanded in one.into_iter().chain(two) {
+            assert_eq!(expanded?.forms.len(), 1);
         }
     }
     Ok(())

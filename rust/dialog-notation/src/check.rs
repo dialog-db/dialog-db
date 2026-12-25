@@ -1638,12 +1638,6 @@ mod tests {
                    (assert (rule:1 :meta/description "mine"))"#,
                 "syntax.meta",
             ),
-            (
-                "(deduce {:when #{(?f :syntax/form `(app/mine ?x))}
-                          :assert #{(?f :syntax/expansion* `(claim (:r/x text) :dialog.n.query.row/x))}
-                          :name :app/mine})",
-                "dialog.n.query.row/x",
-            ),
         ];
         for (text, name) in refused {
             let analyzer = Analyzer::new()?;
@@ -1931,17 +1925,6 @@ mod tests {
                 "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
                 "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
-            ],
-            // A claim a macro's expansion declares, read by a rule and
-            // a select of the same document: whatever the order.
-            vec![
-                "(deduce {:when #{(?f :syntax/form `(app/memo-claim ?rel ?the))}
-                          :assert #{(?f :syntax/expansion* `(claim (?rel text) ?the))}
-                          :name :app/memo-claim})",
-                "(app/memo-claim :memo/note :xyz.memo/text)",
-                "(claim (:out/v text) :xyz.out/v)",
-                "(deduce (?t :out/v ?x) (?t :memo/note ?x))",
-                "(select (?t :memo/note ?x))",
             ],
             // A concept over another concept beside what reads it.
             vec![

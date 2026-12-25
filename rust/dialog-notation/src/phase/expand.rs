@@ -1,64 +1,50 @@
-//! Expanding: a written form rewritten by rules about syntax, one rule
+//! Expanding: a written form rewritten by Dialog's own words, one word
 //! at a time, until it is a core form, `deduce`, `induce`, `assert` or
 //! `retract` ([`super::core`]), still in
 //! short names (`guide/src/definitions.md`, "Expanding").
 //!
-//! A rule about syntax is written in the notation, and is a core form
-//! itself: a `deduce` that reads a form, `(?f :syntax/form `pattern)`,
-//! and concludes what it expands to, `(?f :syntax/expansion*
-//! `expansion)` ([`Rule`]; specification 001,
-//! `design/specification/001-rules-about-syntax.md`, "Words about
-//! syntax"). A backtick holds syntax, which the reader gives as
-//! `(quasiquote form)`. A test of a part is a premise, `(keyword ?k)`.
-//! A variable that only the expansion names is the expansion's own, new
-//! at each use of the rule; one it names once refuses the rule, as a
-//! variable of the pattern misspelt. The written forms of the agreed
-//! spelling are the rules of the prelude, [`PRELUDE`]
-//! (`src/phase/prelude.clj`):
+//! The words are written in Rust, each in a module of its own under
+//! [`word`]:
 //!
-//! | written | expands to | rule |
+//! | written | expands to | step |
 //! |---|---|---|
-//! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger (`syntax/effect`); no head or no write, refused | `effect` |
+//! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
-//! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
+//! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
-//! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
+//! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
-//! `:the :demo.grocery/entry`: the pattern `... {?key ?value}` tells it from
-//! a premise, which is no keyword ([`crate::pattern::matches_in`]), and
-//! it is a key of the core form beside `:when`, a fact about the
-//! definition and not part of it. An effect's `:on` is the exception:
-//! an `induce` written with it is labeled with it, which is part of what it
-//! is (`phase/compile.rs`, `label`).
+//! `:the :demo.grocery/entry`. It is a key of the core form beside
+//! `:when`, a fact about the definition and not part of it. An effect's
+//! `:on` is the exception: an `induce` written with it is labeled with
+//! it, which is part of what it is (`phase/compile.rs`, `label`).
 //!
-//! A document may write rules about syntax of its own, in the same
-//! spelling ([`Words::define`]); they expand through the same steps. A
-//! form is taken by the definition of its head word, the prelude's or a
-//! document's, whose clauses are its candidates ([`Words`]).
+//! The rules about syntax a document writes or a branch stores are not
+//! here. The rule engine evaluates them ([`crate::syntax_rules`]), and a
+//! form has been expanded by them before any of it comes here. Each word
+//! here is meant to become such a rule too; [`word`] says what each one
+//! waits for.
 //!
-//! ## A form inside a form
+//! //! ## A form inside a form
 //!
-//! A rule about syntax takes a form wherever it is written in a core
-//! form, and not only a form of its own: `(app/overdue ?t)` among the
-//! premises of a rule, under `(unless …)`, or in the markup of a head
-//! ([`Words::inside`]). Specification 001,
+//! A word is taken wherever it is written in a core form, and not only
+//! as a form of its own: among the premises of a rule, under
+//! `(unless …)`, or in the markup of a head ([`Words::inside`]). Specification 001,
 //! `design/specification/001-rules-about-syntax.md`, "Operators and who
 //! may define them" and "Forms inside a form", says what holds:
 //!
-//! - The form around is expanded first. A rule reads the parts of its
+//! - The form around is expanded first. A word reads the parts of its
 //!   form as they were written: an `effect` takes its `(assert …)` as
-//!   what it writes, and no rule sees that part on its own.
-//! - Once no rule takes the form, each form inside it is expanded where
+//!   what it writes, and no word sees that part on its own.
+//! - Once no word takes the form, each form inside it is expanded where
 //!   it stands, and nothing else of the form changes. What a step made
 //!   is looked at again in its place, and then the forms inside it.
 //! - The form around a form inside is not tried again once that form is
-//!   expanded. A rule matches a form as its author wrote it, or as an
-//!   expansion wrote it, never as the expansion of one of its parts
-//!   left it.
-//! - A rule that concludes several forms gives each of them in that
+//!   expanded.
+//! - A word that gives several forms gives each of them in that
 //!   place, where several can stand: among the premises of a rule, the
 //!   parts of a list and the parts of an application. Where one form
 //!   stands, as the value of a record's field, the form is refused.
@@ -67,45 +53,36 @@
 //!   it stands. Nor is a form inside what is no core form, which the
 //!   notation reads itself: `(retract (effect :todo/toggle! :name
 //!   :app.todo/flip))` names an effect.
-//! - A member of the core form that a rule made of a form inside is
+//! - A member of the core form that a word made of a form inside is
 //!   said where that form was written ([`Member::made`]).
 //!
-//! Pinned by the tests of `tests/inner_forms.rs`, each named after the
-//! case of the specification it checks.
+//! ## Beside the words
 //!
-//! ## Not a rule about syntax
-//!
-//! What is done here in Rust, each with why, and the test that pins it
-//! so that it is never done both ways:
+//! What is done here that is no word's expansion, each with why, and the
+//! test that pins it so that it is never done both ways:
 //!
 //! 1. **A fact of several relations is split, one fact a relation**,
-//!    before any rule applies ([`super::read::facts`]). The design gives
+//!    before any word applies ([`super::read::facts`]). The design gives
 //!    it to the reader and not to a macro (`design/relations/core.md`,
 //!    "What stays a base form beside `do`"): a fact
 //!    `(?t :todo/title ?x :todo/status :todo)` is read as the set of its
 //!    facts, and a core form's set takes their members
 //!    ([`super::Core::read`]). Pinned by the test
 //!    `it_reads_a_fact_of_several_relations_before_any_rule_applies`
-//!    (`tests/phases.rs`): no rule of the prelude names a fact's parts,
-//!    and what an `(assert …)` of such a fact writes is already the set.
+//!    (`tests/phases.rs`): no word names a fact's parts, and what an `(assert …)` of such a fact writes is already the set.
 //! 2. **Where each member was written** is found by looking for it in
-//!    the written form ([`locate`]), not carried by the rules: a member
-//!    is a part the pattern took and the template put in a set as it
-//!    was, so it is found as it stands; one a rule wrote a word of anew,
-//!    `(?a = ?b)` for `(?a != ?b)`, is found where a part of its shape,
-//!    its words aside, was written; one a rule made, a document's macro's
-//!    own fact, is said at the form it was made of. The macro system
-//!    has no source map: a binding does not say where in the form it was
-//!    taken from. Pinned by
+//!    the written form ([`locate`]), not carried by the words: a member
+//!    is a part a word put in a set as it was, so it is found as it
+//!    stands; one written anew, `(?a = ?b)` for `(?a != ?b)`, is found
+//!    where a part of its shape, its words aside, was written; one a
+//!    macro made is said at the form it was made of. Pinned by
 //!    `it_says_a_refusal_of_the_resolve_phase_at_the_written_part` and
 //!    `it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part`
 //!    (`tests/phases.rs`).
 //! 3. **The core form is printed one way**: the keys in the order
 //!    [`Core::form`] prints them, `:name` then `:description` then the
-//!    rest, an empty set left out. A template's map holds its keys in the
-//!    order the template writes them and the attributes in the order
-//!    written. This is printing, not rewriting: the core form read back
-//!    is the one the template filled.
+//!    rest, an empty set left out. This is printing, not rewriting: the
+//!    core form read back is the one the word made.
 //! 4. **What the core reads itself**: `(unless premise…)` among a rule's
 //!    premises, the writes made once, `(assert FACT)` and `(retract
 //!    FACT)`, and a command on its own, `(:todo/create! {…})`
@@ -115,14 +92,7 @@
 //!    command and a handler alike. Pinned by
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`).
-//! 5. **A formula over syntax**, `(input syntax/max-field output)`
-//!    among a rule's premises, computes what a pattern cannot say
-//!    ([`formula`]): `syntax/max-field` finds the one
-//!    `(max ?var)` field of a concept head's record for `max-field`, and
-//!    `syntax/min-field` the one `(min ?var)` field for `min-field`; each
-//!    refuses a second electing field, of either kind; pinned by `it_refuses_a_record_elected_by_two_fields`
-//!    (`tests/star.rs`).
-//! 6. **A handler no display macro holds**, a send or an options map
+//! 5. **A handler no display macro holds**, a send or an options map
 //!    under an `on<kind>` key of markup a concept, a rule or a select
 //!    computes as a value, is refused where it is written,
 //!    `Error::Handler` ([`unheld_handler`]): no display checked it, so
@@ -132,25 +102,20 @@
 //!    `a_handler_in_markup_no_view_holds_is_refused`
 //!    (`tests/view_shapes.rs`) and `it_refuses_a_handler_in_a_querys_markup`
 //!    (`tests/phases.rs`).
-//! 7. **A built-in macro** ([`builtin`]), a display macro above all,
+//! 6. **A built-in macro** ([`builtin`]), a display macro above all,
 //!    `view/html`: what its display reads of markup and handlers, and
 //!    the commands and the field types a handler's send needs, no
-//!    pattern says, so it is Rust behind the interface a rule has, tried
-//!    before the rules for a form of its word. A step it takes says so
+//!    pattern says, so it is Rust, tried before the words. A step it takes says so
 //!    ([`Expansion::builtin`]). Pinned by
 //!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
 //!    (`tests/lists.rs`) and the tests of `tests/display_macro.rs`.
-//! 8. **One of `(all form…)` that is `(all form…)` itself** stands for
-//!    its forms in its place, a step of its own, `all`: a pattern takes
+//! 7. **One of `(all form…)` that is `(all form…)` itself** stands for
+//!    its forms in its place, a step of its own, `all`: a word takes
 //!    one form, and `(all …)` is never inside another, so each form it
 //!    holds is reached by the steps after, a display macro's view among
 //!    them. Pinned by
 //!    `it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached`
 //!    (`tests/display_macro.rs`).
-//!
-//! Nothing of what each written form means is here: take the prelude's
-//! rule for a word away and that word expands to nothing
-//! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -179,8 +144,8 @@ const COPIED: usize = 1 << 22;
 /// and filling what it becomes ([`crate::syntax_rules`]).
 pub(crate) const FORM_WORK: usize = 1 << 19;
 
-/// How many steps one form may take to its core form. The prelude takes
-/// one for each written form, whatever it holds; a form that takes this
+/// How many steps one form may take to its core form. Dialog's words
+/// take one for each written form, whatever it holds; a form that takes this
 /// many is one whose expansion does not end.
 pub(crate) const STEPS: usize = 32;
 
@@ -202,8 +167,7 @@ pub(crate) const SPARE: usize = 1024;
 /// test the value a part is; `variable`, `application`, `map`, `set`,
 /// `list` and `fact` the kind of node it is, as written (specification
 /// 001, "Premises beside the pattern"); `relation`, a relation written
-/// in full, is the prelude's own, which the specification does not
-/// have.
+/// in full, is one the specification does not have.
 pub(crate) const SHAPES: [&str; 9] = [
     "keyword",
     "text",
@@ -951,7 +915,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
 /// `induce`, `syntax`, `expand`, `refusal`, `unless`, …,
 /// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
 /// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
-/// the notation computes. The prelude's rules' words are refused beside
+/// the notation computes. Dialog's own words are refused beside
 /// these, by [`Words::with_macro`].
 fn notation_word(word: &str) -> bool {
     let primitive = crate::primitive::PICKS
@@ -1183,12 +1147,11 @@ impl Words {
                 }));
             }
             // What is no longer written, or never on its own, is refused
-            // before any rule takes it, a document's own as much as the
-            // prelude's.
+            // before any word takes it.
             if let Some(error) = super::core::unwritten(site) {
                 return Err(refused(site, error));
             }
-            // The form's word's definition gives its candidates.
+            // The form's word gives what it stands for.
             let Some((made, name)) = self.by_word(site, &tag, bound, true)? else {
                 continue;
             };
@@ -1909,16 +1872,16 @@ fn unheld(markup: &Syntax) -> Option<String> {
     }
 }
 
-/// The form `form` is after one step of the prelude's rules, or `None`
+/// The form `form` is after one step of Dialog's words, or `None`
 /// when none applies ([`Words::expand_once`]).
 pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
     Words::new().expand_once(form)
 }
 
-/// Every step of the prelude's rules `form` takes ([`Words::steps`]).
+/// Every step of Dialog's words `form` takes ([`Words::steps`]).
 ///
-/// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Words::prelude`]): a macro a host registers with
+/// The words are Dialog's own and its one built-in macro, `view/html`
+/// ([`Words::new`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
@@ -1927,16 +1890,16 @@ pub fn steps(form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
     Words::new().steps(form)
 }
 
-/// The claim `form` declares as it expands by the prelude's rules.
+/// The claim `form` declares as it expands by Dialog's words.
 pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
     Words::new().declared(form)
 }
 
-/// `form` expanded by the prelude's rules until none applies: its core
+/// `form` expanded by Dialog's words until none applies: its core
 /// form ([`Words::expand`]).
 ///
-/// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Words::prelude`]): a macro a host registers with
+/// The words are Dialog's own and its one built-in macro, `view/html`
+/// ([`Words::new`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
@@ -1945,11 +1908,11 @@ pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
     Words::new().expand(form)
 }
 
-/// `form` expanded by the prelude's rules until none applies: each core
+/// `form` expanded by Dialog's words until none applies: each core
 /// form it stands for ([`Words::expand_all`]).
 ///
-/// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Words::prelude`]): a macro a host registers with
+/// The words are Dialog's own and its one built-in macro, `view/html`
+/// ([`Words::new`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
