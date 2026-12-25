@@ -15,7 +15,7 @@ use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
 use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, form, stored};
+use super::stored::{applied, evaluate, stored};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
@@ -485,7 +485,7 @@ impl Expansion {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),
                     vec![Segment::Item(*at)],
-                    Error::Refused(as_stored(rule, why)),
+                    Error::Refused(why),
                 ));
             }
         }
@@ -513,21 +513,6 @@ impl Expansion {
             by: evaluated.by,
             said,
         })
-    }
-}
-
-/// `why` the rule `rule` of a text takes no part beside the stored ones, which
-/// is said of it as it is stored. There its variables are numbered, so where
-/// one is named the rule is quoted as it stands there: it is not what its
-/// author wrote.
-fn as_stored(rule: &SyntaxRule, why: String) -> String {
-    let numbered = why
-        .split('?')
-        .skip(1)
-        .any(|name| name.starts_with(|first: char| first.is_ascii_digit()));
-    match form(rule).ok().filter(|_| numbered) {
-        Some(form) => format!("stored, this rule is {form}, and of that: {why}"),
-        None => why,
     }
 }
 

@@ -20,6 +20,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::format_of;
+use dialog_query::rule::write::Write;
 use dialog_query::types::Any;
 use dialog_query::{
     ConceptConclusion, ConceptDescriptor, DeductiveRule, InductiveRule, MapPattern, Parameters,
@@ -1204,6 +1205,139 @@ fn collected(bytes: &[u8]) -> Result<Vec<u8>> {
         let kind = keyed("text:", Ipld::String("assert".into()));
         vec![keyed("tuple", Ipld::List(vec![kind, run]))]
     })
+}
+
+/// `note/reached` of `?this` is the set of what the runs `...{ "email":
+/// ?e, .. }` and `...{ "phone": ?n, .. }` took of the members of
+/// `note/contacts`: each record takes other entries, so a member with
+/// both keys is in both runs.
+fn reached() -> Result<DeductiveRule> {
+    let run = |key: &str, taken: &str| -> Result<SetPart> {
+        Ok(SetPart::run(Pattern::Map(
+            MapPattern::new([(text(key), Pattern::Term(Term::var(taken)))])?
+                .with_rest(Term::<Any>::blank()),
+        )))
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.set(
+        "contacts".into(),
+        Pattern::set([run("email", "e")?, run("phone", "n")?])?,
+    );
+    Ok(DeductiveRule::deduce(
+        vec![Write::new(
+            serde_json::from_value(serde_json::json!({
+                "the": "note/reached", "as": "composite:list", "cardinality": "many"
+            }))?,
+            Term::<Any>::var("this"),
+            Pattern::set_of(["e", "n"].map(|taken| SetPart::run(Pattern::Term(Term::var(taken))))),
+        )],
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: concept("contacts", "note/contacts", "composite:list"),
+            terms,
+        }))],
+    )?)
+}
+
+/// [`reached`], committed, runs from what is stored: a subscription
+/// reports what both runs took of a member with both keys, again where
+/// the set changes, and nothing where a member fits neither run, and a
+/// branch loaded afresh derives the same.
+async fn shared_member_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = &test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let milk: Entity = "id:milk".parse()?;
+    let contact = |entries: &[(&str, &str)]| -> Result<Value> {
+        Ok(Composite::map(entries.iter().map(|(key, value)| (text(key), text(value))))?.into())
+    };
+    let both = contact(&[("email", "e2"), ("phone", "p2")])?;
+    let first = Composite::set([contact(&[("email", "e1")])?, both.clone()])?;
+    let second = Composite::set([both.clone()])?;
+    let stray = Composite::set([both, contact(&[("fax", "f")])?])?;
+    #[allow(deprecated)]
+    branch
+        .transaction()
+        .assert(the!("note/contacts").of(milk.clone()).is(first.clone()))
+        .assert(&reached()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reached".into(), Term::var("reached"));
+    let asked = ConceptQuery {
+        predicate: concept("reached", "note/reached", "composite:list"),
+        terms,
+    };
+    let sets = |rows: &[ConceptConclusion]| -> Vec<Value> {
+        rows.iter()
+            .filter_map(|row| row.source().value_of("reached").cloned())
+            .collect()
+    };
+    let of = |members: &[&str]| -> Result<Value> {
+        Ok(Composite::set(members.iter().map(|member| text(member)))?.into())
+    };
+    let mut subscription = branch.subscribe(asked.clone());
+    let delta = subscription.poll(session).await?.expect("initial");
+    let all = of(&["e1", "e2", "p2"])?;
+    assert_eq!(sets(&delta.asserted), [all.clone()]);
+
+    let mut held = first;
+    let mut derived = vec![all];
+    for (next, expected) in [(second, vec![of(&["e2", "p2"])?]), (stray, vec![])] {
+        #[allow(deprecated)]
+        branch
+            .transaction()
+            .retract(the!("note/contacts").of(milk.clone()).is(held))
+            .assert(the!("note/contacts").of(milk.clone()).is(next.clone()))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let delta = subscription.poll(session).await?.expect("a change");
+        assert_eq!(sets(&delta.asserted), expected);
+        assert_eq!(sets(&delta.retracted), derived);
+        let loaded = repo.branch("main").load().perform(session).await?;
+        let rows: Vec<ConceptConclusion> = loaded
+            .query()
+            .select(asked.clone())
+            .perform(session)
+            .try_vec()
+            .await?;
+        assert_eq!(sets(&rows), expected, "loaded afresh");
+        (held, derived) = (next, expected);
+    }
+    assert!(invalid(&branch, session).await?.is_empty());
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_member_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_member_scenario(&session, &peer).await
 }
 
 /// Why the body [`unparted`] forges is refused.

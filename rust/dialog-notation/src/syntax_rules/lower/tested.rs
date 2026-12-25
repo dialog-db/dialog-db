@@ -188,6 +188,15 @@ fn test(premise: &Syntax) -> Option<(&str, &str)> {
     (known && operand.terms.is_empty()).then_some((kind, name))
 }
 
+/// The word of a test that names no part, `(keyword _)`.
+fn blank_test(premise: &Syntax) -> Option<&str> {
+    let kind = premise.applies()?;
+    let operand = premise.operand()?;
+    let asks = SHAPES.contains(&kind) || phase::written_type(premise).is_some();
+    (asks && operand.terms.is_empty() && matches!(operand.items.as_slice(), [Syntax::Blank]))
+        .then_some(kind)
+}
+
 /// The variables of `node`, and of those the ones that take several
 /// parts: what stands after `...`, and every variable of a pattern
 /// written there.
@@ -436,7 +445,9 @@ pub(super) fn tested(
 ) -> Result<(Core, BTreeMap<String, Test>), Error> {
     let mut tests = BTreeMap::new();
     let asks = |member: &phase::Member| {
-        test(&member.form).is_some() || phase::formula_parts(&member.form).is_some()
+        test(&member.form).is_some()
+            || blank_test(&member.form).is_some()
+            || phase::formula_parts(&member.form).is_some()
     };
     if !rule.when.iter().chain(&rule.unless).any(asks) {
         return Ok((rule.clone(), tests));
@@ -513,10 +524,30 @@ pub(super) fn tested(
             let subject = one(premise, name)?;
             return Ok(vec![asked(&subject, name, Test::Is(kind.to_string()))]);
         }
+        if let Some(kind) = blank_test(premise) {
+            return Err(Error::Refused(format!(
+                "{premise}: _ names no part of the form, so nothing says what is asked to be \
+                 {kind}: name the part in the pattern, and test that"
+            )));
+        }
         let same = || Ok(vec![premise.clone()]);
         let Some((input, formula, output)) = phase::formula_parts(premise) else {
             return same();
         };
+        // `_` is equal to anything, and nothing says what it is to be less
+        // or more.
+        let blanks = [input, output].map(|side| matches!(side, Syntax::Blank));
+        let asks_nothing = match Compared::of(formula, false) {
+            Some(Compared::Equal) => blanks == [true, true],
+            Some(_) => blanks.contains(&true),
+            None => false,
+        };
+        if asks_nothing {
+            return Err(Error::Refused(format!(
+                "{premise}: _ names no part of the form, so there is nothing to compare: name \
+                 the part in the pattern, and compare that"
+            )));
+        }
         // The part a side of the premise is, a variable alone.
         let part = |side: &Syntax| match side {
             Syntax::Variable(name) if parts.holds(name) => Some(name.clone()),

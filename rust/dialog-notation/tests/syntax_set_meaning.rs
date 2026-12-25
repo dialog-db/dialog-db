@@ -564,3 +564,35 @@ async fn a_member_read_by_a_premise_is_taken_apart_with_dots() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule about syntax puts a form in one part, in the pattern of a form
+/// and in what a premise takes apart: two records that say they take
+/// other entries, and that one form can fit, are refused by both ways,
+/// where a rule over data puts the member in both.
+#[dialog_common::test]
+fn a_form_is_never_in_two_parts() -> Result<()> {
+    let records = "#{... {:a 1 ... _} ... {:b 2 ... _}}";
+    for text in [
+        rule(records, "1"),
+        format!(
+            "(deduce (?f :syntax/expansion* `(app/out 1))
+               (?f :syntax/form `(app/in ?all))
+               (?all = `{records}))"
+        ),
+    ] {
+        for eval in WAYS {
+            let refused = Rules::read_by(&text, eval).map(|_| ());
+            assert!(
+                matches!(
+                    &refused,
+                    Err(Error::SetPattern(
+                        _,
+                        SetPatternError::EqualSpecificity { .. }
+                    ))
+                ),
+                "{text} by {eval:?}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}

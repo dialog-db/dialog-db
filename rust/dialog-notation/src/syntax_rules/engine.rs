@@ -903,6 +903,16 @@ impl Rules {
 
     /// [`of`](Self::of), the rules evaluated by `eval`.
     pub fn of_by(forms: &[Syntax], eval: Eval) -> Result<Rules, Error> {
+        Rules::of_at(forms, eval, &mut None)
+    }
+
+    /// [`of_by`](Self::of_by). Where what one rule says is refused beside the
+    /// others, `at` is its place among `forms`.
+    pub(super) fn of_at(
+        forms: &[Syntax],
+        eval: Eval,
+        at: &mut Option<usize>,
+    ) -> Result<Rules, Error> {
         let source = record::on().then(|| {
             let text: Vec<String> = forms.iter().map(ToString::to_string).collect();
             text.join("\n")
@@ -992,12 +1002,14 @@ impl Rules {
             }
         }
         let mut lowered = Vec::new();
-        for rule in &read {
+        for (rule, place) in read.iter().zip(&places) {
+            *at = Some(*place);
             lowered.push(match eval {
                 Eval::Inverted => lower::lowered(rule, &survey)?,
                 Eval::Engine => lower::whole::lowered(rule, &survey)?,
             });
         }
+        *at = None;
 
         // Each pattern once, with the attributes of what is kept of the
         // forms that fit it.

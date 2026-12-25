@@ -34,7 +34,9 @@
 #![allow(deprecated)]
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use dialog_common::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::compiler::check;
