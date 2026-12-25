@@ -452,11 +452,11 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     for (concept, recorded) in [
         (
             "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))",
-            "rule:3GT5vPN8kXQpyd3vvPcr8CEBMQkytvygjnf5YudS8rXm",
+            "rule:9UPxrrUdCo4PdgNeKFvREauFJwsr12kHo1sn81CYFeVj",
         ),
         (
             "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))",
-            "rule:9u2ftgLBxarMTdY1XBvFaC4ndBjPxNhxY8fJQe4hY6gj",
+            "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
         ),
         (DIRECT, "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK"),
     ] {

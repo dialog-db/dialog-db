@@ -1199,7 +1199,7 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// A value, as the tree that says it. A tuple is said as `[a b]` and a
 /// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
@@ -1237,6 +1237,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
+        // Parentheses are not data without a quote, and a quoted form is
+        // the map of the form, so a list has no written form. It stays the
+        // value it is, and is shown as what has none (see
+        // `Syntax::printed`): a tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -2130,7 +2135,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// The pattern a struct or a tuple, written `[a b]`, is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2172,8 +2177,8 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The tuple `items` are, and `... ?run` after them for the ones after
+    /// them, as a tuple.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2199,15 +2204,15 @@ fn shape(
             }
             None => None,
         };
-        let list = ListPattern::new(
+        let tuple = ListPattern::tuple(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+            Some(run) => tuple.with_run(run),
+            None => tuple,
         }
         .into())
     }
@@ -2267,8 +2272,7 @@ fn shape(
                 }
                 .into()
             }
-            // `[a b]` is the list of what it holds: the data model has no
-            // tuple, so a tuple where a value stands is a list.
+            // `[a b]` is the tuple of what it holds.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
@@ -2408,10 +2412,13 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            // Parentheses are not data without a quote, so no list is
+            // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
-                     is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: parentheses are not data without a \
+                     quote. A value of several items is `[1 2 3]`, and a form as data is \
+                     quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -3582,14 +3589,19 @@ impl Scope {
             }
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
-            // and the fallback where it is absent.
+            // and the fallback where it is absent. `as:` is the type of what
+            // it gives: a row it gives another is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
-                    cells.insert(cell.into(), self.term(term, None)?);
+                    let term = match (cell, formula.at("as")) {
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        _ => self.term(term, None)?,
+                    };
+                    cells.insert(cell.into(), term);
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
