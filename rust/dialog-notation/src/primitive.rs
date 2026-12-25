@@ -41,6 +41,11 @@ pub const TYPES: [&str; 20] = [
     "float64",
 ];
 
+/// The type a number written out is read as where no claim types it: every
+/// number, each as it is stored (`dialog_query`'s `number:`). No claim is
+/// written so, and no author writes it.
+pub const NUMBER: &str = "number";
+
 /// The number types that come sized.
 const NUMBERS: [&str; 3] = ["natural", "integer", "float"];
 
@@ -558,7 +563,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             ))),
             false => Ok(()),
         };
-        if TYPES.contains(&word) {
+        if TYPES.contains(&word) || word == NUMBER {
             twice(wrapped.kind.is_some(), "type")?;
             wrapped.kind = Some((word.to_string(), (**operator).clone()));
         } else if PICKS.contains(&word) {

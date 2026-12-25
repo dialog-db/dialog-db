@@ -3,10 +3,11 @@
 //!
 //! - a number another read bound: a row matches when the number the row's
 //!   type reads is the same number, exactly;
-//! - a number written out: a row matches when the stored number is the same
-//!   number, exactly, whatever the claim's type. A literal takes its type
-//!   where it stands first: where a `float` stands it is the float nearest
-//!   it, `9007199254740992.0` for `9007199254740993`.
+//! - a number written out: the same, whether it stands in the read, `(?p
+//!   :a/i 4)`, or is tied to its variable, `(?p :a/i ?v) (?v = 4)` (#1592).
+//!   A literal takes its type where it stands first: where a `float` stands
+//!   it is the float nearest it, `9007199254740992.0` for
+//!   `9007199254740993`.
 //!
 //! The grid stores each number of [`numbers`] under each claim of
 //! [`CLAIMS`], as a peer's facts arrive, whatever the claim's type, and
@@ -17,7 +18,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::Result;
 use dialog_corpus::Relation as CorpusRelation;
@@ -119,19 +120,9 @@ fn literal(constant: &Value, reading: Option<Type>) -> Value {
     }
 }
 
-/// Which of `numbers` a read of a claim of type `reading` holds where
-/// `constant` is written out.
-fn written(numbers: &[Value], reading: Option<Type>, constant: &Value) -> BTreeSet<usize> {
-    let constant = literal(constant, reading);
-    (0..numbers.len())
-        .filter(|at| read(&numbers[*at], reading).is_some())
-        .filter(|at| same(&numbers[*at], &constant))
-        .collect()
-}
-
 /// Which of `numbers` a read of a claim of type `reading` gives its
-/// variable as `constant`.
-fn tied(numbers: &[Value], reading: Option<Type>, constant: &Value) -> BTreeSet<usize> {
+/// variable as `constant`, and so which a read of `constant` finds.
+fn written(numbers: &[Value], reading: Option<Type>, constant: &Value) -> BTreeSet<usize> {
     let constant = literal(constant, reading);
     (0..numbers.len())
         .filter(|at| read(&numbers[*at], reading).is_some_and(|read| same(&read, &constant)))
@@ -203,9 +194,6 @@ struct Grid<E> {
     numbers: Vec<Value>,
     installed: usize,
     wrong: Vec<String>,
-    /// What a concept of a body holds of, where it is not what a select and
-    /// a deduce of it hold of (#1281).
-    in_concept: BTreeMap<String, BTreeSet<(usize, usize)>>,
 }
 
 /// The claims of the grid: `:g/any` and `:m/any*` hold each number at
@@ -318,7 +306,6 @@ impl<E: Writer> Grid<E> {
             numbers,
             installed: 0,
             wrong: Vec::new(),
-            in_concept: BTreeMap::new(),
         }
     }
 
@@ -386,7 +373,6 @@ impl<E: Writer> Grid<E> {
                 .map(|(p, q)| self.pair(*subject, *p, *q))
                 .collect();
             self.compare(&format!("deduce {body}"), &found, pairs);
-            let in_concept = self.in_concept.get(body).unwrap_or(pairs).clone();
             self.subjects(
                 if subject.other() == "?q" {
                     Subject::Left
@@ -395,7 +381,7 @@ impl<E: Writer> Grid<E> {
                 },
                 &format!("(select (?p :c{at}/p {{:x ?x}}))"),
                 format!("concept of ?p {body}"),
-                &in_concept,
+                pairs,
             )
             .await?;
             if subject.other() == "?q" {
@@ -551,7 +537,7 @@ async fn it_joins_two_recursive_reads_by_the_number_each_reads() -> Result<()> {
 /// Native only: the filesystem provider is the native one. In the browser
 /// a peer is kept in IndexedDB and OPFS, and the web run of
 /// `it_joins_two_reads_by_the_number_each_reads` and
-/// `it_matches_a_written_number_by_what_is_stored` asks the same there.
+/// `it_matches_a_written_number_by_what_the_read_gives` asks the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_matches_alike_on_a_filesystem_branch_opened_again() -> Result<()> {
@@ -773,34 +759,34 @@ async fn written_alike(source: &str) -> Result<()> {
     Ok(())
 }
 
-/// A number written out, met by what is stored: a read electing one value
+/// A number written in a read, met by what the read gives: a read electing one value
 /// of a cell.
 #[dialog_common::test]
-async fn it_matches_a_written_number_by_what_is_stored() -> Result<()> {
+async fn it_matches_a_written_number_by_what_the_read_gives() -> Result<()> {
     written_alike("g").await
 }
 
 /// The same of a relation that keeps every value of a cell.
 #[dialog_common::test]
-async fn it_matches_a_written_number_of_many_by_what_is_stored() -> Result<()> {
+async fn it_matches_a_written_number_of_many_by_what_the_read_gives() -> Result<()> {
     written_alike("m").await
 }
 
 /// The same of a relation a rule concludes into.
 #[dialog_common::test]
-async fn it_matches_a_written_number_of_a_derived_read_by_what_is_stored() -> Result<()> {
+async fn it_matches_a_written_number_of_a_derived_read_by_what_the_read_gives() -> Result<()> {
     written_alike("d").await
 }
 
 /// The same of a relation on a cycle of rules.
 #[dialog_common::test]
-async fn it_matches_a_written_number_of_a_recursive_read_by_what_is_stored() -> Result<()> {
+async fn it_matches_a_written_number_of_a_recursive_read_by_what_the_read_gives() -> Result<()> {
     written_alike("c").await
 }
 
 /// A number tied to the variable a read binds, `(?v = 1)`, is met by what
-/// the read gives, in either order. In a concept it is the number written in
-/// the read, and so met by what is stored (#1281).
+/// the read gives, in either order, in a concept as in any other form
+/// (#1281).
 #[dialog_common::test]
 async fn it_ties_a_number_to_what_a_read_gives() -> Result<()> {
     let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
@@ -823,11 +809,9 @@ async fn it_ties_a_number_to_what_a_read_gives() -> Result<()> {
                 let read = format!("(?p {} ?v)", relation(source, word));
                 let tie = format!("(?v = {spelled})");
                 for body in [format!("{read} {tie}"), format!("{tie} {read}")] {
-                    let stored = pairs(written(&grid.numbers, reading, constant));
-                    grid.in_concept.insert(body.clone(), stored);
                     questions.push(Question {
                         body,
-                        pairs: pairs(tied(&grid.numbers, reading, constant)),
+                        pairs: pairs(written(&grid.numbers, reading, constant)),
                         subject: Subject::Number,
                     });
                 }

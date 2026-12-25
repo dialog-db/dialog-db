@@ -2822,15 +2822,13 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                     match (rest(key), member_value) {
                         (true, _) => (key.clone(), member_value.clone()),
                         // A number read in a member is typed by it, as a
-                        // fact's value is: of a sized float type it reads
-                        // the stored numbers that read as its nearest
-                        // value of the type (a pin), of any other the
-                        // number it is.
+                        // fact's value is.
                         (false, Syntax::Constant(constant)) => {
                             let near = nearest(member_value, &field);
                             match field.word() {
                                 Some(word)
-                                    if sized_float(word) && constant.data_type().is_number() =>
+                                    if super::claim::number(word)
+                                        && constant.data_type().is_number() =>
                                 {
                                     (key.clone(), super::apply(word, vec![near]))
                                 }
@@ -2849,13 +2847,14 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
             }
             Syntax::Map(typed)
         }
-        // A number read where a sized float stands is typed by it, as a
-        // variable is: the engine finds the stored numbers that read as
-        // the value, which a value of no type would find only stored as
-        // it (`dialog_query`'s pinned scan).
+        // A number read where a number type stands is typed by it, as a
+        // variable is: it finds the stored numbers that read as it, where
+        // one of no type finds only the number it is (#1592).
         (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
             match kind.word() {
-                Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
+                Some(word) if super::claim::number(word) => {
+                    super::apply(word, vec![nearest(value, kind)])
+                }
                 _ => nearest(value, kind),
             }
         }

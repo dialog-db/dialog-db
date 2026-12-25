@@ -1,6 +1,6 @@
 //! A number written out in a rule's body, through the engine's own API,
-//! held against the definition of how it matches (#1174): the stored
-//! numbers that are that number, exactly, whatever type the read declares.
+//! held against the definition of how it matches (#1592): the stored
+//! numbers that the type the read declares reads as that number, exactly.
 //!
 //! Two bodies that spell one number two ways are one rule by identity, so
 //! they must answer alike in every premise order, over what is stored and
@@ -141,8 +141,8 @@ async fn answered(source: &TestEnv<'_>, query: ConceptQuery) -> anyhow::Result<B
 }
 
 /// Every spelling of a number is one rule by identity, and answers the
-/// entities that hold that number, in either premise order, whatever the
-/// read declares, stored and concluded alike.
+/// entities whose number the read's type reads as it, in either premise
+/// order, stored and concluded alike.
 #[dialog_common::test]
 async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -180,20 +180,13 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
                         let expected: BTreeSet<Entity> = held
                             .iter()
                             .filter(|(the, _, _)| concluded || *the == the!("cell/value"))
-                            .filter(|(the, _, value)| {
+                            .filter(|(_, _, value)| {
                                 let read = match by {
                                     Some(by) => value.clone().viewed_as(by),
                                     None => Some(value.clone()),
                                 };
-                                // A head of a type gives it to the body's
-                                // variable: the rule concludes what that
-                                // type reads.
-                                let fact = match *the == the!("cell/value") {
-                                    true => read.as_ref().map(|_| value),
-                                    false => read.as_ref(),
-                                };
                                 value.data_type().is_number()
-                                    && fact.is_some_and(|fact| fact.number() == constant.number())
+                                    && read.is_some_and(|read| read.number() == constant.number())
                             })
                             .map(|(_, of, _)| of.clone())
                             .collect();
@@ -466,10 +459,9 @@ fn read_pair(predicate: ConceptDescriptor, this: &str, value: Term<Any>) -> Conc
 }
 
 /// A concept of several fields on a cycle of rules answers a number written
-/// out as one off a cycle does: by the number stored or concluded, and not
-/// by what the field's type reads it as.
+/// out as one off a cycle does: by what the field's type reads.
 #[dialog_common::test]
-async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_held() -> anyhow::Result<()> {
+async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_read() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -502,17 +494,13 @@ async fn a_concept_of_several_fields_on_a_cycle_meets_the_number_held() -> anyho
                     let expected: BTreeSet<Entity> = held
                         .iter()
                         .filter(|(the, _, _)| field == Field::Derived || *the == the!("cell/value"))
-                        .filter(|(the, _, value)| {
+                        .filter(|(_, _, value)| {
                             let read = match by {
                                 Some(by) => value.clone().viewed_as(by),
                                 None => Some(value.clone()),
                             };
-                            let fact = match *the == the!("cell/value") {
-                                true => read.as_ref().map(|_| value),
-                                false => read.as_ref(),
-                            };
                             value.data_type().is_number()
-                                && fact.is_some_and(|fact| fact.number() == constant.number())
+                                && read.is_some_and(|read| read.number() == constant.number())
                         })
                         .map(|(_, of, _)| of.clone())
                         .collect();
@@ -1012,12 +1000,12 @@ async fn a_field_elects_alike_between_two_numbers_of_a_covering_rule() -> anyhow
     elects_alike(Sources::Covered).await
 }
 
-/// A pick beside another number field of the concept: each is met by the
-/// number held where it is written out, one field, the other or both, and
-/// is given as its type reads it where it is not. Two numbers of the other
-/// field that read as one are one answer.
+/// A pick beside another number field of the concept: each is met by what
+/// its type reads where it is written out, one field, the other or both,
+/// and is given so where it is not. Two numbers of the other field that
+/// read as one are one answer.
 #[dialog_common::test]
-async fn a_pick_beside_another_number_meets_the_numbers_held() -> anyhow::Result<()> {
+async fn a_pick_beside_another_number_meets_the_numbers_read() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1049,15 +1037,16 @@ async fn a_pick_beside_another_number_meets_the_numbers_held() -> anyhow::Result
     let written = |number: Value| Term::Constant(number);
     for (size, value, expected) in [
         (None, None, vec![(2, 1), (7, 1)]),
-        // The least is the 1.5, which is no 1.
-        (None, Some(natural(1)), vec![]),
-        (None, Some(Value::Float(1.5)), vec![(2, 1), (7, 1)]),
+        // The least is the 1.5, which a natural reads as 1.
+        (None, Some(natural(1)), vec![(2, 1), (7, 1)]),
+        (None, Some(Value::Float(1.0)), vec![(2, 1), (7, 1)]),
+        (None, Some(Value::Float(1.5)), vec![]),
         (Some(natural(2)), None, vec![(2, 1)]),
-        (Some(Value::Float(2.5)), None, vec![(2, 1)]),
-        (Some(natural(7)), None, vec![]),
-        (Some(natural(2)), Some(Value::Float(1.5)), vec![(2, 1)]),
-        (Some(natural(7)), Some(Value::Float(1.5)), vec![]),
-        (Some(natural(2)), Some(natural(1)), vec![]),
+        (Some(Value::Float(2.5)), None, vec![]),
+        (Some(natural(7)), None, vec![(7, 1)]),
+        (Some(natural(2)), Some(Value::Float(1.5)), vec![]),
+        (Some(natural(7)), Some(natural(1)), vec![(7, 1)]),
+        (Some(natural(2)), Some(natural(1)), vec![(2, 1)]),
     ] {
         let mut terms = Parameters::new();
         terms.insert("this".into(), Term::var("this"));

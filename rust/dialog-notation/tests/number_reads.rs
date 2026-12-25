@@ -1,0 +1,288 @@
+//! A number written in a read is seen through the type of the claim it is
+//! written under, as a stored number is (#1592): over a stored `4.3`,
+//! `(?p :a/int 4)` finds it, as `(?p :a/int ?v) (?v = 4)` does, for an
+//! `integer` reads `4.3` as `4`. In every form, in either premise order,
+//! asked anew and kept live, and for a member of a record. The two
+//! spellings are one rule.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, Result};
+use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Step, check};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use serde_json::json;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The numbers stored, and what an `integer` reads each as.
+const STORED: [(&str, i64); 7] = [
+    ("4", 4),
+    ("4.0", 4),
+    ("4.3", 4),
+    ("5", 5),
+    ("3.9", 3),
+    ("-4", -4),
+    ("-3.5", -4),
+];
+
+/// The number each question writes out.
+const ASKED: [(&str, f64); 4] = [("4", 4.0), ("4.0", 4.0), ("-4", -4.0), ("5", 5.0)];
+
+/// The places in [`STORED`] of the numbers a claim of `word` reads as
+/// `asked`.
+fn met(word: &str, asked: f64) -> BTreeSet<String> {
+    STORED
+        .iter()
+        .enumerate()
+        .filter(|(_, (stored, whole))| match word {
+            "natural" => *whole >= 0 && *whole as f64 == asked,
+            "integer" => *whole as f64 == asked,
+            _ => stored.parse() == Ok(asked),
+        })
+        .map(|(at, _)| format!("p:{at}"))
+        .collect()
+}
+
+/// The entities of `rows`, each printed `(p:1 …)`.
+fn entities(rows: &[String]) -> BTreeSet<String> {
+    rows.iter()
+        .filter_map(|row| row.strip_prefix('(')?.split(' ').next())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Every form that reads the number written out under a claim of `word`
+/// and does not answer the entities [`met`] names.
+async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
+    let mut document = format!(
+        "(claim (:x/typed{many} {word}) :nb.x/n) (claim (:x/all{many} any) :nb.x/n)\n\
+         (claim (:x/member {{:n {word}}}) :nb.x/record) (claim (:x/record {{:n any}}) :nb.x/record)\n\
+         (claim (:x/go boolean) :nb.x/go)\n"
+    );
+    let every: BTreeSet<String> = (0..STORED.len()).map(|at| format!("p:{at}")).collect();
+    let mut questions = Vec::new();
+    for (at, (spelled, number)) in ASKED.iter().enumerate() {
+        // No natural is below zero: a claim of `natural` refuses it.
+        if word == "natural" && *number < 0.0 {
+            continue;
+        }
+        let met = met(word, *number);
+        let unmet: BTreeSet<String> = every.difference(&met).cloned().collect();
+        for (by, (read, tie)) in [
+            (format!("(?p :x/typed{many} {spelled})"), String::new()),
+            (
+                format!("(?p :x/typed{many} ?v)"),
+                format!("(?v = {spelled})"),
+            ),
+            (format!("(?p :x/member {{:n {spelled}}})"), String::new()),
+            (
+                "(?p :x/member {:n ?v})".to_string(),
+                format!("(?v = {spelled})"),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("{at}x{by}");
+            let go = "(?p :x/go true)";
+            for out in ["a", "b", "u", "e", "h"] {
+                document += &format!("(claim (:o/{out}{name} boolean) :nb.o/{out}{name})\n");
+            }
+            document += &format!(
+                "(deduce (?p :o/a{name} true) {go} {read} {tie})\n\
+                 (deduce (?p :o/b{name} true) {tie} {read} {go})\n\
+                 (concept (?p :k/c{name} {{:x ?p}}) {read} {tie})\n\
+                 (effect {go} :name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
+                 (effect {read} :name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
+            );
+            questions.extend([
+                (format!("(select {read} {tie})"), met.clone()),
+                (format!("(select {go} {read} {tie})"), met.clone()),
+                (format!("(select (?p :o/a{name} true))"), met.clone()),
+                (format!("(select (?p :o/b{name} true))"), met.clone()),
+                (format!("(select (?p :k/c{name} {{:x ?p}}))"), met.clone()),
+                (format!("(select (?p :o/e{name} true))"), met.clone()),
+                (format!("(select (?p :o/h{name} true))"), met.clone()),
+            ]);
+            // A rule negates one plain read: no tie beside it, no pattern.
+            if by == 0 {
+                document += &format!("(deduce (?p :o/u{name} true) {go} (unless {read}))\n");
+                questions.extend([
+                    (format!("(select (?p :o/u{name} true))"), unmet.clone()),
+                    (format!("(select {go} (unless {read}))"), unmet.clone()),
+                ]);
+            }
+        }
+    }
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(&document).await.context("the rules")?;
+    assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    let mut live = Vec::new();
+    for (select, expected) in &questions {
+        let query = notebook.select(select).with_context(|| select.clone())?;
+        // Keeps the rule that a select of facts is reported by in place.
+        let standing = Live::over(stack.clone()).standing(&query)?;
+        let mut held = stack.subscription(query.select.clone());
+        held.poll(&notebook.operator).await?;
+        live.push((select, expected, held, standing));
+    }
+    for (at, (number, _)) in STORED.iter().enumerate() {
+        for write in [
+            format!("(assert (p:{at} :x/all{many} {number}))"),
+            format!("(assert (p:{at} :x/record {{:n {number}}}))"),
+            format!("(assert (p:{at} :x/go true))"),
+        ] {
+            let (_, said) = notebook.submit(&write).await?;
+            assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+        }
+    }
+
+    let mut wrong = Vec::new();
+    for (select, expected, mut held, _standing) in live {
+        let found = entities(&notebook.submit(select).await?.0);
+        if found != *expected {
+            wrong.push(format!("{word}: {select}: {found:?}, not {expected:?}"));
+        }
+        held.poll(&notebook.operator).await?;
+        if held.results().len() != expected.len() {
+            let rows = held.results().len();
+            wrong.push(format!(
+                "{word}: {select}: live {rows} rows, not {expected:?}"
+            ));
+        }
+    }
+    Ok(wrong)
+}
+
+#[dialog_common::test]
+async fn it_reads_a_written_number_through_the_claims_type() -> Result<()> {
+    let mut wrong = Vec::new();
+    for word in ["natural", "integer", "float", "any"] {
+        for many in ["*", ""] {
+            wrong.extend(asked(word, many).await?);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// The rules `document` compiles to, by identity, or what it refuses.
+fn identities(document: &str) -> Result<Vec<String>> {
+    let checked = check(
+        &Analyzer::new()?,
+        &format!(
+            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
+             (claim (:o/a boolean) :nb.o/a)\n{document}"
+        ),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("{}", refused.message);
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A number written in a read and one tied to its variable mean one thing,
+/// so they are one rule, however the number is spelled and wherever the tie
+/// stands.
+#[dialog_common::test]
+fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
+    let written = identities("(deduce (?p :o/a true) (?p :x/int 4))")?;
+    assert_eq!(written.len(), 1);
+    for body in [
+        "(?p :x/int 4.0)",
+        "(?p :x/int ?v) (?v = 4)",
+        "(?v = 4) (?p :x/int ?v)",
+        "(4 = ?w) (?p :x/int ?w)",
+    ] {
+        assert_eq!(
+            identities(&format!("(deduce (?p :o/a true) {body})"))?,
+            written,
+            "{body}"
+        );
+    }
+    let exact = identities("(deduce (?p :o/a true) (?p :x/all 4))")?;
+    assert_ne!(
+        exact, written,
+        "a claim of `any` reads each number as it is"
+    );
+    Ok(())
+}
+
+/// A number no value of the claim's type is, is refused where it is
+/// written, as a write of it is.
+#[dialog_common::test]
+fn it_refuses_a_number_the_claims_type_does_not_hold() {
+    for body in ["(?p :x/int 4.3)", "(?p :x/int ?v) (?v = 4.3)"] {
+        let refused = identities(&format!("(deduce (?p :o/a true) {body})"));
+        let said = refused.expect_err(body).to_string();
+        assert!(said.contains("4.3") && said.contains("integer"), "{said}");
+    }
+}
+
+/// A rule stored with the number in its read, as an earlier build or a peer
+/// stores it, says no claim's type: it answers the numbers that are `4`, and
+/// the rule this build stores for the same text answers beside it what an
+/// `integer` reads as `4`.
+#[dialog_common::test]
+async fn it_leaves_a_stored_rule_the_meaning_it_was_stored_with() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
+             (claim (:o/new boolean) :nb.o/new) (claim (:o/old boolean) :nb.o/old)\n\
+             (deduce (?p :o/new true) (?p :x/int 4))",
+        )
+        .await?;
+    let stored: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "old": { "the": "nb.o/old", "as": "boolean:" } } },
+        "when": [
+            {
+                "assert": { "the": { "symbol:": "nb.x/n" }, "cardinality": "one" },
+                "where": { "of": { "?": { "name": "this" } }, "is": 4 }
+            },
+            { "assert": "==", "where": { "this": { "?": { "name": "old" } }, "is": true } }
+        ]
+    }))?;
+    notebook
+        .branch
+        .transaction()
+        .assert(stored.compile()?)
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    for (at, (number, _)) in STORED.iter().enumerate() {
+        notebook
+            .submit(&format!("(assert (p:{at} :x/all {number}))"))
+            .await?;
+    }
+    for (rule, expected) in [("old", met("any", 4.0)), ("new", met("integer", 4.0))] {
+        let rows = notebook
+            .submit(&format!("(select (?p :o/{rule} true))"))
+            .await?
+            .0;
+        assert_eq!(entities(&rows), expected, "{rule}");
+    }
+    Ok(())
+}

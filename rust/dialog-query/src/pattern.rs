@@ -469,18 +469,38 @@ impl Pattern {
     pub fn unify(&self, value: &Value, row: &mut Match) -> Result<bool, EvaluationError> {
         match self {
             Pattern::Term(term) => Ok(unify_leaf(term, value, row)),
-            _ => self.take_apart(value, row),
+            _ => self.take_apart(value, row, self.never_built()),
+        }
+    }
+
+    /// Whether no row makes this pattern a value: it holds a blank, as a
+    /// record a fact reads does (`... _`), so what holds it is only ever
+    /// taken apart ([`Self::build`]).
+    fn never_built(&self) -> bool {
+        let blank = |term: &Term<Any>| matches!(term, Term::Variable { name: None, .. });
+        match self {
+            Pattern::Term(term) => blank(term),
+            Pattern::Map(map) => {
+                map.rest.as_deref().is_some_and(blank)
+                    || map.entries.iter().any(|(_, part)| part.never_built())
+            }
+            Pattern::List(list) => {
+                list.run.as_deref().is_some_and(blank)
+                    || list.items.iter().any(Pattern::never_built)
+            }
         }
     }
 
     /// [`Self::unify`] for a pattern inside a map or a list, and for a
-    /// map or a list itself. A leaf there matches a part only where it
-    /// is the part: a number by the number it is, whatever type it was
-    /// given under, since that is the value the pattern builds.
+    /// map or a list itself, where `reads` says whether the whole pattern
+    /// is only ever taken apart ([`Self::never_built`]).
     ///
-    /// A scan reads a value through a type: the natural 4, and a
-    /// variable typed a natural, read a stored 4.3 as 4. Matched that
-    /// way here, `{n: 4}` would match a record that holds 4.3 and build
+    /// Then a leaf reads its part through its type, as a scan reads a
+    /// stored value: a variable typed a natural reads a 4.3 as 4 (#1592).
+    ///
+    /// Otherwise a leaf matches a part only where it is the part: a number
+    /// by the number it is, whatever type it was given under, since that
+    /// is the value the pattern builds. Read through its type `{n: 4}` would match a record that holds 4.3 and build
     /// one that holds 4, and a rule would hold or not by which of its
     /// premises ran first: the one that binds the pattern's variables,
     /// after which the record is built and looked for, or the one that
@@ -490,11 +510,23 @@ impl Pattern {
     /// ([`reading_apart`]) matches by the number the type reads, as a scan
     /// of such a field does: the pattern builds that number of what it
     /// binds ([`Self::build`]), and a pin (a blank) is never built.
-    fn take_apart(&self, value: &Value, row: &mut Match) -> Result<bool, EvaluationError> {
+    fn take_apart(
+        &self,
+        value: &Value,
+        row: &mut Match,
+        reads: bool,
+    ) -> Result<bool, EvaluationError> {
         let composite = match self {
             Pattern::Term(Term::Constant(constant)) => return Ok(value.same_number(constant)),
             Pattern::Term(term) => {
-                let read = reading_apart(term).and_then(|kind| kind.view(value.clone()));
+                let kind = match term {
+                    Term::Variable {
+                        descriptor: Any(Some(kind)),
+                        ..
+                    } if reads && value.data_type().is_number() => Some(kind),
+                    _ => reading_apart(term),
+                };
+                let read = kind.and_then(|kind| kind.view(value.clone()));
                 let read = read.as_ref().unwrap_or(value);
                 return Ok(unify_leaf(term, value, row)
                     && term
@@ -542,7 +574,7 @@ impl Pattern {
                         _ => return Ok(false),
                     };
                     held += 1;
-                    if !part.take_apart(value, row)? {
+                    if !part.take_apart(value, row, reads)? {
                         return Ok(false);
                     }
                 }
@@ -578,7 +610,7 @@ impl Pattern {
                     let Some(item) = items.next() else {
                         return Ok(false);
                     };
-                    if !part.take_apart(&item, row)? {
+                    if !part.take_apart(&item, row, reads)? {
                         return Ok(false);
                     }
                 }

@@ -462,9 +462,8 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
 /// A literal takes its type where it stands: written where a `float`
 /// stands, `9007199254740993` is the float 2^53, in a write, a read, under
 /// `unless`, for a concept's member and tied to a variable alike, and is
-/// then met exactly. A peer's natural 2^53 + 1 under the claim is another
-/// number, which no literal there finds; a concept that ties it finds what a
-/// read of it written out does (#1281).
+/// then met by what the read gives (#1592): a peer's natural 2^53 + 1 under
+/// the claim reads as 2^53 too.
 #[dialog_common::test]
 async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Result<()> {
     let mut notebook = notebook(&[
@@ -487,29 +486,20 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
 
-    let near = set(&["y:1", "y:3"]);
     let every = set(&["y:1", "y:2", "y:3"]);
     let none = set(&[]);
     let mut wrong = Vec::new();
-    for (at, (body, expected, in_concept)) in [
-        (format!("(?p :a/f {k})"), &near, &near),
-        (
-            format!("(?p :a/t ?t) (unless (?p :a/f {k}))"),
-            &set(&["y:2"]),
-            &set(&["y:2"]),
-        ),
+    for (at, (body, expected)) in [
+        (format!("(?p :a/f {k})"), &every),
+        (format!("(?p :a/t ?t) (unless (?p :a/f {k}))"), &none),
         // A member meets what the concept concluded, and its `float` read
         // concludes 2^53 of each.
-        (format!("(?p :c/member {{:n {k}}})"), &every, &every),
+        (format!("(?p :c/member {{:n {k}}})"), &every),
         // With no claim the member has no type to take the literal as.
-        (format!("(?p :c/unclaimed {{:n {k}}})"), &none, &none),
-        (
-            "(?p :c/unclaimed {:n 9007199254740992})".into(),
-            &every,
-            &every,
-        ),
+        (format!("(?p :c/unclaimed {{:n {k}}})"), &none),
+        ("(?p :c/unclaimed {:n 9007199254740992})".into(), &every),
         // What a `float` read gives of each is 2^53.
-        (format!("(?p :a/f ?v) (?v = {k})"), &every, &near),
+        (format!("(?p :a/f ?v) (?v = {k})"), &every),
     ]
     .into_iter()
     .enumerate()
@@ -524,7 +514,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         for (read, expected) in [
             (format!("(select {body})"), expected),
             (format!("(select (?p :d{at}/v* ?q))"), expected),
-            (format!("(select (?p :c{at}/k {{:x ?q}}))"), in_concept),
+            (format!("(select (?p :c{at}/k {{:x ?q}}))"), expected),
         ] {
             let found = subjects(&notebook.submit(&read).await?.0);
             if found != *expected {
@@ -536,11 +526,11 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     Ok(())
 }
 
-/// A decimal beside a float it is not, `0.10000000000000000001` and `0.1`:
-/// the constant `0.1` is met by the float alone, and a read of each number
-/// by a `float` joins both, in every premise order.
+/// A decimal beside a float it is not, `0.10000000000000000001` and `0.1`: a
+/// `float` reads both as `0.1`, so the constant `0.1` finds both, as a join
+/// of the two reads does, in every premise order.
 #[dialog_common::test]
-async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -> Result<()> {
+async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/f", "z:1", Value::Float(0.1)),
         (
@@ -554,10 +544,10 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
     .await?;
     let (_, said) = notebook.submit("(claim (:a/t float) :xyz.a/t)").await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (one, both) = (set(&["z:1"]), set(&["z:1", "z:2"]));
-    for (at, (first, second, expected)) in [
-        ("(?p :a/f 0.1)", "(?p :a/t ?v)", &one),
-        ("(?p :a/f ?v)", "(?p :a/t ?v)", &both),
+    let both = set(&["z:1", "z:2"]);
+    for (at, (first, second)) in [
+        ("(?p :a/f 0.1)", "(?p :a/t ?v)"),
+        ("(?p :a/f ?v)", "(?p :a/t ?v)"),
     ]
     .into_iter()
     .enumerate()
@@ -581,7 +571,7 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
                 format!("(select (?p :{name}/k {{:x ?q}}))"),
             ] {
                 let found = subjects(&notebook.submit(&read).await?.0);
-                assert_eq!(found, *expected, "{body} by {read}");
+                assert_eq!(found, both, "{body} by {read}");
             }
         }
     }

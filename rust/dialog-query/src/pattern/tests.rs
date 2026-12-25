@@ -61,7 +61,7 @@ fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
 /// a rule would hold or not by which of its premises ran first. Both
 /// were found by `property_tests`, over patterns drawn at random.
 #[dialog_common::test]
-fn it_matches_a_number_in_a_record_only_where_it_is_that_number() {
+fn it_matches_a_number_in_a_record_it_may_build_only_where_it_is_that_number() {
     let constant = |value: Value| Pattern::Term(Term::Constant(value));
     let record = map(&[("n", Value::Float(4.3)), ("m", text("x"))]);
     let whole = map(&[("n", Value::Float(4.0)), ("m", text("x"))]);
@@ -93,7 +93,27 @@ fn it_matches_a_number_in_a_record_only_where_it_is_that_number() {
     assert!(unify(&typed, &record).is_none());
     let row = unify(&typed, &whole).expect("matches");
     assert_eq!(row.value_of("n"), Some(&Value::UnsignedInt(4)));
-    assert_eq!(typed.build(&row), Some(whole));
+    assert_eq!(typed.build(&row), Some(whole.clone()));
+
+    // With a blank inside, as a record a fact reads has, no row builds the
+    // pattern, and the variable reads the part through its type (#1592),
+    // given the number first or not.
+    let natural: Term<Any> = Term::<u32>::var("n").into();
+    let open =
+        Pattern::Map(shape(&[("n", Pattern::Term(natural))]).with_rest(Term::<Any>::blank()));
+    for held in [&record, &whole] {
+        let row = unify(&open, held).expect("matches");
+        assert_eq!(row.value_of("n"), Some(&Value::UnsignedInt(4)));
+        for (given, met) in [(4, true), (5, false)] {
+            let mut row = Match::new();
+            row.bind(&Term::var("n"), Value::UnsignedInt(given))
+                .expect("binds");
+            assert_eq!(open.unify(held, &mut row).expect("matches or not"), met);
+        }
+    }
+    let mut row = Match::new();
+    row.bind(&Term::var("n"), Value::Float(4.3)).expect("binds");
+    assert!(!open.unify(&record, &mut row).expect("matches or not"));
 }
 
 /// A map pattern with no rest is the map of exactly its entries: it
