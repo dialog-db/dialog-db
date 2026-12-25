@@ -90,7 +90,7 @@ mod tests {
     use crate::{Environment, Premise, Proposition, Term, Value, the};
     use dialog_corpus::Entity;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
-    use futures_util::TryStreamExt;
+    use futures_util::{TryStreamExt, stream};
 
     /// Lower a single negated premise to its compiled `Plan` and
     /// evaluate it. Negation requires its variables bound, so the
@@ -201,7 +201,7 @@ mod tests {
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let kept: Vec<Match> = plan
-            .evaluate(futures_util::stream::iter(seeds), &source)
+            .evaluate(stream::iter(seeds), &source)
             .try_collect()
             .await?;
         assert_eq!(kept.len(), ASKED / 4);
