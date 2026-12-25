@@ -585,7 +585,7 @@ fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
 
 /// The type a constant carries, by its word: `false` is a boolean. All
 /// numbers are one band; a whole number not below zero is a natural.
-fn carried(constant: &Value) -> Option<&'static str> {
+pub(super) fn carried(constant: &Value) -> Option<&'static str> {
     match constant {
         Value::String(_) => Some("text"),
         Value::Boolean(_) => Some("boolean"),

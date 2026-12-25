@@ -8,7 +8,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
+use dialog_notation::phase::{self, Kind, engine};
 use dialog_notation::{Analyzer, Step, check};
+use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/session.rs"]
 mod session;
@@ -189,5 +191,91 @@ fn it_tells_rules_apart_by_the_type_they_write_through() -> Result<()> {
     assert_eq!(integer, named(":i/score")?);
     assert_ne!(integer, named(":n/score")?);
     assert_ne!(integer, named(":a/score")?);
+    Ok(())
+}
+
+/// A stored rule shown back as text says the type each number is written
+/// through, and reads as the rule it is: the number written out or a
+/// variable, concluded, stored or retracted, under each claim.
+#[dialog_common::test]
+fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
+    let compiled = |text: &str| -> Result<Step> {
+        let checked = check(&Analyzer::new()?, text);
+        checked
+            .steps()
+            .iter()
+            .find(|step| matches!(step, Step::Deduce(_) | Step::Induce(_)))
+            .cloned()
+            .ok_or_else(|| anyhow!("no rule: {text}: {:?}", checked.diagnostics()))
+    };
+    for claim in [":i/score", ":n/score", ":f/score", ":a/score", ":s/score"] {
+        for is in ["4", "?n"] {
+            for (kind, set) in [
+                ("induce", "assert"),
+                ("induce", "retract"),
+                ("deduce", "assert"),
+            ] {
+                let from = match kind {
+                    "deduce" => format!("(?p {claim} ?n)"),
+                    _ => format!("(?p {claim} ?n) (_ :p/touch! {{:item ?p :to _}})"),
+                };
+                let text = format!(
+                    "{CLAIMS} (claim (:s/score natural8) :demo.p/score)
+                     (claim (:o/score {}) :demo.p/other)
+                     ({kind} {{:when #{{{from}}} :{set} #{{(?p {} {is})}}}})",
+                    match claim {
+                        ":i/score" => "integer",
+                        ":n/score" => "natural",
+                        ":f/score" => "float",
+                        ":s/score" => "natural8",
+                        _ => "any",
+                    },
+                    match kind {
+                        "deduce" => ":o/score",
+                        _ => claim,
+                    },
+                );
+                let (shown, entity) = match compiled(&text)? {
+                    Step::Deduce(rule) => {
+                        let body = DeductiveRule::read(&rule.encode())?
+                            .definition()
+                            .ok_or_else(|| anyhow!("a rule of writes"))?
+                            .deduce;
+                        let shown = engine::shown(
+                            Kind::Deduce,
+                            &body.when,
+                            &body.unless,
+                            &body.assert,
+                            &[],
+                        )?;
+                        (shown, rule.this())
+                    }
+                    Step::Induce(rule) => {
+                        let body = InductiveRule::read(&rule.encode())?.descriptor().induce;
+                        let shown = engine::shown(
+                            Kind::Induce,
+                            &body.when,
+                            &body.unless,
+                            &body.assert,
+                            &body.retract,
+                        )?;
+                        (shown, rule.this())
+                    }
+                    step => return Err(anyhow!("{step:?} is no rule")),
+                };
+                let again = phase::compile(&shown)?;
+                let again = again.steps.iter().find_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this()),
+                    Step::Induce(rule) => Some(rule.this()),
+                    _ => None,
+                });
+                assert_eq!(again, Some(entity), "{text}\nshown as {}", shown.form());
+                if (kind, claim, is) == ("induce", ":i/score", "4") && set == "assert" {
+                    let shown = shown.form().to_string();
+                    assert!(shown.contains(":is (integer 4)"), "{shown}");
+                }
+            }
+        }
+    }
     Ok(())
 }

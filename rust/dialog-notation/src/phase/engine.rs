@@ -301,7 +301,13 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// where the write is made only where the body binds it. A write into a
 /// keyed collection is a write of the entry its key names:
 /// `{:the (:app.list.item "a") …}`.
-pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
+///
+/// A number is shown with the number type the write declares, `(integer 4)`
+/// or `(integer ?x)`, which an effect's write is compared through (#1510).
+/// `spelled_type` says that a number written out bare declares the type it is
+/// spelled in, as in a conclusion and a retraction, so one of that type is
+/// shown bare.
+fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();
     let the = match (attribute.get("the"), spelled.get("key")) {
@@ -333,6 +339,23 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
             operand.terms.insert("by".into(), term(by)?);
         }
         is = folded;
+    }
+    let declared = write
+        .attribute
+        .content_type()
+        .map(|kind| kind.uri().replace(':', ""))
+        .filter(|word| super::claim::number(word));
+    if let Some(word) = declared {
+        is = match &is {
+            Syntax::Variable(_) => super::apply(&word, vec![is]),
+            Syntax::Constant(number)
+                if number.data_type().is_number()
+                    && !(spelled_type && super::compile::carried(number) == Some(&word)) =>
+            {
+                super::apply(&word, vec![is])
+            }
+            _ => is,
+        };
     }
     let optional = spelled.get("optional").and_then(Json::as_bool) == Some(true);
     Ok(Fact {
@@ -405,8 +428,12 @@ pub fn shown(
         }
         Ok(shown)
     };
-    let assert: Vec<Fact> = assert.iter().map(written).collect::<Result<_, _>>()?;
-    let retract: Vec<Fact> = retract.iter().map(written).collect::<Result<_, _>>()?;
+    let deduces = kind == super::Kind::Deduce;
+    let facts = |writes: &[dialog_query::rule::Write], spelled| -> Result<Vec<Fact>, Error> {
+        writes.iter().map(|write| written(write, spelled)).collect()
+    };
+    let assert = facts(assert, deduces)?;
+    let retract = facts(retract, true)?;
     let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
     let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
     Ok(super::Definition {
@@ -795,7 +822,13 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
             false => typed,
         });
     }
-    let typed = match kind.required().as_value_type() {
+    // A sized number type lists every number type and is known by the view it
+    // reads through: `(natural8 ?n)`.
+    let sized = kind.refinement().and_then(|refined| {
+        let mut views = refined.views.iter();
+        views.next().filter(|_| views.next().is_none())
+    });
+    let typed = match kind.required().as_value_type().or(sized) {
         Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
         None => bare,
     };

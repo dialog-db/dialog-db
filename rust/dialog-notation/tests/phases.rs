@@ -938,7 +938,9 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     );
     assert_eq!(
         resolve("(assert (item:1 :grocery/size 3))").map_err(|(_, e)| e)?,
-        core_form(r#"(assert (:memory claim/one {:the :demo.grocery/count :of item:1 :is 3}))"#)
+        core_form(
+            r#"(assert (:memory claim/one {:the :demo.grocery/count :of item:1 :is (natural 3)}))"#
+        )
     );
     assert_eq!(
         resolve(
@@ -948,7 +950,7 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
         .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce {:when #{(:memory claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
-                        :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
+                        :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is (natural 3)})}})"#
         )
     );
     let ambiguous = resolve(

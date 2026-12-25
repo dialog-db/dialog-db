@@ -34,6 +34,7 @@ use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
 use crate::formula::decimal::{bound, declaration};
+use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
@@ -488,6 +489,67 @@ fn head_mismatch(
     None
 }
 
+/// The number types the premises that must hold read `variable` as, each on
+/// its own: the variable itself, or one that an equality among them ties to
+/// it, directly or along a chain. A premise that leaves it open says none.
+fn read_as(premises: &[Premise], variable: &str) -> Vec<Kind> {
+    let positive = || {
+        premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(proposition) => Some((premise, proposition)),
+            Premise::Unless(_) => None,
+        })
+    };
+    let ties: Vec<(&str, &str)> = positive()
+        .filter_map(|(_, proposition)| match proposition {
+            Proposition::Constraint(Constraint::Equality(equality)) => {
+                match (&equality.this, &equality.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => Some((this.name()?, is.name()?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tied = BTreeSet::from([variable]);
+    loop {
+        let known = tied.len();
+        for (this, is) in &ties {
+            if tied.contains(this) || tied.contains(is) {
+                tied.extend([*this, *is]);
+            }
+        }
+        if tied.len() == known {
+            break;
+        }
+    }
+    let numbers = Primitive::NUMBERS;
+    positive()
+        .filter_map(|(premise, _)| TypeEnv::infer(std::slice::from_ref(premise)).ok())
+        .flat_map(|types| {
+            tied.iter()
+                .filter_map(|name| types.get(name).cloned())
+                .collect::<Vec<_>>()
+        })
+        .flat_map(|kind| {
+            // A sized type lists every number type and reads each as the
+            // one it is stored as.
+            let sized: Vec<Kind> = match &kind {
+                Kind::Refined(_, refinement) => refinement
+                    .views
+                    .iter()
+                    .map(|view| Kind::from(view.storage()))
+                    .collect(),
+                Kind::Primitive(_) => Vec::new(),
+            };
+            if sized.is_empty() { vec![kind] } else { sized }
+        })
+        .filter(|kind| {
+            let present = kind.clone().required().primitive_part();
+            present.intersect(numbers) == Some(present) && present != numbers
+        })
+        .collect()
+}
+
 /// A shape of `present`, the types the body binds a head field's
 /// variable to, when the field's declared types, `target`, read none of
 /// them: the rule could conclude nothing the field holds. Numbers are
@@ -788,6 +850,16 @@ pub(crate) fn analyze_head(
             continue;
         };
         if let Some((offending, reason)) = head_mismatch(field, &operand.the, &declared, inferred) {
+            // Several premises may read the one value as several number
+            // types, and it is of each of them: read as a natural and as a
+            // float, it is a natural, whichever of the two the body's type
+            // of it says.
+            if read_as(&premises, field)
+                .iter()
+                .any(|read| head_mismatch(field, &operand.the, &declared, read).is_none())
+            {
+                continue;
+            }
             let bound_by = types
                 .narrowings()
                 .iter()
