@@ -161,7 +161,8 @@ says more, or other, than this page:
 3. ~~`:by` on a fact.~~ **Decided 12-25:** "Separate relation". The compiler gives, beside
    each conclusion, ``(?form :syntax/origin* {:concluded ?expansion :rule ?rule})``; the
    primitive fact gains no slot. **Confirmed 12-25:** "Right as built", with `:kind` added:
-   `{:concluded … :kind … :rule …}`. Your plain relations were compared the same day and
+   `{:concluded … :kind … :rule …}`. Later the same day `:kind` went ("not sure I like :kind
+   necessarily nor it seems necessary"): `{:concluded … :rule …}`. Your plain relations were compared the same day and
    the built one kept ("I'm ok with your form"): the source of an expansion is
    `:syntax/expansion` read from its other end.
 4. **What a version counts.** **[mine]**: the highest version among the constructs a
