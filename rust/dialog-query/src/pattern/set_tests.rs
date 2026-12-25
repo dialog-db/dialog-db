@@ -12,10 +12,11 @@ use super::*;
 use crate::corpus::{Composite, Entity};
 use crate::query::Application as _;
 use crate::rule::reference;
+use crate::rule::write::Write;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::the;
-use crate::{ConceptDescriptor, DeductiveRule, Parameters};
+use crate::{AttributeDescriptor, ConceptDescriptor, DeductiveRule, Parameters};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use std::iter::once;
@@ -1071,8 +1072,9 @@ fn summary() -> ConceptDescriptor {
     .expect("a concept")
 }
 
-/// `summary(this, asserted, kinds) :- effects(this, #{...["assert",
-/// asserted], ...[kinds, _x]})`, the parts of its pattern in `order`.
+/// `summary(this, #{...asserted}, #{...kinds}) :- effects(this,
+/// #{...["assert", asserted], ...[kinds, _x], ...others})`, the parts of
+/// its pattern in `order`.
 fn summary_rule(order: &[usize]) -> DeductiveRule {
     let parts = [
         SetPart::run(tagged("assert", &[var("asserted")])),
@@ -1080,8 +1082,19 @@ fn summary_rule(order: &[usize]) -> DeductiveRule {
         SetPart::run(var("others")),
     ];
     let effects = Pattern::set(order.iter().map(|at| parts[*at].clone())).expect("a pattern");
-    DeductiveRule::new(
-        summary(),
+    let concluding = |field: &str| {
+        let attribute: AttributeDescriptor = serde_json::from_value(serde_json::json!({
+            "the": format!("change/{field}"), "as": "composite:list", "cardinality": "many"
+        }))
+        .expect("an attribute");
+        Write::new(
+            attribute,
+            Term::<Any>::var("this"),
+            Pattern::set_of([SetPart::run(var(field))]),
+        )
+    };
+    DeductiveRule::deduce(
+        vec![concluding("asserted"), concluding("kinds")],
         vec![read("change/effects", "composite:list", effects)],
     )
     .expect("compiles")
@@ -1170,8 +1183,8 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
     .map(|member| item(member, 1))
     .collect();
     let expected = vec![
-        (entity("id:both"), list(&asserted), list(&[text("retract")])),
-        (entity("id:none"), list(&[]), list(&[])),
+        (entity("id:both"), set(&asserted), set(&[text("retract")])),
+        (entity("id:none"), set(&[]), set(&[])),
     ];
 
     for order in orders(&[0, 1, 2]) {

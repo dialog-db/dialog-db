@@ -185,9 +185,13 @@ fn termless(pattern: &Syntax, names: &BTreeSet<String>) -> Syntax {
                     .collect(),
             },
         ),
+        // Beside parts it names, a call that has no other says no rest.
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
+                .filter(|(key, value)| {
+                    !(dots(key) && matches!(value, Syntax::Variable(name) if names.contains(name)))
+                })
                 .map(|(key, value)| (termless(key, names), termless(value, names)))
                 .collect(),
         ),
@@ -844,6 +848,9 @@ struct Lowering {
     /// The variables that take every member of a set which this
     /// variant of the rule reads as the empty set.
     empties: BTreeSet<String>,
+    /// For each variable that alone takes the parts not named, whether
+    /// it takes them of a set.
+    rests: BTreeMap<String, bool>,
     words: Vec<String>,
     concludes: Vec<Conclusion>,
 }
@@ -883,6 +890,7 @@ impl Lowering {
             pairs: BTreeMap::new(),
             membered: membered(rule),
             empties: BTreeSet::new(),
+            rests: BTreeMap::new(),
             words: Vec::new(),
             concludes: Vec::new(),
         }
@@ -921,6 +929,37 @@ impl Lowering {
                 "{at}: ?{name} taking the parts not named in two places of different kinds"
             ))),
             _ => Ok(()),
+        }
+    }
+
+    /// Note that the variable `name` alone takes the parts `at` does not
+    /// name, of a set or of what has an order: the two are never one
+    /// thing.
+    fn rest(&mut self, name: &str, of_a_set: bool, at: &Syntax) -> Result<(), Error> {
+        match self.rests.insert(name.to_string(), of_a_set) {
+            Some(before) if before != of_a_set => Err(Error::Refused(format!(
+                "{at}: ?{name} takes the members of a set in one place of a pattern and another \
+                 thing in another, and a variable is one thing wherever it stands: no form \
+                 fits the pattern"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse a premise, or a value concluded, that names what took the
+    /// rest of a set as one value.
+    fn no_rest_of_a_set(&self, node: &Syntax) -> Result<(), Error> {
+        let mut named = Vec::new();
+        node.variables(&mut named);
+        match named
+            .iter()
+            .find(|name| self.rests.get(*name) == Some(&true))
+        {
+            Some(name) => Err(unsupported(format!(
+                "{node}: ?{name}, the rest of a set, read as one value (its members are read by \
+                 `(?{name} {MEMBER} ?member)`),"
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -1121,6 +1160,14 @@ impl Lowering {
             if form_premise(&member.form).is_some() {
                 continue;
             }
+            // The rest of a set is held as the list of its members, which
+            // a premise that reads anything but its members would see.
+            if !matches!(
+                phase::formula_parts(&member.form),
+                Some((Syntax::Variable(_), MEMBER, _))
+            ) {
+                self.no_rest_of_a_set(&member.form)?;
+            }
             // A value taken apart by a pattern after a backtick, a
             // member of a set among them: the pattern over the value a
             // form is kept as.
@@ -1214,7 +1261,10 @@ impl Lowering {
                         false => fits,
                     }
                 }
-                None => self.negated(&member.form, survey, folds)?,
+                None => {
+                    self.no_rest_of_a_set(&member.form)?;
+                    self.negated(&member.form, survey, folds)?
+                }
             };
             premises.push(phase::apply("unless", vec![negated]));
         }
@@ -1344,7 +1394,10 @@ impl Lowering {
                     "{conclusion}: a backtick inside a value (a template is the whole value)"
                 )));
             }
-            None => written.clone(),
+            None => {
+                self.no_rest_of_a_set(written)?;
+                written.clone()
+            }
         };
         if label == REWRITE {
             return Err(rewrite(conclusion));
@@ -1474,6 +1527,7 @@ impl Lowering {
             Some(None | Some(Syntax::Blank)) => Some(Syntax::Blank),
             Some(Some(rest @ Syntax::Variable(name))) => {
                 self.hold(name, Holds::Items, rest)?;
+                self.rest(name, false, rest)?;
                 Some(rest.clone())
             }
             // A pattern each part not named matches: each variable
@@ -1537,6 +1591,11 @@ impl Lowering {
             // written in.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 let wanted: Vec<&Syntax> = entries.iter().map(|(_, member)| member).collect();
+                for rest in wanted.iter().filter_map(|member| rest_of(member)) {
+                    if let Syntax::Variable(name) = rest {
+                        self.rest(name, true, node)?;
+                    }
+                }
                 let parts = crate::pattern::parts::parts(&wanted)
                     .map_err(|error| Error::SetPattern(node.to_string(), error))?;
                 let entries = match parts.as_slice() {
@@ -1866,6 +1925,20 @@ impl Lowering {
             },
             Syntax::Variable(name) => match self.holds.get(name) {
                 Some(Holds::Form | Holds::Gathered | Holds::Other) => Ok(node.clone()),
+                // What alone took the parts not named, written as one
+                // form: the set, or the list, of them.
+                Some(Holds::Entries | Holds::Items) if self.rests.get(name) == Some(&true) => {
+                    Ok(kept(
+                        "map",
+                        vec![
+                            ("entries", node.clone()),
+                            ("set", Syntax::Constant(Value::Boolean(true))),
+                        ],
+                    ))
+                }
+                Some(Holds::Items) if self.rests.get(name) == Some(&false) => {
+                    Ok(kept("tuple", vec![("items", node.clone())]))
+                }
                 Some(
                     Holds::Items | Holds::Terms | Holds::Entries | Holds::Deep(_) | Holds::Pair,
                 ) => Err(unsupported(format!(
@@ -1942,10 +2015,13 @@ impl Lowering {
             // gathered stands as the members it gathered: reading the
             // value back takes either for the members of the set.
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                let parts: Vec<&Syntax> = match crate::select::is_empty_set(node) {
+                let mut parts: Vec<&Syntax> = match crate::select::is_empty_set(node) {
                     true => Vec::new(),
                     false => entries.iter().map(|(_, member)| member).collect(),
                 };
+                // The members of a set are in no order, so the ones
+                // spread are written last.
+                parts.sort_by_key(|part| rest_of(part).is_some());
                 let Run { before, rest, .. } = run(parts.clone()).closed(node)?;
                 let entries = match (before.is_empty(), rest) {
                     // A member written once for each of what its
