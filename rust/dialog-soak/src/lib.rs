@@ -48,10 +48,15 @@
 //! [`Fs`]: dialog_remote_fs::Fs
 
 pub mod catchup;
+pub mod commit;
 pub mod compare;
+pub mod documents;
 pub mod join;
+pub mod layers;
+pub mod merge;
 #[cfg(test)]
 mod negated_tests;
+pub mod numbers;
 #[cfg(test)]
 mod optional_layer_tests;
 pub mod report;

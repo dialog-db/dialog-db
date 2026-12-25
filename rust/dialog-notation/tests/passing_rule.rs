@@ -12,15 +12,15 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:p/w entity) :xyz.p/w)
-    (claim (:k/a {:at any}) :xyz.k/a) (claim (:m/b any) :xyz.m/b)
+    (claim (:k/a integer) :xyz.k/a) (claim (:m/b integer) :xyz.m/b)
     (claim (:c/n any) :xyz.c/n) (claim (:c/m any) :xyz.c/m)
     (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
     (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
 
-/// Two that close a cycle which does not settle, and one that passes `:m/b`
-/// along.
+/// Two that close a cycle which does not settle, as one counts up from what it
+/// reads, and one that passes `:m/b` along.
 const PASSING: [&str; 3] = [
-    "(deduce (?p :k/a {:at ?v}) (?p :p/w ?q) (?q :m/b ?v))",
+    "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math/sum ?u))",
     "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :k/a ?v))",
     "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :m/b ?v))",
 ];
