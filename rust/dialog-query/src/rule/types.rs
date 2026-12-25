@@ -235,7 +235,7 @@ impl TypeEnv {
             // directly, so formulas take this arm instead of the
             // generic schema walk below.
             if let Proposition::Formula(formula) = proposition {
-                Self::infer_formula(&mut ctx, formula, &mut signed, slots)?;
+                Self::infer_formula(&mut ctx, formula, &mut signed, slots, &missing)?;
                 Self::settle_signed(&mut ctx, &signed)?;
                 Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
                 continue;
@@ -972,11 +972,17 @@ impl TypeEnv {
     /// too — a literal narrows the scheme it instantiates, and a
     /// literal outside a concrete cell's bound is a compile-time
     /// conflict.
+    ///
+    /// What a formula makes into a concrete cell is a value as one a read
+    /// binds is: joined with a read of another number type it meets it by
+    /// value, a length with an integer, as the row does
+    /// ([`Bindings::write`](crate::formula::bindings::Bindings::write)).
     fn infer_formula(
         ctx: &mut Context,
         formula: &FormulaQuery,
         signed: &mut Vec<SignedImage>,
         slots: Slots,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let params = formula.parameters();
         let mut schemes: HashMap<String, VarId> = HashMap::new();
@@ -1056,7 +1062,15 @@ impl TypeEnv {
                 },
             };
 
-            if let Err(reason) = ctx.unify(&slot_ty, &argument) {
+            let made = cell.scheme_label().is_none()
+                && !cell.requirement().is_required()
+                && param.name().is_some_and(|name| !missing.contains(name));
+            let unified = if made {
+                ctx.unify_values(&slot_ty, &argument)
+            } else {
+                ctx.unify(&slot_ty, &argument)
+            };
+            if let Err(reason) = unified {
                 return Err(InferenceError::Conflict {
                     variable: param.name().unwrap_or(slot_name).to_string(),
                     reason: reason.to_string(),
@@ -1182,6 +1196,7 @@ mod tests {
     use crate::error::TypeError;
     use crate::formula::Formula;
     use crate::formula::math::Sum;
+    use crate::formula::string::Length;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
@@ -1895,5 +1910,62 @@ mod tests {
                 "{premises:?}"
             );
         }
+    }
+
+    /// What a formula makes of one type meets a read of its variable by
+    /// value, as two reads do (#1440): a length and an integer or a float
+    /// are a natural, in either order. A text and a length are no value, and
+    /// a read that may be missing meets it in its own number type only.
+    #[dialog_common::test]
+    fn it_meets_a_formulas_result_by_value() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("w"));
+        parameters.insert("is".to_string(), Term::<Any>::var("x"));
+        let length = Length::apply(parameters)?;
+        let length = Premise::Assert(Proposition::Formula(length.into()));
+        let query = |kind: ValueType| {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var("x").with_kind(Kind::from(kind)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let orders = |read: Premise| {
+            [
+                vec![length.clone(), read.clone()],
+                vec![read, length.clone()],
+            ]
+        };
+        for kind in [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ] {
+            for premises in orders(query(kind).into()) {
+                let env = TypeEnv::infer(&premises)?;
+                assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+            }
+        }
+        let optional = OptionalAttributeQuery::new(
+            Term::from(the!("num/n")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::SignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        for refused in [query(ValueType::String).into(), optional.into()] {
+            for premises in orders(refused) {
+                assert!(
+                    matches!(
+                        TypeEnv::infer(&premises),
+                        Err(InferenceError::Conflict { .. })
+                    ),
+                    "{premises:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }
