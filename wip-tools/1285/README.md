@@ -7,3 +7,4 @@ Set `S` to a directory that holds these files and a worktree of the tree to meas
 - `S=... bash rounds2.sh <worktree>`: round trips alone. Needs the counting helpers saved as `$S/h.rounds`.
 - `python3 1357/gen.py`: programs whose staged reads and landed answers are compared (#1357).
 - `oracle/`: placement of a fixpoint's rows against a full evaluation (#1337, #1338). Not run yet.
+- `frame.rs`, run by `frames.sh`: what one changed fact costs a live query, in milliseconds, by shape and size (#1335's first table). An example of `dialog-perf`: copy it to `rust/dialog-perf/examples/`, build it in release on each tree and name the binaries `$S/frame-<tree>`; make `$S/fr` first. `frames.sh` names its two trees, `int` and `1243`.
