@@ -393,8 +393,9 @@ pub struct Definition {
     pub kind: Kind,
     /// What must hold.
     pub when: Vec<Premise>,
-    /// What must not.
-    pub unless: Vec<Premise>,
+    /// What must not: each the premises that do not hold together, one,
+    /// or those of a fact of several relations.
+    pub unless: Vec<Vec<Premise>>,
     /// What is concluded, or asserted.
     pub assert: Vec<Fact>,
     /// What is retracted.
@@ -415,7 +416,11 @@ impl Definition {
         Core {
             kind: self.kind,
             when: members(self.when.iter().map(Premise::form).collect()),
-            unless: members(self.unless.iter().map(Premise::form).collect()),
+            unless: self
+                .unless
+                .iter()
+                .map(|fact| members(fact.iter().map(Premise::form).collect()))
+                .collect(),
             assert: members(self.assert.iter().map(Fact::form).collect()),
             retract: members(self.retract.iter().map(Fact::form).collect()),
             keys: self.keys.clone(),
@@ -488,7 +493,11 @@ impl Definition {
         Ok(Definition {
             kind: core.kind,
             when: core.when.iter().map(premise).collect::<Result<_, _>>()?,
-            unless: core.unless.iter().map(premise).collect::<Result<_, _>>()?,
+            unless: core
+                .unless
+                .iter()
+                .map(|fact| fact.iter().map(premise).collect::<Result<_, _>>())
+                .collect::<Result<_, _>>()?,
             assert: core.assert.iter().map(fact).collect::<Result<_, _>>()?,
             retract: core.retract.iter().map(fact).collect::<Result<_, _>>()?,
             keys: core.keys.clone(),

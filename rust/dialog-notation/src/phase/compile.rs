@@ -272,7 +272,7 @@ fn shaped(
         || definition
             .when
             .iter()
-            .chain(&definition.unless)
+            .chain(definition.unless.iter().flatten())
             .any(|premise| spread_in(&premise.form()).is_some())
     {
         return Ok(None);
@@ -295,11 +295,15 @@ fn shaped(
             other => engine_premise(other)?,
         });
     }
-    for premise in &definition.unless {
-        let read = match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
-            other => engine_premise(other)?,
-        };
+    for fact in &definition.unless {
+        let read = one_read(
+            fact.iter()
+                .map(|premise| match premise {
+                    Premise::Fact(fact) => engine_read(&keys.apart(fact)),
+                    other => engine_premise(other),
+                })
+                .collect::<Result<_, _>>()?,
+        )?;
         premises.push(Syntax::Application(
             Box::new(Syntax::Reference("unless".into())),
             Parameters {
@@ -462,10 +466,15 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(&mut apart)
-        .collect::<Vec<_>>()
-        .iter()
-        .map(premise)
+        .map(|fact| match fact.as_slice() {
+            [one] => premise(&apart(one)),
+            several => primitive::premise(&one_read(
+                several
+                    .iter()
+                    .map(|premise| engine_premise(&apart(premise)))
+                    .collect::<Result<_, _>>()?,
+            )?),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::new();
     for fact in &definition.assert {
@@ -561,6 +570,73 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
         )?)?)),
         other => primitive::premise(&engine_premise(other)?),
     }
+}
+
+/// The one read of `reads`, the relations of one fact that must not hold
+/// together: Dialog-DB negates one proposition, and a read of one entity
+/// is one, whatever domains its fields are of. Each field is named by its
+/// attribute in full, and a relation read twice by which of its values it
+/// is, so the read is the same in whatever order the fact was written. One
+/// read is as it is.
+///
+/// Only reads of one entity are one read: a formula beside them, or a
+/// count, which is a comparison by here, is refused.
+pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
+    if let [one] = reads.as_slice() {
+        return Ok(one.clone());
+    }
+    let mut entity: Option<Syntax> = None;
+    let mut fields: Vec<(String, Syntax)> = Vec::new();
+    for read in &reads {
+        let apart = || {
+            Error::Unsupported(format!(
+                "{read} stands with others in one premise of `unless`, and is no read of the \
+                 same entity: what must not hold together is one fact, `(unless (?t :todo/done \
+                 true :todo/hidden true))`; else conclude what holds together by a rule of its \
+                 own, and write that under `unless`"
+            ))
+        };
+        let (Some(domain), Some(operand), true) = (read.applies(), read.operand(), read.is_read())
+        else {
+            return Err(apart());
+        };
+        let [of] = operand.items.as_slice() else {
+            return Err(apart());
+        };
+        if entity.get_or_insert_with(|| of.clone()) != of {
+            return Err(apart());
+        }
+        for (label, term) in &operand.terms {
+            if super::wrapped(term, "distinct").is_some() {
+                return Err(apart());
+            }
+            fields.push((format!("{domain}/{label}"), term.clone()));
+        }
+    }
+    fields.sort_by_cached_key(|(label, term)| (label.clone(), term.to_string()));
+    fields.dedup();
+    let domain = fields
+        .first()
+        .and_then(|(label, _)| label.rsplit_once('/'))
+        .map(|(domain, _)| domain.to_string())
+        .unwrap_or_default();
+    let mut terms = BTreeMap::new();
+    for (label, term) in fields {
+        let mut named = label.clone();
+        let mut again = 1;
+        while terms.contains_key(&named) {
+            again += 1;
+            named = format!("{label}{}{again}", primitive::AGAIN);
+        }
+        terms.insert(named, term);
+    }
+    Ok(Syntax::Application(
+        Box::new(Syntax::Reference(domain)),
+        Parameters {
+            items: entity.into_iter().collect(),
+            terms,
+        },
+    ))
 }
 
 /// `(:word inner)`.

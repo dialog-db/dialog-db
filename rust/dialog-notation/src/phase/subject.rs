@@ -206,8 +206,9 @@ impl Names {
     /// The names no variable of `core` has.
     fn of(core: &Core) -> Self {
         let mut names = Vec::new();
-        for member in [&core.when, &core.unless, &core.assert, &core.retract]
+        for member in [&core.when, &core.assert, &core.retract]
             .into_iter()
+            .chain(&core.unless)
             .flatten()
         {
             member.form.variables(&mut names);

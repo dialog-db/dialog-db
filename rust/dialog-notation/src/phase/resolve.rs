@@ -267,7 +267,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     };
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
-        || super::view::compares_a_number(&forms(&core.unless))
+        || core
+            .unless
+            .iter()
+            .any(|fact| super::view::compares_a_number(&forms(fact)))
         || (!demanded.asked.is_empty()
             && when
                 .iter()
@@ -276,9 +279,11 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
     };
+    let negated: Vec<Member> = core.unless.iter().flatten().cloned().collect();
+    let mut resolved_negated = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
-        ("unless", &core.unless, &mut primitive.unless),
+        ("unless", &negated, &mut resolved_negated),
     ] {
         for (at, member) in members.iter().enumerate() {
             let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
@@ -314,6 +319,15 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             into.push(premise);
         }
     }
+    let mut resolved_negated = resolved_negated.into_iter();
+    primitive.unless = core
+        .unless
+        .iter()
+        .map(|fact| resolved_negated.by_ref().take(fact.len()).collect())
+        .collect();
+    for (members, premises) in core.unless.iter().zip(&primitive.unless) {
+        held_together(members, premises)?;
+    }
     if let Some(on) = trigger(core, &primitive.when)? {
         for (key, value) in &mut primitive.keys {
             if key == "on" {
@@ -341,13 +355,14 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     let unless: Vec<Syntax> = core
         .unless
         .iter()
+        .flatten()
         .map(|member| member.form.clone())
         .collect();
     if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, &unless, relations) {
         let at = core
             .when
             .iter()
-            .chain(&core.unless)
+            .chain(core.unless.iter().flatten())
             .find(|member| member.form == formula)
             .map(|member| member.written(&[]))
             .unwrap_or_default();
@@ -358,7 +373,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     let asked: Vec<Syntax> = premises
         .iter()
         .cloned()
-        .chain(core.unless.iter().map(|member| {
+        .chain(core.unless.iter().flatten().map(|member| {
             Syntax::Application(
                 Box::new(Syntax::Reference("unless".into())),
                 crate::syntax::Parameters {
@@ -426,7 +441,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         let at = core
             .when
             .iter()
-            .chain(&core.unless)
+            .chain(core.unless.iter().flatten())
             .chain(&core.assert)
             .chain(&core.retract)
             .find(|member| member.form == formula)
@@ -4304,6 +4319,79 @@ pub(super) fn typed_reads(
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
     }
     known
+}
+
+/// Whether `premises`, one premise of `unless` each of `members` is a
+/// part of, may be one fact that must not hold: reads of one entity,
+/// none gathering its claims, and none that rules another out. Two values
+/// of a relation that holds one never hold together, so such an `unless`
+/// would leave nothing out, and is refused as one that can never match is
+/// (#1171).
+pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<(), Refusal> {
+    let [_, _, ..] = premises else {
+        return Ok(());
+    };
+    let mut facts: Vec<&Fact> = Vec::new();
+    for (member, premise) in members.iter().zip(premises) {
+        let fact = match premise {
+            Premise::Fact(fact)
+                if super::wrapped(&fact.is, "distinct").is_none()
+                    && facts.first().is_none_or(|first| first.of == fact.of) =>
+            {
+                fact
+            }
+            _ => {
+                return Err((
+                    member.written(&[]),
+                    Error::Unsupported(format!(
+                        "{} beside another relation in one premise of `unless`: what must not \
+                         hold together is one fact of several relations, `(unless (?t :todo/done \
+                         true :todo/hidden true))`, each read with a value of its own. Conclude \
+                         what holds together by a rule of its own, and write that under `unless`",
+                        member.form
+                    )),
+                ));
+            }
+        };
+        let apart = facts.iter().find(|other| {
+            other.the == fact.the
+                && other.layer == fact.layer
+                && fact.selector == Selector::One
+                && matches!((&other.is, &fact.is), (Syntax::Constant(one), Syntax::Constant(two))
+                    if !same_value(one, two))
+        });
+        if let Some(other) = apart {
+            // The two are named in one order, whichever is written first.
+            let mut values = [other.is.to_string(), fact.is.to_string()];
+            values.sort();
+            let [one, two] = values;
+            return Err((
+                member.written(&[]),
+                Error::Refused(format!(
+                    "{one} and {two} are both read of one relation in one premise of `unless`, and it \
+                     holds one value a subject: they never hold together, so the `unless` leaves \
+                     nothing out. Two premises, `(unless A B)`, leave out where either holds"
+                )),
+            ));
+        }
+        facts.push(fact);
+    }
+    Ok(())
+}
+
+/// Whether `one` and `two` are one value, a number whatever type it is
+/// written in.
+fn same_value(one: &Value, two: &Value) -> bool {
+    let number = |value: &Value| match value {
+        Value::UnsignedInt(number) => Some(*number as f64),
+        Value::SignedInt(number) => Some(*number as f64),
+        Value::Float(number) => Some(*number),
+        _ => None,
+    };
+    match (number(one), number(two)) {
+        (Some(one), Some(two)) => one == two,
+        _ => one == two,
+    }
 }
 
 /// The first positive `=` tying a variable, directly or through other

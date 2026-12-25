@@ -3262,7 +3262,8 @@ impl Scope {
     }
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
-        if self.facts {
+        // What must not hold together is one read of its entity.
+        if self.facts && !(self.negated && read.fields.len() > 1) {
             return match read.fields.as_slice() {
                 [field] => self.fact(read, field),
                 _ => Err(Error::Refused(format!(

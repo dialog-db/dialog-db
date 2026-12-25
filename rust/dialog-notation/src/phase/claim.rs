@@ -2124,6 +2124,7 @@ impl Relations {
             .find(|near| near.as_str() != name && !self.claims(near).is_empty())
         {
             Some(near) => Error::Misnamed(format!(":{name}"), format!(":{near}")),
+            None if matches!(name, "in" | "deduced") => Error::Modified(format!(":{name}")),
             None => Error::Undeclared(format!(":{name}")),
         }
     }

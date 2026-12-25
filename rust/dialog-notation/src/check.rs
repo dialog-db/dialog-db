@@ -1750,6 +1750,7 @@ mod tests {
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
+            Error::Modified(_) => "modified",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",

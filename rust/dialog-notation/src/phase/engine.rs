@@ -408,7 +408,17 @@ pub fn shown(
     let assert: Vec<Fact> = assert.iter().map(written).collect::<Result<_, _>>()?;
     let retract: Vec<Fact> = retract.iter().map(written).collect::<Result<_, _>>()?;
     let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
-    let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
+    // One proposition that must not hold is one premise of `unless`, a
+    // read of several fields the fact of several relations it is.
+    // Spelling the arithmetic back takes no negated premise away.
+    let unless: Vec<Vec<Premise>> = unless.iter().map(premises).collect::<Result<_, _>>()?;
+    let sizes: Vec<usize> = unless.iter().map(Vec::len).collect();
+    let (when, unless) = unaliased(all(when)?, unless.into_iter().flatten().collect(), &writes);
+    let mut unless = unless.into_iter();
+    let unless = sizes
+        .into_iter()
+        .map(|size| unless.by_ref().take(size).collect())
+        .collect();
     Ok(super::Definition {
         kind,
         when,

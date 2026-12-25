@@ -287,7 +287,11 @@ impl State {
             }
         }
         for (_, definition) in &definitions {
-            for premise in definition.when.iter().chain(&definition.unless) {
+            for premise in definition
+                .when
+                .iter()
+                .chain(definition.unless.iter().flatten())
+            {
                 if let Premise::Constraint { right, .. } = premise {
                     handled(right, &self.relations, &mut self.handled);
                 }
@@ -1707,7 +1711,7 @@ fn read_values(tree: &crate::syntax::Syntax, attribute: &str) -> Vec<crate::synt
     definition
         .when
         .into_iter()
-        .chain(definition.unless)
+        .chain(definition.unless.into_iter().flatten())
         .filter_map(|premise| match premise {
             Premise::Fact(fact)
                 if matches!(&fact.the, The::Attribute(read) if read == attribute) =>

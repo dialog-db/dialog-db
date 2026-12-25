@@ -131,8 +131,10 @@ pub struct Core {
     /// What must hold.
     pub when: Vec<Member>,
     /// What must not: each premise an `(unless …)` among the premises
-    /// holds, in the order written.
-    pub unless: Vec<Member>,
+    /// holds, in the order written. A fact of several relations is one
+    /// premise of several members, which do not hold together; any other
+    /// is one member.
+    pub unless: Vec<Vec<Member>>,
     /// What is concluded, or asserted.
     pub assert: Vec<Member>,
     /// What is retracted: an `induce`'s or a `retract`'s only.
@@ -201,7 +203,7 @@ impl Core {
         when.extend(
             self.unless
                 .iter()
-                .map(|member| super::apply(UNLESS, vec![member.form.clone()])),
+                .map(|fact| super::apply(UNLESS, vec![together(forms(fact))])),
         );
         let sets = [
             ("when", when),
@@ -413,7 +415,9 @@ impl Core {
                     Some(premises) => {
                         for (index, premise) in premises.iter().enumerate() {
                             let path = [path.as_slice(), &[Segment::Item(index)]].concat();
-                            placed(premise, path, &mut core.unless);
+                            let mut fact = Vec::new();
+                            placed(premise, path, &mut fact);
+                            core.unless.push(fact);
                         }
                     }
                     None => placed(part, path, into),
@@ -445,6 +449,16 @@ impl Core {
 
 /// The word of what must not hold, among the premises of a rule.
 const UNLESS: &str = "unless";
+
+/// What must not hold together as one premise of `unless`: itself where
+/// it is one, else their set, as the reader gives a fact of several
+/// relations.
+pub(crate) fn together(mut forms: Vec<Syntax>) -> Syntax {
+    match forms.len() {
+        1 => forms.remove(0),
+        _ => set(forms),
+    }
+}
 
 /// The premises `part`, a member of a rule's `:when`, says do not hold,
 /// where it is `(unless premise…)`.

@@ -432,7 +432,7 @@ pub struct Rule {
     word: String,
     pattern: Syntax,
     when: Vec<(String, Syntax)>,
-    unless: Vec<(String, Syntax)>,
+    unless: Vec<Vec<(String, Syntax)>>,
     /// The formulas over syntax among its premises, `(input name
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
@@ -585,7 +585,12 @@ impl Rule {
         let unless = core
             .unless
             .iter()
-            .map(|premise| test(premise).map_err(|why| refusal(premise, why)))
+            .map(|tests| {
+                tests
+                    .iter()
+                    .map(|premise| test(premise).map_err(|why| refusal(premise, why)))
+                    .collect::<Result<Vec<_>, _>>()
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let Some(pattern) = pattern else {
             return Err((
@@ -729,11 +734,16 @@ impl Rule {
                 None => return Err(self.spent(form)),
             }
         }
-        for test in &self.unless {
-            match holds(test) {
-                Some(false) => {}
-                Some(true) => return Ok(None),
-                None => return Err(self.spent(form)),
+        for tests in &self.unless {
+            let mut all = true;
+            for test in tests {
+                match holds(test) {
+                    Some(held) => all &= held,
+                    None => return Err(self.spent(form)),
+                }
+            }
+            if all {
+                return Ok(None);
             }
         }
         for (input, name, output) in &self.formulas {
@@ -1307,7 +1317,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
         .iter_mut()
         .chain(retract.iter_mut())
         .chain(when.iter_mut())
-        .chain(unless.iter_mut())
+        .chain(unless.iter_mut().flatten())
         .collect();
     let places: Vec<Option<usize>> = members
         .iter()

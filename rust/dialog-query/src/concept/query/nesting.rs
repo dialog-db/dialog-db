@@ -289,19 +289,44 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// A read waiting for the driver is held by its descent only for as
 /// long as the driver's poll lasts, so a descent is freed with the last
 /// of the streams it was handed to.
+///
+/// It also says whether a negation of several relations made it, which asks
+/// each of them by itself to answer sooner ([`unsplit`](Self::unsplit)).
 #[derive(Clone, Default)]
-pub(crate) struct Descent<'a>(Option<Shared<'a>>);
+pub(crate) struct Descent<'a> {
+    shared: Option<Shared<'a>>,
+    unsplit: bool,
+}
 
 impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
-        Descent(Some(Self::shared(self.0)))
+        Descent {
+            shared: Some(Self::shared(self.shared)),
+            unsplit: self.unsplit,
+        }
+    }
+
+    /// This descent for the reads made by a negation that asks for each
+    /// relation of a concept by itself, so that no negation below does: the
+    /// work of a chain of them would multiply with each.
+    pub(crate) fn unsplit(self) -> Self {
+        Descent {
+            unsplit: true,
+            ..self
+        }
+    }
+
+    /// Whether a negation here may ask for each relation of a concept by
+    /// itself ([`unsplit`](Self::unsplit)).
+    pub(crate) fn splits(&self) -> bool {
+        !self.unsplit
     }
 
     /// Whether a read has rooted this descent: whether reads polled
     /// on it share one.
     pub(crate) fn rooted(&self) -> bool {
-        self.0.is_some()
+        self.shared.is_some()
     }
 
     /// What the reads of `descent` share, made where there is none yet.
@@ -318,7 +343,7 @@ impl<'a> Descent<'a> {
     /// first polled: the cycle is met before either, and that stream is
     /// then [`admitted`](Nested::admitted).
     pub(crate) fn acyclic(&self) -> Result<(), EvaluationError> {
-        let Some(shared) = &self.0 else {
+        let Some(shared) = &self.shared else {
             return Ok(());
         };
         let cycle = lock(shared).suspected();
@@ -498,7 +523,7 @@ impl<'a, S> Nested<'a, S> {
     /// further reads roots its descent first, and hands it to them.
     pub(crate) fn within(descent: Descent<'a>, concept: Identity, rows: Pin<Box<S>>) -> Self {
         Nested {
-            descent: Descent::shared(descent.0),
+            descent: Descent::shared(descent.shared),
             concept,
             finished: false,
             checked: false,
@@ -788,7 +813,11 @@ struct Feeding<'d, 'a>(Option<(&'d Shared<'a>, usize)>);
 
 impl<'d, 'a> Feeding<'d, 'a> {
     fn enter(descent: &'d Descent<'a>) -> Self {
-        let Descent(Some(shared)) = descent else {
+        let Descent {
+            shared: Some(shared),
+            ..
+        } = descent
+        else {
             return Feeding(None);
         };
         let mut state = lock(shared);

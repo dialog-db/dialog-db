@@ -413,13 +413,13 @@ fn open_reads(definition: &Definition) -> Definition {
     };
     Definition {
         when: open(&definition.when),
-        unless: open(&definition.unless),
+        unless: definition.unless.iter().map(|fact| open(fact)).collect(),
         ..definition.clone()
     }
 }
 
 /// Every member of `definition`, as one set: its kind, each premise,
-/// each negated premise, each fact asserted and each retracted, under
+/// each premise of an `unless`, each fact asserted and each retracted, under
 /// the name of the part it stands in.
 fn members(definition: &Definition) -> Vec<Syntax> {
     let under =
@@ -434,12 +434,13 @@ fn members(definition: &Definition) -> Vec<Syntax> {
             .iter()
             .map(|premise| under("when", premise.form())),
     );
-    all.extend(
-        definition
-            .unless
-            .iter()
-            .map(|premise| under("unless", premise.form())),
-    );
+    all.extend(definition.unless.iter().map(|fact| {
+        // A fact of several relations is one premise, whatever order
+        // its relations stand in.
+        let mut forms: Vec<Syntax> = fact.iter().map(phase::Premise::form).collect();
+        forms.sort_by_cached_key(ToString::to_string);
+        under("unless", Syntax::Tuple(forms))
+    }));
     all.extend(
         definition
             .assert

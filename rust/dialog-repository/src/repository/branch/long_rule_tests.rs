@@ -13,6 +13,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::Entry;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -319,6 +320,100 @@ async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// How the rules of a chain of negated facts are written.
+#[derive(Clone, Copy, Debug)]
+enum Chain {
+    /// One rule for each relation, the last read of what nothing holds.
+    Plain,
+    /// A second rule beside each, which reads what nothing holds.
+    Alternatives,
+    /// The last rule reads the first relation again.
+    Closed,
+}
+
+/// The rules of `length` relations, `nots/r0` to the last, each holding
+/// where a fact of two relations, one of them the next of the chain, does
+/// not: each step is a negation that asks both of its relations at once, and
+/// the next of the chain once more about the fewer that the other holds of.
+fn negated_chain(chain: Chain, length: usize) -> Result<Vec<DeductiveRule>> {
+    let mut rules = Vec::new();
+    for at in 0..length {
+        let next = match (at + 1 == length, chain) {
+            (false, _) => format!("nots/r{}", at + 1),
+            (true, Chain::Closed) => "nots/r0".to_string(),
+            (true, _) => "p/none".to_string(),
+        };
+        let mut rule = json!({
+            "deduce": [head(&format!("nots/r{at}"))],
+            "when": [read("p/a", "many", var("a"))],
+            "unless": [{
+                "assert": { "with": {
+                    "next": { "the": next, "cardinality": "many" },
+                    "held": { "the": "p/yes", "cardinality": "many" }
+                } },
+                "where": { "this": var("x"), "next": var("a"), "held": var("a") }
+            }]
+        });
+        rules.push(serde_json::from_value::<DeduceDescriptor>(rule.clone())?.compile()?);
+        if matches!(chain, Chain::Alternatives) {
+            rule["when"] = json!([read("p/none", "many", var("a"))]);
+            rule.as_object_mut().expect("a rule").remove("unless");
+            rules.push(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?);
+        }
+    }
+    Ok(rules)
+}
+
+/// A peer's chain of negated facts is read, however its rules are written.
+/// How much it reads is pinned where every read is seen, cached or not:
+/// `it_reads_a_chain_of_negated_facts_in_step_with_its_length`, of
+/// `dialog-query`.
+async fn negated_chain_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const LENGTH: usize = 40;
+    for chain in [Chain::Plain, Chain::Alternatives, Chain::Closed] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let mut arrived = Changes::new();
+        for rule in negated_chain(chain, LENGTH)? {
+            rule.assert(&mut arrived);
+        }
+        // Enough of them that each relation is read whole.
+        for index in 0..24 {
+            thing(&mut arrived, &format!("thing:{index}"), index < 20)?;
+        }
+        arrive(&branch, session, arrived).await?;
+        branch.refresh(session).await?;
+        let mut held = Vec::new();
+        for the in ["nots/r0", "nots/r1"] {
+            let (rows, report) = branch
+                .query()
+                .select(asking(the)?)
+                .perform(session)
+                .try_report()
+                .await?;
+            held.push(things(&rows).len());
+            let skipped = report
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::RuleSkipped { .. }))
+                .count();
+            let expected = usize::from(matches!(chain, Chain::Closed));
+            assert_eq!(skipped, expected, "{chain:?}: {:?}", report.entries());
+        }
+        // Every other relation holds of each thing, and the ones between of
+        // what lacks the other relation. Which are which, in a chain that
+        // closes, goes by the rule set aside for it.
+        match chain {
+            Chain::Closed => assert!(held == [4, 24] || held == [24, 4], "{held:?}"),
+            _ => assert_eq!(held, [4, 24], "{chain:?}"),
+        }
+    }
+    Ok(())
+}
+
 /// Runs `scenario` on a thread with a stack of 1 MiB.
 #[cfg(not(target_arch = "wasm32"))]
 // bare-send-ok: native-only fn feeding thread::spawn, which requires real Send
@@ -397,5 +492,36 @@ fn it_reads_a_chain_of_long_rules_on_a_filesystem_branch() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (session, peer) = filesystem_session_with_peer(root.path()).await?;
         chain_scenario(&session, &peer).await
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn it_reads_a_chain_of_negated_facts_on_a_volatile_branch() -> Result<()> {
+    on_a_small_stack(|| async {
+        let (session, peer) = test_session_with_peer().await;
+        negated_chain_scenario(&session, &peer).await
+    })
+}
+
+/// The scenario of `it_reads_a_chain_of_negated_facts_on_a_volatile_branch`
+/// in a browser, on the stack it gives.
+#[cfg(target_arch = "wasm32")]
+#[dialog_common::test]
+async fn it_reads_a_chain_of_negated_facts_in_a_browser() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    negated_chain_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem.
+/// `it_reads_a_chain_of_negated_facts_in_a_browser` pins the same scenario
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn it_reads_a_chain_of_negated_facts_on_a_filesystem_branch() -> Result<()> {
+    on_a_small_stack(|| async {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        negated_chain_scenario(&session, &peer).await
     })
 }

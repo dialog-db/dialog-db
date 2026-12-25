@@ -1,0 +1,378 @@
+//! One fact of several relations under `unless` leaves out what holds all
+//! of them. Two premises leave out what holds either.
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use dialog_notation::Error;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = r#"
+    (claim (:m/go text) :xyz.m/go)
+    (claim (:m/a* any) :xyz.m/a)
+    (claim (:m/c* any) :xyz.m/c)
+    (claim (:m/n natural) :xyz.m/n)
+    (claim (:m/r* {:v any :w any}) :xyz.m/r)
+    (claim (:m/e* {keyword any}) :xyz.m.e)
+    (claim (:o/a* any) :other.o/a)
+    (claim (:d/a* any) :xyz.d/a)
+    (claim (:d/c* any) :xyz.d/c)
+    (deduce (?t :d/a* ?v) (?t :m/a* ?v))
+    (deduce (?t :d/c* ?v) (?t :m/c* ?v))
+    (claim (:out/rule* boolean) :xyz.out/rule)
+    (claim (:out/effect* boolean) :xyz.out/effect)
+    (claim (:out/induce* boolean) :xyz.out/induce)
+"#;
+
+/// `t:1` holds the first of each pair, `t:2` the second and `t:3` both.
+const FACTS: &str = r#"
+    (assert (t:1 :m/a* 5)) (assert (t:1 :m/c* 8)) (assert (t:1 :o/a* 5))
+    (assert (t:2 :m/a* 7)) (assert (t:2 :m/c* 3)) (assert (t:2 :o/a* 7))
+    (assert (t:3 :m/a* 5)) (assert (t:3 :m/c* 3)) (assert (t:3 :o/a* 5))
+    (assert (t:1 :m/r* {:v 8 :w 1})) (assert (t:1 :m/e* {:k 8}))
+    (assert (t:2 :m/r* {:v 3 :w 1})) (assert (t:2 :m/e* {:k 3}))
+    (assert (t:3 :m/r* {:v 3 :w 1})) (assert (t:3 :m/e* {:k 3}))
+    (assert (t:3 :m/a* 6))
+"#;
+
+const GO: &str = r#"
+    (assert (t:1 :m/go "k")) (assert (t:2 :m/go "k")) (assert (t:3 :m/go "k"))
+"#;
+
+/// The forms that hold premises: what each is written as over `unless`, and
+/// what asks for the subjects it finds.
+fn forms(unless: &str) -> [(&'static str, String, String); 5] {
+    let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
+    let asked = |name: &str| format!("(select (?x :out/{name}* true))");
+    [
+        ("select", String::new(), format!("(select {body})")),
+        (
+            "deduce",
+            format!("(deduce (?x :out/rule* true) {body})"),
+            asked("rule"),
+        ),
+        (
+            "concept",
+            format!("(concept (?x :out/found {{:go ?g}}) (?x :m/go ?g) {body})"),
+            "(select (?x :out/found {:go _}))".into(),
+        ),
+        (
+            "effect",
+            format!(
+                r#"(effect (?x :m/go "k") @name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
+            ),
+            asked("effect"),
+        ),
+        (
+            "induce",
+            format!("(induce {{:when #{{{body}}} :assert #{{(?x :out/induce* true)}}}})"),
+            asked("induce"),
+        ),
+    ]
+}
+
+/// The subjects each row of `report` is of.
+fn subjects(report: &[String]) -> BTreeSet<String> {
+    report
+        .iter()
+        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// What each form answers over the facts, or why it is refused.
+async fn answered(unless: &str) -> Result<Vec<(&'static str, Result<BTreeSet<String>>)>> {
+    let mut found = Vec::new();
+    for (form, rule, ask) in forms(unless) {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        if !rule.is_empty()
+            && let Err(error) = notebook.submitted(&rule).await
+        {
+            found.push((form, Err(error)));
+            continue;
+        }
+        notebook.submit(FACTS).await?;
+        notebook.submit(GO).await?;
+        let answer = notebook.submitted(&ask).await;
+        found.push((form, answer.map(|(report, _)| subjects(&report))));
+    }
+    Ok(found)
+}
+
+async fn leaves(unless: &str, expected: &[&str]) -> Result<()> {
+    let expected: BTreeSet<String> = expected.iter().map(ToString::to_string).collect();
+    for (form, answer) in answered(unless).await? {
+        assert_eq!(answer?, expected, "{form}: (unless {unless})");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_only_what_holds_every_relation_of_one_fact() -> Result<()> {
+    for unless in [
+        "(?x :m/a* 5 :m/c* 3)",
+        "(?x :m/c* 3 :m/a* 5)",
+        // Relations of two domains, derived ones, and one of each.
+        "(?x :o/a* 5 :m/c* 3)",
+        "(?x :d/a* 5 :d/c* 3)",
+        "(?x :d/c* 3 :m/a* 5)",
+        "(?x :m/a* 5 :d/c* 3 :o/a* 5)",
+        // One relation twice.
+        "(?x :m/a* 5 :m/a* 6)",
+        "(?x :m/a* 6 :m/a* 5)",
+    ] {
+        leaves(unless, &["t:1", "t:2"]).await?;
+    }
+    // A blank asks only that the relation holds.
+    leaves("(?x :m/a* 5 :m/c* _)", &["t:2"]).await?;
+    leaves("(?x :m/c* (integer _) :m/a* 5)", &["t:2"]).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_what_holds_either_of_two_premises() -> Result<()> {
+    leaves("(?x :m/a* 5) (?x :m/c* 3)", &[]).await?;
+    leaves("(?x :m/c* 3) (?x :m/a* 5)", &[]).await?;
+    leaves("(?x :m/a* 5)", &["t:2"]).await?;
+    // A fact of two beside a premise of its own.
+    leaves("(?x :m/a* 5 :m/c* 3) (?x :m/a* 7)", &["t:1"]).await
+}
+
+#[dialog_common::test]
+async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()> {
+    for unless in [
+        "(?x :m/a* 5 :m/r* {:v 3})",
+        "(?x :m/r* {:v 3 :w _} :m/a* 5)",
+        "(?x :m/a* 5 :m/e* {:k 3})",
+        "(?x :m/e* {:k 3} :m/a* 5)",
+    ] {
+        leaves(unless, &["t:1", "t:2"]).await?;
+    }
+    Ok(())
+}
+
+/// A page's select kept standing answers what it answers asked anew, as the
+/// second relation comes and goes.
+#[dialog_common::test]
+async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(r#"(concept (?x :out/found {:go ?g}) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#)
+        .await?;
+    notebook.submit(FACTS).await?;
+    notebook.submit(GO).await?;
+    let ask = "(select (?x :out/found {:go ?g}))";
+    let (query, _standing, mut subscription) = notebook.counted(ask)?;
+    let mut kept: Vec<String> = Vec::new();
+    for (write, expected) in [
+        ("", vec!["t:1", "t:2"]),
+        ("(retract (t:3 :m/c* 3))", vec!["t:1", "t:2", "t:3"]),
+        ("(assert (t:1 :m/c* 3))", vec!["t:2", "t:3"]),
+        ("(retract (t:1 :m/a* 5))", vec!["t:1", "t:2", "t:3"]),
+    ] {
+        if !write.is_empty() {
+            notebook.submit(write).await?;
+        }
+        notebook.branch.refresh(&notebook.operator).await?;
+        if let Some(delta) = subscription.poll(&notebook.operator).await? {
+            for row in &delta.retracted {
+                let gone = query.row(row)?.to_string();
+                kept.retain(|row| *row != gone);
+            }
+            for row in &delta.asserted {
+                kept.push(query.row(row)?.to_string());
+            }
+        }
+        let expected: BTreeSet<String> = expected.into_iter().map(str::to_string).collect();
+        assert_eq!(subjects(&kept), expected, "kept, after {write}");
+        let (report, _) = notebook.submitted(ask).await?;
+        assert_eq!(subjects(&report), expected, "asked, after {write}");
+    }
+    Ok(())
+}
+
+/// Many candidates are read at once and few one by one: both leave out the
+/// same.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
+    for count in [15, 16, 60] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        let mut facts = String::new();
+        for at in 0..count {
+            facts.push_str(&format!(r#"(assert (t:{at} :m/go "k"))"#));
+            if at % 2 == 0 {
+                facts.push_str(&format!("(assert (t:{at} :m/a* 5))"));
+            }
+            if at % 3 == 0 {
+                facts.push_str(&format!("(assert (t:{at} :m/c* 3))"));
+            }
+        }
+        notebook.submit(&facts).await?;
+        let expected: BTreeSet<String> = (0..count)
+            .filter(|at| at % 6 != 0)
+            .map(|at| format!("t:{at}"))
+            .collect();
+        for unless in ["(?x :m/a* 5 :m/c* 3)", "(?x :d/c* 3 :d/a* 5)"] {
+            let (report, _) = notebook
+                .submitted(&format!(r#"(select (?x :m/go "k") (unless {unless}))"#))
+                .await?;
+            assert_eq!(subjects(&report), expected, "{count}: {unless}");
+        }
+    }
+    Ok(())
+}
+
+/// What an `unless` keeps is what the same fact does not find outside it,
+/// for few subjects and for many, whoever holds the relations: a fact, a rule
+/// of each, or one rule that concludes both.
+#[dialog_common::test]
+async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
+    for many in [6, 15, 16, 40] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit(
+                "(claim (:b/a* any) :xyz.b/a) (claim (:b/c* any) :xyz.b/c)
+                 (deduce (?t :b/a* ?v :b/c* ?w) (?t :m/a* ?v) (?t :m/c* ?w))",
+            )
+            .await?;
+        let mut facts = String::new();
+        for at in 0..many {
+            let t = format!("s:{at}");
+            facts += &format!(
+                r#"(assert ({t} :m/go "k")) (assert ({t} :m/n {}))"#,
+                at % 3 + 3
+            );
+            for (relation, value) in [
+                ("a", ["5", "3", r#""5""#, "", "6.5"][at % 5]),
+                ("c", ["3", "5", "4", r#""3""#, "", "3"][at % 6]),
+            ] {
+                if !value.is_empty() {
+                    facts += &format!("(assert ({t} :m/{relation}* {value}))");
+                }
+            }
+            facts += &format!("(assert ({t} :m/r* {{:v {} :w 1}}))", at % 4 + 2);
+            // Stored beside what the rule of both concludes.
+            if at % 4 == 0 {
+                facts += &format!("(assert ({t} :b/c* 3))");
+            }
+        }
+        notebook.submit(&facts).await?;
+        for fact in [
+            "(?x :m/a* 5 :m/c* 3)",
+            "(?x :d/a* 5 :d/c* 3)",
+            "(?x :d/a* 5 :m/c* 3)",
+            "(?x :b/a* 5 :b/c* 3)",
+            "(?x :b/a* 5 :m/c* 3)",
+            "(?x :m/a* _ :m/c* _)",
+            "(?x :b/a* _ :b/c* 3)",
+            // A variable the subject binds, in one relation and in both.
+            "(?x :m/a* ?n :m/c* 3)",
+            "(?x :m/a* ?n :m/c* ?n)",
+            r#"(?x :m/a* "5" :m/c* 4)"#,
+            // A pattern beside another relation.
+            "(?x :m/r* {:v 3} :m/a* 5)",
+            "(?x :m/r* {:v ?n} :m/c* 3)",
+            "(?x :m/r* {:v ?n} :m/c* ?n)",
+        ] {
+            let mut answers = Vec::new();
+            for body in ["", fact, &format!("(unless {fact})")] {
+                let select = format!(r#"(select (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                answers.push(subjects(&notebook.submitted(&select).await?.0));
+            }
+            let [all, found, kept] = &answers[..] else {
+                unreachable!("three selects")
+            };
+            assert_eq!(all.len(), many);
+            assert_eq!(
+                kept,
+                &all.difference(found).cloned().collect(),
+                "{many} subjects: (unless {fact})"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The order the relations are written in makes no other rule.
+#[dialog_common::test]
+async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
+    let mut said = Vec::new();
+    for unless in [
+        "(?x :m/a* 5 :m/c* 3 :o/a* 5)",
+        "(?x :o/a* 5 :m/c* 3 :m/a* 5)",
+        "(?x :m/c* 3 :m/a* 5 :o/a* 5)",
+    ] {
+        let rule =
+            format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go "k") (unless {unless}))"#);
+        let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, &rule);
+        assert!(checked.refusals().next().is_none(), "{unless}");
+        let rules: Vec<String> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                dialog_notation::Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .collect();
+        said.push(rules);
+    }
+    assert_eq!(said[0], said[1]);
+    assert_eq!(said[0], said[2]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_two_values_of_a_relation_that_holds_one() -> Result<()> {
+    for unless in ["(?x :m/n 5 :m/n 6)", "(?x :m/n 6 :m/a* 5 :m/n 5)"] {
+        for (form, answer) in answered(unless).await? {
+            let error = answer.err().map(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&error, Some(Ok(Error::Refused(why)))
+                    if why.starts_with("5 and 6 are both read of one relation")),
+                "{form}: {unless}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_what_is_no_one_fact() -> Result<()> {
+    for unless in [
+        "(?x :m/a* 5 :m/c* (distinct #{3}))",
+        "(?x :m/c* (distinct #{3}) :m/a* 5)",
+    ] {
+        for (form, answer) in answered(unless).await? {
+            let error = answer.err().map(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&error, Some(Ok(Error::Unsupported(_)))),
+                "{form}: {unless}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
+    for (unless, word) in [
+        ("(?x :m/a* 5 :m/c* 3 :in :memory)", ":in"),
+        ("(?x :m/a* 5 :in :memory :m/c* 3)", ":in"),
+        ("(?x :m/a* 5 :m/c* 3 :deduced false)", ":deduced"),
+    ] {
+        for (form, answer) in answered(unless).await? {
+            let error = answer.err().map(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&error, Some(Ok(Error::Modified(said))) if said == word),
+                "{form}: {unless}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
