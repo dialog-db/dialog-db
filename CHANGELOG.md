@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a macro says which keys of what it asserts may be missing
+
+[#1685](https://github.com/dialog-db/dialog-db/issues/1685).
+`design/macros/engine-gaps.md` argues it, under "A key a macro may leave
+out". A form may leave a key out by `(option ?nick)` in the macro's pattern.
+What the macro asserts can now say the same:
+
+```clj
+(claim (:app/nick (option text)) :demo.app/nick)
+(concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+                                             :app/nick (option ?nick))))
+  (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+```
+
+A form with no nick asserts the name alone.
+
+What this changes for you:
+
+- A claim may type its whole value `(option text)`, as it could a member of
+  a record. `Claim::optional` says so. What reads the relation is
+  unchanged: `?n` reads the subjects that have a value, `(option ?n)` the
+  others as well.
+- A plain `?nick` there is still refused (`CollectedError::MayBeNothing`,
+  which has a new field, `key`), and the message says what to write.
+- The mark is refused where the claim says the key is always there
+  (`CollectedError::Required`), where there is no key to leave out
+  (`NothingLeftOut`), and where nothing else is asserted
+  (`NothingAsserted`). A stored macro whose claim was retyped since is used,
+  with a warning.
+- `Lowered` and `Head` of `syntax_rules::lower` have new fields, `marks` and
+  `nothing`.
+
+Why: the pattern said that the nick may be missing, and the assertion read
+as if it never were.
+
 ### A member of a set that fits two records is in both
 
 [#1685](https://github.com/dialog-db/dialog-db/issues/1685). In a rule over
@@ -79,6 +114,10 @@ check that knew of none refused, or misread, what the branch defines.
 
 #### Compatibility and migration
 
+- A macro that marks a key (above) is stored as it is written, in the
+  encoding there was. An older release refuses the rule and uses no form by
+  it, with a warning at the form. It also refuses a document that claims
+  `(option text)` of a whole value. Nothing is rewritten.
 - A stored rule whose set pattern has two such records (above) is written
   in the encoding there was. An older release cannot make its pattern, so
   it sets the rule aside (`dialog.rule/invalid`), and the rule answers

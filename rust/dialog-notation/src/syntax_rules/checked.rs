@@ -20,7 +20,7 @@ use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
-use crate::phase::claim::APPROVED;
+use crate::phase::claim::{APPROVED, Claim, Relations};
 use crate::view::shape::ShapeError;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
@@ -115,6 +115,14 @@ pub async fn check_written<E: Reader>(
     }
 
     let rules = rules_of(&theirs, &from)?;
+    let said = left_out(analyzer, &trees, &about);
+    if !said.is_empty() {
+        let said = said.into_iter().map(|(at, error)| {
+            let path = vec![Segment::Item(at)];
+            Diagnostic::refused(Some(trees[at].clone()), path, error)
+        });
+        return Ok(refused(analyzer, said.collect(), written));
+    }
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
     let approvals = Approvals::default().beside(&trees, &Kept::of(&trees));
     let (expanded, rows) = rules.expand_gathered(&forms, &approvals, env).await?;
@@ -246,12 +254,12 @@ async fn check_whole<E: Reader>(
         rules: own,
         refused: said,
         written_any,
-    } = Own::of(&parsed.trees, &BTreeSet::new());
+    } = Own::of(analyzer, &parsed.trees, &BTreeSet::new());
     if !said.is_empty() {
         let said = said.into_iter().map(|(_, said)| said).collect();
         return Ok(refused(analyzer, said, parsed.written));
     }
-    let expanded = Expansion::of(&parsed.trees, &others, &own, from_branch, env).await?;
+    let expanded = Expansion::of(analyzer, &parsed.trees, &others, &own, from_branch, env).await?;
     // Where no rule takes part the text is what the compiler says it is.
     if !written_any && expanded.by.0.lowered().is_empty() {
         let written = parsed.written.clone();
@@ -297,7 +305,7 @@ pub async fn check_forms<'a, E: Reader>(
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     let mut said: Vec<Diagnostic> = Vec::new();
     let (others, mut own, written_any) = loop {
-        let own = Own::of(&parsed.trees, &gone);
+        let own = Own::of(analyzer, &parsed.trees, &gone);
         if own.refused.is_empty() {
             break (own.others, own.rules, own.written_any || !gone.is_empty());
         }
@@ -306,7 +314,8 @@ pub async fn check_forms<'a, E: Reader>(
             said.push(refusal);
         }
     };
-    let expanded = Expansion::of(&parsed.trees, &others, &own, stored.into(), env).await?;
+    let expanded =
+        Expansion::of(analyzer, &parsed.trees, &others, &own, stored.into(), env).await?;
     said.extend(expanded.said);
     if !written_any && expanded.by.0.lowered().is_empty() {
         let mut checked = check_forms_parsed(analyzer, &parsed, &BTreeSet::new());
@@ -378,7 +387,7 @@ struct Own {
 
 impl Own {
     /// Those of `trees`, read as if the forms `gone` were not written.
-    fn of(trees: &[Syntax], gone: &BTreeSet<usize>) -> Own {
+    fn of(analyzer: &Analyzer, trees: &[Syntax], gone: &BTreeSet<usize>) -> Own {
         let place: Vec<usize> = (0..trees.len()).filter(|at| !gone.contains(at)).collect();
         let standing: Vec<Syntax> = place.iter().map(|at| trees[*at].clone()).collect();
         let places =
@@ -422,6 +431,14 @@ impl Own {
             own.refused.push(refusal(at, error));
             return own;
         }
+        own.refused.extend(
+            left_out(analyzer, trees, &about)
+                .into_iter()
+                .map(|(at, error)| refusal(at, error)),
+        );
+        if !own.refused.is_empty() {
+            return own;
+        }
         let claims: Vec<Syntax> = standing
             .into_iter()
             .filter(|tree| tree.applies() == Some("claim"))
@@ -451,6 +468,7 @@ impl Expansion {
     /// Of the forms at `others` of `trees`, by the rules `own` and those of
     /// `from_branch`.
     async fn of<E: Reader>(
+        analyzer: &Analyzer,
         trees: &[Syntax],
         others: &[usize],
         own: &[(usize, SyntaxRule)],
@@ -470,6 +488,13 @@ impl Expansion {
             let of_branch = rules.set_aside().get(rule).map(ToString::to_string);
             of_branch.or_else(|| evaluated.refused.get(rule).cloned())
         };
+        // A stored rule that leaves out a key its claim now says is always
+        // there still means what it says, so it takes part, and the forms
+        // it may take say so.
+        let marked: Vec<_> = (evaluated.by.0.lowered().iter())
+            .filter(|rule| !rule.marks.is_empty())
+            .collect();
+        let relations = (!marked.is_empty()).then(|| relations(analyzer, trees));
         let mut said = Vec::new();
         for (at, rule) in own {
             if let Some(why) = aside(rule.entity()) {
@@ -485,6 +510,25 @@ impl Expansion {
             applied(&trees[*at], &mut words);
             for form in expanded.iter().flat_map(|expanded| &expanded.forms) {
                 applied(form, &mut words);
+            }
+            for rule in &marked {
+                let Some(relations) = &relations else {
+                    continue;
+                };
+                if !rule.words.iter().any(|word| words.contains(word)) {
+                    continue;
+                }
+                for why in rule
+                    .marks
+                    .iter()
+                    .filter_map(|mark| mark.check(relations).err())
+                {
+                    said.push(Diagnostic::warned(
+                        Some(trees[*at].clone()),
+                        vec![Segment::Item(*at)],
+                        format!("of a stored rule about this form: {why}"),
+                    ));
+                }
             }
             let found: BTreeSet<&Entity> =
                 words.iter().flat_map(|word| rules.leads_to(word)).collect();
@@ -505,6 +549,48 @@ impl Expansion {
             said,
         })
     }
+}
+
+/// The relations known where the text `trees` is read: those `analyzer`
+/// has been given, and those the text claims.
+fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
+    let mut relations = analyzer.relations().clone();
+    trees
+        .iter()
+        .filter(|tree| tree.applies() == Some("claim"))
+        .filter_map(|tree| Claim::read(tree).ok())
+        .for_each(|claim| relations.declare(claim));
+    relations
+}
+
+/// What is refused of the rules about syntax at `about` in the text whose
+/// forms are `trees`, each with its place: that one leaves out, where the
+/// form gives nothing for it, a key whose claim says it is always there.
+fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usize, Error)> {
+    let mut marked = Vec::new();
+    let mut prelude = None;
+    for at in about {
+        // Read again only where the rule says that something may be missing.
+        let Some(tree) = trees
+            .get(*at)
+            .filter(|tree| tree.to_string().contains("(option "))
+        else {
+            continue;
+        };
+        let prelude = prelude.get_or_insert_with(phase::Rules::prelude);
+        if let Ok(read) = lower::read(tree, prelude) {
+            marked.extend(read.marks().into_iter().map(|mark| (*at, mark)));
+        }
+    }
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let relations = relations(analyzer, trees);
+    let refused = marked.into_iter().filter_map(|(at, mark)| {
+        let why = mark.check(&relations).err()?;
+        Some((at, Error::Collected(why)))
+    });
+    refused.collect()
 }
 
 /// `why` the rule `rule` of a text takes no part beside the stored ones, which

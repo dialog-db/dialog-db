@@ -36,23 +36,23 @@
 //! A blank there says only that the key may be there.
 //!
 //! In a rule about syntax a variable under `(option …)` outside any part
-//! holds one form or nothing. What the rule concludes does not write it,
-//! since there may be nothing to write, unless something that must hold
-//! names it as well, which nothing fits. A rule over data is refused the
-//! same where it is compiled.
+//! holds one form or nothing. What the rule concludes writes it only by the
+//! same mark, as the value of a key it asserts, `:app/nick (option ?nick)`,
+//! and the key is left out where there is nothing ([`optional`]). A variable
+//! that something that must hold names as well is always something, and is
+//! written as any other. A rule over data is refused a variable that may be
+//! nothing where it is compiled.
 //!
 //! Each is refused where the rule is defined ([`check`]), for a rule
 //! about syntax and for a rule over data alike. What a set's part
 //! collected is refused again by the engine, for a rule that was never
 //! written in this notation (`dialog_query::CollectedError`).
 
-use std::collections::BTreeMap;
-#[cfg(feature = "repository")]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
-use super::{dots, rest_of};
+use super::{dots, optional, rest_of};
 use crate::syntax::Syntax;
 
 /// Why a rule's use of a variable of `... PATTERN` is refused.
@@ -150,12 +150,13 @@ pub enum CollectedError {
         /// The part, as written.
         part: Box<str>,
     },
-    /// A rule about syntax concludes a variable that holds nothing where
-    /// the form leaves its key out.
+    /// A rule about syntax asserts, as the value of a key, a variable that
+    /// holds nothing where the form leaves its own key out, and does not
+    /// say so.
     #[error(
-        "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it: where the form \
-         leaves the key out there is nothing to write. Write the key without `(option …)` in \
-         a rule of its own, for the forms that have it"
+        "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it as if it were \
+         always there: where the form leaves the key out there is nothing to write. Write \
+         `:{key} (option ?{name})`, which leaves `:{key}` out there"
     )]
     MayBeNothing {
         /// The variable.
@@ -164,6 +165,53 @@ pub enum CollectedError {
         option: Box<str>,
         /// The conclusion that writes it.
         conclusion: Box<str>,
+        /// The key whose value it is written as.
+        key: Box<str>,
+    },
+    /// A rule about syntax writes a variable that may hold nothing where no
+    /// key can be left out for it, marked or not.
+    #[error(
+        "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it where nothing can \
+         be left out: `(option ?{name})` stands only as the value of a key in what is asserted, \
+         as in `(assert (?p :app/name ?label :app/nick (option ?{name})))`. Write the key of the pattern without `(option …)` in a rule of its own, for the forms \
+         that have it"
+    )]
+    NothingLeftOut {
+        /// The variable.
+        name: Box<str>,
+        /// The pattern of the key, as written.
+        option: Box<str>,
+        /// The conclusion that writes it.
+        conclusion: Box<str>,
+    },
+    /// Every fact a rule about syntax asserts may be left out, so a form may
+    /// come to an assertion of nothing.
+    #[error(
+        "`{conclusion}` asserts only what `(option …)` may leave out: a form that gives none of \
+         it comes to an assertion of nothing. Assert something that is always there beside it, \
+         or write the key of the pattern without `(option …)`, for the forms that have it"
+    )]
+    NothingAsserted {
+        /// The conclusion.
+        conclusion: Box<str>,
+    },
+    /// A rule about syntax leaves out a key the claim of its relation says
+    /// is always there.
+    #[error(
+        "`:{key} (option ?{name})` leaves `:{key}` out where the form gives no `?{name}`, and \
+         `{claim}` says that it always has a value: something that may be missing cannot be \
+         passed for something that may not. Claim it `(option {kind})`, or write the key of \
+         the pattern without `(option …)`, for the forms that have it"
+    )]
+    Required {
+        /// The variable.
+        name: Box<str>,
+        /// The key whose value it is written as.
+        key: Box<str>,
+        /// The type the claim gives the key.
+        kind: Box<str>,
+        /// The claim, as written.
+        claim: Box<str>,
     },
 }
 
@@ -357,9 +405,6 @@ struct Conclusion<'a> {
     over: Over,
     collected: &'a BTreeMap<String, Site>,
     rests: &'a BTreeMap<String, Level>,
-    /// The variables only a key that may be left out binds, with its
-    /// pattern.
-    optional: &'a BTreeMap<String, String>,
     whole: &'a Syntax,
     within: Vec<Spread>,
 }
@@ -394,13 +439,6 @@ impl Conclusion<'_> {
     }
 
     fn variable(&mut self, name: &str) -> Result<(), CollectedError> {
-        if let Some(option) = self.optional.get(name) {
-            return Err(CollectedError::MayBeNothing {
-                name: name.into(),
-                option: option.as_str().into(),
-                conclusion: self.whole.to_string().into(),
-            });
-        }
         if let Some(rest) = self.rests.get(name) {
             let Some(spread) = self.within.first() else {
                 return Ok(());
@@ -499,6 +537,59 @@ impl Conclusion<'_> {
     }
 }
 
+/// Refuse the use the conclusion `whole` makes of a variable that may hold
+/// nothing, those of `may`, with the pattern of the key that binds each: it
+/// is written by the mark `(option ?name)` alone, as the value of a key in
+/// what is asserted.
+fn left_out(whole: &Syntax, may: &BTreeMap<String, String>) -> Result<(), CollectedError> {
+    fn walk(
+        node: &Syntax,
+        (whole, may, expands): (&Syntax, &BTreeMap<String, String>, bool),
+        asserted: bool,
+    ) -> Result<(), CollectedError> {
+        for part in optional::parts(node, asserted) {
+            let key = part.key.filter(|_| expands && part.asserted);
+            if key.is_some()
+                && optional::marked(part.node).is_some_and(|name| may.contains_key(name))
+            {
+                continue;
+            }
+            let Syntax::Variable(name) = part.node else {
+                walk(part.node, (whole, may, expands), part.asserted)?;
+                continue;
+            };
+            let Some(option) = may.get(name) else {
+                continue;
+            };
+            let (name, option) = (name.as_str().into(), option.as_str().into());
+            let conclusion = whole.to_string().into();
+            return Err(match key {
+                Some(key) => CollectedError::MayBeNothing {
+                    name,
+                    option,
+                    conclusion,
+                    key: key.into(),
+                },
+                None => CollectedError::NothingLeftOut {
+                    name,
+                    option,
+                    conclusion,
+                },
+            });
+        }
+        Ok(())
+    }
+    walk(whole, (whole, may, optional::expands(whole)), false)?;
+    // With all of it left out, something is still asserted.
+    let least = optional::settled(whole, &|name| may.contains_key(name).then_some(false));
+    if optional::asserts_nothing(&least) && !optional::asserts_nothing(whole) {
+        return Err(CollectedError::NothingAsserted {
+            conclusion: whole.to_string().into(),
+        });
+    }
+    Ok(())
+}
+
 /// The variables only a key that may be left out binds, with its
 /// pattern: `named` is what each premise that must hold names.
 fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<String, String> {
@@ -515,7 +606,6 @@ fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<St
 /// The variables of a rule about syntax that may hold nothing where the
 /// rule holds: those under `(option …)` that nothing else in `when`,
 /// what must hold, names.
-#[cfg(feature = "repository")]
 pub(crate) fn may_be_nothing<'a>(when: impl Iterator<Item = &'a Syntax>) -> BTreeSet<String> {
     let mut walk = Premises::default();
     let read: Vec<Named> = when
@@ -554,11 +644,11 @@ pub(crate) fn check<'a>(
     }
     // The engine refuses such a variable of a rule over data itself, and
     // reads an optional premise, which this does not.
-    let optional = match over {
+    let may = match over {
         Over::Syntax => unrequired(read[..must].iter().map(|(_, named)| named)),
         Over::Data => BTreeMap::new(),
     };
-    if walk.parts == 0 && optional.is_empty() {
+    if walk.parts == 0 && may.is_empty() {
         return Ok(());
     }
     let mut collected: BTreeMap<String, Site> = BTreeMap::new();
@@ -586,11 +676,13 @@ pub(crate) fn check<'a>(
         }
     }
     conclusions.into_iter().try_for_each(|whole| {
+        if !may.is_empty() {
+            left_out(whole, &may)?;
+        }
         Conclusion {
             over,
             collected: &collected,
             rests: &rests,
-            optional: &optional,
             whole,
             within: Vec::new(),
         }

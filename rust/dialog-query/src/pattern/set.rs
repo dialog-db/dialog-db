@@ -68,7 +68,7 @@ pub struct SetPattern {
     /// two first. A member that fits both is in both. It follows from
     /// the parts, and is kept so that a set is parted without comparing
     /// them again.
-    crossed: Vec<(usize, usize)>,
+    crossed: Crossed,
     /// Whether this is the set of what its parts are
     /// ([`SetPattern::of`]), which is built and parts nothing.
     built: bool,
@@ -678,6 +678,9 @@ fn maps<'a>(
     }
 }
 
+/// The parts a member may be in both of, two and two, by their places.
+type Crossed = Vec<(usize, usize)>;
+
 impl SetPattern {
     /// The pattern of a set parted into `parts`. Refuses two parts
     /// written alike ([`SetPatternError`]). Two that each say more than
@@ -758,12 +761,9 @@ impl SetPattern {
     /// order, are [`Specificity::Crossed`]. Two that are, and that no
     /// part of its own tells apart, are refused where a member may not
     /// be in both (`shared` is false).
-    fn arrange(
-        parts: &[SetPart],
-        shared: bool,
-    ) -> Result<(Vec<usize>, Vec<(usize, usize)>), Unordered> {
+    fn arrange(parts: &[SetPart], shared: bool) -> Result<(Vec<usize>, Crossed), Unordered> {
         let count = parts.len();
-        let mut crossed: Vec<(usize, usize)> = Vec::new();
+        let mut crossed: Crossed = Vec::new();
         // `above[this][other]`: `this` takes a member before `other`.
         let mut above = vec![vec![false; count]; count];
         for this in 0..count {
@@ -869,7 +869,7 @@ impl SetPattern {
         for (place, at) in ordered.iter().enumerate() {
             places[*at] = place;
         }
-        let mut crossed: Vec<(usize, usize)> = crossed
+        let mut crossed: Crossed = crossed
             .into_iter()
             .map(|(this, other)| (places[this], places[other]))
             .map(|(this, other)| (this.min(other), this.max(other)))

@@ -31,7 +31,7 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
+use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, optional, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
@@ -3184,6 +3184,17 @@ impl Rules {
                 &written
             }
         };
+        let settled;
+        let template = match head.nothing.is_empty() {
+            true => template,
+            false => {
+                settled = optional::settled(template, &|name| {
+                    let may = head.nothing.contains(name);
+                    may.then(|| !matches!(bindings.get(name), Some(Binding::Nothing) | None))
+                });
+                &settled
+            }
+        };
         // Filling spends what one form may, as matching does.
         let (_, own) = grant(form);
         let (filled, ran_out) = bounded_with(FORM_WORK, 0, own, || {
@@ -3980,6 +3991,7 @@ mod tests {
             patterns: Vec::new(),
             heads: Vec::new(),
             tests: BTreeMap::new(),
+            marks: Vec::new(),
         };
         let prelude = phase::Rules::prelude();
         for eval in [Eval::Inverted, Eval::Engine] {

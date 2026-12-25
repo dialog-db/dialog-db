@@ -161,7 +161,7 @@ pub(crate) mod formula;
 pub use builtin::Macro;
 
 use crate::Error;
-use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in, matches_made};
+use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in, matches_made, optional};
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
@@ -526,6 +526,9 @@ pub struct Rule {
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
     answer: Answer,
+    /// The variables that hold nothing where the form leaves out the key
+    /// that binds them.
+    nothing: BTreeSet<String>,
     /// Whether it is a rule of the prelude, whose matches are not
     /// counted against the bound of a form's work ([`WORK`]).
     prelude: bool,
@@ -1019,6 +1022,9 @@ impl Rule {
             otherwise,
             formulas,
             answer,
+            nothing: crate::pattern::collected::may_be_nothing(
+                core.when.iter().map(|member| &member.form),
+            ),
             prelude: false,
         }))
     }
@@ -2475,7 +2481,14 @@ impl Rules {
         for (rule, bindings) in &elected {
             // A template is filled burning budget as the match did, and
             // refused where it ran out.
+            let there = |name: &str| {
+                let may = rule.nothing.contains(name);
+                may.then(|| !matches!(bindings.get(name), Some(Binding::Nothing) | None))
+            };
             let fill = |template: &Syntax| {
+                let marked = !rule.nothing.is_empty();
+                let settled = marked.then(|| optional::settled(template, &there));
+                let template = settled.as_ref().unwrap_or(template);
                 rule.metered(|| match fill_in(template, bindings, tag, Order::Written) {
                     // Refused whatever it gave, where it ran out: a
                     // fill may give up only leaving a part as it was.

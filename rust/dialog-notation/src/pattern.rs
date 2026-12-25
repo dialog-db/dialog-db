@@ -17,6 +17,7 @@ use crate::syntax::{Parameters, Syntax};
 pub mod collected;
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
+pub(crate) mod optional;
 pub(crate) mod parts;
 
 /// What a pattern's variable took.

@@ -1,0 +1,232 @@
+//! The mark `(option ?name)` in what a rule about syntax expands to.
+//!
+//! A pattern lets a form leave a key out by `(option PATTERN)`, and a
+//! variable only such a key binds may hold nothing. What the rule asserts
+//! says so where it writes the variable, by the same mark:
+//!
+//! ```clj
+//! (concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+//!                                              :app/nick (option ?nick))))
+//!   (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+//! ```
+//!
+//! Of a form with a nick, `:app/nick` holds it. Of a form without one,
+//! `:app/nick` is left out of what is asserted. The mark is read so only of
+//! a variable that may hold nothing, and only as the value of a key in what
+//! is asserted, where leaving the key out has a meaning
+//! ([`collected::check`](super::collected::check) refuses it elsewhere).
+//! `(option ?x)` of any other variable is the notation's own, and stands as
+//! it is written.
+
+use crate::phase;
+use crate::select::{empty_set, is_empty_set, is_set};
+use crate::syntax::{Parameters, Syntax};
+
+/// The relations of what a rule about syntax concludes of its form begin
+/// so.
+const NOTATION: &str = "syntax/";
+
+/// The variable a mark `(option ?name)` names.
+pub(crate) fn marked(node: &Syntax) -> Option<&str> {
+    match phase::option(node)? {
+        Syntax::Variable(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The relations and values of a fact, `(?p :app/name ?n :app/nick ?k)`,
+/// where that is what `node` is.
+fn pairs(node: &Syntax) -> Option<Vec<(&str, &Syntax)>> {
+    let Syntax::Application(_, operand) = node else {
+        return None;
+    };
+    let fact = node.applies().is_none()
+        && operand.terms.is_empty()
+        && !operand.items.is_empty()
+        && operand.items.len() % 2 == 0;
+    if !fact {
+        return None;
+    }
+    operand
+        .items
+        .chunks(2)
+        .map(|pair| Some((pair[0].as_label()?, &pair[1])))
+        .collect()
+}
+
+/// A part of a node: with the key it is the value of, where it is one.
+pub(crate) struct Part<'a> {
+    /// The key.
+    pub key: Option<&'a str>,
+    /// The part.
+    pub node: &'a Syntax,
+    /// Whether it is among what is asserted.
+    pub asserted: bool,
+}
+
+/// The parts of `node`, which is itself among what is asserted or not:
+/// what `(assert …)` holds is, and what a rule holds under `:assert`.
+pub(crate) fn parts(node: &Syntax, asserted: bool) -> Vec<Part<'_>> {
+    let part = |key, node| Part {
+        key,
+        node,
+        asserted,
+    };
+    let keyed = |key, node| Part {
+        key: Some(key),
+        node,
+        asserted: match key {
+            "assert" => true,
+            "when" | "unless" | "retract" => false,
+            _ => asserted,
+        },
+    };
+    if let Some(pairs) = pairs(node) {
+        let Syntax::Application(operator, _) = node else {
+            return Vec::new();
+        };
+        return std::iter::once(part(None, &**operator))
+            .chain(pairs.into_iter().map(|(key, value)| part(Some(key), value)))
+            .collect();
+    }
+    match node {
+        Syntax::Application(operator, operand) => {
+            let within = match node.applies() {
+                Some("assert") => true,
+                Some("retract" | "unless") => false,
+                _ => asserted,
+            };
+            std::iter::once(part(None, &**operator))
+                .chain(operand.items.iter().map(|item| Part {
+                    key: None,
+                    node: item,
+                    asserted: within,
+                }))
+                .chain(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(key, term)| keyed(key.as_str(), term)),
+                )
+                .collect()
+        }
+        Syntax::Tuple(items) => items.iter().map(|item| part(None, item)).collect(),
+        Syntax::Map(entries) if is_set(node) || is_empty_set(node) => {
+            entries.iter().map(|(_, item)| part(None, item)).collect()
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .flat_map(|(key, value)| match phase::member(key) {
+                Some(key) => vec![keyed(key, value)],
+                None => vec![part(None, key), part(None, value)],
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `conclusion` is what a rule concludes of its form by one of the
+/// notation's own relations, whose template may leave a key out.
+pub(crate) fn expands(conclusion: &Syntax) -> bool {
+    pairs(conclusion).is_some_and(
+        |pairs| matches!(pairs.as_slice(), [(relation, _)] if relation.starts_with(NOTATION)),
+    )
+}
+
+/// `template` with its marks read: `there` says of a variable that may
+/// hold nothing whether it holds something, and nothing of any other. The
+/// key of one that holds something has the variable for its value, and the
+/// key of one that holds nothing is left out, with the fact where it was
+/// all the fact said.
+pub(crate) fn settled(template: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Syntax {
+    settle(template, there).unwrap_or_else(empty_set)
+}
+
+/// The value of a key, `None` where the key is left out.
+fn value(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax> {
+    match marked(node).and_then(|name| Some((name, there(name)?))) {
+        Some((_, false)) => None,
+        Some((name, true)) => Some(Syntax::Variable(name.to_string())),
+        None => Some(settled(node, there)),
+    }
+}
+
+/// [`settled`], `None` for a fact with nothing left to say.
+fn settle(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax> {
+    if let Some(pairs) = pairs(node) {
+        let Syntax::Application(operator, operand) = node else {
+            return None;
+        };
+        let mut items = Vec::new();
+        let mut says = false;
+        for ((key, held), written) in pairs.into_iter().zip(operand.items.chunks(2)) {
+            if let Some(held) = value(held, there) {
+                // A layer says where a fact is kept, and is no fact.
+                says |= key != "in";
+                items.extend([written[0].clone(), held]);
+            }
+        }
+        return says.then(|| {
+            Syntax::Application(
+                Box::new(settled(operator, there)),
+                Parameters {
+                    items,
+                    terms: operand.terms.clone(),
+                },
+            )
+        });
+    }
+    let each = |item: &Syntax| settle(item, there);
+    Some(match node {
+        Syntax::Application(operator, operand) => {
+            let mut items: Vec<Syntax> = operand.items.iter().filter_map(each).collect();
+            // `(assert)` is no form.
+            if items.is_empty() && !operand.items.is_empty() {
+                items.push(empty_set());
+            }
+            Syntax::Application(
+                Box::new(settled(operator, there)),
+                Parameters {
+                    items,
+                    terms: operand
+                        .terms
+                        .iter()
+                        .filter_map(|(key, term)| Some((key.clone(), value(term, there)?)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().filter_map(each).collect()),
+        Syntax::Map(_) if is_empty_set(node) => node.clone(),
+        Syntax::Map(entries) if is_set(node) => {
+            let members: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .filter_map(|(key, member)| Some((key.clone(), each(member)?)))
+                .collect();
+            match members.is_empty() {
+                true => empty_set(),
+                false => Syntax::Map(members),
+            }
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .filter_map(|(key, held)| Some((settled(key, there), value(held, there)?)))
+                .collect(),
+        ),
+        other => other.clone(),
+    })
+}
+
+/// Whether something in `node` asserts nothing: `(assert #{})`, or a rule
+/// whose `:assert` is the empty set.
+pub(crate) fn asserts_nothing(node: &Syntax) -> bool {
+    let alone = node.applies() == Some("assert")
+        && node
+            .operand()
+            .is_some_and(|operand| operand.items.iter().any(is_empty_set));
+    alone
+        || parts(node, false).into_iter().any(|part| {
+            (part.key == Some("assert") && is_empty_set(part.node)) || asserts_nothing(part.node)
+        })
+}

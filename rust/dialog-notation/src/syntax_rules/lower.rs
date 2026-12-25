@@ -72,8 +72,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
 
+use super::mark::{Mark, marks};
 use super::spelling::{self, Kept};
-use crate::pattern::{REST, rest, rest_of};
+use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::APPROVED;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
@@ -912,6 +913,20 @@ pub(super) struct Read {
     pub(super) folds: bool,
 }
 
+impl Read {
+    /// The keys it leaves out of what it asserts where the form gives
+    /// nothing for them.
+    pub(super) fn marks(&self) -> Vec<Mark> {
+        let nothing = collected::may_be_nothing(self.core.when.iter().map(|member| &member.form));
+        if nothing.is_empty() {
+            return Vec::new();
+        }
+        let said = self.core.assert.iter();
+        said.flat_map(|member| marks(&member.form, &|name| nothing.contains(name)))
+            .collect()
+    }
+}
+
 /// The rules about syntax of one text, read together: a premise that
 /// reads a relation is lowered by which of the rules conclude it.
 #[derive(Clone, Debug, Default)]
@@ -1131,8 +1146,8 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     }
     // What a part written `... PATTERN` collects is written back under
     // `...` in what the rule concludes, and read nowhere else.
-    crate::pattern::collected::check(
-        crate::pattern::collected::Over::Syntax,
+    collected::check(
+        collected::Over::Syntax,
         core.when.iter().map(|member| &member.form),
         core.unless.iter().map(|member| &member.form),
         core.assert.iter().map(|member| &member.form),
@@ -1285,6 +1300,9 @@ pub struct Lowered {
     /// notation's own relations, each filled from what its rule
     /// concludes.
     pub heads: Vec<Head>,
+    /// The keys it leaves out of what it asserts where the form gives
+    /// nothing for them.
+    pub marks: Vec<Mark>,
 }
 
 /// A pattern a rule reads a form by, and how the forms that fit it are
@@ -1403,6 +1421,9 @@ pub struct Head {
     /// The patterns of [`Head::carried`] whose way of fitting the rule
     /// concludes, under `of`, in that order.
     pub ways: Vec<String>,
+    /// The variables that may hold nothing: the key `(option ?name)` is
+    /// written under is left out where its variable does.
+    pub nothing: BTreeSet<String>,
 }
 
 /// A name of the reference of `said`, after `letter`: twelve digits.
@@ -1490,6 +1511,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
         patterns,
         heads,
         tests,
+        marks: rule.marks(),
     })
 }
 
@@ -1712,6 +1734,9 @@ struct Lowering {
     /// variable, what its members are facts of and the relation they
     /// are kept under.
     members: BTreeMap<String, (Syntax, String)>,
+    /// The variables that hold nothing where a form leaves out the key
+    /// that binds them.
+    nothing: BTreeSet<String>,
     patterns: Vec<Pattern>,
     heads: Vec<Head>,
     holds: BTreeMap<String, Holds>,
@@ -1769,6 +1794,7 @@ impl Lowering {
             ways: BTreeMap::new(),
             items: BTreeMap::new(),
             members: BTreeMap::new(),
+            nothing: BTreeSet::new(),
             patterns: Vec::new(),
             heads: Vec::new(),
             holds: BTreeMap::new(),
@@ -1851,8 +1877,8 @@ impl Lowering {
             .iter()
             .any(|member| folded(&member.form).is_some());
         // Those that hold nothing where the form leaves their key out.
-        let nothing =
-            crate::pattern::collected::may_be_nothing(rule.when.iter().map(|member| &member.form));
+        let nothing = collected::may_be_nothing(rule.when.iter().map(|member| &member.form));
+        self.nothing.clone_from(&nothing);
         // The patterns first: they say what each variable holds.
         for member in &rule.when {
             let Some((subject, value)) = form_premise(&member.form) else {
@@ -1910,7 +1936,11 @@ impl Lowering {
                     .is_some_and(|about| about.iter().any(|about| about != subject));
                 if elsewhere || self.uses.get(name).copied().unwrap_or(0) > here + filled {
                     kept.push(name.clone());
-                } else if filled > 0 {
+                }
+                // What fills a template says of a variable that may hold
+                // nothing that it does, which no fact does.
+                let marked = nothing.contains(name) && !elsewhere && filled > 0;
+                if marked || (!kept.contains(name) && filled > 0) {
                     carried.push(name.clone());
                 }
             }
@@ -2290,6 +2320,17 @@ impl Lowering {
         self.filled(template, false, &mut rows)?;
         let mut inside = Vec::new();
         template.variables(&mut inside);
+        // Whether it holds something is read from the form again, which is
+        // the form the conclusion is about.
+        if let Some(name) = inside
+            .iter()
+            .find(|name| self.nothing.contains(*name) && !self.carried.contains_key(*name))
+        {
+            return Err(unsupported(format!(
+                "{template}: `(option ?{name})`, where ?{name} is a part of another form than \
+                 the one the conclusion is about"
+            )));
+        }
         let mut head = Head {
             key: String::new(),
             template: as_sets(template, &|name| {
@@ -2300,6 +2341,11 @@ impl Lowering {
             rows,
             carried: Vec::new(),
             ways: Vec::new(),
+            nothing: inside
+                .iter()
+                .filter(|name| self.nothing.contains(*name))
+                .cloned()
+                .collect(),
         };
         for name in inside {
             if let Some(pattern) = self.carried.get(&name) {
