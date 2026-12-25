@@ -112,7 +112,7 @@ Ana's rule, compiled. This listing is **[mine]**; you have not seen it:
 ```clj
 ; deduce:1:‹reference›
 (deduce
-  {:when   #{(:meta claim/one {:the :dialog.syntax/form     :of ?0 :is `(app/greet ?1 ?2)})}
+  {:when   #{(:memory claim/one {:the :dialog.syntax/form   :of ?0 :is `(app/greet ?1 ?2)})}
    :assert #{(_ claim/many    {:the :dialog.syntax/expansion :of ?0
                                :is `(assert (?1 :app/greeting ?2))})}})
 ```
@@ -153,10 +153,10 @@ says more, or other, than this page:
    just like in the view we allow a view tree." A quasi-quoted form is a value. A
    variable in an expansion that no premise binds is the expansion's own and is
    numbered with the rest **[mine, following 12-22]**.
-2. ~~The layer of `:syntax/form`.~~ **Called 12-25, mine by your leave** ("make call based on
-   what would be a better and more efficient choice"): `:meta`. Written
-   ``(?form :syntax/form `(…) :in :meta)``, stored `(:meta claim/one {…})`. It is the
-   store the driver already keeps for a compile; nothing that watches `:channel` sees a form.
+2. ~~The layer of `:syntax/form`.~~ **Settled 12-25** by your "if they are deductions layer
+   does not matter does it ?": the compiler gives `:syntax/form` for the forms it compiles,
+   as a deduction is given, in no layer. A rule reads it with no `:in`, as written in part 1.
+   No `:meta`. (I had called `:meta` and withdrew it.)
 3. **`:by` on a fact**, `{… :deduced … :by rule?}`: lets a read say which rule deduced a
    fact, used to name both rules in an ambiguity. **[mine]**, built on a branch, unreviewed.
 4. **What a version counts.** **[mine]**: the highest version among the constructs a
