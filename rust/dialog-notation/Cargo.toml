@@ -18,6 +18,7 @@ repository = [
     "dep:dialog-capability",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
+    "dep:futures-util",
     "markup",
 ]
 # A renderer's input, with no repository: a view's checked template
@@ -38,6 +39,7 @@ dialog-common = { workspace = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
+futures-util = { workspace = true, optional = true }
 merkle-reference = { workspace = true }
 base58 = { workspace = true }
 serde_json = { workspace = true }
@@ -59,6 +61,9 @@ dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
+# A replica that holds none of what it reads fetches it from here
+# (`tests/select_trips.rs`).
+dialog-remote-fs = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
@@ -80,7 +85,7 @@ dialog-varsig = { workspace = true }
 tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.
-tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-util"] }
 
 [[test]]
 name = "suite"

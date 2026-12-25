@@ -31,12 +31,17 @@ use dialog_repository::{
     LevelBroadcast, LevelChange as Changed, LevelNode, LevelReplica, LevelRow as Folded,
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
+use futures_util::stream::{self, StreamExt as _};
 
 use super::lower::{Level, LowerError, Lowered, Nested, column, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
 use crate::live::{Live, LiveError, Reader};
+
+/// How many of a view's chains are polled at once: a page may hold any
+/// number of lists that share nothing.
+const CHAINS_AT_ONCE: usize = 16;
 
 /// A level subscription of a chain's nested fold: one level, or a level
 /// over the levels below it, to any depth.
@@ -155,12 +160,22 @@ impl Leveled {
     /// What changed since the last poll, as one frame: every chain's
     /// snapshot the first time, then a batch of each chain that changed.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
-        self.poll_between(env, async |_| {}).await
+        self.frame(env, CHAINS_AT_ONCE, async |_| {}).await
     }
 
-    /// [`poll`](Self::poll), running `between` after each chain is polled
-    /// and before the next is: for the tests, to land a commit between
-    /// two chains' polls.
+    /// [`poll`](Self::poll) one chain at a time, running `between` after
+    /// each is polled and before the next is: for the tests, to land a
+    /// commit between two chains' polls.
+    pub async fn poll_between<E: Reader>(
+        &mut self,
+        env: &E,
+        between: impl AsyncFnMut(usize),
+    ) -> Result<Frame, LiveError> {
+        self.frame(env, 1, between).await
+    }
+
+    /// What changed since the last poll, `at_once` chains polled side by
+    /// side, and `between` run after each, in their order.
     ///
     /// A frame is one state of what the chains read. Every chain's stamp
     /// is taken before a round and after it, and a round whose stamps
@@ -168,29 +183,36 @@ impl Leveled {
     /// begins and ends with every chain's stamp where it was. A stamp is
     /// where what a chain reads stands now, not what it last read, so a
     /// commit that lands anywhere in a round moves the stamps after it.
-    pub async fn poll_between<E: Reader>(
+    ///
+    /// A chain that cannot be polled fails the frame once every chain of
+    /// the round has been: none is stopped halfway through its poll.
+    async fn frame<E: Reader>(
         &mut self,
         env: &E,
+        at_once: usize,
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
         let mut frame = Vec::new();
         loop {
             let before = self.stamps();
-            for (index, kept) in self.kept.iter_mut().enumerate() {
-                match &mut kept.standing {
-                    Some(standing) => {
-                        let polled = each!(standing, s => s.poll(env).await)?;
-                        if let Some(broadcast) = polled {
-                            frame.push(kept.said(&self.chains[index].id, broadcast)?);
-                        }
+            let mut polls = Vec::with_capacity(self.kept.len());
+            for (kept, chain) in self.kept.iter_mut().zip(&self.chains) {
+                polls.push(Box::pin(kept.poll(&chain.id, env)));
+            }
+            let mut polls = stream::iter(polls).buffered(at_once).enumerate();
+            let mut refused = None;
+            while let Some((index, polled)) = polls.next().await {
+                match polled {
+                    Ok(broadcast) => frame.extend(broadcast),
+                    Err(error) => {
+                        refused.get_or_insert(error);
                     }
-                    None if !kept.said => {
-                        kept.said = true;
-                        frame.push(Broadcast::Snapshot(kept.alone(&self.chains[index].id)));
-                    }
-                    None => {}
                 }
                 between(index).await;
+            }
+            drop(polls);
+            if let Some(error) = refused {
+                return Err(error);
             }
             if self.stamps() == before {
                 return Ok(frame);
@@ -259,6 +281,25 @@ impl Leveled {
 }
 
 impl Kept {
+    /// What the chain, `chain` by its id, says since its last poll.
+    async fn poll<E: Reader>(
+        &mut self,
+        chain: &str,
+        env: &E,
+    ) -> Result<Option<Broadcast>, LiveError> {
+        match &mut self.standing {
+            Some(standing) => match each!(standing, s => s.poll(env).await)? {
+                Some(broadcast) => self.said(chain, broadcast).map(Some),
+                None => Ok(None),
+            },
+            None if !self.said => {
+                self.said = true;
+                Ok(Some(Broadcast::Snapshot(self.alone(chain))))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// How many levels stand above the fold's: one for a root that
     /// stands once.
     fn above(&self) -> usize {

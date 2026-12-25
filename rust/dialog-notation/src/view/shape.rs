@@ -1869,7 +1869,17 @@ impl Subscription {
         live: &crate::live::Live,
         env: &E,
     ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
-        let mut leveled = self.leveled(live)?;
+        self.answer_from(&mut self.leveled(live)?, env).await
+    }
+
+    /// [`answer_reported`](Self::answer_reported) of `leveled`, its levels
+    /// not polled yet.
+    #[cfg(feature = "repository")]
+    pub(crate) async fn answer_from<E: crate::live::Reader>(
+        &self,
+        leveled: &mut super::leveled::Leveled,
+        env: &E,
+    ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
         let mut mount = super::mount::Mount::new(leveled.chains().to_vec())?;
         let mut host = self.shaped.host();
         host.apply(&mount.apply(leveled.poll(env).await?)?)?;
