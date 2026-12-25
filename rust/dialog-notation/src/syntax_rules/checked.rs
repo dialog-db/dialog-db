@@ -15,7 +15,7 @@ use super::engine::{Expanded, Gathered, Rules};
 use super::lower;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, form, stored};
+use super::stored::{applied, evaluate, stored};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
