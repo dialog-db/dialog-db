@@ -43,7 +43,7 @@ fn small(head: &str, body: &str) -> String {
 /// first refusal.
 fn rules(document: &str) -> Result<Vec<DeductiveRule>, Error> {
     let checked = check(
-        &mut Analyzer::new()
+        &Analyzer::new()
             .map_err(|error| Error::Refused(format!("{error}")))?
             .with_policies(dialog_html::policies()),
         &format!("{SIZES}\n{document}"),
@@ -249,7 +249,7 @@ fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
 (claim (:todo/count natural) :app.todo/count)
 (claim (:app/layer entity) :app.cfg/layer)";
     let checked = check(
-        &mut Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
+        &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),
     );
     if let Some(refused) = checked.refusals().next() {

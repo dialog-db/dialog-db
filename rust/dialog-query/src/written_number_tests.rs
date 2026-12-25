@@ -18,12 +18,14 @@ use crate::query::Output as _;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::the;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{
-    ConceptDescriptor, ConceptQuery, DeductiveRule, Entity, Match, Parameters, Premise,
-    Proposition, Term, Value,
+    AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Entity,
+    Environment, Match, Parameters, Planner, Premise, Proposition, Term, Value,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use futures_util::stream;
 
 const EXACT: u128 = 1 << 53;
 
@@ -227,6 +229,162 @@ async fn two_bodies_of_one_identity_answer_alike_in_every_premise_order() -> any
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// A read of `the` about `this`, of the type `declared`, as an attribute
+/// read or as a concept of one field.
+fn premise(
+    the: &str,
+    declared: (Option<&str>, Option<Type>),
+    cardinality: Cardinality,
+    this: &str,
+    value: &str,
+    scans: bool,
+) -> anyhow::Result<Premise> {
+    let (word, by) = declared;
+    if !scans {
+        let many = cardinality == Cardinality::Many;
+        let mut query = read(
+            concept(the, word, if many { "many" } else { "one" }),
+            Term::var(value),
+        );
+        query.terms.insert("this".into(), Term::var(this));
+        return Ok(Premise::Assert(Proposition::Concept(query)));
+    }
+    let value = match by {
+        Some(by) => Term::typed_var(value.to_string(), Kind::from(by)),
+        None => Term::var(value),
+    };
+    Ok(AttributeQuery::new(
+        Term::Constant(the.parse::<Relation>()?.into()),
+        Term::<Entity>::var(this),
+        value,
+        Term::blank(),
+        Some(cardinality),
+    )
+    .into())
+}
+
+/// `first(from) = n, on(from) = to, second(to) = n` holds where the two reads
+/// give one number, each through its own type, whichever of the three runs
+/// first. The order is forced here, one premise planned at a time, since the
+/// planner's own choice shows one order alone: a float read run first binds
+/// 2^53, and a `natural` read then met by a stored 2^53 + 1 is no 2^53.
+#[dialog_common::test]
+async fn a_join_meets_one_number_in_every_order_its_premises_run_in() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut numbers = numbers();
+    numbers.extend([Value::Float(1.0), Value::Float(EXACT as f64)]);
+    let mut held: Vec<(Entity, Value, Value)> = Vec::new();
+    let mut transaction = branch.transaction();
+    for first in &numbers {
+        for second in &numbers {
+            let (from, to) = (Entity::new()?, Entity::new()?);
+            for (the, of, is) in [
+                (the!("first/value"), &from, first.clone()),
+                (the!("on/value"), &from, Value::Entity(to.clone())),
+                (the!("second/value"), &to, second.clone()),
+            ] {
+                transaction = transaction.assert(AttributeStatement {
+                    the,
+                    of: of.clone(),
+                    is,
+                    cardinality: None,
+                });
+            }
+            held.push((from, first.clone(), second.clone()));
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let entity = (Some("entity:"), Some(Type::Entity));
+    let mut wrong = Vec::new();
+    for one in DECLARED {
+        for other in DECLARED {
+            // A read of no type takes the type of the read it is joined with.
+            let (by, beside) = (one.1.or(other.1), other.1.or(one.1));
+            let expected: BTreeSet<Entity> = held
+                .iter()
+                .filter(|(_, first, second)| match (by, beside) {
+                    (Some(by), Some(beside)) => {
+                        let numbers = [first, second].map(|it| it.data_type().is_number());
+                        let read = first.clone().viewed_as(by);
+                        let met = second.clone().viewed_as(beside);
+                        numbers == [true, true]
+                            && read.is_some_and(|read| {
+                                met.is_some_and(|met| read.number() == met.number())
+                            })
+                    }
+                    _ => match first.data_type().is_number() {
+                        true => first.number() == second.number(),
+                        false => first == second,
+                    },
+                })
+                .map(|(from, _, _)| from.clone())
+                .collect();
+            for (cardinality, scans) in [
+                (Cardinality::One, true),
+                (Cardinality::One, false),
+                (Cardinality::Many, true),
+                (Cardinality::Many, false),
+            ] {
+                let rule = DeductiveRule::new(
+                    concept("head/value", None, "many"),
+                    vec![
+                        premise("first/value", one, cardinality, "this", "value", scans)?,
+                        premise("on/value", entity, cardinality, "this", "to", scans)?,
+                        premise("second/value", other, cardinality, "to", "value", scans)?,
+                    ],
+                )?;
+                let analysis = rule.analysis();
+                for order in [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ] {
+                    let mut bound = Environment::new();
+                    let mut rows = vec![Match::new()];
+                    for at in order {
+                        let step = Planner::with_types(
+                            vec![analysis.premises[at].clone()],
+                            analysis.types.clone(),
+                        )
+                        .plan(&bound)?;
+                        bound.extend(&step.binds);
+                        rows = step
+                            .evaluate(stream::iter(rows.into_iter().map(Ok)), &source)
+                            .try_vec()
+                            .await?;
+                    }
+                    let mut found = BTreeSet::new();
+                    for row in &rows {
+                        let this = row.lookup(&Term::var("this"))?.content()?;
+                        found.insert(Entity::try_from(this)?);
+                    }
+                    for (from, first, second) in &held {
+                        if found.contains(from) != expected.contains(from) {
+                            wrong.push(format!(
+                                "{:?} {first:?} with {:?} {second:?}, {cardinality:?}, scans: \
+                                 {scans}, run {order:?}: {}",
+                                one.0,
+                                other.0,
+                                found.contains(from)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let shown: Vec<_> = wrong.iter().step_by(wrong.len() / 40 + 1).collect();
+    assert!(wrong.is_empty(), "{} wrong: {shown:#?}", wrong.len());
     Ok(())
 }
 

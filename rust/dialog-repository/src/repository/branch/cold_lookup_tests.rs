@@ -246,7 +246,7 @@ async fn it_fetches_nothing_for_a_read_that_has_its_blocks() -> Result<()> {
             .try_collect()
             .await?;
         assert_eq!(rows.len(), HELD);
-        assert_eq!(env.round_trips() > 0, fetches);
+        assert_eq!(env.fetch_chain() > 0, fetches);
         let counted = Provider::<Speculation>::execute(&env, ()).await.fetched();
         assert_eq!(counted > before, fetches);
     }
