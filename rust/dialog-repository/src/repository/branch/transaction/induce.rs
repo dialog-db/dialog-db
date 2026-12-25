@@ -1462,6 +1462,11 @@ static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 /// How many reads of rules a dispatch waits on at once.
 pub(super) const LOOKUPS: usize = 16;
 
+/// How many rows of a trigger index a dispatch reads from the blocks it
+/// holds rather than wait for a block: what takes about as long as the
+/// shortest round trip.
+const HELD_RANGE: usize = 1024;
+
 /// The trigger-index entities a round looks up for what it touched, each
 /// once.
 fn probes(touched: &BTreeSet<Reach>) -> Vec<Entity> {
@@ -1650,7 +1655,7 @@ impl<'a> Dispatch<'a> {
             // Boxed, as most commits find every key remembered: what reading
             // takes is a large future, moved with this one otherwise.
             let read = if Routes::of(env).fetches(self.view.subject().did()) {
-                Box::pin(self.look_up_missing(trigger, missing, env)).await?
+                Box::pin(self.look_up_away(trigger, missing, env)).await?
             } else {
                 Box::pin(self.look_up_held(trigger, missing, env)).await?
             };
@@ -1676,6 +1681,64 @@ impl<'a> Dispatch<'a> {
             read.push(self.read_filed(trigger, key, env).await?);
         }
         Ok(read)
+    }
+
+    /// The rules filed under each of `missing`, in a tree this replica may
+    /// hold a part of.
+    ///
+    /// The index by value answers a key with one leaf. Where that is not
+    /// held, the index by attribute may be, which files the same rows in
+    /// one range: a write near one leaf leaves the other as it was. So the
+    /// range is read where all of it is held, up to [`HELD_RANGE`] rows,
+    /// before a block is waited for.
+    async fn look_up_away<Env: TreeEnv>(
+        &self,
+        trigger: Watch,
+        missing: Vec<Entity>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Arc<[Entity]>)>, DialogCorpusError> {
+        // What fails here is a block that is not held, or a store that
+        // answers for itself when it is asked below.
+        let held = Local(erased(env));
+        if let Ok(read) = self.look_up_held(trigger, missing.clone(), &held).await {
+            return Ok(read);
+        }
+        if let Ok(Some(read)) = self.look_up_range(trigger, &missing, &held).await {
+            return Ok(read);
+        }
+        self.look_up_missing(trigger, missing, env).await
+    }
+
+    /// The rules filed under each of `missing`, out of the whole range of
+    /// `trigger`, or `None` where that is more than [`HELD_RANGE`] rows.
+    async fn look_up_range<Env: TreeEnv>(
+        &self,
+        trigger: Watch,
+        missing: &[Entity],
+        env: &Env,
+    ) -> Result<Option<Vec<(Entity, Arc<[Entity]>)>>, DialogCorpusError> {
+        let whole = Selector::new().the(trigger.attribute());
+        let filed = crate::Select::from_view(self.view.clone(), whole)
+            .perform(env)
+            .await?;
+        let mut filed = Box::pin(filed.take(HELD_RANGE + 1).enumerate());
+        let mut found: Vec<(Entity, Vec<Entity>)> = missing
+            .iter()
+            .map(|key| (key.clone(), Vec::new()))
+            .collect();
+        while let Some((at, claim)) = filed.next().await {
+            if at == HELD_RANGE {
+                return Ok(None);
+            }
+            let claim = claim?.to_owned()?;
+            if let Value::Entity(key) = &claim.is
+                && let Some((_, rules)) = found.iter_mut().find(|(named, _)| named == key)
+            {
+                rules.push(claim.of);
+            }
+        }
+        let found = found.into_iter().map(|(key, rules)| (key, rules.into()));
+        Ok(Some(found.collect()))
     }
 
     /// The rules filed under each of `missing`, read from the tree at once.
