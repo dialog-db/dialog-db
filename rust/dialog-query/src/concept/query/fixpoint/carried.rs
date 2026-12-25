@@ -201,3 +201,55 @@ fn alike(before: &Places, now: &Places) -> bool {
         && before.layers == now.layers
         && before.displaced == now.displaced
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// A lookup by an entity misses no row that can join with it: beside the
+    /// rows that hold it, those that hold something else than an entity
+    /// there, or nothing, whichever came first.
+    #[dialog_common::test]
+    fn it_finds_rows_that_hold_no_entity_by_every_entity() -> anyhow::Result<()> {
+        let concept: Entity = "id:concept".parse()?;
+        let (a, b): (Entity, Entity) = ("id:a".parse()?, "id:b".parse()?);
+        let held = [
+            Some(Value::Entity(a.clone())),
+            Some(Value::Entity(b.clone())),
+            Some(Value::String("a".into())),
+            None,
+        ];
+        let columns = BTreeMap::from([("value".to_string(), Column::default())]);
+        let mut carried = Carried {
+            columns: BTreeMap::from([(concept.clone(), columns)]),
+            ..Carried::default()
+        };
+        let mut total = Rows::new();
+        for (at, value) in held.iter().enumerate() {
+            let row = Row::from_iter(value.clone().map(|value| ("value", value)));
+            let key: Key = Arc::from([at as u8]);
+            carried.add(&concept, &key, &row);
+            let rows = total.entry(concept.clone()).or_default();
+            rows.insert(key, Places::of(Answer::new(row, None), false));
+        }
+        let found = |carried: &Carried, entity: &Entity| -> Vec<Option<Value>> {
+            let bound = [("value", entity.clone())];
+            let rows = carried.find(&total, &concept, &bound);
+            let rows = rows.expect("an operand that tells rows apart");
+            rows.iter()
+                .map(|answer| answer.row.get("value").cloned())
+                .collect()
+        };
+        let [of_a, of_b, text, nothing] = held.clone();
+        assert_eq!(found(&carried, &a), [of_a, text.clone(), nothing.clone()]);
+        assert_eq!(found(&carried, &b), [of_b, text, nothing.clone()]);
+
+        let row = &total[&concept][&[2u8][..]].first.row;
+        carried.remove(&concept, &[2], row);
+        assert_eq!(found(&carried, &b), [held[1].clone(), nothing]);
+        Ok(())
+    }
+}
