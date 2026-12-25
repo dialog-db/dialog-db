@@ -3317,6 +3317,27 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### Checking a document with a chain of refusals takes one short pass a link
+
+[#1672](https://github.com/dialog-db/dialog-db/pull/1672), for [#1141](https://github.com/dialog-db/dialog-db/issues/1141).
+
+`check_forms` leaves out each form it refuses and judges the others again, as
+one that reads what the refused form defined is refused too. It judged every
+form of the document each time, so a chain of refusals cost its length times
+the length of the document. It now judges again the forms that write a name
+the refused form defined, themselves or in what they expand to, and once none
+of those is refused, every form.
+
+What this changes for you:
+
+- A document where a form is refused, and others for it, is checked faster:
+  400 concepts that each read the one before, the first refused, take about
+  a second where they took 49.
+- What is refused, and what is said of it, is the same.
+
+Why: an editor checks a document as it is written, when a definition others
+read is often broken for a while.
+
 ### Breaking: a head states its format level, and this release mints level 1, which a 0.5 release refuses
 
 [#1545](https://github.com/dialog-db/dialog-db/pull/1545), for [#1446](https://github.com/dialog-db/dialog-db/issues/1446).
