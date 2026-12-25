@@ -256,27 +256,20 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
     }
 }
 
-/// Whether `held` stands under a quasiquote as it is, with no unquote.
-pub(super) fn stands_quoted(held: &Shape) -> bool {
-    match held {
-        Shape::Record { .. } | Shape::Tuple(_) | Shape::List(_) => true,
-        Shape::Term(Term::Variable { kind, .. } | Term::Blank { kind }) => kind.is_none(),
-        // A list that opens with this word would be an unquoted term.
-        Shape::Term(Term::Constant(value)) => {
-            bare(value) && word::word(value) != Some(word::UNQUOTE)
-        }
-        Shape::Optional(_) => false,
-    }
-}
-
-/// `held` as it is written under a quasiquote.
+/// `held` as it is written under a quasiquote, where all is data but a
+/// variable, a blank and `...`.
 fn quoted(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), quoted),
         Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, quoted)?)),
         Shape::List(items) => list(sequence(items, quoted)?),
-        held if stands_quoted(held) => shape(held),
-        held => list(vec![words(word::UNQUOTE)?, shape(held)?]),
+        Shape::Term(Term::Constant(value)) if !word::holds_mark(value) => {
+            Ok(Draft::Value(value.clone()))
+        }
+        Shape::Term(Term::Variable { kind: None, .. } | Term::Blank { kind: None }) => shape(held),
+        held => Err(WriteError::Quoted(super::error::shown(
+            &shape(held)?.value()?,
+        ))),
     }
 }
 
