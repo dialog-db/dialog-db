@@ -242,8 +242,13 @@ Asked by the review thread. The tests are in
   expand to Dialog's own forms, and one or two trips after a chain, for each
   rule stored again under each operator and relation, a check of each copy
   against its rule, since a peer can write either, and a withdrawal of each.
-  Irakli picked it on a card before this was measured, and is asked again: his
-  answer goes here. Held by `it_loads_a_page_first_in_the_trips_of_0_5`
+  Irakli picked it on a card before this was measured. Asked again with these
+  numbers (2026-12-25): "if could do better without too much added complexity it
+  is worth doing as it will ride breaking change with migration. But if that is
+  a multiday effort with marginal improvement it's not worth it", tried
+  separately, and "if they succeed we integrate otherwise we don't block on
+  that". So nothing here waits for it. The programs and numbers are in
+  `cold-start/`. Held by `it_loads_a_page_first_in_the_trips_of_0_5`
   (`dialog-soak`), where the load that takes one more is a number of its own.
 - **Round trips of checking a document.** Measured with 300 other rules stored.
   A document whose operators are all Dialog's own: none, held or cold
