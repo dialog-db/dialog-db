@@ -944,6 +944,9 @@ mod convergence_tests;
 #[cfg(test)]
 pub(crate) mod merge_history_tests;
 
+#[cfg(test)]
+mod merge_order_tests;
+
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
 // no remote a browser reaches is provisioned for these tests. On wasm
@@ -971,6 +974,9 @@ mod later_links_tests;
 
 #[cfg(test)]
 mod layout_race_tests;
+
+#[cfg(test)]
+mod late_answers_tests;
 
 #[cfg(test)]
 mod withdrawn_layers_tests;

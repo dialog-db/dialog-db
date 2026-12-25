@@ -1,5 +1,6 @@
 use super::*;
 use crate::corpus::{Composite, Type as ValueType};
+use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
@@ -338,29 +339,49 @@ fn it_holds_data_under_a_backtick_bare() {
         assert_eq!(written, reading(&format!("`({text} ?1)")), "{text}");
         assert_eq!(read_back(&written), beside(constant(text)), "{text}");
     }
-    let of_type = |term: fn(Option<Kind>) -> Term| {
-        let kind = TypeWord::new(ValueType::String).map(Kind::Type);
-        Shape::Term(term(kind))
-    };
     for (part, found) in [
         (constant("?0"), "(quote ?0)"),
         (constant("_"), "(quote _)"),
         (constant("..."), "(quote ...)"),
         (constant("(text ?0)"), "(quote (text ?0))"),
         (constant("[{:a #{_}}]"), "(quote [{\"a\" #{_}}])"),
-        (of_type(|kind| Term::Blank { kind }), "(text _)"),
-        (
-            of_type(|kind| Term::Variable {
-                name: "1".into(),
-                kind,
-            }),
-            "(text ?1)",
-        ),
         (Shape::Optional(Box::new(variable("1"))), "(option ?1)"),
     ] {
         for held in [part.clone(), Shape::Tuple(items(vec![part.clone()]))] {
             let refused = with_shape(beside(held)).write();
             assert_eq!(refused, Err(WriteError::Quoted(found.into())));
+        }
+    }
+}
+
+/// A type is no part of a list under a backtick. How to say it is not the same
+/// under `unless`, where a premise beside it has no room.
+#[dialog_common::test]
+fn it_says_where_the_type_of_a_part_goes() {
+    let kind = || TypeWord::new(ValueType::String).map(Kind::Type);
+    let named = Term::Variable {
+        name: "1".into(),
+        kind: kind(),
+    };
+    for (part, found) in [
+        (named, "(text ?1)"),
+        (Term::Blank { kind: kind() }, "(text _)"),
+    ] {
+        let part = Shape::Term(part);
+        for part in [part.clone(), Shape::Tuple(items(vec![part]))] {
+            let definition = with_shape(Shape::List(items(vec![part, variable("2")])));
+            let refused = definition.write();
+            assert_eq!(refused, Err(WriteError::QuotedType(found.into())));
+
+            let Definition::Deduce(mut rule) = definition else {
+                panic!("a deduction");
+            };
+            let Some(Member::Holds(held)) = rule.when.pop() else {
+                panic!("a premise");
+            };
+            rule.when.push(Member::Unless(held));
+            let refused = Definition::Deduce(rule).write();
+            assert_eq!(refused, Err(WriteError::AbsentQuotedType(found.into())));
         }
     }
 }
@@ -375,11 +396,28 @@ fn it_says_that_a_part_is_newer() {
         ("[?1 ... {}]", "a pattern after `...`"),
         ("[?1 ... 2]", "a pattern after `...`"),
         ("#{... ?1}", "a pattern of a set"),
-        ("`#{:a ... (f ?1)}", "a pattern of a set"),
     ] {
         let refused = Definition::read(&reading(is));
         assert!(
             matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
+    }
+    // What no release is to write is malformed there too.
+    for (is, part) in [
+        ("[... ?1 ...]", Part::Rest),
+        ("`#{:a ... (f ?1)}", Part::Term),
+        ("`#{:a}", Part::Shape),
+        ("[?1 ... ... ?2]", Part::Term),
+        ("`(?1 ... ?2 ...)", Part::Rest),
+        ("[?1 ... ?2 ?]", Part::Term),
+        ("[? ... ?1 ?2]", Part::Term),
+        ("[?1 ... [?]]", Part::Term),
+        ("#{... ?}", Part::Term),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
             "{is}: {refused:?}"
         );
     }
@@ -793,19 +831,29 @@ fn it_refuses_another_way_to_write_a_definition() {
     }
 }
 
-/// A large value under many levels is read and written as any other is. Where
-/// each level reads or writes what it holds again, this takes a hundred times
-/// as long.
+/// A large value under many levels is read and written as one under a few is:
+/// no level encodes or decodes again what it holds.
 #[dialog_common::test]
 fn it_reads_and_writes_a_deep_value_once() {
+    const HELD: usize = 5_000;
     let items = |first: Vec<Shape>| Items { first, rest: None };
     let text = |at: usize| Shape::Term(Term::Constant(Value::String(format!("item {at}"))));
-    let mut deep = Shape::Tuple(items((0..40_000).map(text).collect()));
-    for _ in 0..100 {
-        deep = Shape::Tuple(items(vec![deep, variable("1")]));
-    }
-    let written = shape_written(deep.clone());
-    assert_eq!(read_back(&written), deep);
+    let under = |levels: usize| {
+        let mut deep = Shape::Tuple(items((0..HELD).map(text).collect()));
+        for _ in 0..levels {
+            deep = Shape::Tuple(items(vec![deep, variable("1")]));
+        }
+        let encoded = composite_bytes_encoded();
+        let written = shape_written(deep.clone());
+        let encoded = composite_bytes_encoded() - encoded;
+        let decoded = composite_decodes();
+        assert_eq!(read_back(&written), deep);
+        (encoded, composite_decodes() - decoded)
+    };
+    let (few, many) = (under(2), under(100));
+    // What is held is far more than the hundred levels have of their own.
+    assert!(many.0 < 2 * few.0, "encoded: {few:?} and {many:?}");
+    assert!(many.1 < 2 * few.1, "decoded: {few:?} and {many:?}");
 }
 
 /// Definitions are equal where they are one rule's value, whatever order the

@@ -399,10 +399,15 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
             Some(word::QUASIQUOTE) => {
                 return match (list(held), held) {
                     (Some(items), _) => sequence(held, items, Mode::Quoted).map(Shape::List),
-                    (None, Value::Composite(set)) if set.is_set() => parts(held, Mode::Plain),
+                    // A set of forms, as a fact of several relations is. One of
+                    // data is under a quote, and not under this.
+                    (None, Value::Composite(set)) if set.is_set() => match word::holds_mark(held) {
+                        true => parts(held, Mode::Quoted),
+                        false => expected(Part::Shape, held),
+                    },
                     _ => Err(ReadError::spelling(
                         value,
-                        "with no quasiquote, which only a list stands under",
+                        "with no quasiquote, which only a list and a set stand under",
                     )),
                 };
             }
@@ -451,7 +456,14 @@ fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
                 let members = composite.items().map(|item| member_of_set(&item));
                 Ok(Shape::Set(members.collect::<Result<_, _>>()?))
             }
-            (true, Mode::Plain) => Err(ReadError::newer(value, "a pattern of a set")),
+            (true, Mode::Plain) => {
+                for member in composite.items() {
+                    if word(&member) != Some(word::REST) {
+                        part(&member, mode)?;
+                    }
+                }
+                Err(ReadError::newer(value, "a pattern of a set"))
+            }
             (false, Mode::Quoted) => Ok(Shape::Term(Term::Constant(value.clone()))),
             // Outside a quasiquote a constant set is under a quote.
             (false, Mode::Plain) => expected(Part::Shape, value),
@@ -533,30 +545,35 @@ fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, R
         return quoted_sequence(value, &items);
     }
     let at = items.iter().position(|item| word(item) == Some(word::REST));
-    let rest = match at {
-        None => None,
-        Some(at) => {
-            let after = items.split_off(at);
-            let Some(taken) = after.get(1) else {
-                return expected(Part::Rest, value);
-            };
-            let taken = rest(taken, mode)?;
-            if taken.is_none() {
-                return Err(ReadError::newer(value, "a pattern after `...`"));
-            }
-            if after.len() > 2 {
-                return Err(ReadError::newer(value, "items after the rest"));
-            }
-            taken
-        }
+    let after = at.map(|at| items.split_off(at)).unwrap_or_default();
+    let first = items
+        .iter()
+        .map(|item| part(item, mode))
+        .collect::<Result<_, _>>()?;
+    let Some((_, after)) = after.split_first() else {
+        return Ok(Items { first, rest: None });
     };
-    Ok(Items {
-        first: items
-            .iter()
-            .map(|item| part(item, mode))
-            .collect::<Result<_, _>>()?,
-        rest,
-    })
+    let Some(taken) = after.first() else {
+        return expected(Part::Rest, value);
+    };
+    if after[1..].iter().any(|item| word(item) == Some(word::REST)) {
+        return expected(Part::Rest, value);
+    }
+    let rest = rest(taken, mode)?;
+    if rest.is_none() || after.len() > 1 {
+        // It is newer only where each part of it is one of the grammar.
+        for item in after {
+            part(item, mode)?;
+        }
+        return Err(ReadError::newer(
+            value,
+            match rest {
+                None => "a pattern after `...`",
+                Some(_) => "items after the rest",
+            },
+        ));
+    }
+    Ok(Items { first, rest })
 }
 
 fn record(
