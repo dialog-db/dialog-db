@@ -190,6 +190,8 @@ mod narrowing;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "number_bounds.rs"]
+mod number_bounds;
 #[path = "number_grid.rs"]
 mod number_grid;
 #[path = "number_meet.rs"]
