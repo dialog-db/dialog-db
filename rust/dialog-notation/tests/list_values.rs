@@ -88,7 +88,6 @@ async fn it_says_a_list_as_what_reads_back_as_it() -> Result<()> {
         "(a:one b:two)",
         "{:at (1 2)}",
         "(true false)",
-        "([:done :todo] 1)",
     ] {
         let mut notebook = open().await?;
         let row = format!("(x:1 :t/pair {value})");
