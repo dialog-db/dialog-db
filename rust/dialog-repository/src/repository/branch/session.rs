@@ -64,6 +64,8 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
+#[cfg(test)]
+use crate::rules::error::judged;
 use crate::rules::error::need_unread;
 use crate::rules::error::{
     Hydrated, RuleError, judge, judge_definition, laid, misindexed, source as rule_source,
@@ -212,6 +214,18 @@ impl KeptRules {
     /// Nothing kept yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Nothing kept yet but what each rule body read is, which is shared
+    /// with this one. For reads that lay different rules, some of them the
+    /// same: one keeps few rule sets for a relation, so reads that lay
+    /// different rules each need their own, and a body is the same rule
+    /// in all of them.
+    pub fn beside(&self) -> Self {
+        Self {
+            rules: Arc::new(self.rules.beside()),
+            plans: PlanCache::default(),
+        }
     }
 }
 
@@ -385,6 +399,16 @@ impl<'a> QueryLayer<'a> {
         self.layers
             .as_deref()
             .and_then(|layers| layers.kept.clone())
+    }
+
+    /// Where a read of `views` remembers what the body of each rule laid
+    /// over it is: the cache of its first line, or, for a read of memory
+    /// layers alone, what [`keeping`](Self::keeping) named.
+    fn judging(&self, views: &[View]) -> Option<SharedRuleCache> {
+        views
+            .first()
+            .map(View::rule_cache)
+            .or_else(|| self.kept().map(|kept| kept.rules))
     }
 
     /// Merge another layer in: union the lines, fold the other
@@ -906,8 +930,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
                 if !layer.changes.changes().is_empty()
-                    && let Some(refused) =
-                        refused_laid(&overlay, views.first().map(View::rule_cache))
+                    && let Some(refused) = refused_laid(&overlay, layer.judging(&views))
                 {
                     let lines = views.iter().map(View::to_source).collect();
                     Err(Box::pin(refuse_laid(refused, overlay.clone(), lines, env)).await)?;
@@ -7939,6 +7962,7 @@ mod rule_tests {
         let kept = KeptRules::new();
 
         assembled_alone::take();
+        judged::take();
         let first: Vec<ConceptConclusion> = QueryLayer::from(&memory)
             .with(employee_from_person())
             .keeping(&kept)
@@ -7948,6 +7972,7 @@ mod rule_tests {
             .await?;
         assert_eq!(names(first), ["id:alice", "id:bob"]);
         assert!(assembled_alone::take() >= 1, "the first read assembles");
+        assert_eq!(judged::take(), 1, "and judges the rule once");
 
         // The same rules over the same memory, a fact more in it: no
         // rule set is assembled, and the fact is read.
@@ -7965,6 +7990,7 @@ mod rule_tests {
             0,
             "the second read is served the rule set the first kept"
         );
+        assert_eq!(judged::take(), 0, "and what its rule was judged to be");
 
         // No rule laid over the read: the rule set kept for the rule is
         // not this read's, and no person is an employee.
@@ -7986,6 +8012,21 @@ mod rule_tests {
             .try_vec()
             .await?;
         assert_eq!(names(third), ["id:alice", "id:bob", "id:carol"]);
+
+        // Beside what is kept, a rule set is assembled and no body is
+        // judged again.
+        assembled_alone::take();
+        judged::take();
+        let beside: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .keeping(&kept.beside())
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(beside), ["id:alice", "id:bob", "id:carol"]);
+        assert!(assembled_alone::take() >= 1, "beside it, another set");
+        assert_eq!(judged::take(), 0, "of the same bodies");
 
         // A read that keeps nothing assembles its own, and answers the
         // same.

@@ -1662,6 +1662,34 @@ wrote sets one aside instead, which is the business of the store of rules.
 - By callgrind, `8e5d525e` and then with the layers named: port 5,039M and
   5,160M (+2.4%), slice 4,785M and 4,790M; under the engine port 11,216M and
   11,233M, slice 7,868M and 7,860M.
+  Of the port's 120M, 111M is the `:in _` of the rules that gather: with those
+  reads at `:in :session` and nothing else changed it is 5,048M. A read of
+  every layer answers once for each layer a value lies in, so the engine
+  hashes the whole value of every candidate (`each_placed` in
+  `dialog-query`), and here a value is a form. Naming `:session` is cheaper
+  and right on this engine, but would read nothing once #1591 puts what a
+  rule concludes in no layer. Once a fold gathers from a read that names no
+  layer, `Survey::placed` needs no `:in _` and the cost goes with it.
+- Why a fold gathers nothing there, on ordinary rules. With `(assert (b:1
+  :app/s* 7 :in :session))` and
+
+  ```clj
+  (deduce (?f :app/k* ?t) (?f :app/s* ?t :in :session))
+  (deduce (?f :app/w* ?n) (?f :app/k* _) (?f :app/k* (count ?n)))
+  ```
+
+  a read of `:app/w*` naming no layer, or `:in _`, gives 1; `:in :session` and
+  `:in ?layer` give 0, and `distinct` in place of `count` gives `#{}`. With
+  `(count ?n) :in _` every read gives 1. It is a fault of `dialog-query`, the
+  one #1261 is about. A read in a layer rewrites the rule so that each member
+  naming none reads that layer; a rule that folds is left out of the rewriting
+  (`DeductiveRule::within_layer`, `if !self.reduce().is_empty()`), so what it
+  folds is counted over every layer and lies in `:memory`, while the rule that
+  reads the count looks in the session, finds none, and takes the fold over
+  nothing. By the decision of 2026-12-25 nothing is rewritten to the layer
+  read: `:app/k*` is in no layer, so all four reads are to give 1. The same
+  body over `:app/s*` itself, naming no layer, is to give no row, where today
+  `:in :session` gives 0.
 - A compile tells rules apart only where an answer needs it. Rules with no
   `:name` always need it, since what a form came through is said by entity: 60
   such rules take about 580 ms to compile in the test build, against 135 ms

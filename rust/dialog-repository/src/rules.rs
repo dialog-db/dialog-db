@@ -1069,6 +1069,12 @@ impl RuleCache {
         }
     }
 
+    /// A fresh cache that shares with this one what it remembers of rules
+    /// by their content alone.
+    pub(crate) fn beside(&self) -> Self {
+        Self::sharing(Arc::clone(&self.content))
+    }
+
     /// Cached committed rule entities deriving the attribute `on`, each
     /// with when it was installed, if scanned at `head`; `None` if
     /// absent or stale.
