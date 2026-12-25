@@ -277,6 +277,21 @@ fn news(at: usize) -> impl Iterator<Item = Node> {
     flags.chain((2..at).map(early))
 }
 
+/// `count` tuples of two of the texts, `length` bytes each, that differ in
+/// their last bytes alone.
+fn over_long(length: usize, count: usize) -> Node {
+    let long = |at: usize| atom(text(&format!("{}{at:03}", "x".repeat(length))));
+    let texts: Vec<Node> = (0..60).map(long).collect();
+    let pairs = (0..count).map(|at| {
+        let at = at * 7;
+        Node::Tuple(vec![
+            texts[at % 60].clone(),
+            texts[(at / 60 + at) % 60].clone(),
+        ])
+    });
+    Node::Set(pairs.collect())
+}
+
 /// The ways to nest that cost the most, each `levels` deep.
 fn nested(levels: usize) -> Vec<(&'static str, Node)> {
     let zzz = || Node::Tuple(vec![atom(text("zzz"))]);
@@ -339,10 +354,53 @@ fn nested(levels: usize) -> Vec<(&'static str, Node)> {
             ),
         ),
         (
+            "many over long texts, at the core",
+            // The core is a level more than the others are.
+            (1..levels).fold(over_long(64, 1_000), |node, _| {
+                Node::Tuple(vec![node, zzz()])
+            }),
+        ),
+        (
             "tuples",
             around(wide(4_000), &|_, node| Node::Tuple(vec![node, zzz()])),
         ),
     ]
+}
+
+/// Two that hold as many scalars of the same length are ordered by the first
+/// that differ, which can be the last byte of long ones.
+#[dialog_common::test]
+fn it_orders_composites_over_long_scalars() {
+    for length in [1, 20, 300, 4_000] {
+        for count in [9, 200] {
+            let node = over_long(length, count);
+            assert_eq!(
+                encode::encode(&node, SCAN_LIMIT),
+                definition::encode(&node, SCAN_LIMIT),
+                "{count} over texts of {length}"
+            );
+        }
+    }
+    // As many scalars and bytes in all, of lengths that are not the same, with
+    // and without offsets.
+    for more in [0, 10] {
+        let held = |lengths: [usize; 2], letter: &str| {
+            let texts = lengths.map(|length| atom(text(&letter.repeat(length))));
+            Node::Tuple(texts.into_iter().chain((0..more).map(number)).collect())
+        };
+        let members = [
+            held([1, 400], "a"),
+            held([2, 399], "a"),
+            held([200, 201], "a"),
+            held([1, 400], "b"),
+        ];
+        let node = Node::Set(members.to_vec());
+        assert_eq!(
+            encode::encode(&node, SCAN_LIMIT),
+            definition::encode(&node, SCAN_LIMIT),
+            "{more} more"
+        );
+    }
 }
 
 /// Counts the steps `run` takes.

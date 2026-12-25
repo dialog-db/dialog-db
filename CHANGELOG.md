@@ -26,8 +26,10 @@ levels. The two are now compared part by part, as far as they agree.
 
 What this changes for you:
 
-- Making, comparing and reading a composite takes at most its depth times its
-  bytes. Nearly every value takes its bytes alone, whatever its depth.
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth. A long text that is named many times still costs its
+  length each time ([#1721](https://github.com/dialog-db/dialog-db/issues/1721)).
 - A set of many composites is made several times as fast.
 - A composite read from JSON is written once, not again for each level.
 - The bytes, the order and the reference of every composite are as before, and

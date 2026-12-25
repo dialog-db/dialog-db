@@ -198,11 +198,15 @@ impl Own {
     }
 }
 
-/// Writes a composite for its depth times its bytes at worst, which is at
-/// most [`MAX_DEPTH`] times them. Do not count on less: the cost of nearly
-/// every value is that of its bytes, and of the logarithm that sorting costs,
-/// and a value can be made that costs the bound, over [`ONE_BYTE_ATOMS`]
-/// atoms (see below).
+/// Orders the parts of a composite and writes them.
+///
+/// It visits a part, or one of the atoms under it, once for each level at
+/// worst, so at most [`MAX_DEPTH`] times, and a logarithm of times more to
+/// sort. Do not count on less: nearly every value costs its parts alone, and
+/// one can be made that costs the bound, over [`ONE_BYTE_ATOMS`] atoms (see
+/// below). A visit does not depend on how long an atom is. What does is to
+/// find the place of each atom a [`Node`] names, which compares its bytes at
+/// every reference to it (#1721).
 ///
 /// Two composites beside each other in a set, or under one key, are ordered
 /// by the canonical bytes each has on its own, so by its own table and not
@@ -375,19 +379,20 @@ impl Encoder<'_> {
         let Some((from_a, from_b)) = a.atoms.iter().zip(&b.atoms).find(differ) else {
             return Ordering::Equal;
         };
-        let rest = |own: &'_ Own, from: usize| {
-            let rest = own.atoms.range(from..).map(|atom| self.atoms[*atom]);
+        let lengths = |own: &Own, from: usize| {
+            let rest = own.atoms.range(from..);
+            let rest = rest.map(|atom| self.atoms[*atom].len());
             rest.inspect(|_| step()).collect::<Vec<_>>()
         };
-        let (rest_a, rest_b) = (rest(a, *from_a), rest(b, *from_b));
+        let (rest_a, rest_b) = (lengths(a, *from_a), lengths(b, *from_b));
         // Offsets are as wide on both sides, and written from the high byte.
         let by_offsets = || {
             let (mut start_a, mut start_b) = (0, 0);
             // The last atom ends where no offset says.
             let starts = rest_a.iter().zip(&rest_b).take(rest_a.len() - 1);
             let mut starts = starts.map(|(a, b)| {
-                start_a += a.len();
-                start_b += b.len();
+                start_a += a;
+                start_b += b;
                 start_a.cmp(&start_b)
             });
             starts
@@ -396,13 +401,10 @@ impl Encoder<'_> {
         };
         let offset = head_a != head(TABLE, 0);
         let offsets = offset.then(by_offsets).unwrap_or(Ordering::Equal);
-        offsets.then_with(|| {
-            rest_a
-                .iter()
-                .copied()
-                .flatten()
-                .cmp(rest_b.iter().copied().flatten())
-        })
+        // The atoms stand in their order, and none begins another, so the
+        // first two that differ say which bytes are less: by their places,
+        // since they can be long and many are ordered by the same two.
+        offsets.then_with(|| from_a.cmp(from_b))
     }
 
     /// The number of the table `a` and `b` both have, with the places of its
