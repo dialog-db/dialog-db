@@ -751,6 +751,13 @@ impl Match {
         matches!(self.find_slot(name), Some(Slot::Bound(Binding::Absent)))
     }
 
+    /// Whether the variable `name` is bound to a `Present` value, or
+    /// `None` where it is not bound: read from the slot, as
+    /// [`Self::absent`] reads it.
+    pub(crate) fn presence(&self, name: &str) -> Option<bool> {
+        self.find_slot(name).map(Slot::is_present)
+    }
+
     /// The `Present` value bound to `name`, if any. Used by the merge
     /// join to read the join key out of a row without going through a
     /// [`Term`].

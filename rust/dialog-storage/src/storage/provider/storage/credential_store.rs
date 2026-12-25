@@ -130,8 +130,9 @@ where
                 Err(error) => return Err(failed(error)),
             }
         };
-        self.vaults.insert(pooled, space.clone());
-        Ok(Some(space))
+        // Another opener may have been quicker, and may have kept a key in
+        // its space already.
+        Ok(Some(self.vaults.get_or_insert(pooled, space)))
     }
 
     /// The key kept at `location`, or `None` when the directory keeps no
@@ -568,5 +569,54 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(kept, Credential::Signer(_)));
+    }
+
+    /// Threads that open one directory's keys for the first time at once end
+    /// up in one space, so each finds the key it kept there again. A second
+    /// volatile space for the directory would be an empty one, put in place
+    /// of the first and of the keys already in it.
+    ///
+    /// Native only: a page or worker has one thread, and opening a volatile
+    /// space never waits, so nothing comes between looking for the space and
+    /// keeping it there. `it_keeps_a_signing_key` covers the store there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_keeps_the_keys_of_threads_that_open_a_directory_at_once() {
+        use futures_util::FutureExt as _;
+        use std::sync::Barrier;
+        use std::thread;
+
+        const THREADS: usize = 8;
+        let mut keys = Vec::new();
+        for _ in 0..THREADS {
+            keys.push(test_credential().await);
+        }
+        for round in 0..200 {
+            let credentials = CredentialStore::<VolatileSpace>::new();
+            let start = Barrier::new(THREADS);
+            thread::scope(|scope| {
+                for (at, key) in keys.iter().enumerate() {
+                    let (credentials, start) = (&credentials, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let kept = StorageFx::profile(format!("key-{at}"))
+                            .create(key.clone())
+                            .perform(credentials);
+                        kept.now_or_never().expect("it never waits").unwrap();
+                    });
+                }
+            });
+            for (at, key) in keys.iter().enumerate() {
+                let loaded = StorageFx::profile(format!("key-{at}"))
+                    .load()
+                    .perform(&credentials)
+                    .await;
+                assert!(
+                    matches!(&loaded, Ok(loaded) if loaded.did() == key.did()),
+                    "key {at} of round {round}: {:?}",
+                    loaded.map(|loaded| loaded.did())
+                );
+            }
+        }
     }
 }
