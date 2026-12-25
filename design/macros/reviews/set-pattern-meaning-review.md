@@ -3,7 +3,8 @@
 Read at `0b6332127` of `claude/project-thread-fkceaa`, against `495811365`.
 Ran there: `syntax_set_meaning` (12) and `set_pattern` (9) pass, and 57
 small programs, `probes/set-pattern-meaning.rs` and
-`probes/set-pattern-controls.rs` (copy one to `rust/dialog-notation/tests/`
+`probes/set-pattern-controls.rs`; P0 is in
+`probes/set-heads-and-recursion.rs` (copy one to `rust/dialog-notation/tests/`
 and run it with `-- --nocapture`). "Inverted" and "engine" are the two
 evaluators. Not run: whole suites, clippy, wasm, callgrind, the
 dialog-repository tests of a peer's rule (read only).
@@ -67,6 +68,31 @@ gives `[1 2]`. The engine gives `[1 2]` either way. `[... ?a]` and
 `#{... (x ?a)}` as the member's pattern are refused the same way. This is
 the way the design tells authors to get a row for each member. The
 shortcut has to pass over a pattern that has a `...` in it.
+
+**P0. A rule that concludes a set of two variables is accepted by the
+check and cannot be stored.** Ran, at `0b6332127` and in the merge
+`e6a031b3f`. It is older than both: `SetPattern::of` came with `b0f06350a`.
+
+```clj
+(deduce {:when   #{(?o :m/x [?a]) (?o :m/y ?b)}
+         :assert #{(?o :m/z #{?a ?b})}})
+```
+
+`check` says nothing. Installing it fails: "forged: the body does not hash
+to the identity it is stored under". `#{[?a] [?b]}` fails the same way
+whatever the variables are called. `#{... ?a ... ?b}` fails or works
+depending on which variable has which name.
+
+One rule under two namings is also two entities: with the names the other
+way round, `(?o :m/x [?b]) (?o :m/y ?a)`, the entity is `rule:9Cye…` and not
+`rule:73cc…`. The criterion says it is one.
+
+Likely cause, from reading: `SetPattern::of` sorts the parts by a key that
+holds the variables' names (`Names::Named`), and the identity lists the
+parts in that order. Canonical naming renames the variables, so the order
+the identity was taken in is not the order the decoded body has. The
+existing test of `#{?t ?n}` passes by the luck of its names. A test has to
+run each head under both namings, and store it.
 
 ## Smaller
 
