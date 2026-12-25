@@ -816,6 +816,7 @@ impl Analyzer {
 
     /// An analyzer of the rules that rules about syntax are lowered to
     /// ([`crate::phase::Rules::for_lowered`]).
+    #[cfg(feature = "repository")]
     pub(crate) fn for_lowered() -> Result<Self, Error> {
         let mut analyzer = Analyzer::new()?;
         analyzer.state.agreed = analyzer.state.agreed.for_lowered();

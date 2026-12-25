@@ -1644,10 +1644,24 @@ wrote sets one aside instead, which is the business of the store of rules.
   such a conclusion with no fact of a session layer, on plain data too. On
   the newer 0.6 base (`407c6929`) the same join answers where the premise
   names its layer, as the lowered one does. It is recorded on #1261.
-- The forms are kept in the session's layer, and most premises of a lowered
-  rule name no layer. A premise that names none is to read `:memory` inside a
-  definition too (#1261, decided 2026-12-25; #1591). Every premise the
-  lowering and `apart.rs` write has to name its layer before that lands.
+- The forms are kept in the session's layer. A premise that names no layer is
+  to read `:memory` inside a definition too (#1261, decided 2026-12-25;
+  #1591), so every read of what the driver gives of a form names the layer:
+  the facts of a pattern, a test of a part, what was concluded and by which
+  rule, in both ways of evaluating and in `apart.rs`. Two tests in
+  `engine.rs` hold it, and both fail without it. What a rule concludes is in
+  no layer (#1261, taken there and to confirm), so a read of that names none.
+  The exception is a rule that gathers, which reads it `:in _`, every layer:
+  with none named the engine still gathers nothing, at `8e5d525e` too.
+  Neither was run on #1591, whose rework is not pushed. There, check also the
+  two queries that ask `:in ?layer` of a relation rules conclude (`asking` in
+  `engine.rs`, the last line of `RULES` in `apart.rs`), and `:in ?layer` on
+  what a rule that gathers concludes.
+- The layer is part of what tells a rule, so the entity of every rule about
+  syntax moved with it. No release holds one.
+- By callgrind, `8e5d525e` and then with the layers named: port 5,039M and
+  5,160M (+2.4%), slice 4,785M and 4,790M; under the engine port 11,216M and
+  11,233M, slice 7,868M and 7,860M.
 - A compile tells rules apart only where an answer needs it. Rules with no
   `:name` always need it, since what a form came through is said by entity: 60
   such rules take about 580 ms to compile in the test build, against 135 ms
