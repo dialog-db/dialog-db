@@ -446,8 +446,10 @@ async fn creating(handle: &FileSystemHandle, path: &Path) -> Result<Creating, Fi
                 at.display()
             )));
         }
-        // No system locks here either.
-        Err(TryLockError::Error(_)) => {
+        // No system locks here either. Any other error is refused: another
+        // process may hold the system's lock, which the lock file does not
+        // see.
+        Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
             let guard = lock(handle).await.map_err(|error| {
                 FileSystemError::Held(format!(
                     "{error}. This filesystem has neither hard links nor system locks, so the \
@@ -458,6 +460,12 @@ async fn creating(handle: &FileSystemHandle, path: &Path) -> Result<Creating, Fi
             })?;
             Lock::Named { _guard: guard }
         }
+        Err(TryLockError::Error(error)) => {
+            return Err(FileSystemError::Io(format!(
+                "Cannot lock {} to create a file beside it: {error}",
+                at.display()
+            )));
+        }
     };
     Ok(Creating {
         _lock: lock,
@@ -467,13 +475,21 @@ async fn creating(handle: &FileSystemHandle, path: &Path) -> Result<Creating, Fi
 
 /// Take the system's exclusive lock on the file at `path`, making the file
 /// where there is none, or answer that another holds it still after `wait`.
+///
+/// Another user's file is one this user may only read, which is enough to
+/// lock it. An error of kind `Unsupported` comes from the lock alone, and
+/// says that the filesystem keeps none.
 fn system_lock(path: &Path, wait: Duration) -> Result<std::fs::File, TryLockError> {
-    let file = std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)
-        .map_err(TryLockError::Error)?;
+        .open(path);
+    let file = match opened {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => std::fs::File::open(path),
+        opened => opened,
+    }
+    .map_err(|error| TryLockError::Error(io::Error::other(error)))?;
     let until = Instant::now() + wait;
     loop {
         match file.try_lock() {
@@ -1286,6 +1302,26 @@ mod tests {
             drop(held);
             assert!(waits.join().expect("a waiter ends").is_ok());
         });
+        Ok(())
+    }
+
+    /// A lock file that cannot be opened may be held by another process, so a
+    /// create there is refused and writes nothing. A directory stands for the
+    /// file of another user, which root could open.
+    #[dialog_common::test]
+    async fn it_refuses_to_create_where_the_system_lock_cannot_be_opened() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir(dir.path().join(CREATE_LOCK))?;
+        let handle = FileSystemHandle::try_from(dir.path().join("self"))?;
+        let refused = create_locked(&handle, b"key").await;
+        assert!(
+            matches!(&refused, Err(FileSystemError::Io(why)) if why.contains(CREATE_LOCK)),
+            "{refused:?}"
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(left, [CREATE_LOCK]);
         Ok(())
     }
 
