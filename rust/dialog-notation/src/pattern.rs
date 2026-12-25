@@ -681,6 +681,10 @@ fn weigh(tree: &Syntax, part: usize, most: usize) -> usize {
                 }
             }
             Syntax::Tuple(items) => open.extend(items.iter()),
+            Syntax::Said(form, said) => {
+                open.push(form);
+                open.extend(said.iter().flat_map(|said| &said.values));
+            }
             Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
         }
     }
@@ -712,6 +716,10 @@ pub(crate) fn parts_upto(tree: &Syntax, most: usize) -> usize {
                 }
             }
             Syntax::Tuple(items) => open.extend(items.iter()),
+            Syntax::Said(form, said) => {
+                open.push(form);
+                open.extend(said.iter().flat_map(|said| &said.values));
+            }
             Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
         }
     }

@@ -13,7 +13,7 @@
 //! ```clj
 //! ; written
 //! (effect (_ :grocery/toggle! {:item ?item})
-//!   :name :grocery/flip
+//!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
 //!   (?done boolean/not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
@@ -23,8 +23,7 @@
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
-//!          :on :grocery/toggle!
-//!          :name :grocery/flip})
+//!          :on :grocery/toggle!})
 //!
 //! ; resolved: the primitive form
 //! (induce {:when #{(:channel claim/one
@@ -33,8 +32,7 @@
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
-//!          :on :demo.grocery/toggle
-//!          :name :grocery/flip})
+//!          :on :demo.grocery/toggle})
 //! ```
 //!
 //! A primitive form is readable input too: a document may write
@@ -62,6 +60,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod subject;
 pub(crate) mod view;
+pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile, compile_declared};
@@ -129,7 +128,8 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 
 /// Whether `tree` is a fact written with no subject, `(:todo/create
 /// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
-/// and its value alone: a send, whose entity, the invocation, the
+/// and its value alone, or with the layer it is in, `(:todo/create {…}
+/// :in channel:outbox)`: a send, whose entity, the invocation, the
 /// compiler derives from the relation and the payload ([`subject`]). A
 /// keyword with no `/`, `(:text ?n)`, is a wrapper of the older spelling, no relation.
 ///
@@ -145,9 +145,11 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
     let Syntax::Application(relation, operand) = tree else {
         return false;
     };
-    let shaped = match operand.terms.is_empty() {
-        true => operand.items.len() == 1,
-        false => operand.items.len() <= 1,
+    let shaped = match (operand.terms.is_empty(), operand.items.as_slice()) {
+        (true, [_]) => true,
+        (true, [_, key, _]) => key.as_label() == Some("in"),
+        (true, _) => false,
+        (false, items) => items.len() <= 1,
     };
     shaped
         && relation
@@ -226,12 +228,15 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
     let operand = form.operand()?;
     match operand.items.as_slice() {
         [_, _, key, layer] if key.as_label() == Some("in") => Some(layer),
+        [_, key, layer] if key.as_label() == Some("in") && subjectless(form) => Some(layer),
         _ => None,
     }
 }
 
 /// The input, the name and the output of a formula or a constraint
-/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`.
+/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`. A
+/// list is the input of an equality alone, whose sides say one thing
+/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`.
 pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let Syntax::Application(input, operand) = tree else {
         return None;
@@ -246,6 +251,7 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
             Some((&**input, name.as_str(), output))
         }
+        Syntax::Tuple(_) if name == "=" => Some((&**input, name.as_str(), output)),
         _ => None,
     }
 }
@@ -282,13 +288,50 @@ pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")
 }
 
-/// The type word and the term of a typed term, `(text ?x)`.
+/// The type word and the term of a typed term, `(text ?x)`, as the engine
+/// types it: a `keyword` is the entity it names, and `any` types nothing.
 pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
+    match written_type(written)? {
+        ("keyword", inner) => Some(("entity", inner)),
+        ("any", _) => None,
+        typed => Some(typed),
+    }
+}
+
+/// The cases and the term of a term typed by a listing, `([:done :todo]
+/// ?x)`: a value read so is one of the cases ([`dialog_query`]'s `among`),
+/// whatever the claim it is read by holds.
+pub(crate) fn listing(written: &Syntax) -> Option<(Vec<&str>, &Syntax)> {
+    let Syntax::Application(operator, operand) = written else {
+        return None;
+    };
+    let (Syntax::Tuple(cases), [inner], true) = (
+        &**operator,
+        operand.items.as_slice(),
+        operand.terms.is_empty(),
+    ) else {
+        return None;
+    };
+    let cases: Vec<&str> = cases.iter().map(Syntax::as_label).collect::<Option<_>>()?;
+    (!cases.is_empty() && matches!(inner, Syntax::Variable(_) | Syntax::Blank))
+        .then_some((cases, inner))
+}
+
+/// The type word and the term of a typed term as it is written,
+/// `(text ?x)`, `(keyword ?x)` or `(any ?x)`: any type a claim declares by
+/// a word, which chooses the claim of that type
+/// ([`claim::Relations::fitting`]). One typed by a listing is a keyword's
+/// here; [`listing`] is its cases.
+pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
+    if let Some((_, inner)) = listing(written) {
+        return Some(("keyword", inner));
+    }
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
             match (&**operator, operand.items.as_slice()) {
                 (Syntax::Reference(word), [inner])
-                    if crate::primitive::TYPES.contains(&word.as_str())
+                    if (crate::primitive::TYPES.contains(&word.as_str())
+                        || matches!(word.as_str(), "keyword" | "any"))
                         && matches!(inner, Syntax::Variable(_) | Syntax::Blank) =>
                 {
                     Some((word, inner))
@@ -297,6 +340,31 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
             }
         }
         _ => None,
+    }
+}
+
+/// `written`, a value a fact holds, with what is written `(any ?x)` bare:
+/// `any` chooses a claim, and says nothing of the variable. Where a
+/// `record` is read, a member that may be missing keeps its `any`: none is
+/// read yet, and the refusal says it as written.
+pub(crate) fn without_any(written: &Syntax, record: bool) -> Syntax {
+    if let Some(("any", inner)) = written_type(written) {
+        return inner.clone();
+    }
+    if let Some(inner) = option(written) {
+        return apply("option", vec![without_any(inner, record)]);
+    }
+    match written {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| match option(value).and_then(written_type) {
+                    Some(("any", _)) if record => (key.clone(), value.clone()),
+                    _ => (key.clone(), without_any(value, record)),
+                })
+                .collect(),
+        ),
+        written => written.clone(),
     }
 }
 
@@ -417,6 +485,8 @@ pub(crate) fn node_at<'a>(tree: &'a Syntax, path: &[Segment]) -> Option<&'a Synt
         return Some(tree);
     };
     let next = match (tree, first) {
+        (Syntax::Said(_, said), Segment::Said(at, of)) => said.get(*at)?.values.get(*of)?,
+        (Syntax::Said(form, _), _) => return node_at(form, path),
         (Syntax::Application(_, operand), Segment::Item(at)) => operand.items.get(*at)?,
         (Syntax::Application(_, operand), Segment::Term(name)) => operand.terms.get(name)?,
         (Syntax::Application(operator, _), Segment::Operator) => operator,

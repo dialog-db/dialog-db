@@ -41,7 +41,7 @@ const BESIDE: &str = r#"(assert (todo:9 :todo/title "beside"))"#;
 /// what the case would write were it accepted, answers nothing after,
 /// and neither does a select of what `BESIDE` writes.
 async fn refused(case: &str, written: &str) -> Result<Error> {
-    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{case}"));
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{case}"));
     let refusal = checked
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone())
@@ -334,10 +334,7 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
 /// entity no rule is stored under is refused there.
 #[dialog_common::test]
 async fn it_keeps_retracting_a_rule_by_its_entity_until_a_spelling_is_agreed() -> Result<()> {
-    let checked = check(
-        &mut Analyzer::new()?,
-        &format!("{CLAIMS}\n(retract rule:abc)"),
-    );
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n(retract rule:abc)"));
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -359,7 +356,7 @@ async fn it_refuses_a_labelled_supplied_formula() -> Result<()> {
         "{refusal:?}"
     );
     let checked = check(
-        &mut Analyzer::new()?,
+        &Analyzer::new()?,
         &format!(
             "{CLAIMS}\n(select (?t :todo/title ?s) ({{:text ?s}} syntax/read {{:at 0 :tree ?f}}))"
         ),

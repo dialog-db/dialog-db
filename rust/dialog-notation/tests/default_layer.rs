@@ -235,7 +235,7 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
             r#"{DECLARED}
                (claim (:todo/poke {{:item entity}}) :app.todo/poke)
                (claim (:todo/copied text) :app.todo/copied)
-               (effect (_ :todo/poke! {{:item ?t}}) :name :app.todo/copy
+               (effect (_ :todo/poke! {{:item ?t}}) @name :app.todo/copy
                  (?t :todo/title ?x)
                  (assert (?t :todo/copied ?x)))"#
         ))
@@ -269,7 +269,7 @@ async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()
         (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim (:g/poke {:node entity}) :xyz.g/poke)
         (claim (:g/seen* entity) :xyz.g/seen)
-        (effect (_ :g/poke! {:node ?x}) :name :xyz.g/see
+        (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
           (?x :g/reach* ?y)
           (assert (?x :g/seen* ?y)))"#;
     let mut notebook = titled().await?;
@@ -318,7 +318,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
                (assert (todo:9 :todo/note "beside"))"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         assert!(
@@ -354,7 +354,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
     let ping = r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
         (claim (:todo/poked* entity) :app.todo/poked)
-        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/poked
+        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/poked
           (assert (cfg:main :todo/poked* ?t)))"#;
     let mut notebook = titled().await?;
     notebook.submit(ping).await?;
@@ -400,7 +400,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
           (?item :grocery/name ?name :grocery/done ?done))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{CLAIMS}
                  (induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
@@ -534,11 +534,11 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
         (claim (:todo/counted natural) :app.todo/counted)
         (claim (:todo/note text) :app.todo/note)
         (assert (todo:9 :todo/note "beside"))
-        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/count
+        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/count
           (?t :todo/tag* (count ?n))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
     assert!(
@@ -588,7 +588,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
                {read}"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(session::renderers()),
+            &Analyzer::new()?.with_policies(session::renderers()),
             &document,
         );
         assert!(
@@ -681,29 +681,27 @@ async fn it_reads_a_pinned_concept_in_a_named_layer_and_in_a_free_one() -> Resul
     Ok(())
 }
 
-/// A member written `:in _` in a definition is stored as one naming no
-/// layer, and so is read in the layer the definition is read in (#1139,
-/// kept for v0.6): read naming no layer, the primary, it no longer elects
-/// across every layer; read `:in _`, it does.
+/// A member written `:in _` in a definition reads every layer whatever
+/// layer the definition is read in (#1139): read naming no layer, the
+/// primary, it elects across every layer as read `:in _` it does.
 #[dialog_common::test]
-async fn it_reads_a_member_written_in_any_layer_in_the_definitions_layer() -> Result<()> {
+async fn it_reads_a_member_written_in_every_layer_whatever_the_definitions_layer() -> Result<()> {
     let any = "(concept (?t :todo/any {:title ?x}) (?t :todo/title ?x :in _))";
-    assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any {{:title ?x}}))")).await?,
-        [r#"(todo:1 :todo/any {:title "memory"})"#]
-    );
-    let mut elected = answered(&format!(
-        "{any} (select (?t :todo/any {{:title ?x}} :in _))"
-    ))
-    .await?;
-    elected.sort();
-    assert_eq!(
-        elected,
-        [
-            r#"(todo:1 :todo/any {:title "session"})"#,
-            r#"(todo:2 :todo/any {:title "only-session"})"#
-        ]
-    );
+    for layer in ["", " :in _"] {
+        let mut elected = answered(&format!(
+            "{any} (select (?t :todo/any {{:title ?x}}{layer}))"
+        ))
+        .await?;
+        elected.sort();
+        assert_eq!(
+            elected,
+            [
+                r#"(todo:1 :todo/any {:title "session"})"#,
+                r#"(todo:2 :todo/any {:title "only-session"})"#
+            ],
+            "read{layer}"
+        );
+    }
     Ok(())
 }
 

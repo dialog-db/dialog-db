@@ -463,7 +463,8 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
         "(induce {:when #{(?f :app/name ?n)} :assert #{(?f :app/origin* ?n)}})",
     ] {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+        let checked = check(&analyzer, &format!("{claims}\n{text}"));
+        analyzer.applied(&checked);
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(
@@ -511,7 +512,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     };
     for text in [select(""), deduce("")] {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{claims}{text}"));
+        let checked = check(&analyzer, &format!("{claims}{text}"));
+        analyzer.applied(&checked);
         assert!(
             checked.refusals().next().is_none(),
             "{text}: {:?}",
@@ -521,7 +523,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     // In a rule the fact is refused by what a fact says.
     let mut analyzer = Analyzer::new()?;
     let text = deduce(" :by ?rule");
-    let checked = check(&mut analyzer, &format!("{claims}{text}"));
+    let checked = check(&analyzer, &format!("{claims}{text}"));
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(
@@ -539,7 +542,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     // A `select` of it selects nothing the notation knows.
     let mut analyzer = Analyzer::new()?;
     let text = select(" :by ?rule");
-    let checked = check(&mut analyzer, &format!("{claims}{text}"));
+    let checked = check(&analyzer, &format!("{claims}{text}"));
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(
@@ -668,7 +672,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         ),
     ] {
         let mut analyzer = Analyzer::new()?;
-        let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+        let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+        analyzer.applied(&checked);
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(
@@ -685,7 +690,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         assert!(checked.origin().is_empty(), "{text}: no row is given");
         // The analyzer kept nothing of it: the form the rule would have
         // expanded is still one nothing says the meaning of.
-        let after = check(&mut analyzer, "(select (?t :todo/overdue ?o))");
+        let after = check(&analyzer, "(select (?t :todo/overdue ?o))");
+        analyzer.applied(&after);
         assert!(after.refusals().next().is_some(), "{text}");
     }
     Ok(())
@@ -833,7 +839,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     let text = format!("{claims}\n{OVERDUE}\n(app/overdue todo:1)");
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     assert_eq!(
         shown(checked.origin()),
         BTreeSet::from([row("(todo:1 :todo/overdue true)", &told[0])]),
@@ -845,7 +852,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     // what the refusal is told by.
     let text = format!("{claims}\n{OVERDUE}\n{LATE}\n(app/overdue todo:1)");
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     assert!(
         matches!(
             checked.refusals().collect::<Vec<_>>().as_slice(),
@@ -864,7 +872,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     // A text with no rule about syntax has no row.
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, claims, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, claims, &operator).await?;
+    analyzer.applied(&checked);
     assert!(checked.origin().is_empty());
     Ok(())
 }

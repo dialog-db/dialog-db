@@ -54,6 +54,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _, WriteBlobExt as _};
 use dialog_search_tree::nodes;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use async_stream::try_stream;
 use dialog_capability::{Did, Fork, Provider, Subject};
@@ -80,11 +81,12 @@ use dialog_varsig::Principal;
 
 use crate::repository::archive::erased;
 use crate::repository::archive::routes;
+use crate::repository::branch::readable_head;
 use crate::repository::remote::Step;
 use crate::repository::source::{Caches, Live};
 use crate::{
     BlobArchive, Branch, ConnectedReplica, Ephemeral, Index, PublishError, RemoteSite, Repository,
-    Revision, Select, SelectQuery, SnapshotError,
+    ResolveError, Revision, Select, SelectQuery, SnapshotError,
 };
 use crate::{CacheBudget, HeldCaches};
 use dialog_effects::MethodExt as _;
@@ -195,6 +197,13 @@ pub struct Snapshot {
     head: RwLock<Head>,
     caches: Caches,
     overlay: Ephemeral,
+    /// The branch this view is a staged revision of, when it is the
+    /// inside of a [`TransactionBatch`](crate::TransactionBatch): what is
+    /// read of the branch beside its tree, its schema metadata, is read of
+    /// this one at this view's revision, as it is of the branch once the
+    /// chain publishes. `None`
+    /// for every other snapshot (see [`stage_on`](Self::stage_on)).
+    staged_on: Option<Arc<Branch>>,
 }
 
 /// What a snapshot's commits move: the revision, and the line they are
@@ -221,7 +230,10 @@ impl<C: Principal> Repository<C> {
     /// environment it is read through holds. To keep a snapshot to the
     /// budget an environment's caches were built with, take it with
     /// [`snapshot_in`](Self::snapshot_in).
-    pub fn snapshot(&self, revision: Revision) -> Snapshot {
+    ///
+    /// Refused when this release does not read `revision`
+    /// ([`Revision::readable`]), as [`Snapshot::new`] says.
+    pub fn snapshot(&self, revision: Revision) -> Result<Snapshot, ResolveError> {
         Snapshot::new(self.subject(), revision)
     }
 
@@ -233,7 +245,13 @@ impl<C: Principal> Repository<C> {
     /// those caches, so it holds no more of them than their budget allows;
     /// its caches keyed by version start empty and remember at most the
     /// budget's [`entries`](crate::CacheBudget::entries) each.
-    pub fn snapshot_in<Env: Holds + ?Sized>(&self, env: &Env, revision: Revision) -> Snapshot {
+    ///
+    /// Refused as [`snapshot`](Self::snapshot) is.
+    pub fn snapshot_in<Env: Holds + ?Sized>(
+        &self,
+        env: &Env,
+        revision: Revision,
+    ) -> Result<Snapshot, ResolveError> {
         Snapshot::cold(self.subject(), revision, &HeldCaches::of(env))
     }
 }
@@ -259,6 +277,7 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay: Ephemeral::default(),
+            staged_on: None,
         })
     }
 
@@ -277,14 +296,22 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay,
+            staged_on: None,
         }
     }
 }
 
 impl Snapshot {
     /// A view of `subject`'s repository at `revision`, with cold caches.
-    pub fn new(subject: Subject, revision: Revision) -> Self {
-        Snapshot {
+    ///
+    /// Refused when this release does not read `revision`
+    /// ([`Revision::readable`]): a newer release minted it, and a view of
+    /// it would read its tree wrongly or in part. A revision may come from
+    /// a fetch or from anywhere else, so it is checked here, before there
+    /// is anything to read it through.
+    pub fn new(subject: Subject, revision: Revision) -> Result<Self, ResolveError> {
+        readable_head(&revision)?;
+        Ok(Snapshot {
             subject,
             head: RwLock::new(Head {
                 revision,
@@ -292,13 +319,20 @@ impl Snapshot {
             }),
             caches: Caches::sized(CacheBudget::default()),
             overlay: Ephemeral::default(),
-        }
+            staged_on: None,
+        })
     }
 
     /// A view of `subject`'s repository at `revision`, with cold caches
-    /// sized by `held` and sharing what it addresses by content.
-    pub(crate) fn cold(subject: Subject, revision: Revision, held: &HeldCaches) -> Self {
-        Snapshot {
+    /// sized by `held` and sharing what it addresses by content; refused
+    /// as [`new`](Self::new) is.
+    pub(crate) fn cold(
+        subject: Subject,
+        revision: Revision,
+        held: &HeldCaches,
+    ) -> Result<Self, ResolveError> {
+        readable_head(&revision)?;
+        Ok(Snapshot {
             caches: held.cold(subject.did()),
             subject,
             head: RwLock::new(Head {
@@ -306,7 +340,8 @@ impl Snapshot {
                 lineage: None,
             }),
             overlay: Ephemeral::default(),
-        }
+            staged_on: None,
+        })
     }
 
     /// The staged view inside a [`TransactionBatch`](crate::TransactionBatch):
@@ -330,6 +365,29 @@ impl Snapshot {
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: None,
+        }
+    }
+
+    /// Read `branch`'s schema metadata, at this view's revision, as its
+    /// own: this view is a revision staged on it. Said of a batch its
+    /// caller holds, whose reads and later links read it, and not of one
+    /// published as it is committed, which pays nothing for it.
+    pub(crate) fn stage_on(&mut self, branch: &Branch) {
+        self.staged_on = Some(Arc::new(branch.clone()));
+    }
+
+    /// The branch this view is a staged revision of, if one was said.
+    pub(crate) fn staged_on(&self) -> Option<&Branch> {
+        self.staged_on.as_deref()
+    }
+
+    /// This view under `overlay` as its session overlay, sharing its
+    /// caches.
+    pub(crate) fn under(&self, overlay: Ephemeral) -> Self {
+        Snapshot {
+            overlay,
+            ..self.clone()
         }
     }
 
@@ -353,6 +411,7 @@ impl Snapshot {
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -535,6 +594,7 @@ impl Clone for Snapshot {
             }),
             caches: self.caches.clone(),
             overlay: self.overlay.clone(),
+            staged_on: self.staged_on.clone(),
         }
     }
 }
@@ -1275,7 +1335,7 @@ mod tests {
         let (blocks, blobs) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&stage.env),
         )
@@ -1319,7 +1379,7 @@ mod tests {
         let (blocks, blobs) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .without_assets()
                 .perform(&stage.env),
@@ -1346,7 +1406,7 @@ mod tests {
 
         let items = stage
             .repository
-            .snapshot(stage.revision.clone())
+            .snapshot(stage.revision.clone())?
             .export()
             .perform(&stage.env);
         let imported = elsewhere.import(items).perform(&destination).await?;
@@ -1375,7 +1435,7 @@ mod tests {
         let (blocks, blobs) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&stage.env),
         )
@@ -1450,7 +1510,7 @@ mod tests {
         let (blocks, _) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&stage.env),
         )
@@ -1509,7 +1569,7 @@ mod tests {
         let (_, blobs) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&stage.env),
         )
@@ -1575,7 +1635,7 @@ mod tests {
         let (blocks, _) = drain(
             stage
                 .repository
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&stage.env),
         )
@@ -1613,7 +1673,7 @@ mod tests {
 
         let refused = drain(
             elsewhere
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&destination),
         )
@@ -1644,7 +1704,7 @@ mod tests {
 
         let (blocks, blobs) = drain(
             elsewhere
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .sparse()
                 .perform(&destination),
@@ -1675,7 +1735,7 @@ mod tests {
 
         let refused = drain(
             elsewhere
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .perform(&empty),
         )
@@ -1687,7 +1747,7 @@ mod tests {
 
         let (blocks, blobs) = drain(
             elsewhere
-                .snapshot(stage.revision.clone())
+                .snapshot(stage.revision.clone())?
                 .export()
                 .sparse()
                 .perform(&empty),

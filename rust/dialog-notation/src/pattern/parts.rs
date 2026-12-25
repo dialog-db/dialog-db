@@ -246,6 +246,7 @@ pub(crate) fn check(pattern: &Syntax) -> Result<(), SetPatternError> {
             check(value)
         }),
         Syntax::Tuple(items) => items.iter().try_for_each(check),
+        Syntax::Said(form, _) => check(form),
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => Ok(()),
     }
 }
@@ -324,6 +325,8 @@ impl Shape {
                 Ok(value) => Pattern::Term(Term::Constant(value)),
                 Err(_) => self.untold(),
             },
+            // What is said of a form is no part of what is matched.
+            Syntax::Said(form, _) => self.of(form),
             Syntax::Tuple(items) => {
                 let items = self.sequence(items);
                 Self::tagged("[", [items])

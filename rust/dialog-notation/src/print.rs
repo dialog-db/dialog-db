@@ -7,7 +7,8 @@
 //! between tokens.
 
 use crate::Syntax;
-use crate::written::{Comment, Path, Point, Segment, Slot, Written};
+use crate::syntax::Said;
+use crate::written::{Comment, Note, Path, Point, Segment, Slot, Written};
 
 /// The text `trees` and `written` say: the text the trees were parsed
 /// from, where `written` is what parsing it gave. Space at the end of a
@@ -52,6 +53,17 @@ impl Printer<'_> {
         if to < self.here || (self.commented && to.line == self.here.line) {
             return false;
         }
+        for comma in self.written.commas.range(self.here..to) {
+            self.blank(*comma);
+            self.text.push(',');
+            self.here.column += 1;
+        }
+        self.blank(to);
+        true
+    }
+
+    /// Write lines and spaces up to `to`.
+    fn blank(&mut self, to: Point) {
         while self.here.line < to.line {
             self.text.push('\n');
             self.here.line += 1;
@@ -61,7 +73,6 @@ impl Printer<'_> {
             self.text.push(' ');
             self.here.column += 1;
         }
-        true
     }
 
     /// Write `text` at `at`, or after what is written where no place is
@@ -126,6 +137,12 @@ impl Printer<'_> {
         }
         let start = span.map(|span| span.start);
         let end = span.map(|span| span.end.back(1));
+        // What is said of an application is written among its parts.
+        let (tree, said) = match tree {
+            Syntax::Said(form, said) => (&**form, said.as_slice()),
+            tree => (tree, &[][..]),
+        };
+        let mut told = 0;
         match tree {
             // `'x`, where it was written so: the reader's sugar for
             // `(quote x)`. A backtick before a form likewise, its sugar
@@ -133,7 +150,8 @@ impl Printer<'_> {
             Syntax::Application(_, operand)
                 if note.is_some_and(|note| matches!(note.spelling.as_deref(), Some("'" | "`")))
                     && operand.items.len() == 1
-                    && operand.terms.is_empty() =>
+                    && operand.terms.is_empty()
+                    && said.is_empty() =>
             {
                 let mark = match note.and_then(|note| note.spelling.as_deref()) {
                     Some("`") => "`",
@@ -170,6 +188,7 @@ impl Printer<'_> {
                     .and_then(|note| note.record.as_deref())
                     .filter(|_| operand.items.len() <= 1);
                 if let Some(record) = record {
+                    self.said(said, note, &mut told, Some(record.span.start), path);
                     for comment in &record.comments {
                         self.comment(comment);
                     }
@@ -213,6 +232,11 @@ impl Printer<'_> {
                         Slot::Item { at, of } => {
                             path.push(Segment::Item(*at));
                             let starts = of.or(self.written.span(path).map(|span| span.start));
+                            if record.is_none() {
+                                let at = path.pop();
+                                self.said(said, note, &mut told, starts.or(Some(nowhere)), path);
+                                path.extend(at);
+                            }
                             self.closing(closing, &mut next, starts);
                             if let Some(of) = of {
                                 self.labelled("of", Some(*of), path, record.is_some());
@@ -221,6 +245,9 @@ impl Printer<'_> {
                             path.pop();
                         }
                         Slot::Term { name: label, at } => {
+                            if record.is_none() {
+                                self.said(said, note, &mut told, Some(*at), path);
+                            }
                             path.push(Segment::Term(label.clone()));
                             self.closing(closing, &mut next, known(*at));
                             self.labelled(label, known(*at), path, record.is_some());
@@ -238,6 +265,7 @@ impl Printer<'_> {
                         self.comment(comment);
                     }
                 }
+                self.said(said, note, &mut told, None, path);
                 self.closing(closing, &mut next, None);
                 self.token(end, ")");
             }
@@ -294,6 +322,43 @@ impl Printer<'_> {
         }
         if let Some(comment) = note.and_then(|note| note.after.as_ref()) {
             self.comment(comment);
+        }
+    }
+
+    /// The relations of `said` from `next` on that `note` says stand
+    /// before `to`, or all that are left when there is no `to`.
+    fn said(
+        &mut self,
+        said: &[Said],
+        note: Option<&Note>,
+        next: &mut usize,
+        to: Option<Point>,
+        path: &mut Path,
+    ) {
+        while let Some(relation) = said.get(*next) {
+            let at = note.and_then(|note| note.said.get(*next)).copied();
+            if to.is_some_and(|to| at.is_none_or(|at| at >= to)) {
+                return;
+            }
+            for (of, value) in relation.values.iter().enumerate() {
+                path.push(Segment::Said(*next, of));
+                if of == 0 {
+                    if let (Some(at), Some(note)) = (at, self.written.note(path)) {
+                        for comment in note.comments.iter().filter(|comment| comment.at < at) {
+                            self.comment(comment);
+                        }
+                    }
+                    self.token(at, &format!("@{}", relation.key));
+                } else if self.written.note(path).is_none() {
+                    // No place is known for the comma, so it stands
+                    // against the value before it.
+                    self.text.push(',');
+                    self.here.column += 1;
+                }
+                self.part(value, path, false, at.filter(|_| of == 0));
+                path.pop();
+            }
+            *next += 1;
         }
     }
 

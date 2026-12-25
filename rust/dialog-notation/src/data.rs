@@ -71,7 +71,6 @@ pub fn spelled(value: &Value) -> Option<String> {
 }
 
 /// The entity a URI is.
-#[cfg(test)]
 pub fn entity(uri: &str) -> Result<Value, Error> {
     dialog_corpus::Entity::from_str(uri)
         .map(Value::Entity)

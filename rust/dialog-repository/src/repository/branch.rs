@@ -16,8 +16,8 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::Origin;
 use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
@@ -51,6 +51,9 @@ pub use delegation::*;
 
 mod download;
 pub use download::*;
+
+/// The merges a branch dropped, and their records.
+pub(crate) mod dropped;
 
 mod export;
 pub use export::*;
@@ -129,9 +132,25 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
+mod cold_lookup_tests;
+#[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
+mod cold_number_join_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod cycle_growth_tests;
+#[cfg(test)]
+mod cycle_pick_tests;
+#[cfg(test)]
 mod derived_optional_tests;
+#[cfg(test)]
+mod derived_standing_tests;
+#[cfg(test)]
+mod derives_lookup_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
@@ -139,11 +158,21 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod equality_sides_tests;
+#[cfg(test)]
+mod first_fact_tests;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod kept_plan_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
@@ -153,13 +182,27 @@ mod keys_tests;
 #[cfg(test)]
 mod laid_conclusion_tests;
 #[cfg(test)]
+mod laid_refusal_tests;
+#[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod long_recursion_tests;
+#[cfg(test)]
+mod long_rule_tests;
+#[cfg(test)]
+mod many_negated_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
 #[cfg(test)]
+mod named_layer_tests;
+#[cfg(test)]
+mod one_relation_twice_tests;
+#[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -175,6 +218,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod repeated_term_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
@@ -196,6 +241,8 @@ mod review_port_a_7_tests;
 #[cfg(test)]
 mod review_port_a_tests;
 #[cfg(test)]
+pub(crate) mod rewritten_fact_tests;
+#[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
 mod rule_dispatch_tests;
@@ -212,11 +259,19 @@ mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
 #[cfg(test)]
+mod set_aside_tests;
+#[cfg(test)]
+mod source_map_tests;
+#[cfg(test)]
 mod storable_rule_tests;
+#[cfg(test)]
+mod stored_pick_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
@@ -224,17 +279,27 @@ mod stray_entry_tests;
 #[cfg(test)]
 mod subscribe_deduced_tests;
 #[cfg(test)]
+mod subscribe_number_tests;
+#[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
+mod typed_recursion_tests;
+#[cfg(test)]
+mod typed_rules_tests;
+#[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
-mod unlike_tests;
+mod unfit_value_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod untriggered_effect_tests;
+#[cfg(test)]
+mod variable_relation_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
@@ -253,6 +318,9 @@ pub struct Branch {
     /// The revision whose tree each sync base in `tracking` is, written
     /// after it (see `upstream::Bases`). Replica-local.
     bases: Cell<upstream::Bases>,
+    /// The merges this branch dropped, whose records its next revisions
+    /// carry.
+    dropped: dropped::Dropped,
     /// The induction watermark: the last revision through which
     /// inductive rules evaluated on this replica. A transaction commit
     /// catches up over `(watermark, head]` before processing its own
@@ -364,6 +432,45 @@ pub struct Branch {
 /// Which address answered last, per peer: the record each of the host's
 /// connections keeps, collected as a branch connects.
 pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
+
+/// Refuses a head held in `cell` that this release cannot read
+/// ([`Revision::readable`]): a newer release wrote it, and its tree is not
+/// read here. Nothing is read or written for a refused head.
+pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
+    cell.inspect(readable_head).unwrap_or(Ok(()))
+}
+
+/// Refuses `head` when this release cannot read it.
+pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
+    head.readable().map_err(unreadable)
+}
+
+/// Resolve the head `cell` holds, refusing one this release cannot read
+/// ([`Revision::readable`]) without taking it: the head is checked before
+/// it enters the cell, so no handle ever holds a refused head, and a read
+/// or commit through one later is refused again rather than reading the
+/// newer tree. Every resolve into a branch handle's head cell goes through
+/// here.
+pub(crate) async fn resolve_readable<Env>(
+    cell: &Cell<Revision>,
+    env: &Env,
+) -> Result<(), ResolveError>
+where
+    Env: Provider<memory::Resolve>,
+{
+    cell.resolve().perform_checked(env, readable_head).await
+}
+
+/// The error a head this release does not read is refused with.
+pub(crate) fn unreadable(error: HistoryError) -> ResolveError {
+    match error {
+        HistoryError::NewerFormat { level, reads_up_to } => {
+            ResolveError::NewerFormat { level, reads_up_to }
+        }
+        HistoryError::UnknownField { code } => ResolveError::UnknownField { code },
+        other => ResolveError::MalformedHead(other.to_string()),
+    }
+}
 
 /// Every place content a branch tracking `tracked` holds by reference may
 /// live, in the order to try them: the routes at a peer among its pulls and
@@ -746,7 +853,6 @@ impl Branch {
     }
 
     /// This branch's bases cell.
-    #[cfg(test)]
     pub(crate) fn bases(&self) -> &Cell<upstream::Bases> {
         &self.bases
     }
@@ -766,9 +872,27 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        self.revision.resolve().perform(env).await?;
+        resolve_readable(&self.revision, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
+        self.load_dropped();
+        Ok(())
+    }
+
+    /// Take the head another writer moved under a commit of this handle, for
+    /// the commit to try again on, with the records that writer kept of the
+    /// merges it dropped: it may write under this handle's own identity from
+    /// another process, and then this handle's next revision has them to
+    /// carry. It saved them before the head that won, so they are read after
+    /// the head: read before it, they could miss those of a head that moved
+    /// in between. Both reads are of this replica's own storage.
+    pub(crate) async fn catch_up<Env>(&self, env: &Env) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve> + ConditionalSync,
+    {
+        resolve_readable(&self.revision, env).await?;
+        self.bases.resolve().perform(env).await?;
+        self.load_dropped();
         Ok(())
     }
 
@@ -879,6 +1003,7 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            dropped: self.dropped.clone(),
             limits: self.cache_limits,
         }
     }

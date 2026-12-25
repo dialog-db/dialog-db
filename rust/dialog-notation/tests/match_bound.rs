@@ -80,8 +80,8 @@ fn slow(tag: usize) -> String {
 
 /// The refusals a check of `text` gives, each the error it is.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -672,8 +672,8 @@ fn it_keeps_each_forms_base_when_checked_form_by_form() -> Result<()> {
 
 /// The refusals `check_forms` gives of `text`, each the error it is.
 fn form_refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check_forms(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check_forms(&analyzer, text);
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -781,14 +781,15 @@ fn it_checks_form_by_form_in_one_passs_budget() -> Result<()> {
 fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let earlier = check(
-        &mut analyzer,
+        &analyzer,
         "(claim (:g/id text) :xyz.g/id)\n\
          (deduce {:when #{(?form :syntax/form `(app/doc ?e ?t))} \
          :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?t)))} :name :doc})",
     );
+    analyzer.applied(&earlier);
     assert_eq!(earlier.refusals().count(), 0);
     let checked = check_forms(
-        &mut analyzer,
+        &analyzer,
         "(deduce {:when #{(?form :syntax/form `(app/doc ?e ?t))} \
          :assert #{(?form :syntax/expansion* `(assert (?e :g/id \"FROM-Y\")))} :name :doc :x ([1] 2)})\n\
          (app/doc g:e1 \"orig\")",
@@ -1053,8 +1054,8 @@ struct Verdicts {
 
 /// What checking `text` whole and form by form gives ([`Verdicts`]).
 fn verdicts(text: &str) -> Result<Verdicts> {
-    let whole = refused_forms(&check(&mut Analyzer::new()?, text));
-    let forms = refused_forms(&check_forms(&mut Analyzer::new()?, text));
+    let whole = refused_forms(&check(&Analyzer::new()?, text));
+    let forms = refused_forms(&check_forms(&Analyzer::new()?, text));
     Ok(Verdicts { whole, forms })
 }
 
@@ -1146,8 +1147,8 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
     }
     let found = verdicts(&text)?;
     let whole = {
-        let mut analyzer = Analyzer::new()?;
-        check(&mut analyzer, &text)
+        let analyzer = Analyzer::new()?;
+        check(&analyzer, &text)
             .refusals()
             .filter(|diagnostic| diagnostic.path.first() == Some(&Segment::Item(4)))
             .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1320,10 +1321,12 @@ fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
         )
     };
     let mut analyzer = Analyzer::new()?;
-    let first = check_forms(&mut analyzer, &rule("FIRST"));
+    let first = check_forms(&analyzer, &rule("FIRST"));
+    analyzer.applied(&first);
     assert_eq!(first.refusals().count(), 0);
     let analyzed = std::thread::spawn(move || {
-        let checked = check_forms(&mut analyzer, &rule("SECOND"));
+        let checked = check_forms(&analyzer, &rule("SECOND"));
+        analyzer.applied(&checked);
         (
             checked.refusals().count(),
             checked
@@ -1357,10 +1360,10 @@ fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
 #[dialog_common::test]
 fn it_says_budget_in_a_refusal_for_budget_alone() -> Result<()> {
     let pasts = |text: &str, forms: bool| -> Result<Vec<String>> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let checked = match forms {
-            true => check_forms(&mut analyzer, text),
-            false => check(&mut analyzer, text),
+            true => check_forms(&analyzer, text),
+            false => check(&analyzer, text),
         };
         Ok(checked
             .refusals()

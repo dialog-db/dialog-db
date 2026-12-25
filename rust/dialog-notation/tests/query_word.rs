@@ -27,7 +27,7 @@ const CARDS: &str = "(claim (:card/title text) :xyz.card/title)\n";
 
 /// The one refusal of `text`, checked with nothing installed.
 fn refusal(text: &str) -> Error {
-    let checked = check(&mut Analyzer::new().expect("the prelude"), text);
+    let checked = check(&Analyzer::new().expect("the prelude"), text);
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
@@ -85,7 +85,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
 
 /// Every refusal of `text`, checked with nothing installed.
 fn refusals(text: &str) -> Vec<Error> {
-    check(&mut Analyzer::new().expect("the prelude"), text)
+    check(&Analyzer::new().expect("the prelude"), text)
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
         .collect()
@@ -218,10 +218,10 @@ fn an_edited_definition_checked_again_replaces_the_one_checked() {
         )
     };
     for whole in [true, false] {
-        let mut analyzer = Analyzer::new().expect("the prelude");
-        let mut checking = |text: &str| match whole {
-            true => check(&mut analyzer, text),
-            false => check_forms(&mut analyzer, text),
+        let analyzer = Analyzer::new().expect("the prelude");
+        let checking = |text: &str| match whole {
+            true => check(&analyzer, text),
+            false => check_forms(&analyzer, text),
         };
         let first = checking(&document("one"));
         assert_eq!(refused_in(&first), Vec::<Error>::new(), "whole: {whole}");
@@ -241,18 +241,19 @@ fn an_edited_definition_checked_again_replaces_the_one_checked() {
 fn a_refused_documents_definitions_are_not_kept() {
     let mut analyzer = Analyzer::new().expect("the prelude");
     let refused = check(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "{CARDS}{}(frobnicate 1)",
             titling("app/title", "app/title", "one")
         ),
     );
+    analyzer.applied(&refused);
     assert!(
         matches!(refused_in(&refused).as_slice(), [Error::Unknown(_)]),
         "{:?}",
         refused_in(&refused)
     );
-    let used = refused_in(&check(&mut analyzer, &format!("{CARDS}(app/title)")));
+    let used = refused_in(&check(&analyzer, &format!("{CARDS}(app/title)")));
     assert!(
         matches!(used.as_slice(), [Error::Unknown(form)] if form == "(app/title)"),
         "{used:?}"
@@ -322,7 +323,8 @@ fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
         )
     };
     let mut analyzer = Analyzer::new().expect("the prelude");
-    let checked = check_forms(&mut analyzer, &document(":bare"));
+    let checked = check_forms(&analyzer, &document(":bare"));
+    analyzer.applied(&checked);
     let refused = refused_in(&checked);
     assert!(
         matches!(refused.as_slice(), [Error::Refused(code)]
@@ -334,7 +336,7 @@ fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
         "{}",
         analyzed(&checked)
     );
-    let mended = check_forms(&mut analyzer, &document(":app/untaken"));
+    let mended = check_forms(&analyzer, &document(":app/untaken"));
     assert_eq!(refused_in(&mended), Vec::<Error>::new());
     assert!(
         analyzed(&mended).contains("\"one\""),
@@ -392,15 +394,16 @@ fn a_clause_is_refused_alone_whatever_refuses_it() {
     for (bad, expected) in cases {
         let mut analyzer = Analyzer::new().expect("the prelude");
         let checked = check_forms(
-            &mut analyzer,
+            &analyzer,
             &format!("{CARDS}{}{bad}\n", titling("app/title", "app/title", "one")),
         );
+        analyzer.applied(&checked);
         let refused = refused_in(&checked);
         assert!(
             matches!(refused.as_slice(), [one] if expected(one)),
             "{bad}: {refused:?}"
         );
-        let used = check_forms(&mut analyzer, &format!("{CARDS}(app/title)"));
+        let used = check_forms(&analyzer, &format!("{CARDS}(app/title)"));
         assert_eq!(refused_in(&used), Vec::<Error>::new(), "{bad}");
         assert!(
             analyzed(&used).contains("\"one\""),
@@ -416,7 +419,7 @@ fn a_clause_is_refused_alone_whatever_refuses_it() {
 fn a_refused_clause_expanding_two_words_leaves_both_defined() {
     let mut analyzer = Analyzer::new().expect("the prelude");
     let checked = check_forms(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "{CARDS}{}{}(deduce {{:when #{{(?f :syntax/form `(app/aaa ?x)) (?f :syntax/form `(app/title ?y))}} \
              :assert #{{(?f :syntax/expansion* `?x)}} :name :app/t2}})\n",
@@ -424,6 +427,7 @@ fn a_refused_clause_expanding_two_words_leaves_both_defined() {
             titling("app/aaa", "app/aaa", "two"),
         ),
     );
+    analyzer.applied(&checked);
     let refused = refused_in(&checked);
     assert!(
         matches!(refused.as_slice(), [Error::Refused(why)]
@@ -431,7 +435,8 @@ fn a_refused_clause_expanding_two_words_leaves_both_defined() {
         "{refused:?}"
     );
     for (word, title) in [("app/title", "one"), ("app/aaa", "two")] {
-        let used = check_forms(&mut analyzer, &format!("{CARDS}({word})"));
+        let used = check_forms(&analyzer, &format!("{CARDS}({word})"));
+        analyzer.applied(&used);
         assert_eq!(refused_in(&used), Vec::<Error>::new(), "{word}");
         assert!(
             analyzed(&used).contains(&format!("\"{title}\"")),
@@ -449,12 +454,13 @@ fn a_refused_clause_expanding_two_words_leaves_both_defined() {
 fn a_definition_anew_with_a_refused_clause_replaces_the_earlier() {
     let mut analyzer = Analyzer::new().expect("the prelude");
     let first = check_forms(
-        &mut analyzer,
+        &analyzer,
         &format!("{CARDS}{}", titling("app/title", "app/title", "one")),
     );
+    analyzer.applied(&first);
     assert_eq!(refused_in(&first), Vec::<Error>::new());
     let again = check_forms(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "{CARDS}{}(deduce {{:when #{{(?f :syntax/form `(app/title ?x))}} \
              :assert #{{(refusal ?x \"no\" :bare)}} :name :app/t2}})\n(app/title)",

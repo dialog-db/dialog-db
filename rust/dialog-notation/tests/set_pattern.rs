@@ -67,11 +67,11 @@ async fn rows(select: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let mut rows = Vec::new();
     for text in [ORDERS, select] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let applied = apply(&branch, &checked, &operator).await?;
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
         rows = Vec::new();
         for form in applied.answers.forms {
             rows.extend(form.answered?.iter().map(ToString::to_string));

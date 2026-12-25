@@ -1,8 +1,10 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
+use crate::matching::{by_places, reads_several};
 use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
@@ -11,9 +13,9 @@ use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
-use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
+use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
 use futures_util::stream;
 use serde::Serialize;
 use std::fmt::Display;
@@ -28,7 +30,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -64,10 +66,10 @@ pub enum DynamicAttributeQuery {
 impl DynamicAttributeQuery {
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         match self {
-            DynamicAttributeQuery::All(query) => query.slots(),
-            DynamicAttributeQuery::Only(query) => query.slots(),
+            DynamicAttributeQuery::All(query) => query.each_slot(visit),
+            DynamicAttributeQuery::Only(query) => query.each_slot(visit),
         }
     }
 
@@ -160,19 +162,20 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::exact_numbers`].
-    pub(crate) fn exact_numbers(self) -> Self {
+    /// The value term as a row binds it: with no type where a number is
+    /// bound as it is stored.
+    pub(crate) fn bound_is(&self) -> Term<Any> {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+            DynamicAttributeQuery::All(query) => query.bound_is(),
+            DynamicAttributeQuery::Only(query) => query.bound_is(),
         }
     }
 
-    /// See [`AttributeQueryAll::is_exact`].
-    pub(crate) fn is_exact(&self) -> bool {
+    /// See [`AttributeQueryAll::holding_stored`].
+    pub(crate) fn holding_stored(self) -> Self {
         match self {
-            DynamicAttributeQuery::All(query) => query.is_exact(),
-            DynamicAttributeQuery::Only(query) => query.is_exact(),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.holding_stored()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.holding_stored()),
         }
     }
 
@@ -248,6 +251,11 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_unconstrained`].
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.every().is_unconstrained()
+    }
+
     /// The read of every claim, the one this read elects among.
     fn every(&self) -> &AttributeQueryAll {
         match self {
@@ -274,38 +282,44 @@ impl DynamicAttributeQuery {
     ) -> Result<Selector<Constrained>, EvaluationError> {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
-        let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => super::all::pinned_value(self.is(), value),
-            Err(_) => self.is().clone(),
-        };
+        let is = super::all::resolved_is(self.is(), source);
         let cause = self.cause().resolve(source);
         let layer = self.layer().resolve(source);
         let resolved = AttributeQueryAll::lookup(the, of, is, cause).with_layer(layer);
-        Selector::try_from(&resolved)
+        self.every().selecting(&resolved, source)
     }
 
-    /// Whether `source` binds this scan's value where the scan reads its
-    /// numbers through a sized float, so the scan reads the interval of
-    /// stored numbers that read as the bound one ([`super::all::pinned_value`]):
-    /// several stored values in value order, not sorted on the entity.
+    /// Whether this scan, its value bound by `source` or written in it,
+    /// reads a range of numbers: in value order then, not sorted on the
+    /// entity. A number another read bound is one where the scan's type reads
+    /// several stored numbers as it ([`reads_several`]), and so is any number
+    /// a sized float reads. A decimal written with its places is read through
+    /// them whatever type the scan has ([`by_places`]).
     pub(crate) fn pinned_by(&self, source: &Match) -> bool {
-        // Most scans read through no sized float: asked without a lookup.
-        if !self
-            .is()
-            .kind()
-            .is_some_and(|kind| kind.float_view().is_some())
-        {
+        let (name, kind) = match self.is() {
+            Term::Constant(value) => return by_places(value),
+            Term::Variable { name: None, .. } => return false,
+            Term::Variable {
+                name: Some(name),
+                descriptor: Any(kind),
+            } => (name, kind.as_ref()),
+        };
+        // Most scans read a type of no number: asked without a lookup.
+        if kind.is_some_and(|kind| {
+            kind.primitive_part()
+                .intersect(Primitive::NUMBERS)
+                .is_none()
+        }) {
             return false;
         }
-        source
-            .lookup(self.is())
-            .and_then(|binding| binding.content())
-            .is_ok_and(|value| {
-                matches!(
-                    super::all::pinned_value(self.is(), value),
-                    Term::Variable { .. }
-                )
-            })
+        let Some(value) = source.get(name).and_then(Binding::as_value) else {
+            return false;
+        };
+        value.data_type().is_number()
+            && (by_places(value)
+                || kind.is_some_and(|kind| {
+                    reads_several(kind) && (kind.float_view().is_some() || !source.written(name))
+                }))
     }
 
     /// Get the source term (internal claim handle).
@@ -361,8 +375,8 @@ impl DynamicAttributeQuery {
     ///
     /// A read of a named relation first asks the environment whether
     /// any rule derives the relation ([`DerivesRelation`]), which it
-    /// answers from the relations its rule set derives, kept beside that
-    /// set, without reading storage. While none does, the read is the
+    /// looks up by the relation's own keys and keeps while its rules are
+    /// unchanged. While none does, the read is the
     /// scan of the written facts, which each cardinality variant boxes
     /// where it builds it, and asks for no rules. When one may, it asks
     /// for the rules deducing into the relation, as a concept read of
@@ -468,6 +482,12 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
+        self.reading(of, is)
+    }
+
+    /// This read of the entity `of` and the value `is`, every other term
+    /// as it is: how a caller names a blank it needs bound.
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
         let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
@@ -495,22 +515,10 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        // A read the rule joins with a read of another number type
-        // ([`AttributeQueryAll::exact_numbers`]) reads the relation through
-        // its own type, and keeps the values that are the number the row
-        // already holds, as its scan does.
-        let exact = self.is_exact().then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(
-                    rules,
-                    ranking,
-                    selection,
-                    env,
-                    exact.clone(),
-                    descent,
-                ));
+                return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -520,7 +528,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
+                let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,
@@ -565,6 +573,18 @@ impl DynamicAttributeQuery {
         };
         let relation = The::from(Relation::try_from(the.clone()).ok()?);
         Some(self.read_of(relation, None))
+    }
+
+    /// This read as an occurrence of its relation's attribute concept
+    /// inside a cycle of rules the relation is on
+    /// ([`relation_read`](Self::relation_read)), which the fixpoint joins
+    /// from its answer table. `None` for a read that asks for a fact's
+    /// layer, cause, pick or whether it was deduced, which the table's rows
+    /// do not keep, and for one of no relation.
+    pub(crate) fn occurrence(&self) -> Option<ConceptQuery> {
+        let (query, ranking) = self.relation_read()?;
+        let plain = ranking.is_none() && query.terms.iter().count() == 2 && query.layer_free();
+        plain.then_some(query)
     }
 
     /// This read as a read of the attribute concept of the keyed
@@ -621,7 +641,13 @@ impl DynamicAttributeQuery {
     /// The read of the attribute concept over `relation` this read makes,
     /// at `key` where `relation` is a keyed collection.
     fn read_of(&self, relation: The, key: Option<Term<Any>>) -> (ConceptQuery, Option<Ranking>) {
-        let mut descriptor = AttributeDescriptor::over(relation, "", self.cardinality(), None);
+        // A ranking chooses among every value, so the stored ones are read as
+        // many: under cardinality one the scan hands over the newest alone.
+        let cardinality = match self.ranking() {
+            Some(_) => Cardinality::Many,
+            None => self.cardinality(),
+        };
+        let mut descriptor = AttributeDescriptor::over(relation, "", cardinality, None);
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), self.of().clone().into());
         terms.insert(ConceptDescriptor::VALUE.to_string(), self.is().clone());
@@ -634,6 +660,7 @@ impl DynamicAttributeQuery {
                 descriptor = descriptor.in_layer(Term::var(LAYER));
                 terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
             }
+            layer if by_place(layer) => descriptor = descriptor.in_layer(layer.clone()),
             _ => {}
         }
         if !self.deduced().is_blank() {

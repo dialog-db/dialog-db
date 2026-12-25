@@ -135,13 +135,13 @@ impl Bench {
     /// the time to apply.
     async fn submit(&mut self, text: &str) -> Result<(Duration, Duration)> {
         let started = Instant::now();
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         let checking = started.elapsed();
         if let Some(refused) = checked.refusals().next() {
             bail!("refused: {}", refused.message);
         }
         let started = Instant::now();
-        apply(&self.branch, &checked, &self.operator)
+        apply(&mut self.analyzer, &self.branch, &checked, &self.operator)
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok((checking, started.elapsed()))
@@ -149,7 +149,7 @@ impl Bench {
 
     /// `text`, a select, checked by what was submitted so far.
     fn prepare(&self, text: &str) -> Result<Checked> {
-        let checked = check(&mut self.analyzer.clone(), text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("refused: {}", refused.message);
         }

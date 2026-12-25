@@ -1416,6 +1416,8 @@ impl Lowering {
             return Ok(quote(node));
         }
         match node {
+            // Taken off the document's forms before a rule is read.
+            Syntax::Said(_, said) => Err(misplaced(said)),
             Syntax::Variable(name) => {
                 self.hold(name, Holds::Form, node)?;
                 Ok(node.clone())
@@ -1765,6 +1767,8 @@ impl Lowering {
             return Ok(quote(node));
         }
         match node {
+            // Taken off the document's forms before a rule is read.
+            Syntax::Said(_, said) => Err(misplaced(said)),
             // Inside a template written once for each part a variable
             // stands for one item of the list it holds, so it has to
             // hold one, nested as deep as the template is.

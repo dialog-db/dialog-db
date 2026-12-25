@@ -72,8 +72,9 @@ impl Notebook {
     }
 
     async fn apply(&mut self, text: &str) -> Result<Applied, ApplyError> {
-        let checked = check(&mut self.analyzer, text);
-        apply(&self.branch, &checked, &self.operator).await
+        let checked = check(&self.analyzer, text);
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
+        Ok(applied)
     }
 
     /// Write `source` as the text of the cell `cell`.
@@ -98,7 +99,8 @@ impl Notebook {
     /// The query `select` compiles to, as the notebook's analyzer reads
     /// it.
     fn query(&mut self, select: &str) -> Result<Query> {
-        let checked = check(&mut self.analyzer, select);
+        let checked = check(&self.analyzer, select);
+        self.analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }

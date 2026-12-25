@@ -69,11 +69,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 
-use crate::Error;
 use crate::pattern::{REST, rest, rest_of};
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
+use crate::{Error, syntax};
 
 pub mod whole;
 
@@ -329,6 +329,19 @@ pub(super) fn respelled(node: &Syntax, name: &mut dyn FnMut(&str) -> String) -> 
         Syntax::Tuple(items) => {
             Syntax::Tuple(items.iter().map(|item| respelled(item, name)).collect())
         }
+        Syntax::Said(form, said) => Syntax::Said(
+            Box::new(respelled(form, name)),
+            said.iter()
+                .map(|said| syntax::Said {
+                    key: said.key.clone(),
+                    values: said
+                        .values
+                        .iter()
+                        .map(|value| respelled(value, name))
+                        .collect(),
+                })
+                .collect(),
+        ),
         Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => node.clone(),
     }
 }
@@ -627,6 +640,7 @@ pub(super) fn fixed(node: &Syntax, blank: bool) -> bool {
         Syntax::Blank => blank,
         Syntax::Reference(name) => name != REST,
         Syntax::Constant(_) => true,
+        Syntax::Said(..) => false,
         Syntax::Application(operator, operand) => {
             fixed(operator, blank)
                 && operand.items.iter().all(|item| fixed(item, blank))
@@ -637,6 +651,13 @@ pub(super) fn fixed(node: &Syntax, blank: bool) -> bool {
             .all(|(key, value)| fixed(key, blank) && fixed(value, blank)),
         Syntax::Tuple(items) => items.iter().all(|item| fixed(item, blank)),
     }
+}
+
+/// The refusal of what is said of a form inside a rule: only a form of
+/// the document defines something to say it of.
+fn misplaced(said: &[syntax::Said]) -> Error {
+    let key = said.first().map_or("", |said| said.key.as_str());
+    Error::MisplacedSaid(format!("@{key}"))
 }
 
 /// `'tree`: the value `tree` is kept as, a constant.
@@ -1840,6 +1861,8 @@ impl Lowering {
     /// without matching it, is refused here, naming it.
     fn surveyed(&mut self, node: &Syntax, repeated: bool) -> Result<(), Error> {
         match node {
+            // Taken off the document's forms before a rule is read.
+            Syntax::Said(_, said) => Err(misplaced(said)),
             Syntax::Variable(name) => {
                 let takes = match repeated {
                     true => Takes::Many,
@@ -1937,6 +1960,8 @@ impl Lowering {
     /// not name are noted in `rows`.
     fn filled(&self, node: &Syntax, repeated: bool, rows: &mut Vec<String>) -> Result<(), Error> {
         match node {
+            // Taken off the document's forms before a rule is read.
+            Syntax::Said(_, said) => Err(misplaced(said)),
             Syntax::Variable(name) => match self.holds.get(name) {
                 Some(_) => Ok(()),
                 // A variable only the templates name is the expansion's
@@ -2089,6 +2114,8 @@ impl Lowering {
             return Ok(quote(node));
         }
         match node {
+            // Taken off the document's forms before a rule is read.
+            Syntax::Said(_, said) => Err(misplaced(said)),
             Syntax::Variable(name) => match self.holds.get(name) {
                 Some(Reads::Part(Takes::One) | Reads::Gathered | Reads::Other) => Ok(node.clone()),
                 Some(Reads::Part(_)) => Err(unsupported(format!(

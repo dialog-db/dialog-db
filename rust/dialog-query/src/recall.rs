@@ -408,12 +408,13 @@ impl Recall {
                 for row in rows.iter() {
                     let mut extension = input.clone();
                     if !self.bound {
-                        // The row's entity, bound as `this`: where the
+                        // The row's entity, bound as `this`, if it is one:
+                        // no fact is about any other value. Where the
                         // input bound `this` already (a constant entity
                         // matched against the free run), a row of another
                         // entity is no match.
                         match row.lookup(&self.entity) {
-                            Ok(Binding::Present(value)) => {
+                            Ok(Binding::Present(value @ Value::Entity(_))) => {
                                 if extension.bind(&this_term, value).is_err() {
                                     continue;
                                 }
@@ -431,7 +432,7 @@ impl Recall {
                     }
                     if let (Some(key), Some(key_term)) = (&self.key, &key_term) {
                         match row.lookup(key) {
-                            Ok(Binding::Present(value)) => {
+                            Ok(Binding::Present(value @ Value::String(_))) => {
                                 if extension.bind(key_term, value).is_err() {
                                     continue;
                                 }

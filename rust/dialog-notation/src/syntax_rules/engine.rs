@@ -266,10 +266,12 @@ fn compile(
         whole.push('\n');
     }
     let checked = check(analyzer, &whole);
+    analyzer.applied(&checked);
     if checked.refusals().next().is_some() {
         *analyzer = Analyzer::new()?;
         for (at, (text, what)) in submitted.iter().enumerate() {
             let checked = check(analyzer, text);
+            analyzer.applied(&checked);
             if let Some(refusal) = checked.refusals().next() {
                 match &mut refused {
                     Some(refused) => {
@@ -324,8 +326,8 @@ fn compile(
             let Some((text, _)) = submitted.get(at) else {
                 continue;
             };
-            let mut alone = Analyzer::new()?;
-            let checked = check(&mut alone, &format!("{claims}{text}"));
+            let alone = Analyzer::new()?;
+            let checked = check(&alone, &format!("{claims}{text}"));
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
                     rules.push((at, (**rule).clone()));
@@ -935,7 +937,7 @@ impl Rules {
         // in, and a read that binds its layer is answered by both.
         let mut asking = |relation: &str| -> Result<Option<PremiseQuery>, Error> {
             let select = format!("(select (?form :{relation} ?concluded :in ?layer))");
-            let checked = check(&mut analyzer, &select);
+            let checked = check(&analyzer, &select);
             if let Some(refusal) = checked.refusals().next() {
                 return Err(Error::Refused(format!(
                     "{select} is refused: {}",
@@ -2672,6 +2674,12 @@ fn named_apart(
                 tagged_in(key, tag);
                 tagged_in(value, tag);
             }),
+            Syntax::Said(form, said) => {
+                tagged_in(form, tag);
+                said.iter_mut()
+                    .flat_map(|said| &mut said.values)
+                    .for_each(|value| tagged_in(value, tag));
+            }
             Syntax::Tuple(items) => items.iter_mut().for_each(|item| tagged_in(item, tag)),
             Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
         }

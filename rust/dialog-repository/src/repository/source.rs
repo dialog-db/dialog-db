@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
+use crate::repository::branch::dropped::Dropped;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -192,6 +193,14 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// The merges dropped on this line, and on those it shares caches with.
+    pub(crate) fn dropped(self) -> &'a Dropped {
+        match self {
+            Live::Branch(branch) => branch.dropped(),
+            Live::Snapshot(snapshot) => &snapshot.caches().dropped,
+        }
+    }
+
     /// The live-spine slot commits on this line reuse.
     pub(crate) fn spine(self) -> &'a SpineSlot {
         match self {
@@ -242,6 +251,15 @@ impl<'a> View<'a> {
     /// The branch behind this view, when its line is one.
     pub(crate) fn branch(&self) -> Option<&'a Branch> {
         self.live.branch()
+    }
+
+    /// The branch this view reads at a revision of: the one behind it, or
+    /// the one its snapshot is a staged revision of.
+    pub(crate) fn named(&self) -> Option<&'a Branch> {
+        match self.live {
+            Live::Branch(branch) => Some(branch),
+            Live::Snapshot(snapshot) => snapshot.staged_on(),
+        }
     }
 
     /// The revision this view names: `None` for a branch with no
@@ -300,7 +318,7 @@ impl<'a> View<'a> {
         &self,
         operator: &Capability<Operator>,
     ) -> Option<BranchMetadata> {
-        self.branch()
+        self.named()
             .map(|branch| branch.metadata_at(operator, self.revision()))
     }
 
@@ -327,6 +345,11 @@ impl<'a> View<'a> {
     /// The shared causal-context memo.
     pub(crate) fn contexts(&self) -> ContextCache {
         self.live.contexts()
+    }
+
+    /// The merges dropped on this line.
+    pub(crate) fn dropped(&self) -> &'a Dropped {
+        self.live.dropped()
     }
 
     /// The live-spine slot commits on this line reuse.
@@ -550,9 +573,18 @@ impl Source {
 impl From<Branch> for Source {
     /// Pin `branch` at the head it stands at now (see [`Live::pin`]).
     fn from(branch: Branch) -> Self {
+        Self::from(Arc::new(branch))
+    }
+}
+
+impl From<Arc<Branch>> for Source {
+    /// Pin `branch` at the head it stands at now, over a handle its owner
+    /// keeps: a standing query reads its branch every poll without
+    /// copying it.
+    fn from(branch: Arc<Branch>) -> Self {
         let revision = branch.revision();
         Source {
-            held: Held::Branch(Arc::new(branch)),
+            held: Held::Branch(branch),
             revision,
         }
     }
@@ -600,6 +632,9 @@ pub(crate) struct Caches {
     /// [`Branch::layer_metadata`](crate::Branch)), so a branch opened again
     /// does not derive and key it again.
     pub(crate) metadata: LayerMetadataMemo,
+    /// The merges the branch dropped, for the next revisions of its line,
+    /// and of its durable layers' lines, to carry the records of.
+    pub(crate) dropped: Dropped,
     /// How large the caches of a set derived from this one (a transaction
     /// batch's) may grow.
     pub(crate) limits: CacheBudget,
@@ -622,6 +657,7 @@ impl Caches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            dropped: Dropped::default(),
             limits,
         }
     }

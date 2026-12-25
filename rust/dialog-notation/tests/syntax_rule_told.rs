@@ -194,7 +194,7 @@ fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
         for rule in rules.lowered() {
             text.push_str(&rule.text());
         }
-        let checked = check(&mut Analyzer::new()?, &text);
+        let checked = check(&Analyzer::new()?, &text);
         let compiled: Vec<Entity> = checked
             .steps()
             .iter()
