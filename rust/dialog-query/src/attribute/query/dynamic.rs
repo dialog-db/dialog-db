@@ -579,6 +579,18 @@ impl DynamicAttributeQuery {
         Some(self.read_of(relation, None))
     }
 
+    /// This read as an occurrence of its relation's attribute concept
+    /// inside a cycle of rules the relation is on
+    /// ([`relation_read`](Self::relation_read)), which the fixpoint joins
+    /// from its answer table. `None` for a read that asks for a fact's
+    /// layer, cause, pick or whether it was deduced, which the table's rows
+    /// do not keep, and for one of no relation.
+    pub(crate) fn occurrence(&self) -> Option<ConceptQuery> {
+        let (query, ranking) = self.relation_read()?;
+        let plain = ranking.is_none() && query.terms.iter().count() == 2 && query.layer_free();
+        plain.then_some(query)
+    }
+
     /// This read as a read of the attribute concept of the keyed
     /// collection it reads an entry of ([`collection`](Self::collection)),
     /// which gathers the entries rules conclude beside the written ones,

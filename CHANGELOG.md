@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule may take a value of a one-valued relation from the relation it concludes
+
+For [#1448](https://github.com/dialog-db/dialog-db/issues/1448).
+
+A thing takes a value from its parent by a rule that reads the relation it
+concludes: `(deduce (?p :k/a ?v) (?p :p/up ?q) (?q :k/a ?v))`. Where the
+relation holds one value the rule was accepted and then set aside, as one
+that "closes a cycle with an absence test", and only the things with a value
+of their own had one. It runs now, as it did for a starred relation and for a
+keyed collection.
+
+What this changes for you:
+
+- A rule already stored that was set aside for this answers, with no change
+  to it, and is no longer reported under `:dialog.rule/error`. A relation may
+  answer more rows than before.
+- A thing with a value of its own beside its parent's has the newer one.
+- A rule that decides on the value (compares it, joins on it, names it, reads
+  it under `unless`) or makes another of it (a sum, a record that holds it) is
+  set aside and reported as before.
+
+- Two relations of one value that take their values from each other keep both
+  rules. One of them was set aside.
+- A rule that closes a cycle through an absence test by itself is set aside
+  before any other of the cycle, whether the relation holds one value or
+  many. A rule beside it that closes none answers, where it could be set
+  aside too for having been saved last.
+
+Why: a read of one value counted as an absence test whatever the rule did
+with it. Only a rule that acts on the value needs to know which one is
+elected.
+
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).

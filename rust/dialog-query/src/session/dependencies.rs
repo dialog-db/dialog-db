@@ -23,7 +23,8 @@
 //! before the rule runs. Inside a component such a premise would read a
 //! set the cycle is still deriving, which has no stratified meaning. A
 //! cardinality-one read inside its own component is an absence test
-//! only when the rule decides on the value read (see [`decides`]): a
+//! only when the rule decides on the value read (see [`decides`]) or, in an
+//! attribute premise, makes another value of it (see [`passes_along`]): a
 //! rule passing the value along reads every candidate the fixpoint
 //! derives, and its readers elect the newest at the exit, so the
 //! component stays positive.
@@ -32,7 +33,9 @@
 //! an absence test, so it is never refused at install: the analysis
 //! *quarantines* a rule of the cycle instead
 //! ([`ProgramAnalysis::quarantined`]), and evaluation leaves it out.
-//! The rule chosen is the one of the cycle installed last
+//! A rule that tests for what it concludes closes a cycle by itself, and is
+//! chosen first, whatever else is installed. Else the rule chosen is the one
+//! of the cycle installed last
 //! ([`Installed`]): every read was well defined before it arrived.
 //! Among rules installed together it is the one inside the cycle
 //! deriving what the cycle's plainest absence test reads (an `unless`,
@@ -382,17 +385,25 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
             ],
             // An attribute premise reads what rules deduce into its
             // relation as the relation's attribute concept does, so it
-            // depends on that concept as a premise over it would. A read
-            // under one decides on the value it elects.
+            // depends on that concept as a premise over it would. Under
+            // one it is an absence test of its cycle unless the rule only
+            // passes the value it elects along.
             Premise::Assert(Proposition::Attribute(read)) => {
-                let polarity = if positive != Polarity::Positive {
-                    positive
-                } else if read.cardinality() == Cardinality::One {
-                    Polarity::Electing { decides: true }
-                } else {
-                    positive
+                let one = positive == Polarity::Positive && read.cardinality() == Cardinality::One;
+                let polarity = match one {
+                    true => Polarity::Electing { decides: true },
+                    false => positive,
                 };
-                attribute_edges(read, polarity)
+                let [mut relation, collection] = attribute_edges(read, polarity);
+                if one
+                    && let Some((_, _, polarity)) = &mut relation
+                    && let Some(query) = read.occurrence()
+                {
+                    *polarity = Polarity::Electing {
+                        decides: !passes_along(rule, index, &query),
+                    };
+                }
+                [relation, collection]
             }
             Premise::Assert(Proposition::OptionalAttribute(read)) => {
                 attribute_edges(read.query(), Polarity::Optional)
@@ -612,6 +623,97 @@ fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> b
             }
         }
         if carried.len() == before {
+            return false;
+        }
+    }
+}
+
+/// Whether `rule` only passes along what its premise `index`, an attribute
+/// premise reading `query` under cardinality one, binds: it neither decides
+/// on the value ([`decides_on`]) nor makes another of it
+/// ([`makes_another`]).
+fn passes_along(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
+    let Some((name, _)) = query.predicate.attribute_field() else {
+        return false;
+    };
+    let value = query.terms.get(name);
+    !decides_on(rule, index, value) && !makes_another(rule, index, [query.terms.get("this"), value])
+}
+
+/// Whether `rule` makes another value of what its premise `index` binds to
+/// the variables of `read`: gives it to a formula, or puts it in a value that
+/// holds it deeper than the read did.
+///
+/// Such a rule, a count of one more say, may go on making values without end
+/// round its cycle, and then the relation has no answer at all
+/// ([`growth`](crate::concept::query::growth)). It is set aside with the
+/// rules that decide, so the relation answers without it. One that takes a
+/// record apart and writes it again makes none, and neither does one that
+/// writes the entity it read.
+///
+/// This is about one rule, not its cycle: two rules of which one wraps the
+/// value and the other unwraps it make no value without end, and the first is
+/// one that makes another all the same.
+fn makes_another<'a>(
+    rule: &DeductiveRule,
+    index: usize,
+    read: impl IntoIterator<Item = Option<&'a Term<Any>>>,
+) -> bool {
+    // How much deeper than what the premise binds the deepest value of each
+    // variable holds it.
+    let mut depths: HashMap<String, isize> = read
+        .into_iter()
+        .flatten()
+        .filter_map(|term| Some((term.name()?.to_string(), 0)))
+        .collect();
+    loop {
+        let mut found: Vec<(String, isize)> = Vec::new();
+        for (other, premise) in rule.analysis().premises().enumerate() {
+            let depth = |term: &Term<Any>| depths.get(term.name()?).copied();
+            match premise {
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                    for (one, other) in [
+                        (&equality.this, &equality.is),
+                        (&equality.is, &equality.this),
+                    ] {
+                        let whole = (one.depths().into_iter())
+                            .filter_map(|leaf| Some(depth(leaf.term)? + leaf.builds as isize))
+                            .max();
+                        let Some(whole) = whole else { continue };
+                        found.extend(other.depths().into_iter().filter_map(|leaf| {
+                            Some((leaf.term.name()?.to_string(), whole - leaf.takes as isize))
+                        }));
+                    }
+                }
+                Premise::Assert(Proposition::Constraint(Constraint::Coalesce(coalesce))) => {
+                    let source = depth(&coalesce.source).max(depth(&coalesce.fallback));
+                    found.extend(source.and_then(|it| Some((coalesce.is.name()?.to_string(), it))));
+                }
+                Premise::Assert(
+                    Proposition::Formula(_) | Proposition::Resolver(_) | Proposition::Shaped(_),
+                ) if other != index => {
+                    if premise
+                        .parameters()
+                        .iter()
+                        .any(|(_, term)| depth(term).is_some())
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut moved = false;
+        for (name, depth) in found {
+            // Deeper than it was read: each time round may nest it again.
+            if depth > 0 {
+                return true;
+            }
+            let known = depths.entry(name).or_insert(isize::MIN);
+            moved |= *known < depth;
+            *known = depth.max(*known);
+        }
+        if !moved {
             return false;
         }
     }
@@ -2179,16 +2281,30 @@ impl ProgramAnalysis {
             // meaning it had over everything outside the cycle once the
             // rule deriving it from inside is set aside; the test's own
             // rule is set aside instead when it derives what it tests.
-            let test = graph
-                .absence_tests(&members, &rules, &quarantined)
-                .into_iter()
-                .max_by(|a, b| {
-                    (a.polarity.strength(), &a.target, &a.owner).cmp(&(
-                        b.polarity.strength(),
-                        &b.target,
-                        &b.owner,
-                    ))
-                });
+            let mut tests = graph.absence_tests(&members, &rules, &quarantined);
+            // A rule that tests for what it concludes closes a cycle with no
+            // other rule, so it is set aside whatever else is installed, and
+            // it goes first: a rule it shares the relation with is then judged
+            // without it, not set aside for a cycle that is not its own.
+            let alone: HashSet<Entity> = feeding
+                .iter()
+                .filter(|(_, rule)| {
+                    rule.edges.iter().any(|(target, polarity)| {
+                        *target == rule.concept && polarity.tests_absence()
+                    })
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !alone.is_empty() {
+                tests.retain(|test| test.owner.as_ref().is_some_and(|it| alone.contains(it)));
+            }
+            let test = tests.into_iter().max_by(|a, b| {
+                (a.polarity.strength(), &a.target, &a.owner).cmp(&(
+                    b.polarity.strength(),
+                    &b.target,
+                    &b.owner,
+                ))
+            });
             // The newest rule feeding the cycle: the rules installed before
             // it evaluated without one. Among rules of one install, the
             // one the test would lose: its own rule when it derives what
@@ -2208,6 +2324,7 @@ impl ProgramAnalysis {
             };
             let chosen = feeding
                 .iter()
+                .filter(|(id, _)| alone.is_empty() || alone.contains(id))
                 .max_by(|(a, rule_a), (b, rule_b)| {
                     (&rule_a.installed, preferred(a, rule_a), a).cmp(&(
                         &rule_b.installed,

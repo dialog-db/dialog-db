@@ -1,0 +1,236 @@
+//! A thing takes the value of a one-valued relation from its parent, by a rule
+//! that reads the relation it concludes (#1448). Passing the value along
+//! decides nothing, so the rule closes no cycle with an absence test and
+//! runs. One that decides on the value is still set aside, and reported.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "(claim (:p/lo integer) :app.p/lo)
+(claim (:p/up entity) :app.p/up)
+(claim (:rule/error text) :dialog.rule/error)";
+
+const CHAIN: &str = "(assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
+
+const VALUES: &str = "(select (?p :k/a ?v))";
+const ERRORS: &str = "(select (?r :rule/error ?why))";
+
+const BASE: &str = "(deduce (?p :k/a ?t) (?p :p/lo ?t))";
+const STEP: &str = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t))";
+
+/// The type of `:k/a`, the rule that starts it and the rule that passes it
+/// along, and what a thing whose `:p/lo` is 3 has.
+const FORMS: [(&str, &str, &str, &str); 7] = [
+    ("integer", BASE, STEP, "3"),
+    (
+        "integer",
+        BASE,
+        "(deduce (?p :k/a ?t) (?q :k/a ?t) (?p :p/up ?q))",
+        "3",
+    ),
+    ("any", BASE, STEP, "3"),
+    (
+        "{:at integer}",
+        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        STEP,
+        "{:at 3}",
+    ),
+    (
+        "{:at integer}",
+        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        "(deduce (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+        "{:at 3}",
+    ),
+    (
+        "any",
+        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        STEP,
+        "{:at 3}",
+    ),
+    ("entity", "(deduce (?p :k/a ?p) (?p :p/lo ?t))", STEP, "p:1"),
+];
+
+async fn opened(texts: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    for text in texts {
+        notebook.submit(text).await?;
+    }
+    Ok(notebook)
+}
+
+/// The rows of `:k/a` once each of `texts` is submitted, no rule set aside.
+async fn values(texts: &[&str]) -> Result<Vec<String>> {
+    let mut notebook = opened(texts).await?;
+    let (errors, _) = notebook.submit(ERRORS).await?;
+    anyhow::ensure!(errors.is_empty(), "{texts:?}: {errors:?}");
+    Ok(notebook.submit(VALUES).await?.0)
+}
+
+/// Every form of the value and of the rule, over three generations, saved
+/// in both orders and as one document.
+#[dialog_common::test]
+async fn it_takes_a_value_from_its_parent() -> Result<()> {
+    for (kind, base, step, value) in FORMS {
+        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let rows: Vec<String> = (1..=3).map(|p| format!("(p:{p} :k/a {value})")).collect();
+        for rules in [[base, step], [step, base]] {
+            let apart = [CLAIMS, &claim, rules[0], rules[1], CHAIN];
+            assert_eq!(values(&apart).await?, rows, "{apart:?}");
+            let one = [CLAIMS, &claim, &rules.join("\n"), CHAIN].join("\n");
+            assert_eq!(values(&[&one]).await?, rows, "{one}");
+        }
+    }
+    Ok(())
+}
+
+/// Beside its parent's value a thing has the newest of the two, as any two
+/// candidates of a relation of one value are elected.
+#[dialog_common::test]
+async fn it_has_the_newest_of_its_own_value_and_its_parents() -> Result<()> {
+    let claim = "(claim (:k/a integer) :app.k/a)";
+    let own = "(assert (p:2 :p/lo 7))";
+    let kept = [CLAIMS, claim, BASE, STEP, CHAIN, own];
+    assert_eq!(
+        values(&kept).await?,
+        ["(p:1 :k/a 3)", "(p:2 :k/a 7)", "(p:3 :k/a 7)"]
+    );
+    let newer = [&kept[..], &["(assert (p:1 :p/lo 5))"]].concat();
+    assert_eq!(
+        values(&newer).await?,
+        ["(p:1 :k/a 5)", "(p:2 :k/a 5)", "(p:3 :k/a 5)"]
+    );
+    Ok(())
+}
+
+/// Parents that form a loop: each has the value of the one that has one,
+/// and none has any without.
+#[dialog_common::test]
+async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
+    let claim = "(claim (:k/a integer) :app.k/a)";
+    let parents = "(assert (p:1 :p/up p:3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
+    let texts = [CLAIMS, claim, BASE, STEP, parents];
+    assert_eq!(values(&texts).await?, Vec::<String>::new());
+    let texts = [&texts[..], &["(assert (p:1 :p/lo 3))"]].concat();
+    assert_eq!(
+        values(&texts).await?,
+        ["(p:1 :k/a 3)", "(p:2 :k/a 3)", "(p:3 :k/a 3)"]
+    );
+    Ok(())
+}
+
+/// A rule over the same cycle that decides on the value it reads (compares
+/// it, joins on it, names it, reads it under `unless`) is set aside and
+/// reported, and the relation answers without it.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
+    let claim = "(claim (:k/a integer) :app.k/a)";
+    for step in [
+        "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
+        "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
+        "(deduce (?p :k/a 4) (?p :p/up ?q) (?q :k/a 3))",
+        "(deduce (?p :k/a 4) (?p :p/up ?q) (unless (?q :k/a 3)))",
+    ] {
+        let mut notebook = opened(&[CLAIMS, claim, BASE, CHAIN, step]).await?;
+        let (errors, _) = notebook.submit(ERRORS).await?;
+        assert_eq!(errors.len(), 1, "{step}: {errors:?}");
+        assert!(errors[0].contains("absence test"), "{step}: {errors:?}");
+        let (rows, _) = notebook.submit(VALUES).await?;
+        assert_eq!(rows, ["(p:1 :k/a 3)"], "{step}");
+    }
+    Ok(())
+}
+
+/// A rule that makes a new value of the one it reads may do so without end,
+/// about itself or round a loop of parents: it is set aside, and the
+/// relation answers without it. A count, a list that takes one more item
+/// and a record put in a record make one.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
+    let loops = "(assert (p:1 :p/lo 3)) (assert (p:1 :p/up p:2)) (assert (p:2 :p/up p:1))";
+    let count = "({:of ?t :with 1} math/sum ?u)";
+    for (kind, step) in [
+        (
+            "integer",
+            &*format!("(deduce (?p :k/a ?u) (?p :p/up ?q) (?q :k/a ?t) {count})"),
+        ),
+        (
+            "integer",
+            &*format!("(deduce (?p :k/a ?u) (?p :k/a ?t) {count})"),
+        ),
+        (
+            "any",
+            "(deduce (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a ?t))",
+        ),
+        (
+            "any",
+            "(deduce (?p :k/a {:at {:at ?t}}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+        ),
+    ] {
+        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let mut notebook = opened(&[CLAIMS, &claim, BASE, loops, step]).await?;
+        let (errors, _) = notebook.submit(ERRORS).await?;
+        assert_eq!(errors.len(), 1, "{step}: {errors:?}");
+        let (rows, _) = notebook.submit(VALUES).await?;
+        assert_eq!(rows, ["(p:1 :k/a 3)"], "{step}");
+    }
+    Ok(())
+}
+
+/// A rule that decides on the value and one that passes it along, over one
+/// relation: the first alone is set aside, in every order they are saved, in
+/// one document as well as three, and whatever the relation and the
+/// variables are named (rules saved together are told apart by a hash of what
+/// they say).
+#[dialog_common::test]
+async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
+    let decides = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))";
+    for (relation, value) in [
+        (":k/a", "?t"),
+        (":k/b", "?t"),
+        (":k/c", "?n"),
+        (":a/z", "?a"),
+        (":z/a", "?z"),
+        (":m/size", "?size"),
+    ] {
+        let named = |text: &str| text.replace(":k/a", relation).replace("?t", value);
+        let claim = format!(
+            "(claim ({relation} integer) :app{}",
+            &relation.replace(':', ".")
+        ) + ")";
+        let select = format!("(select (?p {relation} ?v))");
+        let [base, step, decides] = [BASE, STEP, decides].map(named);
+        for rules in [
+            [&base, &step, &decides],
+            [&base, &decides, &step],
+            [&step, &base, &decides],
+            [&step, &decides, &base],
+            [&decides, &base, &step],
+            [&decides, &step, &base],
+        ] {
+            let [one, two, three] = rules.map(String::as_str);
+            let together = format!("{one}\n{two}\n{three}");
+            for documents in [vec![one, two, three], vec![&*together]] {
+                let mut notebook = opened(&[CLAIMS, &claim]).await?;
+                for document in &documents {
+                    notebook.submit(document).await?;
+                }
+                notebook.submit(CHAIN).await?;
+                let (errors, _) = notebook.submit(ERRORS).await?;
+                assert_eq!(errors.len(), 1, "{documents:?}: {errors:?}");
+                let (rows, _) = notebook.submit(&select).await?;
+                assert_eq!(
+                    rows,
+                    ["p:1", "p:2", "p:3"].map(|thing| format!("({thing} {relation} 3)")),
+                    "{documents:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
