@@ -70,6 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 
+use super::spelling::{self, Kept};
 use crate::pattern::{REST, rest, rest_of};
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
@@ -125,8 +126,10 @@ pub const OWNED: [&str; 6] = [
 ];
 
 /// The first name in `tree` that is under a namespace the driver keeps
-/// for itself ([`OWNED`]), as it is written: a relation, a word, a key or
-/// a text, wherever it stands, inside a quote or a backtick too. A rule
+/// for itself ([`OWNED`]), as it is written: a relation, a word or a key,
+/// wherever it stands, inside a quote or a backtick too, and a text where
+/// one names a relation, in a claim, after `:the` or in the place of the
+/// relation of a fact. Any other text is what its author says. A rule
 /// that could conclude such a relation could say what the driver alone
 /// says, which rule concluded among it, and one that could read it would
 /// read what the driver keeps of a form and not what the form is.
@@ -135,8 +138,10 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
         let name = name.trim_start_matches(':');
         OWNED.iter().any(|namespace| name.starts_with(namespace))
     };
-    let mut open = vec![tree];
-    while let Some(node) = open.pop() {
+    // Each part, with whether a text there names a relation.
+    let claim = tree.applies() == Some("claim");
+    let mut open = vec![(tree, claim)];
+    while let Some((node, names)) = open.pop() {
         match node {
             Syntax::Reference(name) if is(name) => return Some(name.clone()),
             Syntax::Constant(Value::Entity(entity)) => {
@@ -146,7 +151,9 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
                     return Some(format!(":{name}"));
                 }
             }
-            Syntax::Constant(Value::String(text)) if is(text) => return Some(text.clone()),
+            Syntax::Constant(Value::String(text)) if names && is(text) => {
+                return Some(text.clone());
+            }
             Syntax::Constant(Value::Symbol(symbol)) => {
                 let name = symbol.to_string();
                 if is(&name) {
@@ -157,17 +164,26 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
                 if let Some(name) = operand.terms.keys().find(|name| is(name)) {
                     return Some(name.clone());
                 }
-                open.push(operator);
-                open.extend(&operand.items);
-                open.extend(operand.terms.values());
+                let word = matches!(**operator, Syntax::Reference(_));
+                open.push((operator, true));
+                for (at, item) in operand.items.iter().enumerate() {
+                    let after = at.checked_sub(1).and_then(|at| operand.items.get(at));
+                    let the = after.and_then(Syntax::as_label) == Some("the");
+                    open.push((item, claim || the || (at == 0 && !word)));
+                }
+                for (key, term) in &operand.terms {
+                    open.push((term, claim || key == "the"));
+                }
             }
             Syntax::Map(entries) => {
                 for (key, value) in entries {
-                    open.push(key);
-                    open.push(value);
+                    open.push((key, true));
+                    let the = matches!(key, Syntax::Reference(name) if name == "the")
+                        || key.as_label() == Some("the");
+                    open.push((value, claim || the));
                 }
             }
-            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Tuple(items) => open.extend(items.iter().map(|item| (item, claim))),
             _ => {}
         }
     }
@@ -191,19 +207,33 @@ pub const LATER_CLAIMS: &str = "(claim (:syntax-rule/later* any) :syntax.rule/la
 
 /// The relation a rule about syntax reads which rule concluded what of
 /// a form by, as its author writes it:
-/// `(?f :syntax/origin* {:concluded ?what :kind ?kind :rule ?rule})`.
+/// `(?f :syntax/origin* {:concluded ?what :rule ?rule})`. By which
+/// relation it was concluded is read from that relation, which is given
+/// beside it: `(?f :syntax/expansion* ?what)`.
 pub const READ: &str = "syntax/origin*";
 
 /// The attribute the rows of [`READ`] are given under: the notation's
 /// own, which no document writes and no rule concludes.
 pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
 
-/// The claim of [`READ`], beside [`CLAIMS`] where a rule reads it.
-pub const READ_CLAIMS: &str = "(claim (:syntax/origin* any) :dialog.syntax/origin)\n";
+/// The claims of [`READ`] and of each relation of the notation's own a
+/// rule concludes about a form ([`Conclusion::attribute`]), beside
+/// [`CLAIMS`] where a rule reads one of them.
+pub const READ_CLAIMS: &str = r#"
+(claim (:syntax/origin* any) :dialog.syntax/origin)
+(claim (:syntax/expansion* any) :dialog.syntax/expansion)
+(claim (:syntax/claim* any) :dialog.syntax/claim)
+(claim (:syntax/induction* any) :dialog.syntax/induction)
+(claim (:syntax/deduction* any) :dialog.syntax/deduction)
+(claim (:syntax/error* any) :dialog.syntax/error)
+(claim (:syntax/warning* any) :dialog.syntax/warning)
+"#;
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
 pub const ORIGIN_CONCLUDED: &str = "concluded";
-/// The field that says by which relation: [`Conclusion::kind`].
+/// The field of what a copy concludes that says by which relation the
+/// rule concluded: [`Conclusion::kind`]. The driver reads it, and it is
+/// no field of what a rule reads by [`READ`].
 pub const ORIGIN_KIND: &str = "kind";
 /// The field that says which rule: what the copy was made with.
 pub const ORIGIN_RULE: &str = "rule";
@@ -363,10 +393,6 @@ pub(super) fn numbered(node: &Syntax, names: &mut Vec<String>) -> Syntax {
     })
 }
 
-/// The most orders of members that read alike which [`Read::canonical`]
-/// tries.
-const ORDERS: usize = 720;
-
 impl Read {
     /// The relations its premises read, those under `unless` among them.
     pub(super) fn reads(&self) -> impl Iterator<Item = &str> {
@@ -380,98 +406,26 @@ impl Read {
     }
 
     /// The rule as its author wrote it, in one spelling for every way of
-    /// writing it that differs by what its variables are called or by
-    /// the order of its premises, of what must not hold or of its
-    /// conclusions. Its name is no part of it.
+    /// writing it that differs by what its variables are called, by what
+    /// its relations are called where they are kept under one attribute,
+    /// or by the order of its premises, of what must not hold, of its
+    /// conclusions or of the members of a set in one of them. Its name is
+    /// no part of it.
     ///
-    /// The members of each part are put in the order of their text with
-    /// every variable written alike, and the variables are then named by
-    /// the order they are first met in. Members that read alike but for
-    /// their variables are tried in each order, up to [`ORDERS`] orders,
-    /// and the least spelling is taken; past that they stand as written.
-    pub(super) fn canonical(&self) -> String {
-        let core = &self.core;
-        let mut members: Vec<(usize, String, &Syntax)> = Vec::new();
-        for (part, of) in [&core.when, &core.unless, &core.assert]
-            .into_iter()
-            .enumerate()
-        {
-            for member in of {
-                let alike = respelled(&member.form, &mut |_| String::new()).to_string();
-                members.push((part, alike, &member.form));
-            }
-        }
-        members.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        let spelled = |order: &[usize]| -> String {
-            let mut names = Vec::new();
-            let mut text = String::new();
-            for at in order {
-                let (part, _, form) = &members[*at];
-                text.push_str(&format!("{part} {}\n", numbered(form, &mut names)));
-            }
-            text
-        };
-        // The runs of members that read alike.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        let mut from = 0;
-        while from < members.len() {
-            let mut to = from + 1;
-            while to < members.len()
-                && (members[to].0, &members[to].1) == (members[from].0, &members[from].1)
-            {
-                to += 1;
-            }
-            if to - from > 1 {
-                runs.push((from, to));
-            }
-            from = to;
-        }
-        let written: Vec<usize> = (0..members.len()).collect();
-        let orders = runs.iter().try_fold(1usize, |orders, (from, to)| {
-            (2..=to - from)
-                .try_fold(orders, |orders, count| orders.checked_mul(count))
-                .filter(|orders| *orders <= ORDERS)
-        });
-        if runs.is_empty() || orders.is_none() {
-            return spelled(&written);
-        }
-        // Every order of each run, the runs together.
-        fn orders_of(
-            runs: &[(usize, usize)],
-            order: &mut Vec<usize>,
-            spelled: &dyn Fn(&[usize]) -> String,
-            least: &mut Option<String>,
-        ) {
-            let Some(((from, to), rest)) = runs.split_first() else {
-                let text = spelled(order);
-                if least.as_ref().is_none_or(|least| text < *least) {
-                    *least = Some(text);
-                }
-                return;
-            };
-            fn each(
-                at: usize,
-                (from, to): (usize, usize),
-                rest: &[(usize, usize)],
-                order: &mut Vec<usize>,
-                spelled: &dyn Fn(&[usize]) -> String,
-                least: &mut Option<String>,
-            ) {
-                if at == to {
-                    return orders_of(rest, order, spelled, least);
-                }
-                for other in at..to {
-                    order.swap(at, other);
-                    each(at + 1, (from, to), rest, order, spelled, least);
-                    order.swap(at, other);
-                }
-            }
-            each(*from, (*from, *to), rest, order, spelled, least);
-        }
-        let mut order = written.clone();
-        let mut least = None;
-        orders_of(&runs, &mut order, &spelled, &mut least);
-        least.unwrap_or_else(|| spelled(&written))
+    /// A rule whose parts read alike in more ways than the engine tells
+    /// apart is refused, as the engine refuses such a rule.
+    pub(super) fn canonical(&self, kept: &Kept) -> Result<String, Error> {
+        let parts = [&self.core.when, &self.core.unless, &self.core.assert]
+            .map(|part| part.iter().map(|member| &member.form).collect::<Vec<_>>());
+        spelling::spelled(&parts, kept)?.ok_or_else(|| {
+            unsupported(format!(
+                "{}: a rule whose premises read alike in more than {} ways",
+                self.name
+                    .as_deref()
+                    .unwrap_or_else(|| { self.concludes.first().map_or("a rule", String::as_str) }),
+                dialog_query::rule::canonical::SEARCH_BOUND
+            ))
+        })
     }
 }
 
@@ -479,7 +433,7 @@ impl Read {
 /// the notation's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Conclusion {
-    /// `(?f :syntax/expansion `form)`: the form compiled in its place,
+    /// `(?f :syntax/expansion* `form)`: a form compiled in its place,
     /// which may be a form a rule takes again.
     Expansion,
     /// `(?f :syntax/claim* `(claim …))`: a claim the form stands for.
@@ -509,7 +463,7 @@ impl Conclusion {
     /// The relation an author concludes it by.
     pub fn written(self) -> &'static str {
         match self {
-            Conclusion::Expansion => "syntax/expansion",
+            Conclusion::Expansion => "syntax/expansion*",
             Conclusion::Claim => "syntax/claim*",
             Conclusion::Induction => "syntax/induction*",
             Conclusion::Deduction => "syntax/deduction*",
@@ -530,8 +484,29 @@ impl Conclusion {
         }
     }
 
-    /// What the origin of a conclusion calls its kind: the name of the
-    /// relation with no namespace and no star.
+    /// The attribute what is concluded by it is given under to a rule
+    /// that reads the relation ([`READ_CLAIMS`]): the notation's own,
+    /// which no document writes.
+    pub fn attribute(self) -> &'static str {
+        match self {
+            Conclusion::Expansion => "dialog.syntax/expansion",
+            Conclusion::Claim => "dialog.syntax/claim",
+            Conclusion::Induction => "dialog.syntax/induction",
+            Conclusion::Deduction => "dialog.syntax/deduction",
+            Conclusion::Error => "dialog.syntax/error",
+            Conclusion::Warning => "dialog.syntax/warning",
+        }
+    }
+
+    /// Whether what is concluded by it is compiled: an expansion, a
+    /// claim, an induction or a deduction, and not what is said of the
+    /// form.
+    pub fn compiles(self) -> bool {
+        !matches!(self, Conclusion::Error | Conclusion::Warning)
+    }
+
+    /// What the copy of a rule says of the relation the rule concludes
+    /// by: its name with no namespace and no star.
     pub fn kind(self) -> &'static str {
         match self {
             Conclusion::Expansion => "expansion",
@@ -551,7 +526,7 @@ impl Conclusion {
     }
 
     /// The conclusion an author's relation `label` is.
-    fn of(label: &str) -> Option<Conclusion> {
+    pub(super) fn of(label: &str) -> Option<Conclusion> {
         Conclusion::ALL
             .into_iter()
             .find(|conclusion| conclusion.written() == label)
@@ -565,10 +540,10 @@ impl Conclusion {
 /// reads the value back names it apart for the use it stands in.
 pub const FRESH: &str = "fresh";
 
-/// The relation today's rules about syntax conclude an expansion by,
-/// one rewrite a rule. A rule on the engine concludes one form in the
-/// form's place, by [`Conclusion::Expansion`].
-const REWRITE: &str = "syntax/expansion*";
+/// The relation of an expansion written with no star. A form may have
+/// several expansions, which is what the star says, so a rule that says
+/// it has the one is refused where it is written ([`starless`]).
+const STARLESS: &str = "syntax/expansion";
 
 /// The formula that reads each member of a collection.
 const MEMBER: &str = "collection/member";
@@ -589,13 +564,55 @@ fn refusal(conclusion: &Syntax) -> Error {
     ))
 }
 
-/// The refusal of a conclusion by the relation of today's rewrites.
-fn rewrite(conclusion: &Syntax) -> Error {
-    unsupported(format!(
-        "{conclusion}: `:{REWRITE}`, a rewrite concluded once a rule (a rule on the engine \
-         concludes the one form compiled in the form's place by `:syntax/expansion`, and \
-         several forms a rule by a relation of a result, `:syntax/induction*`),"
+/// The refusal of `fact`, which names the relation of an expansion with
+/// no star.
+fn starless(fact: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{fact}: a form may have several expansions, so the relation is written with a star, \
+         `:{}`",
+        Conclusion::Expansion.written()
     ))
+}
+
+/// `form`, a `deduce`, with each fact of it that names the relation
+/// `from` naming `to` in its place. What a backtick or a quote holds is
+/// syntax and no fact of the rule: it stands as written.
+fn renamed(form: &Syntax, from: &str, to: &str) -> Syntax {
+    if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
+        return form.clone();
+    }
+    match form {
+        Syntax::Application(operator, operand) => {
+            let mut items: Vec<Syntax> = operand
+                .items
+                .iter()
+                .map(|item| renamed(item, from, to))
+                .collect();
+            if let Some(relation) = items.first_mut()
+                && relation.as_label() == Some(from)
+            {
+                *relation = phase::keyword(to);
+            }
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items,
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(key, term)| (key.clone(), renamed(term, from, to)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), renamed(value, from, to)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Whether `node` is `...`, the key of a map that stands before what
@@ -817,36 +834,107 @@ pub(super) struct Read {
 /// reads a relation is lowered by which of the rules conclude it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Survey {
-    /// Each relation a rule concludes, with whether a rule that gathers
-    /// concludes it, and whether one that does not.
-    concluded: BTreeMap<String, (bool, bool)>,
+    /// The attributes of the relations that a rule which gathers
+    /// concludes.
+    gathered: BTreeSet<String>,
+    /// What each relation is kept under.
+    kept: Kept,
 }
 
 impl Survey {
-    /// What `rules` conclude.
-    pub(super) fn of(rules: &[Read]) -> Survey {
-        let mut concluded: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-        for rule in rules {
-            for relation in &rule.concludes {
-                let entry = concluded.entry(relation.clone()).or_default();
-                entry.0 |= rule.folds;
-                entry.1 |= !rule.folds;
-            }
-        }
-        Survey { concluded }
+    /// What `rules` conclude, their relations kept as `kept` says.
+    pub(super) fn of(rules: &[Read], kept: Kept) -> Survey {
+        // What is concluded by a relation of the notation's own is read as
+        // the driver gives it, in the layer of the forms, whichever rule
+        // concludes it.
+        let gathered = rules
+            .iter()
+            .filter(|rule| rule.folds)
+            .flat_map(|rule| &rule.concludes)
+            .filter(|relation| kept.reads_concluded(relation).is_none())
+            .flat_map(|relation| kept.attributes(relation))
+            .map(str::to_string)
+            .collect();
+        Survey { gathered, kept }
     }
+
+    /// Whether a rule that gathers concludes `relation`, by whichever
+    /// name.
+    pub(super) fn gathers(&self, relation: &str) -> bool {
+        self.kept
+            .attributes(relation)
+            .into_iter()
+            .any(|the| self.gathered.contains(the))
+    }
+
+    /// What each relation is kept under.
+    pub(super) fn kept(&self) -> &Kept {
+        &self.kept
+    }
+}
+
+/// The first fact of `form`, a `deduce`, that names `relation`, outside
+/// a backtick and a quote.
+fn names<'a>(form: &'a Syntax, relation: &str) -> Option<&'a Syntax> {
+    if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
+        return None;
+    }
+    match form {
+        Syntax::Application(_, operand) => {
+            if operand.items.first().and_then(Syntax::as_label) == Some(relation) {
+                return Some(form);
+            }
+            operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .find_map(|part| names(part, relation))
+        }
+        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| names(value, relation)),
+        _ => None,
+    }
+}
+
+/// The word a rule is written by beside `deduce`: the prelude brings a
+/// `concept` to the `deduce` it is, named by the relation it defines.
+pub(super) const CONCEPT: &str = "concept";
+
+/// Whether `form` is written as a rule about syntax may be: as a
+/// `deduce`, or as the `concept` that is one.
+pub(super) fn written_as_rule(form: &Syntax) -> bool {
+    matches!(form.applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
 }
 
 /// The rule about syntax `form` is, read.
 pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error> {
-    let core = match Core::read(form).map_err(|(_, error)| error)? {
+    // The notation's own expander takes a `deduce` that concludes an
+    // expansion for one of its rewrites and leaves it as it is written.
+    // Here it is a rule like any other, so it is brought to its core form
+    // with the relation under a name the expander does not know, and the
+    // facts of the core form are given the name back.
+    let expansion = Conclusion::Expansion.written();
+    let written = form;
+    let form = &renamed(form, expansion, STARLESS);
+    if let Some(fact) = names(written, STARLESS) {
+        return Err(starless(fact));
+    }
+    if written.applies() == Some(CONCEPT)
+        && let Some(operand) = written.operand()
+        && operand
+            .items
+            .iter()
+            .any(|item| item.as_label() == Some("name"))
+    {
+        return Err(Error::Refused(format!(
+            "{written} gives a `concept` a name: it is called by the relation it defines, and a \
+             rule with a name of its own is written `deduce`"
+        )));
+    }
+    let mut core = match Core::read(form).map_err(|(_, error)| error)? {
         Some(core) => core,
         // Written with its head first, it is the core form the
-        // prelude's rule for `deduce` makes of it.
-        // One of today's rules about syntax is not rewritten by the
-        // prelude: it says what a rule on the engine says otherwise.
-        None if phase::Rule::is(form) => return Err(rewrite(form)),
-        None if form.applies() == Some(Kind::Deduce.word()) => {
+        // prelude's rule for `deduce` or `concept` makes of it.
+        None if written_as_rule(form) => {
             if let Some(head) = form.operand().and_then(|operand| operand.items.first())
                 && head.applies() == Some("refusal")
             {
@@ -856,13 +944,21 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
             let made = steps.last().map(|step| &step.form).unwrap_or(form);
             Core::read(made)
                 .map_err(|(_, error)| error)?
-                .ok_or_else(|| Error::Refused(format!("{form} is no rule")))?
+                .ok_or_else(|| Error::Refused(format!("{written} is no rule")))?
         }
-        None => return Err(Error::Refused(format!("{form} is no rule about syntax"))),
+        None => return Err(Error::Refused(format!("{written} is no rule about syntax"))),
     };
+    for member in core
+        .when
+        .iter_mut()
+        .chain(&mut core.unless)
+        .chain(&mut core.assert)
+    {
+        member.form = renamed(&member.form, STARLESS, expansion);
+    }
     if core.kind != Kind::Deduce {
         return Err(Error::Refused(format!(
-            "{form} is no rule about syntax: a rule about syntax is a `deduce`"
+            "{written} is no rule about syntax: a rule about syntax is a `deduce`"
         )));
     }
     // A set pattern whose parts do not say which of them holds a
@@ -902,6 +998,9 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         (None, Syntax::Constant(Value::String(text))) => text.clone(),
         (None, other) => other.to_string(),
     });
+    // The name the prelude gives a `concept` is the relation it defines,
+    // which every rule that concludes the relation would share.
+    let name = name.filter(|_| written.applies() != Some(CONCEPT));
     Ok(Read {
         core,
         name,
@@ -920,19 +1019,21 @@ pub(super) struct Said {
     /// The relations its premises read, those under `unless` among
     /// them.
     pub(super) reads: Vec<String>,
-    /// Whether it holds syntax after a backtick, or reads or concludes
-    /// one of the notation's relations of syntax, `:syntax/…`.
+    /// Whether it reads or concludes one of the notation's relations of
+    /// syntax, `:syntax/…`. A backtick alone does not make it one: it may
+    /// be written over data, which the compiler takes or refuses.
     pub(super) syntax: bool,
 }
 
-/// What the `deduce` `form` says of relations. One the notation's own
-/// rules cannot bring to its core form says of none, and is about
-/// syntax where it holds a backtick.
+/// What the `deduce` or `concept` `form` says of relations. One the
+/// notation's own rules cannot bring to its core form says of none, and a
+/// `deduce` that is such a one is about syntax where it holds a backtick.
 pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
-    let mut said = Said {
-        syntax: quoted(form),
-        ..Said::default()
-    };
+    let mut said = Said::default();
+    // Read as [`read`] reads it, the relation of an expansion under a name
+    // the expander does not know.
+    let expansion = Conclusion::Expansion.written();
+    let form = &renamed(form, expansion, STARLESS);
     let core = match Core::read(form) {
         Ok(Some(core)) => Some(core),
         Ok(None) => prelude.steps(form).ok().and_then(|steps| {
@@ -942,11 +1043,16 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
         Err(_) => None,
     };
     let Some(core) = core else {
+        said.syntax = form.applies() != Some(CONCEPT) && quoted(form);
         return said;
     };
     let relation = |member: &phase::Member| {
         phase::fact_parts(&member.form)
-            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+            .and_then(|(_, relation, _)| relation.as_label())
+            .map(|label| match label == STARLESS {
+                true => expansion.to_string(),
+                false => label.to_string(),
+            })
     };
     said.concludes = core.assert.iter().filter_map(relation).collect();
     said.reads = core
@@ -1159,13 +1265,16 @@ pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
         super::record::note(&form.to_string(), &[]);
     }
     let read = read(form, &phase::Rules::prelude())?;
-    lowered(&read, &Survey::of(std::slice::from_ref(&read)))
+    lowered(
+        &read,
+        &Survey::of(std::slice::from_ref(&read), Kept::default()),
+    )
 }
 
 /// [`lower`], for the way `eval` evaluates rules.
 pub fn lower_by(form: &Syntax, eval: super::Eval) -> Result<Lowered, Error> {
     let read = read(form, &phase::Rules::prelude())?;
-    let survey = Survey::of(std::slice::from_ref(&read));
+    let survey = Survey::of(std::slice::from_ref(&read), Kept::default());
     match eval {
         super::Eval::Inverted => lowered(&read, &survey),
         super::Eval::Engine => whole::lowered(&read, &survey),
@@ -1579,7 +1688,7 @@ impl Lowering {
             });
             let gathered = read
                 .as_ref()
-                .is_some_and(|(relation, _)| survey.concluded.get(relation).is_some_and(|by| by.0));
+                .is_some_and(|(relation, _)| survey.gathers(relation));
             let unplaced = phase::applied_layer(&member.form).is_none();
             match (folded(&member.form), &read) {
                 (Some((word, into)), _) => {
@@ -1712,14 +1821,6 @@ impl Lowering {
                 "{premise}: a backtick in a premise that does not read a form by `:{FORM}`"
             )));
         }
-        if let Some((_, relation, _)) = phase::fact_parts(premise)
-            && let Some(label) = relation.as_label()
-            && (Conclusion::of(label).is_some() || label == REWRITE)
-        {
-            return Err(unsupported(format!(
-                "{premise}: a premise that reads what the rules about syntax conclude"
-            )));
-        }
         Ok(())
     }
 
@@ -1730,7 +1831,7 @@ impl Lowering {
             .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
         let gathered = reads
             .as_ref()
-            .is_some_and(|relation| survey.concluded.get(relation).is_some_and(|by| by.0));
+            .is_some_and(|relation| survey.gathers(relation));
         // What a rule that gathers concludes answers in a layer that
         // depends on the rule, and a negation reads one layer.
         if gathered {
@@ -1766,9 +1867,6 @@ impl Lowering {
             return Err(unsupported(format!(
                 "{conclusion}: a conclusion that names a layer"
             )));
-        }
-        if label == REWRITE {
-            return Err(rewrite(conclusion));
         }
         let template = held(written);
         if template.is_none() && quoted(written) {
@@ -2446,7 +2544,7 @@ mod tests {
     /// a premise under `unless`, a relation of the author's own and a run
     /// read member by member.
     const RULES: [&str; 6] = [
-        "(deduce (?f :syntax/expansion `(?t :todo/overdue true))
+        "(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
            (?f :syntax/form `(app/overdue ?t))
            (unless (?f :syntax/form `(app/overdue :never))))",
         "(deduce (?f :syntax/claim* `(claim (?name text) ?the))
@@ -2538,11 +2636,24 @@ mod tests {
                 Some(":syntax-form/value"),
             ),
             (
-                r#"(deduce (?f :a/b "syntax-rule/origin*") (?f :a/c ?x))"#,
-                Some("syntax-rule/origin*"),
+                r#"(claim (:a/b any) "syntax.rule/origin")"#,
+                Some("syntax.rule/origin"),
             ),
             (
-                "(deduce (?f :syntax/expansion `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
+                r#"(deduce (?f :a/b {:the "syntax.rule/origin"}) (?f :a/c ?x))"#,
+                Some("syntax.rule/origin"),
+            ),
+            (
+                r#"(deduce (?f "syntax-rule/origin*" ?x) (?f :a/c ?x))"#,
+                Some("syntax-rule/origin*"),
+            ),
+            // What a rule says in words names no relation.
+            (
+                r#"(deduce (?f :syntax/error* "syntax-rule/ is mine") (?f :syntax/form `(a/c ?x)))"#,
+                None,
+            ),
+            (
+                "(deduce (?f :syntax/expansion* `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
                 None,
             ),
             (
@@ -2552,55 +2663,6 @@ mod tests {
         ] {
             let form = crate::parse(text)?.remove(0);
             assert_eq!(owned(&form).as_deref(), name, "{text}");
-        }
-        Ok(())
-    }
-
-    /// A rule is spelled one way whatever its variables are called and
-    /// whatever order its premises and its conclusions are written in,
-    /// members that read alike but for their variables among them, and
-    /// another rule is spelled another way.
-    #[test]
-    fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
-        let prelude = phase::Rules::prelude();
-        let spelled = |text: &str| -> Result<String, Error> {
-            Ok(read(&crate::parse(text)?.remove(0), &prelude)?.canonical())
-        };
-        let first = spelled(
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y)) :name :a/one
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (?z :a/next ?y)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-        )?;
-        for text in [
-            "(deduce (?g :syntax/expansion `(a/made ?a ?b)) :name :a/two
-               (unless (?g :syntax/form `(a/b :never :never)))
-               (?c :a/next ?b)
-               (?a :a/next ?c)
-               (?g :syntax/form `(a/b ?a ?b)))",
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
-               (?z :a/next ?y)
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-        ] {
-            assert_eq!(spelled(text)?, first, "{text}");
-        }
-        for text in [
-            // The chain the other way round.
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
-               (?f :syntax/form `(a/b ?x ?y))
-               (?y :a/next ?z)
-               (?z :a/next ?x)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-            // Nothing left out.
-            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (?z :a/next ?y))",
-        ] {
-            assert_ne!(spelled(text)?, first, "{text}");
         }
         Ok(())
     }

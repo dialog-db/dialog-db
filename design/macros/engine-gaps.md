@@ -1453,6 +1453,197 @@ perf and replication gates, and the benchmark by the clock on the head.
 8. A run read only by `collection/member` is kept a fact a member [only
    leaving out the empty matches, which recovered half].
 
+## The origin after its review, and every expansion kept
+
+Sixth piece, on `49581136` (`feat/set-pattern-joined`). It fixes what
+`design/macros/reviews/origin-relation-review.md` found (on
+`review/origin-relation`; F1, F3, F4, F5) and builds #1692. Where the
+section above says otherwise, this one stands.
+
+### The review's findings
+
+- **F1, forgery.** No rule and no claim of an author's names a relation
+  under `syntax-rule/`, `syntax-match/` or `syntax-form/`, in either
+  spelling and wherever in the form it stands (`lower::OWNED`, `owned`):
+  `Error::Reserved`, where the rules are read, whichever way they are
+  evaluated. That is a scan of names, so a second check does not depend on
+  it: after the rules are compiled, any rule but a copy the driver made that
+  concludes one of those attributes refuses the text (`Rules::of_by`).
+- **F3, reading it.** A rule about syntax reads `:syntax/origin*` with no
+  `:in`. A rule that does, and one that reads a relation such a rule
+  concludes, is asked in a second query of the round, over what the others
+  concluded. Relations are compared by the attribute their claims store
+  under, not by the text of their names, so another name for a claim makes no
+  difference. `syntax_rules::check` hands the rows on (`Checked::origin`),
+  made only when they are asked for.
+  Left: a `select` in a document cannot name the relation, and `check` and a
+  session do not evaluate rules through this driver yet.
+- **F4, one rule one name.** A rule the engine alone cannot say is told by
+  the reference of the rule as its author wrote it, in one spelling for
+  every naming of its variables and order of its premises
+  (`Read::canonical`, `syntax_rules/spelling.rs`). The spelling is the
+  labelling dialog-query gives a rule's variables
+  (`dialog_query::rule::canonical`), with the members of a set in one order
+  too. That labelling has a bound of 1,024 orders tried; a rule past it is
+  refused where it is read, so no rule has two names.
+- **F5.** `Rules::compiled` is gone. A lowered rule that concludes something
+  of a form and has no copy is an error where it is submitted. A unit test
+  holds each copy to the premises of its rule.
+- **Question 4.** `:concluded` is the value as it was concluded: the text of
+  an error is a text.
+
+F2, the sort in `pattern.rs`, is not touched here, and the cause of F9 was
+not found.
+
+### The record has no `:kind`
+
+`(?form :syntax/origin* {:concluded ?what :rule ?rule})` (the maintainer,
+2026-12-25: "I'm not sure I like :kind necessarily nor it seems necessary if
+we make ruleset consensual"). By which relation `?what` was concluded is read
+from that relation, so the driver gives those beside the rows, under
+`dialog.syntax/expansion` and the like (`Conclusion::attribute`):
+
+    (?form :syntax/origin* {:concluded ?made :rule ?rule})
+    (?form :syntax/expansion* ?made)
+
+A premise that reads a conclusion was refused before. It is read as the
+origin is, in the second query, so `(unless (?form :syntax/expansion* _))`
+gives a form a default, as in the notation's own rewrites. A rule that reads
+any of these sees what the rules that read none of them concluded, and
+nothing another such rule concludes.
+
+### Every expansion is kept
+
+The relation is written `:syntax/expansion*`. With no star it is refused
+where the rule is read. `Rules::outcome` keeps every form some rule
+concluded, by any of the four relations that compile, each once, in the order
+of their text. A written form then goes on along one chain an expansion
+(`Chain`). What the chains come to is ordered by which expansion was taken at
+each step, not by the round a chain ended in.
+
+- **Bounds.** Each chain has the step limit one had. The forms a written form
+  has at once are counted together against the size it may grow to, at every
+  step after the first split, so a rule that gives two expansions at each
+  step is refused after a few rounds. A form that two chains reach is gone on
+  from once.
+- **A form inside another** still takes one expansion: several are refused
+  with `Error::Several`. Nothing decided says whether two of them would be
+  two premises that must both hold, two rules, or two parts. So a second
+  rule for a form can still stop a text that writes the form inside another.
+  This is open, and is the maintainer's to decide.
+
+### The warning
+
+It is five rules of Dialog's own over the origin (`syntax_rules/apart.rs`),
+run by the engine over a store of the forms concerned. The last one says:
+`?one` concluded a form that `?other`, which concluded something of the same
+form, did not. They are the same under either evaluator, since neither
+lowers them.
+
+A compile pays for them only where two rules concluded forms of one form
+that are not all one, which the driver sees in rows it already holds. They
+are compiled once a process, the first time that happens. The driver words
+the warning, since a rule's name and the first characters of its entity are
+its own to say. The warning has no row of origin.
+
+Approval of a pair (#1691) is one more premise of that last rule. A pair can
+come both ways round, so the premise has to read the approval in either
+direction, through a rule that concludes it both ways.
+
+### Rules that cannot be evaluated together
+
+Two rules can each be fine and leave the engine unable to answer both: rules
+that read what they conclude in a circle, one of them under `unless` or by
+gathering it, and two that give one relation values of different types, 1 and
+"one", even where its claim says `any`. The engine sets one of them aside
+(`QuarantineReason`), and every round that laid them then failed. They are
+refused where they are read, `Error::Together`, with the places of no more
+rules than it takes. The question is put to the engine's own analysis, and
+only where a circle or two types make it possible, since asking costs about
+5% of a slice.
+
+On the newer 0.6 base the engine no longer sets aside two rules for their
+types alone, only on a cycle. The check asks the engine, so it follows, and
+the test that pins the refusal of two types has to turn round at that merge.
+
+This is a refusal of what an author writes. A replica that loads rules a peer
+wrote sets one aside instead, which is the business of the store of rules.
+
+### What makes a rule one about syntax
+
+- A rule written as `concept` whose premises read a relation about syntax, or
+  whose conclusion is one, is taken as the rule it is. With a `:name` it is
+  refused, since nothing would answer to the name.
+- A relation counts where it is named as one. The same characters in a text
+  or a value a rule says do not make it a rule about syntax.
+- A backtick alone does not either: a rule over data may hold a form it was
+  written with, and went missing from `check` when it did.
+
+### Calls taken in this piece, to confirm
+
+1. `:syntax/expansion` with no star is refused [accept it as the only
+   expansion, which is the author's choice the maintainer did not take;
+   accept it as the same relation, which gives a name with no star several
+   values].
+2. Several expansions inside another form are refused [splice them all,
+   which is right only where the form stands among members of a set; write
+   the form around them once for each].
+3. An expansion and a result of one form are both compiled [keep refusing
+   them, which #1692 rules out by counting two relations among the cases of
+   the warning].
+4. Two rules that give the same forms raise nothing, and one that gives a
+   part of what another gives does [compare only single forms, by which two
+   rules that both give two forms would be warned of].
+5. `Origin::relation` stays in the Rust type, for a host [leave it out as
+   `:kind` is, and have a host join].
+6. A second author's rule can warn and still not stop a text, except where
+   its form is inside another, where it leads to an operator nothing knows,
+   or where it goes round: those are errors of the whole text [drop the chain
+   that fails and warn, which hides a broken rule behind one that works].
+
+### What is open
+
+- Several expansions of a form inside another (above).
+- A rule that takes apart, denies or gathers a relation which a gathering
+  rule concludes is refused with its whole set, by the lowering.
+- A rule whose only premise is a fold over a relation another rule concludes
+  is accepted and never answers. The cause was not looked for. It breaks "what
+  is accepted runs" and wants an issue.
+- A compile tells rules apart only where an answer needs it. Rules with no
+  `:name` always need it, since what a form came through is said by entity: 60
+  such rules take about 580 ms to compile in the test build, against 135 ms
+  with names.
+
+### What it costs
+
+By callgrind, instructions in all, tests `it_reports_what_the_port_costs` and
+`it_reports_what_the_slice_costs` with `SLICE_COUNTS=200` (100 under the
+engine):
+
+| | port | slice | slice, `SYNTAX_EVAL=engine` |
+|---|---|---|---|
+| `f0957ec5`, the baseline | 4,580M | 4,476M | 7,385M |
+| `fc67bbc6`, before this piece | 6,241M | 5,727M | 7,827M |
+| this piece | 6,255M | 5,745M | 7,837M |
+
+So this piece is level with what it stands on, and what it stands on is well
+over the baseline. That excess is the sort of set members in `pattern.rs`
+(F2), which belongs to the piece on set patterns.
+
+### What was run in this piece, and what was not
+
+- `cargo test -p dialog-query`: 1,597 passed, 3 ignored. Nothing in that crate
+  changes here.
+- `cargo test -p dialog-notation`, whole, at `9c6e35e4`: 1,608 passed, 8
+  ignored. The commits after it were tested by the library's 197 tests and
+  the five files about syntax rules, both ways of evaluating them (102 passed,
+  1 ignored, each way), not by the whole suite.
+- Clippy with warnings as errors over all targets and features of
+  `dialog-notation`, and `cargo fmt`.
+
+Not run: anything on wasm, the `dialog-repository` suite, the perf and
+replication gates, and a comparison by the clock.
+
 ## What was run, and what was not
 
 On the head of the second piece, each alone, `CARGO_INCREMENTAL=0`:

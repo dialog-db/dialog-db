@@ -379,6 +379,7 @@ impl Error {
                 heads.iter().map(|head| say(head)).collect(),
                 say(&c),
             ),
+            Error::Together(places, rules, why) => Error::Together(places, rules, say(&why)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -1069,6 +1070,19 @@ pub enum Error {
     /// per row, is not built (the maintainer, 2026-12-02: open).
     #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
     Several(String, Vec<String>, String),
+    /// Rules about syntax that are each fine cannot be evaluated together:
+    /// the places of those rules among the forms they were read from, what
+    /// each is called, and why. Without any one of them the others can be.
+    #[error(
+        "the rules {rules} cannot be evaluated together: {2}",
+        rules = .0
+            .iter()
+            .zip(.1)
+            .map(|(place, rule)| format!("`{rule}` (form {})", place + 1))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )]
+    Together(Vec<usize>, Vec<String>, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]

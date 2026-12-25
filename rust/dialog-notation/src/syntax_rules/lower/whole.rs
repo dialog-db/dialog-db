@@ -1058,7 +1058,7 @@ impl Lowering {
             });
             let gathered = read
                 .as_ref()
-                .is_some_and(|(relation, _)| survey.concluded.get(relation).is_some_and(|by| by.0));
+                .is_some_and(|(relation, _)| survey.gathers(relation));
             let unplaced = phase::applied_layer(&member.form).is_none();
             match (folded(&member.form), &read) {
                 (Some((_, into)), _) => {
@@ -1200,14 +1200,6 @@ impl Lowering {
                 "{premise}: a backtick in a premise that does not read a form by `:{FORM}`"
             )));
         }
-        if let Some((_, relation, _)) = phase::fact_parts(premise)
-            && let Some(label) = relation.as_label()
-            && (Conclusion::of(label).is_some() || label == REWRITE)
-        {
-            return Err(unsupported(format!(
-                "{premise}: a premise that reads what the rules about syntax conclude"
-            )));
-        }
         Ok(())
     }
 
@@ -1218,7 +1210,7 @@ impl Lowering {
             .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
         let gathered = reads
             .as_ref()
-            .is_some_and(|relation| survey.concluded.get(relation).is_some_and(|by| by.0));
+            .is_some_and(|relation| survey.gathers(relation));
         // What a rule that gathers concludes answers in a layer that
         // depends on the rule, and a negation reads one layer.
         if gathered {
@@ -1261,9 +1253,6 @@ impl Lowering {
             }
             None => written.clone(),
         };
-        if label == REWRITE {
-            return Err(rewrite(conclusion));
-        }
         match Conclusion::of(label) {
             Some(conclusion) => {
                 if !self.concludes.contains(&conclusion) {

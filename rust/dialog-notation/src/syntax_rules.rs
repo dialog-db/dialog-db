@@ -9,8 +9,11 @@
 //!   reached through whatever relations of the author's own; an error,
 //!   `:syntax/error*`, which refuses the form, or a warning,
 //!   `:syntax/warning*`; or
-//! - one expansion, `:syntax/expansion`: a form compiled in its place,
-//!   which a rule may take again.
+//! - its expansions, `:syntax/expansion*`, each a form compiled in its
+//!   place, which a rule may take again.
+//!
+//! Each of these relations holds as many values as rules conclude, and
+//! every one of them is kept.
 //!
 //! [`lower`] makes each such rule the ordinary rules it is, over the
 //! facts kept of a form. [`Rules`] holds the rules of one text,
@@ -53,7 +56,9 @@
 //!   to refuse, and the forms inside it are asked about;
 //! - an error refuses the written form, and a warning is said of it;
 //! - a result, a claim, an induction or a deduction, is refused: it is
-//!   what a form written on its own stands for.
+//!   what a form written on its own stands for;
+//! - several expansions are refused, naming the rules: one form stands in
+//!   the place of one.
 //!
 //! The form around a form inside is not asked about again once that
 //! form is expanded, and nothing inside a quote or a backtick is
@@ -77,10 +82,22 @@
 //! forms a text holds or on the order anything is asked in, and it is
 //! one a document can write, so the form made is a form like any other.
 //!
-//! Two rules that conclude different expansions of one form, or
-//! different results by one relation, are refused naming both: which of
-//! them stands is their authors' to say. A form its rules conclude both
-//! an expansion and a result of is refused too.
+//! # Two rules for one form
+//!
+//! Whatever rules conclude of a form written on its own is compiled:
+//! several expansions, each asked about on its own, several results by
+//! one relation, and both beside each other. A form given twice is
+//! compiled once, and what a form comes to does not depend on the order
+//! the rules are written in.
+//!
+//! Two rules that conclude different ones may not know of each other, so
+//! the form is warned of, naming both. The warning is of two rules that
+//! each concluded an expansion, a claim, a deduction or an induction of
+//! the form, by one relation or two, one of them a form the other did
+//! not. One rule that gives several is no pair, nor are two rules that
+//! give the same, and what an error or a warning says is not compared.
+//! Which pairs there are is said by rules of Dialog's own over the
+//! origin (`apart`).
 //!
 //! A rule leaves a shape to another by reading the form under `unless`,
 //! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
@@ -93,12 +110,14 @@
 //! on the form the conclusion is about ([`Origin`]): what was concluded,
 //! by which relation, and the entity of the rule ([`Rules::told`]). The
 //! rows are of one compile, held in no layer, and nothing concludes
-//! them: a rule that concludes the relation is refused. A refusal of two
-//! rules that disagree is decided from them.
+//! them: a rule that concludes the relation is refused. The warning of
+//! two rules that differ is decided from them.
 //!
 //! A rule reads them as it reads the form, with no `:in`:
-//! ``(?f :syntax/origin* {:concluded ?made :kind :expansion :rule ?rule})``.
-//! Such a rule, and one that reads a relation such a rule concludes, is
+//! ``(?f :syntax/origin* {:concluded ?made :rule ?rule})``. By which
+//! relation `?made` was concluded is read from that relation,
+//! `(?f :syntax/expansion* ?made)`, which is given beside the rows; a
+//! rule may read it with no row too. Such a rule, and one that reads a relation such a rule concludes, is
 //! asked after the others in a round, with what the others concluded
 //! about the forms of that round given. It reads no row another such
 //! rule concludes and no row of another round.
@@ -121,6 +140,8 @@
 //! form of Dialog's own spelling, which the compiler takes as it does a
 //! form a document writes.
 
+#[cfg(feature = "repository")]
+mod apart;
 pub mod lower;
 mod origin;
 
@@ -165,6 +186,7 @@ impl Eval {
 
 pub use crate::select::empty_set;
 pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
+pub(crate) use origin::Origins;
 pub use origin::{ORIGIN_ATTRIBUTE, Origin};
 
 #[cfg(feature = "repository")]
@@ -175,6 +197,7 @@ mod engine;
 mod fit;
 #[cfg(feature = "repository")]
 mod record;
+mod spelling;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]

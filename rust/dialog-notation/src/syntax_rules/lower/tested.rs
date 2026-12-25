@@ -59,7 +59,7 @@ pub(in crate::syntax_rules) fn holds(kind: &str, part: &Syntax) -> bool {
 /// take of it. A key is a part as the keyword it is written as.
 pub(in crate::syntax_rules) fn parts<'a>(node: &'a Syntax, found: &mut Vec<Cow<'a, Syntax>>) {
     found.push(Cow::Borrowed(node));
-    let mut keyed = |entries: &'a [(Syntax, Syntax)], found: &mut Vec<Cow<'a, Syntax>>| {
+    let keyed = |entries: &'a [(Syntax, Syntax)], found: &mut Vec<Cow<'a, Syntax>>| {
         for (key, value) in entries {
             match key {
                 Syntax::Reference(name) if name.is_empty() => {}
