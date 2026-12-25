@@ -165,12 +165,12 @@ says more, or other, than this page:
    definition uses, so adding a construct moves no existing definition.
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
    defined, as a write of it would be.
-6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
-   members of `:when`; the rule has no `:unless` key.
    **Since 04:05Z, from the plan on #1613:** the grammar has `(type ?0)` and no
    `(type constant)`. The 0.6 side argues the form must say the type a written number is
    seen through, or one text under two claims is one rule with two answers. Open, with
    the maintainer by way of #1613.
+6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
+   members of `:when`; the rule has no `:unless` key.
 
 7. **Is `:syntax/expansion` starred?** You said "Starred" on 12-22; the build treats it
    as one value and refuses two that differ.
