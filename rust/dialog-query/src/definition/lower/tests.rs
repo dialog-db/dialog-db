@@ -1,6 +1,7 @@
 use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
+use crate::definition::TypeWord;
 use crate::definition::tests::{collect, replaced, value};
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
@@ -17,9 +18,13 @@ fn definition(text: &str) -> Definition {
 }
 
 fn deduced(text: &str) -> DeductiveRule {
-    match definition(text).lower() {
+    rule(&definition(text))
+}
+
+fn rule(form: &Definition) -> DeductiveRule {
+    match form.lower() {
         Ok(Lowered::Deduce(rule)) => *rule,
-        other => panic!("{text}: {other:?}"),
+        other => panic!("{form:?}: {other:?}"),
     }
 }
 
@@ -289,6 +294,26 @@ fn it_refuses_what_the_engine_does_not_run() {
         LowerError::Rule(_)
     ));
 
+    for (held, kind, number) in [
+        ("(integer ?1) (?1 = 1.5)", "integer", "1.5"),
+        ("(1.5 = ?1) (?2 = ?1) (integer ?2)", "integer", "1.5"),
+        ("(natural ?1) (?1 = -4)", "natural", "-4"),
+        ("((natural8 ?1) = 300)", "natural8", "300"),
+    ] {
+        assert!(
+            matches!(
+                when(held),
+                LowerError::NotOfType { kind: said, number: held, .. }
+                    if said == kind && held == number
+            ),
+            "{held}: {}",
+            when(held)
+        );
+    }
+    // A float has its nearest to any number.
+    deduced(&concluding(&format!("{one} (float ?1) (?1 = 0.1)"), "?1"));
+    deduced(&concluding(&format!("{one} (integer ?1) (?1 = 4)"), "?1"));
+
     let place = |error: LowerError| match error {
         LowerError::Misplaced { place, .. } => place,
         other => panic!("{other:?}"),
@@ -380,10 +405,12 @@ fn it_lowers_or_refuses_whatever_is_read() {
     );
 }
 
-/// The order a definition holds its premises and writes in is no part of the
-/// rule, though the variables made for the engine are numbered along it.
+/// The variables made for the engine are numbered along the order a definition
+/// holds its premises and writes in, and that order is no part of the rule. It
+/// is not said here that a rule is taken in every order if it is in one: the
+/// engine's inference goes by the order too (#1718).
 #[dialog_common::test]
-fn it_lowers_to_one_rule_whatever_order_it_is_held_in() {
+fn it_numbers_what_it_makes_apart_from_the_order_held() {
     for text in [
         "(deduce {:when #{(_ claim/one {:the {:domain :a.b :name _} :of ?0 :is (natural ?1)})
                           (_ claim/one {:the {:domain :a.c :name _} :of ?0 :is (natural ?2)})
@@ -446,6 +473,11 @@ fn it_lowers_a_shape_as_deep_as_is_read() {
 /// What the rule `form` concludes under `:c/d`, over an entity with each of
 /// `facts` under `:a/n`.
 async fn answers(form: &str, facts: &[Value]) -> anyhow::Result<Vec<Value>> {
+    concluded(vec![deduced(form)], facts).await
+}
+
+/// What `rules` conclude under `:c/d`, over the same.
+async fn concluded(rules: Vec<DeductiveRule>, facts: &[Value]) -> anyhow::Result<Vec<Value>> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -460,7 +492,9 @@ async fn answers(form: &str, facts: &[Value]) -> anyhow::Result<Vec<Value>> {
     }
     transaction.commit().publish().perform(&operator).await?;
     let mut registry = RuleRegistry::new();
-    registry.register(deduced(form))?;
+    for rule in rules {
+        registry.register(rule)?;
+    }
     let source = TestEnv::new(&branch, &operator, registry);
     let mut terms = Parameters::new();
     terms.insert("this".into(), EngineTerm::var("this"));
@@ -517,6 +551,127 @@ async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A whole float past 64 bits is a rule's constant, as written and as read
+/// back, though a whole number so large is none that a stored rule holds. One
+/// that no float is stays refused.
+#[dialog_common::test]
+fn it_lowers_a_whole_float_past_64_bits() {
+    let writing = |large: Value| {
+        let mut form = definition(
+            "(deduce {:when #{(_ claim/one {:the :a/n :of ?0 :is ?1}) (?1 < 5)}
+                      :assert #{(_ claim/one {:the :a/large :of ?0 :is 5})}})",
+        );
+        if let Definition::Deduce(rule) = &mut form {
+            rule.assert[0].is = Written::Each(Shape::Term(Term::Constant(large)));
+        }
+        form
+    };
+    for large in [1e30, -1e30, f32::MAX as f64, f64::MAX] {
+        let written = writing(Value::Float(large));
+        let stored = written.write().expect("a form");
+        let back = Definition::read(&stored).expect("a definition");
+        assert_eq!(rule(&written).this(), rule(&back).this(), "{large}");
+    }
+    let refused = writing(Value::UnsignedInt(u128::from(u64::MAX) + 2)).lower();
+    assert!(
+        matches!(
+            refused,
+            Err(LowerError::Rule(TypeError::UnencodableConstant { .. }))
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A float with no fraction that a rule concludes is read as the whole number
+/// it is, however the reader asks: `5.0` as its author held it, `5` as the
+/// stored form gives it back, and a stored `5` are one number. The row of a
+/// derived one holds it in the type it was written in, which the notation
+/// shows by the reader's.
+#[dialog_common::test]
+async fn it_concludes_a_whole_float_as_the_number_it_is() -> anyhow::Result<()> {
+    let writing = |five: Value| {
+        let mut form = definition(
+            "(deduce {:when #{(_ claim/one {:the :a/n :of ?0 :is _})}
+                      :assert #{(_ claim/one {:the :a/five :of ?0 :is 5})}})",
+        );
+        if let Definition::Deduce(rule) = &mut form {
+            rule.assert[0].is = Written::Each(Shape::Term(Term::Constant(five)));
+        }
+        form
+    };
+    let written = writing(Value::Float(5.0));
+    let back = Definition::read(&written.write()?)?;
+    assert_eq!(back, writing(Value::UnsignedInt(5)));
+    let numbers = |found: &[Value]| {
+        let number = |value: &Value| value.number().ok_or_else(|| value.clone());
+        found.iter().map(number).collect::<Vec<_>>()
+    };
+    let facts = [Value::UnsignedInt(5)];
+    let constant = |five: Value| Shape::Term(Term::Constant(five));
+    let variable = |kind: Option<ValueType>| {
+        Shape::Term(Term::Variable {
+            name: "1".into(),
+            kind: kind.map(|kind| Said::Type(TypeWord::new(kind).expect("a word"))),
+        })
+    };
+    for (is, concludes) in [
+        (variable(Some(ValueType::Float)), "?1"),
+        (variable(Some(ValueType::UnsignedInt)), "?1"),
+        (variable(None), "?1"),
+        (constant(Value::Float(5.0)), "true"),
+        (constant(Value::UnsignedInt(5)), "true"),
+    ] {
+        let reading = |the: &str| {
+            let mut form = definition(&concluding(
+                &format!("(_ claim/one {{:the {the} :of ?0 :is ?1}})"),
+                concludes,
+            ));
+            if let Definition::Deduce(rule) = &mut form
+                && let [Member::Holds(Premise::Fact(fact))] = rule.when.as_mut_slice()
+            {
+                fact.is = is.clone();
+            }
+            rule(&form)
+        };
+        let stored = concluded(vec![reading(":a/n")], &facts).await?;
+        assert_eq!(stored.len(), 1, "{is:?}");
+        for form in [&written, &back] {
+            let derived = concluded(vec![rule(form), reading(":a/five")], &facts).await?;
+            assert_eq!(numbers(&derived), numbers(&stored), "{is:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A retraction of whatever is there keeps the type it says on its attribute,
+/// as the notation's rule does.
+#[dialog_common::test]
+fn it_lowers_a_retraction_of_a_typed_blank() {
+    let retracting = |is: &str| {
+        let form = definition(&format!(
+            "(induce {{:when #{{(:memory claim/one {{:the :a/b :of ?0 :is _}})}}
+                       :retract #{{(:memory claim/one {{:the :c/d :of ?0 :is {is}}})}}}})"
+        ));
+        form.lower()
+    };
+    let Ok(Lowered::Induce(rule)) = retracting("(text _)") else {
+        panic!("{:?}", retracting("(text _)"));
+    };
+    let retract = &rule.descriptor().induce.retract;
+    assert_eq!(
+        serde_json::to_value(retract).expect("a write")[0]["attribute"]["as"],
+        json!("text:")
+    );
+    assert!(retract[0].retracts_cell());
+    assert!(matches!(
+        retracting("([:a :b] _)"),
+        Err(LowerError::Misplaced {
+            place: Place::Written,
+            ..
+        })
+    ));
+}
+
 /// A record read is its entries alone, as a quoted one is, and takes one that
 /// holds more where it says so.
 #[dialog_common::test]
@@ -532,6 +687,20 @@ async fn it_reads_a_record_that_holds_more_where_it_says_so() -> anyhow::Result<
     assert_eq!(answers(&reading("{:k _}"), &facts).await?.len(), 1);
     assert_eq!(answers(&reading("{:k 1}"), &facts).await?.len(), 1);
     assert_eq!(answers(&reading("'{:k 1}"), &facts).await?.len(), 1);
+    // So it is where a value is compared, and in an `unless`.
+    for compared in ["(?1 = {:k 1})", "(unless (?1 = {:k 1}))"] {
+        let rule = |compared: &str| {
+            let read = format!("(_ claim/one {{:the :a/n :of ?0 :is ?1}}) {compared}");
+            concluding(&read, "true")
+        };
+        let quoted = rule(&compared.replace("{:k", "'{:k"));
+        assert_eq!(
+            deduced(&rule(compared)).this(),
+            deduced(&quoted).this(),
+            "{compared}"
+        );
+        assert_eq!(answers(&rule(compared), &facts).await?.len(), 1);
+    }
     Ok(())
 }
 
@@ -583,16 +752,20 @@ async fn it_asks_that_no_such_value_or_entry_is_there() -> anyhow::Result<()> {
     for (unless, left) in [
         ("(_ claim/one {:the :a/n :of ?0 :is {:k 1}})", &facts[1..]),
         (
-            "(_ claim/one {:the :a/n :of ?0 :is {:m 1}})",
+            "(_ claim/one {:the :a/n :of ?0 :is {:m 1 ... _}})",
             &[facts[0].clone(), facts[2].clone()],
         ),
-        ("(_ claim/many {:the :a/n :of ?0 :is {:k _}})", &facts[2..]),
+        ("(_ claim/one {:the :a/n :of ?0 :is {:m 1}})", &facts),
         (
-            "(:memory claim/one {:the :a/n :of ?0 :is {:k (natural _)}})",
+            "(_ claim/many {:the :a/n :of ?0 :is {:k _ ... _}})",
             &facts[2..],
         ),
         (
-            "(:session claim/one {:the :a/n :of ?0 :is {:k _}})",
+            "(:memory claim/one {:the :a/n :of ?0 :is {:k (natural _) ... _}})",
+            &facts[2..],
+        ),
+        (
+            "(:session claim/one {:the :a/n :of ?0 :is {:k _ ... _}})",
             &facts[..],
         ),
         (

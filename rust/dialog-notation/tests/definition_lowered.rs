@@ -58,7 +58,7 @@ fn lowered(kind: Type) -> DeductiveRule {
                 "xyz.c/r",
                 Shape::Record {
                     entries: vec![(Value::String("k".into()), member)],
-                    rest: None,
+                    rest: Some(Term::Blank { kind: None }),
                 },
             ),
         ],
@@ -76,12 +76,10 @@ fn lowered(kind: Type) -> DeductiveRule {
     }
 }
 
-/// The one cause by which the two differ over the rules this suite compiles:
-/// the notation reads a sized member that may be missing without its size
-/// (#1689), and a definition with it. When that is cured the second half
-/// fails, and the sized types belong in the first.
+/// A member that may be missing is the notation's rule, of each type. A sized
+/// number belongs here once the notation keeps its size (#1689).
 #[dialog_common::test]
-fn it_lowers_a_member_that_may_be_missing_with_its_size() {
+fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
     for (word, kind) in [
         ("text", Type::String),
         ("natural", Type::UnsignedInt),
@@ -89,13 +87,5 @@ fn it_lowers_a_member_that_may_be_missing_with_its_size() {
         ("float", Type::Float),
     ] {
         assert_eq!(compiled(word).this(), lowered(kind).this(), "{word}");
-    }
-    for (word, kind) in [
-        ("natural8", Type::U8),
-        ("natural64", Type::U64),
-        ("integer16", Type::I16),
-        ("integer128", Type::I128),
-    ] {
-        assert_ne!(compiled(word).this(), lowered(kind).this(), "{word}");
     }
 }

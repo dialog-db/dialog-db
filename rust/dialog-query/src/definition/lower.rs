@@ -18,7 +18,7 @@
 //! A definition is lowered where it is checked. One that lowers is a rule that
 //! plans, and one that does not is refused here, with the reason.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use thiserror::Error;
@@ -32,7 +32,7 @@ use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{self, Coalesce, Equality};
-use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::corpus::{Composite, Entity, Type as ValueType, Value};
 use crate::error::TypeError;
 use crate::formula::query::FormulaQuery;
 use crate::notation::fold::is_fold;
@@ -186,6 +186,16 @@ pub enum LowerError {
     /// and an `unless` negates one.
     #[error("{0} in an `unless` is a premise of its own, and an `unless` is of one")]
     TypedInUnless(String),
+    /// A variable equal to a number its type does not have.
+    #[error("?{name} is said to be of {kind}, which has no {number}")]
+    NotOfType {
+        /// The variable.
+        name: String,
+        /// The type said of it, or of one equal to it.
+        kind: String,
+        /// The number.
+        number: String,
+    },
     /// A listing of no case.
     #[error("a listing names at least one case")]
     NoCase,
@@ -256,10 +266,7 @@ impl From<&Value> for Found {
 
 impl From<&Shape> for Found {
     fn from(shape: &Shape) -> Self {
-        Found(match super::write::shape(shape) {
-            Ok(value) => shown(&value),
-            Err(error) => error.to_string(),
-        })
+        Found(super::write::spelled(shape))
     }
 }
 
@@ -446,6 +453,7 @@ impl Body {
                 }
             }
         }
+        fits(members)?;
         body.divides()?;
         body.when.append(&mut body.quotients);
         Ok(body)
@@ -911,7 +919,7 @@ impl Body {
     /// beside it.
     fn term(&mut self, term: &Term) -> Result<EngineTerm<Any>, LowerError> {
         let (lowered, kind) = match term {
-            Term::Constant(value) => return Ok(EngineTerm::Constant(value.clone())),
+            Term::Constant(value) => return Ok(EngineTerm::Constant(held(value))),
             Term::Blank { kind: None } => return Ok(EngineTerm::blank()),
             Term::Variable { name, kind } => (EngineTerm::<Any>::var(named(name)), kind),
             Term::Blank { kind } => (EngineTerm::var(self.fresh()), kind),
@@ -987,6 +995,11 @@ impl Body {
             Shape::Term(Term::Blank { kind: None }) if verb == Verb::Retract => {
                 (EngineTerm::<Any>::blank().into(), None)
             }
+            Shape::Term(Term::Blank {
+                kind: Some(Said::Type(word)),
+            }) if verb == Verb::Retract => {
+                (EngineTerm::<Any>::blank().into(), Some(word.value_type()))
+            }
             Shape::Term(term) => match term {
                 Term::Variable { name, kind } => {
                     let of = EngineTerm::<Any>::var(named(name));
@@ -1002,7 +1015,11 @@ impl Body {
                     };
                     (Pattern::from(of), kind)
                 }
-                Term::Constant(value) => (value.clone().into(), carried(value)),
+                Term::Constant(value) => {
+                    let value = held(value);
+                    let kind = carried(&value);
+                    (value.into(), kind)
+                }
                 blank => return misplaced(Place::Written, blank),
             },
             shape => {
@@ -1202,6 +1219,116 @@ fn entity(term: &Term) -> Result<EngineTerm<Entity>, LowerError> {
     }
 }
 
+/// Whether each variable said to be of whole numbers can be the number a `=`
+/// ties it to, itself or through others: `4.3` is no integer and `-4` no
+/// natural. A type of floats has its nearest to any number, and what is no
+/// number is refused where the rule is typed.
+fn fits(members: &[Member]) -> Result<(), LowerError> {
+    let premises = || {
+        members.iter().filter_map(|member| match member {
+            Member::Holds(premise) => Some(premise),
+            Member::Unless(_) => None,
+        })
+    };
+    let equal = || {
+        premises().filter_map(|premise| match premise {
+            Premise::Constraint(Constraint {
+                left: Shape::Term(left),
+                is: Comparison::Equal,
+                right: Shape::Term(right),
+            }) => Some((left, right)),
+            _ => None,
+        })
+    };
+    let mut numbers: BTreeMap<&str, &Value> = BTreeMap::new();
+    let mut next: Vec<(&str, &Value)> = equal()
+        .filter_map(|sides| match sides {
+            (Term::Variable { name, .. }, Term::Constant(value))
+            | (Term::Constant(value), Term::Variable { name, .. })
+                if value.number().is_some() =>
+            {
+                Some((name.as_str(), value))
+            }
+            _ => None,
+        })
+        .collect();
+    if next.is_empty() {
+        return Ok(());
+    }
+    let mut ties: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for sides in equal() {
+        if let (Term::Variable { name: one, .. }, Term::Variable { name: other, .. }) = sides {
+            ties.entry(one).or_default().push(other);
+            ties.entry(other).or_default().push(one);
+        }
+    }
+    while let Some((name, number)) = next.pop() {
+        // Two numbers of one variable are no rule's to hold, and either is
+        // enough to look at.
+        if numbers.contains_key(name) {
+            continue;
+        }
+        numbers.insert(name, number);
+        let tied = ties.get(name).into_iter().flatten();
+        next.extend(tied.map(|other| (*other, number)));
+    }
+    let mut refused = None;
+    for premise in premises() {
+        premise.terms(&mut |term| {
+            let Term::Variable {
+                name,
+                kind: Some(Said::Type(word)),
+            } = term
+            else {
+                return;
+            };
+            let kind = word.value_type();
+            let whole = matches!(
+                kind.storage(),
+                ValueType::UnsignedInt | ValueType::SignedInt
+            );
+            if whole
+                && let Some(number) = numbers.get(name.as_str())
+                && let viewed = (*number).clone().viewed_as(kind)
+                && viewed.and_then(|viewed| viewed.number()) != number.number()
+            {
+                refused.get_or_insert_with(|| LowerError::NotOfType {
+                    name: name.clone(),
+                    kind: word.to_string(),
+                    number: shown(number),
+                });
+            }
+        });
+    }
+    refused.map_or(Ok(()), Err)
+}
+
+/// `value` as the stored form gives it back: a number is held by what it is
+/// and not by its type, so `5.0` is `5`. A rule read back is then the rule its
+/// author's was. A stored rule holds a whole number of 64 bits at most, so
+/// one past them is a float where a float is that number, as `1e30` is.
+fn held(value: &Value) -> Value {
+    let number = matches!(
+        value,
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
+    );
+    let given = number
+        .then(|| Composite::list([value.clone()]).ok()?.item(0))
+        .flatten()
+        .unwrap_or_else(|| value.clone());
+    let float = match given {
+        Value::UnsignedInt(whole) if u64::try_from(whole).is_err() => whole as f64,
+        Value::SignedInt(whole) if i64::try_from(whole).is_err() => whole as f64,
+        _ => return given,
+    };
+    let float = Value::Float(float);
+    if float.same_number(&given) {
+        float
+    } else {
+        given
+    }
+}
+
 /// The type a constant written says its relation is of.
 fn carried(value: &Value) -> Option<ValueType> {
     match value {
@@ -1233,7 +1360,7 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
         let first = items
             .first
             .iter()
-            .map(|item| pattern(item))
+            .map(pattern)
             .collect::<Result<Vec<_>, _>>()?;
         let list = make(first);
         Ok::<Pattern, LowerError>(
@@ -1282,7 +1409,7 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
 /// `term` where the engine reads the type it says.
 fn leaf(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
     Ok(match term {
-        Term::Constant(value) => EngineTerm::Constant(value.clone()),
+        Term::Constant(value) => EngineTerm::Constant(held(value)),
         Term::Variable { name, kind: None } => EngineTerm::var(named(name)),
         Term::Variable {
             name,
@@ -1302,28 +1429,35 @@ fn rest(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
 }
 
 impl Premise {
-    /// Adds the names of its variables to `into`.
-    fn name(&self, into: &mut BTreeSet<String>) {
+    /// Each term in it.
+    fn terms(&self, visit: &mut dyn FnMut(&Term)) {
         match self {
             Premise::Fact(fact) => {
-                fact.layer.name(into);
-                fact.the.name(into);
-                fact.of.name(into);
-                fact.is.name(into);
-                if let Some(deduced) = &fact.deduced {
-                    deduced.name(into);
+                if let The::Entry { name, .. } = &fact.the {
+                    visit(name);
                 }
+                visit(&fact.of);
+                fact.is.terms(visit);
+                fact.deduced.iter().for_each(visit);
             }
             Premise::Formula(formula) => {
-                formula.input.name(into);
-                formula.output.name(into);
+                formula.input.terms(visit);
+                formula.output.terms(visit);
             }
             Premise::Constraint(constraint) => {
-                constraint.left.name(into);
-                constraint.right.name(into);
+                constraint.left.terms(visit);
+                constraint.right.terms(visit);
             }
-            Premise::Typed(term) => term.name(into),
+            Premise::Typed(term) => visit(term),
         }
+    }
+
+    /// Adds the names of its variables to `into`.
+    fn name(&self, into: &mut BTreeSet<String>) {
+        if let Premise::Fact(fact) = self {
+            fact.layer.name(into);
+        }
+        self.terms(&mut |term| term.name(into));
     }
 }
 
