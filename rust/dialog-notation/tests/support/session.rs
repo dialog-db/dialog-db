@@ -177,11 +177,15 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         })
     }
 
-    /// `text` checked, and its definitions known from here on, with nothing
-    /// written to the branch.
+    /// `text` checked, with nothing written to the branch. Where it is taken,
+    /// its definitions are known from here on.
     #[allow(dead_code)]
     pub fn check(&mut self, text: &str) -> dialog_notation::Checked {
-        check(&mut self.analyzer, text)
+        let checked = check(&self.analyzer, text);
+        if checked.refusals().next().is_none() {
+            self.analyzer.applied(&checked);
+        }
+        checked
     }
 
     /// Submit a document: one transaction for what it writes, installs
