@@ -323,6 +323,9 @@ jobs:
     name: 'Tests'
     needs: ['lint_nix']
     runs-on: 'ubuntu-latest'
+    # A configuration that passes takes up to an hour and a half. Without a
+    # limit one hung test holds its runner for the six hours GitHub allows.
+    timeout-minutes: 150
     # A newer merge into feat/notation-integration holds what the older ones
     # brought, so its tests replace theirs, one configuration at a time. The
     # gates are not in this group: each merge records the sweep that pull
