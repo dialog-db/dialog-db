@@ -23,7 +23,13 @@ fn wrapping(from: &str, elect: Option<&str>) -> Result<DeductiveRule> {
     if let Some(apply) = elect {
         write["elect"] = json!({ "apply": apply, "member": "at" });
     }
-    rule(write, vec![each("e/at", "t"), one(from, variable("r"))])
+    // An attribute premise: a rule making another value of what it reads by
+    // one is a test for absence on its loop.
+    let read = json!({
+        "assert": { "the": { "symbol:": from }, "cardinality": "one" },
+        "where": { "of": variable("p"), "is": variable("r") }
+    });
+    rule(write, vec![each("e/at", "t"), read])
 }
 
 /// `(?p :app/latest ?r)` where `(?p :app/shown ?r)`.

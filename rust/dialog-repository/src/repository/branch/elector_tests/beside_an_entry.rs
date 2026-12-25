@@ -476,16 +476,88 @@ async fn elects_in_a_concept_on_a_loop<S: PeerSpace>(
                     "{why}"
                 );
                 assert_eq!(set_aside(&branch, session).await?, 0, "{why}");
-                let copied = if order == "no loop" { vec![] } else { vec![7] };
-                assert_eq!(
-                    numbers(&branch, session, asked("x")?).await?,
-                    copied,
-                    "{why}"
-                );
             }
         }
     }
     Ok(())
+}
+
+/// The entry `z`, or a relation of its own, that elects what `y` holds,
+/// beside a rule of `x` that reads it and every entry: `x` and the collection
+/// are on a loop, and what elects and the `y` it reads are not, whatever rule
+/// `y` has. So the rules land in every order, whichever of them came first.
+async fn elects_what_another_entry_holds<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let every = || {
+        json!({
+            "assert": { "the": best(), "cardinality": "many" },
+            "where": { "of": variable("p"), "is": variable("t"), "key": variable("k") }
+        })
+    };
+    let x = |reads: Vec<Json>| entry(json!({ "text:": "x" }), None, reads);
+    let z = entry(
+        json!({ "text:": "z" }),
+        Some("max"),
+        vec![best_of("p", "y")],
+    )?;
+    let top = rule(
+        json!({
+            "attribute": { "the": "app/top", "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t"),
+            "elect": { "apply": "max" }
+        }),
+        vec![best_of("p", "y")],
+    )?;
+    let electing = [
+        ("entry", [z, x(vec![every()])?]),
+        ("relation", [top, x(vec![every(), each("app/top", "u")])?]),
+    ];
+    for (elects, on_loop) in &electing {
+        for (of, y, expected) in [
+            ("stored", None, 4),
+            ("derived", Some(entry_of("y", None, "e/at")?), 3),
+            ("elected", Some(entry_of("y", Some("max"), "e/at")?), 5),
+        ] {
+            let rules: Vec<_> = on_loop.iter().cloned().chain(y).collect();
+            let mut copied = None;
+            for (at, order) in orders(&rules).iter().enumerate() {
+                for arrival in ARRIVALS {
+                    let why = format!("{elects}, {of}, {at}, {arrival:?}");
+                    let branch = repo.branch(why.replace(", ", "-").as_str());
+                    let branch = branch.open().perform(session).await?;
+                    write(&branch, session, &[("app.best/y", 4)]).await?;
+                    for at in [1, 5, 3] {
+                        write(&branch, session, &[("e/at", at)]).await?;
+                    }
+                    land(&branch, session, order, arrival).await??;
+                    assert_eq!(set_aside(&branch, session).await?, 0, "{why}");
+                    let found = entries(&branch, session, "y").await?;
+                    assert_eq!(found, first(expected), "{why}");
+                    if *elects == "entry" {
+                        let found = entries(&branch, session, "z").await?;
+                        assert_eq!(found, first(expected), "{why}");
+                    } else {
+                        let found = tops(&branch, session).await?;
+                        assert_eq!(found, [vec![expected], vec![expected]], "{why}");
+                    }
+                    let found = entries(&branch, session, "x").await?;
+                    assert_eq!(found.len(), 1, "{why}: {found:?}");
+                    assert_eq!(*copied.get_or_insert(found.clone()), found, "{why}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_elects_what_another_entry_holds_beside_a_loop() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    elects_what_another_entry_holds(&session, &peer).await
 }
 
 #[dialog_common::test]

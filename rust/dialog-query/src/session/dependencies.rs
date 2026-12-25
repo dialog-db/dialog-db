@@ -1233,13 +1233,13 @@ fn held_in(rules: &[RuleEdges<'_>], rule: &Entity) -> Vec<Entity> {
 /// recursion of a plain relation `domain/key` alone never does, whichever
 /// read walks the graph.
 ///
-/// One entry is kept apart from its collection there: one a rule says the
-/// elector of, which reads nothing that reaches the cycle. Which candidate
-/// it elects is known before the cycle is evaluated, so a rule on the cycle
-/// may read it, and reads it top-down as it reads any relation off the
-/// cycle. In the collection's node that read would be of a set the cycle
-/// is still deriving, and an elector arriving by a sync would set aside a
-/// rule that answered without it.
+/// Some entries are kept apart from their collection there: one a rule says
+/// the elector of, which reads nothing that reaches the cycle, and each
+/// entry read by what so elects, of a collection or not. What they hold is known before the cycle is
+/// evaluated, so a rule on the cycle may read them, and reads them top-down
+/// as it reads any relation off the cycle. In the collection's node that
+/// read would be of a set the cycle is still deriving, and an elector
+/// arriving by a sync would set aside a rule that answered without it.
 struct Entries<'a> {
     /// The collections analysed whole, by their node, each with its
     /// entries kept apart.
@@ -1557,13 +1557,17 @@ impl<'a> Entries<'a> {
             .map(|collection| (collection, HashSet::new()))
             .collect();
         if !folds.is_empty() {
-            // An entry that elects off every cycle is kept apart from its
-            // collection's. None is where a rule elects at a key it binds: it
-            // ranks every entry, so each read of one on the cycle reads what
-            // it elects, which is seen where the collection is one node.
-            for node in graph.elected.keys() {
+            // What elects off every cycle stays off: an entry that does is
+            // kept apart from its collection's, and so is each entry off
+            // every cycle that is read, by whatever rules, by what does.
+            // Read as one of the collection's node it would put its reader
+            // on the cycle. None is where a rule elects at a key it binds:
+            // it ranks every entry, so each read of one on the cycle reads
+            // what it elects, which is seen where the collection is one node.
+            let off = |node: &&Node| !recursive.contains(*node);
+            let electing = graph.elected.keys().filter(off).cloned().collect();
+            for node in graph.read_from(electing).iter().filter(off) {
                 if let Node::Entry { collection, key } = node
-                    && !recursive.contains(node)
                     && !(graph.elected).contains_key(&Node::Any(collection.clone()))
                     && let Some(apart) = folds.get_mut(collection)
                 {
@@ -2137,6 +2141,19 @@ impl Graph {
             .collect();
         cycles.sort_by(|a, b| (&a.relation, &a.cycle).cmp(&(&b.relation, &b.cycle)));
         cycles
+    }
+
+    /// `from` and every node read from one of them, by whatever rules.
+    fn read_from(&self, from: Vec<Node>) -> HashSet<Node> {
+        let known = from.iter().filter_map(|node| self.index_of.get(node));
+        let mut next: Vec<usize> = known.copied().collect();
+        let mut read = HashSet::new();
+        while let Some(at) = next.pop() {
+            if read.insert(self.nodes[at].clone()) {
+                next.extend(&self.adjacency[at]);
+            }
+        }
+        read
     }
 
     /// The nodes on a cycle: those of a component of more than one, and

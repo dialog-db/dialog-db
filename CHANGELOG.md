@@ -440,12 +440,16 @@ What this changes for you:
   written. A rule that tests for what is elected (`unless`), or reads every
   value, `app/latest*` for one, is on the loop too. Leave the elector out, or
   read what it elects from. A rule on no loop with an elector is not looked
-  at further, and costs no read more.
+  at further, and costs no read more. A loop that elects and also makes a
+  value deeper each time round is refused for the election, and not for
+  `RuleError::Deepens`.
 - Two replicas can still close one between them, and no pull is refused. Of
   the rules that read the relation on the loop, the one installed last is set
   aside on every replica, and reported under `dialog.rule/quarantined`, as one
   that negates what it derives is. Until it or the elector is retracted, a
   commit writing one more rule into that loop is refused, and any other lands.
+- A field of a concept that a rule concludes from itself is elected as a read
+  of the field's relation elects it: by `max` or `min` where a rule says so.
 - In a keyed collection with an entry on a cycle, a rule may read another
   entry that elects, as long as that entry reads nothing of the collection's
   cycle. Where it does, the elector's rule and one that reads the entry do not
