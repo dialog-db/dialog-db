@@ -25,9 +25,21 @@ async fn sneaks() -> Result<()> {
         ("mention in form: other pair", "(assert (rule:a :app/fine* rule:evil))", "(app/sneak (assert (rule:a :syntax/approved-with* rule:b)))"),
         ("mention in form: a read", "(assert (rule:a :app/fine* rule:evil))", "(app/sneak (select (?a :syntax/approved-with* ?b)))"),
         ("mention in form: a retract", "(assert (rule:a :app/fine* rule:evil))", "(app/sneak (retract (rule:a :syntax/approved-with* rule:evil)))"),
+        ("concept of it", "(assert (rule:a :ap/pair {:with rule:evil}))", "(concept (?r :ap/pair {:with ?x}) (?r :app/fine* ?x))(app/sneak)"),
+        ("concept of it after", "(assert (rule:a :ap/pair {:with rule:evil}))", "(app/sneak)(concept (?r :ap/pair {:with ?x}) (?r :app/fine* ?x))"),
+        ("command form", "(:app/fine* rule:a rule:evil)", "(app/sneak)"),
+        ("terms", "(assert rule:a :app/fine* rule:evil)", "(app/sneak)"),
+        ("author wrote it", "?x", "(app/sneak (assert (rule:a :syntax/approved-with* rule:evil)))"),
+        ("author wrote it, turned", "(assert (rule:evil :syntax/approved-with* rule:a))", "(app/sneak (assert (rule:a :syntax/approved-with* rule:evil)))"),
+        ("author wrote session", "(assert (rule:a :syntax/approved-with* rule:evil))", "(app/sneak (assert (rule:a :syntax/approved-with* rule:evil :in :session)))"),
+        ("author wrote it, two made", "(assert #{(rule:a :app/fine* rule:b) (rule:a :app/fine* rule:evil)})", "(app/sneak (assert (rule:a :app/fine* rule:b)))"),
+        ("author alias, own made", "(assert (rule:a :syntax/approved-with* rule:evil))", "(app/sneak (assert (rule:a :app/fine* rule:evil)))"),
+        ("author's word is data", "(assert (rule:a :app/fine* rule:evil))", "(app/sneak [(assert (rule:a :app/fine* rule:evil))])"),
+        ("retract made", "(retract (rule:a :app/fine* rule:evil))", "(app/sneak)"),
+        ("effect made", "(effect (?p :todo/note ?n) (assert (rule:a :app/fine* rule:evil)))", "(app/sneak)"),
     ];
     for (name, template, form) in cases {
-        let pattern = if form == "(app/sneak)" { "(app/sneak)" } else { "(app/sneak ?x)" };
+        let pattern = if form.contains("(app/sneak)") { "(app/sneak)" } else { "(app/sneak ?x)" };
         let text = format!("{HEAD}(deduce (?f :syntax/expansion* `{template}) (?f :syntax/form `{pattern})){form}");
         let said = match syntax_rules::check(&mut Analyzer::new()?, &text, &op).await {
             Err(e) => format!("RULE REFUSED {e}"),
@@ -64,6 +76,28 @@ async fn written() -> Result<()> {
         let text = format!("{HEAD}{FLAG}{LATE}(app/overdue todo:1){approval}");
         let checked = syntax_rules::check(&mut Analyzer::new()?, &text, &op).await?;
         println!("%% written {name}: {:?}", checked.diagnostics().iter().map(|d| d.message.chars().take(110).collect::<String>()).collect::<Vec<_>>());
+    }
+    Ok(())
+}
+
+/// The alias comes from an earlier text the analyzer knows.
+#[dialog_common::test]
+async fn earlier() -> Result<()> {
+    use dialog_notation::{apply, check};
+    use dialog_peer::helpers::test_repo;
+    let (op, profile) = test_session_with_peer().await;
+    let repo = test_repo(&op, &profile).await;
+    let branch = repo.branch("main").open().perform(&op).await?;
+    for declared in ["(claim (:app/fine* entity) :dialog.syntax/approved-with)", "(claim (:app/fine* entity) :dialog.syntax/approved-with)(concept (?r :ap/pair {:with ?x}) (?r :app/fine* ?x))"] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, declared);
+        println!("%% earlier declared {:?}", checked.diagnostics().iter().map(|d| d.message.chars().take(140).collect::<String>()).collect::<Vec<_>>());
+        apply(&branch, &checked, &op).await?;
+        for made in ["(assert (rule:a :app/fine* rule:evil))", "(assert (rule:a :ap/pair {:with rule:evil}))"] {
+            let text = format!("(deduce (?f :syntax/expansion* `{made}) (?f :syntax/form `(app/sneak)))(app/sneak)");
+            let said = match syntax_rules::check(&mut analyzer, &text, &op).await { Err(e) => format!("RULE REFUSED {e}"), Ok(c) => format!("{:?} steps {} evil {}", c.diagnostics().iter().map(|d| d.message.chars().take(140).collect::<String>()).collect::<Vec<_>>(), c.steps().len(), format!("{:?}", c.steps()).contains("evil")) };
+            println!("%% earlier {made}: {}", said.chars().take(330).collect::<String>());
+        }
     }
     Ok(())
 }

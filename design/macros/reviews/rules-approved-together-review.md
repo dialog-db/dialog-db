@@ -50,3 +50,24 @@ relations of one entity, a claim that a macro makes, or a session layer. A
 map as what is said of the entity is no form at all. In the repository, from
 reading, an effect with the attribute in a variable or into a layer is
 judged where it is derived, by the same test as any reserved attribute.
+
+## Again at `6d159697b`
+
+V1, V2 and V3 are fixed.
+
+- V1 (ran): 26 ways a rule may write an approval its author did not: through an
+  alias of the text or of an earlier one, a set, a map, a claim's own words, a
+  concept over the relation, a retraction, another layer, the pair turned
+  round, a second pair beside the author's. Each is refused, and none leaves
+  a step. The author's own approval handed on whole goes through.
+- V2 (from reading): the approvals of all the rules that disagree are asked
+  for together, once. Not counted on a cold replica.
+- V3 (ran): in a text, `:in :session` and an assert that is retracted after no
+  longer silence the warning, and an approval in a set does.
+
+One small thing is left (ran). An approval the author hands to another form,
+`(app/do (assert (rule:A :syntax/approved-with* rule:B)))`, is made and not
+counted in its own text, so that text still warns. Once it is applied the
+warning goes, so it costs one warning too many and hides nothing.
+
+Not run: the branch's own suite and wasm.
