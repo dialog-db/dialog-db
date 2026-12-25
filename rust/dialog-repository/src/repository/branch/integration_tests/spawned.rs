@@ -12,14 +12,23 @@
 
 use super::*;
 use crate::helpers::test_repo;
-use crate::{Imported, MigrateAccess as _, channel_layer};
+use crate::registry;
+use crate::repository::{secrets, spaces};
+use crate::{
+    Imported, MigrateAccess as _, RepositoryMemoryExt as _, WatchRemoteBranchError, channel_layer,
+};
+use anyhow::bail;
 use async_trait::async_trait;
 use dialog_corpus::{DialogCorpusError, Exporter};
 use dialog_credentials::key::ExtractableKey as _;
 use dialog_credentials::{Ed25519Signer, Extractable};
+use dialog_effects::Rejection;
+use dialog_effects::authority::Identify;
+use dialog_effects::memory::MemoryError;
 use dialog_query::attribute::Relation;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{AttributeQuery, DeductiveRule, Term, the};
+use futures_util::pin_mut;
 use tokio::spawn;
 
 /// Assert that `of` is named `name`.
@@ -144,11 +153,29 @@ async fn synced(s3: S3Address) -> Result<()> {
     let retracted = other.transaction().retract(rule()?);
     retracted.commit().publish().perform(&session).await?;
     other.refresh(&session).await?;
+    other
+        .download(crate::Download::MinimalRanges)
+        .perform(&session)
+        .await?;
 
-    // The local S3 server refuses to watch a cell, so the watch ends here.
+    // S3 cannot follow a cell, so the watch is refused. The stream it would
+    // answer is read all the same, or it could stop being `Send` unseen.
     let origin = connect("watched", s3_site_address(&s3), repo.did(), &session).await?;
     let remote = origin.branch("main").open().perform(&session).await?;
-    assert!(remote.watch().perform(&session).await.is_err());
+    match remote.watch().perform(&session).await {
+        Ok(heads) => {
+            pin_mut!(heads);
+            heads.next().await;
+            bail!("S3 began a watch");
+        }
+        Err(error) => assert!(
+            matches!(
+                &error,
+                WatchRemoteBranchError::Watch(MemoryError::Rejected(Rejection::Unsupported { .. }))
+            ),
+            "{error:?}"
+        ),
+    }
 
     let stack = other.stack().perform(&session).await?;
     stack
@@ -209,11 +236,27 @@ async fn kept() -> Result<()> {
         .await?;
     let loaded = peer.space(name.clone()).load().perform(&session).await?;
     assert_eq!(loaded.did(), created.did());
-    let repo = peer.space(name).open().perform(&session).await?;
+    let repo = peer.space(name.clone()).open().perform(&session).await?;
     assert_eq!(repo.did(), created.did());
     repo.upgrade().perform(&session).await?;
 
+    let registry = Subject::from(repo.did())
+        .registry()
+        .open()
+        .perform(&session)
+        .await?;
+    let identity = Identify.perform(&session).await?;
+    registry::record(&registry, &identity, "main", &session).await?;
+    let branches = registry::list(&registry, &identity, &session).await?;
+    assert!(branches.iter().any(|branch| branch.name.0 == "main"));
+
     let branch = repo.branch("main").open().perform(&session).await?;
+    // No peer keeps its state here, so there is nothing to find.
+    let found = spaces::find(&branch, &peer.did(), &name, &session).await?;
+    assert!(found.is_empty());
+    let secrets = secrets::secrets_of(&branch, &peer.did(), &session).await?;
+    assert!(secrets.is_empty());
+
     let fact = Fact {
         the: "user/name".parse()?,
         of: "user:1".parse()?,
