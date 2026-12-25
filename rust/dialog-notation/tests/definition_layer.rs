@@ -186,6 +186,52 @@ async fn it_finds_stored_facts_alone_in_a_layer() -> Result<()> {
     Ok(())
 }
 
+/// A read in a layer another premise binds finds stored facts alone, where
+/// the layer bound is the primary too and in every order of the premises,
+/// under `unless` as well.
+#[dialog_common::test]
+async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:n/name* text) :app.n/name)
+               (claim (:n/alias* text) :app.n/alias)
+               (claim (:n/at* entity) :app.n/at)
+               (deduce (?t :n/name* ?v) (?t :n/alias* ?v))
+               (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))
+               (assert (t:1 :n/at* :memory)) (assert (t:1 :n/at* :session))"#,
+        )
+        .await?;
+    notebook
+        .submit(r#"(assert (t:1 :n/name* "beside" :in :session))"#)
+        .await?;
+    let (at, read) = ("(?t :n/at* ?l)", "(?t :n/name* ?v :in ?l)");
+    for (relation, body, expected) in [
+        ("a", format!("{at} {read}"), vec!["beside", "stored"]),
+        ("b", format!("{read} {at}"), vec!["beside", "stored"]),
+        ("c", format!("(?l = :memory) {read}"), vec!["stored"]),
+        ("d", format!("{read} (?l = :memory)"), vec!["stored"]),
+        (
+            "e",
+            r#"(?t :n/alias* ?v) (?t :n/at* ?l) (unless (?t :n/name* ?v :in ?l))"#.into(),
+            vec!["derived"],
+        ),
+    ] {
+        notebook
+            .submit(&format!(
+                "(claim (:s/{relation}* text) :app.s/{relation}) (deduce (?t :s/{relation}* ?v) {body})"
+            ))
+            .await?;
+        let rows = answers(&mut notebook, &format!("(select (?t :s/{relation}* ?v))")).await?;
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|value| format!(r#"(t:1 :s/{relation}* "{value}")"#))
+            .collect();
+        assert_eq!(rows, expected, "{body}");
+    }
+    Ok(())
+}
+
 /// The second case of #1261: a rule beside a fold answers as the rule with
 /// the fold written out does, in each way of placing the fact folded.
 #[dialog_common::test]
