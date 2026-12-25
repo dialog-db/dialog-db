@@ -987,6 +987,8 @@ What this changes for you:
   and what a new revision takes of the one before it. Over a remote the first
   write of a relation some rule concludes fetches those rules' blocks, needed
   or not. What is read ahead in vain neither fails a commit nor holds it up.
+  So is what an effect reads of the entity that woke it, in the commit after
+  a pull.
 - Writing again the value stored already, where a rule concludes another over
   it, is a change once. Written again after that it makes no revision, so
   replicas whose effects write back what they read come to rest.
