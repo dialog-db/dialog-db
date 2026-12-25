@@ -18,11 +18,14 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
+use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -361,6 +364,112 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
         (1, false),
         "nothing of the transaction is written"
     );
+    Ok(())
+}
+
+/// The rules `branch` holds and does not read, as `dialog.rule/invalid`
+/// answers.
+async fn set_aside(branch: &Branch, operator: &Operator) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reason".into(), Term::var("reason"));
+    let predicate = serde_json::from_value(json!({
+        "with": { "reason": { "the": "dialog.rule/invalid", "as": "text:" } }
+    }))?;
+    let rows = branch
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    Ok(rows.iter().map(|row| row.entity().clone()).collect())
+}
+
+/// The rules the engine builds to read a concept by whose bodies
+/// [`DeductiveRule::decode`] refuses: one that folds a field by its
+/// `pick`, one that folds by `top`, and one that reads a relation into two
+/// fields.
+fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
+    let reading = |fields: Json| -> Result<DeductiveRule> {
+        let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": fields }))?;
+        Ok(DeductiveRule::selecting(&concept, &|_| true)?)
+    };
+    let label = json!({ "the": "doc/label", "as": "text:" });
+    Ok([
+        (
+            "ill-typed",
+            reading(json!({ "n": { "the": "doc/n", "as": "natural:", "pick": "max" } }))?,
+        ),
+        (
+            "undecodable",
+            reading(json!({ "state": {
+                "the": "doc/state",
+                "as": [{ "text:": "final" }, { "text:": "draft" }],
+                "pick": "top"
+            } }))?,
+        ),
+        ("ill-typed", reading(json!({ "a": label, "b": label }))?),
+    ])
+}
+
+/// A rule the engine builds to read by, whose body no release reads back,
+/// is stored by nobody: a commit asserting one is refused as ill-typed or
+/// undecodable, and nothing of it is written. One a peer stored is set
+/// aside and reported, and the branch reads and commits as before.
+#[dialog_common::test]
+async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
+    for (kind, rule) in unreadable()? {
+        assert!(DeductiveRule::decode(&rule.encode()).is_err());
+        let (operator, branch) = branch().await?;
+        let refused = branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await;
+        let Err(CommitError::InvalidRule {
+            rule: named,
+            reason,
+        }) = &refused
+        else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(*named, rule.this());
+        assert!(
+            match kind {
+                "ill-typed" => matches!(reason, RuleError::IllTyped { .. }),
+                _ => matches!(reason, RuleError::Undecodable { .. }),
+            },
+            "{reason:?}"
+        );
+        assert_eq!(written(&branch, &operator).await?, (0, false));
+
+        let mut peer = Changes::new();
+        (&rule).assert(&mut peer);
+        arrive(&branch, &operator, peer).await?;
+        assert_eq!(written(&branch, &operator).await?, (1, false));
+        assert_eq!(
+            set_aside(&branch, &operator).await?,
+            [rule.this()],
+            "it is reported, and no other"
+        );
+        let mut plain = Changes::new();
+        plain.associate(
+            "doc/label".parse()?,
+            "doc:2".parse()?,
+            Value::String("final".into()),
+            Cardinality::Many,
+        );
+        branch
+            .transaction()
+            .assert(plain)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        assert_eq!(written(&branch, &operator).await?, (1, true));
+    }
     Ok(())
 }
 
