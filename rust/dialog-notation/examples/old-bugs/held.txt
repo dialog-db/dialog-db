@@ -1,0 +1,13 @@
+# 1163
++ (claim (:c/name text) :xyz.c/name) (claim (:c/v* integer) :xyz.c/v)
+held (select (?t :c/name "a%"))
+held (select (?t :c/name "a%") (?t :c/v* (count ?n)))
+held (select (?t%x :c/name "a%") (?t%x :c/v* %))
+held (select (?t :c/v* (count ?n%)) (?t :c/name "a%"))
+held (select (count ?t) (?t :c/name "a%"))
+held (select (?t :c/v* (max ?n)) (?t :c/name "z%"))
+# 1163 one relation each
++ (claim (:c/name text) :xyz.c/name) (claim (:c/v* integer) :xyz.c/v)
+held (claim (:c/w%* integer) :xyz.c/w%)
+held (select (?t :c/w%* (count ?n)) (?t :c/name "a"))
+held (select (?t :c/w%* ?n) (?t :c/name "a"))

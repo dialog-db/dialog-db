@@ -433,3 +433,146 @@ async fn it_reports_the_rules_of_a_layer_the_query_does_not_name_polled_while_em
 {
     a_layer_declared_late(true, true).await
 }
+
+
+/// A layer standing at a tree this replica does not hold.
+#[dialog_common::test]
+async fn review_unread() -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let notes: Entity = "memory:notes".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    let mut pointer = Changes::new();
+    pointer.associate(
+        branch_revision_attr(),
+        notes.clone(),
+        Value::Entity("revision:nowhere".parse()?),
+        Cardinality::One,
+    );
+    pointer.associate(
+        branch_tree_attr(),
+        notes.clone(),
+        tree_value(&crate::TreeReference::from([7u8; 32])),
+        Cardinality::One,
+    );
+    arrive(&branch, env, pointer).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    for the in REPORTS {
+        let read: Result<Vec<PremiseRow>, _> = stack
+            .query()
+            .select(report_of(the)?)
+            .perform(env)
+            .try_vec()
+            .await;
+        let mut subscription = stack.subscription(report_of(the)?);
+        let polled = subscription.poll(env).await.map(|delta| delta.is_some());
+        println!("UNREAD {the}: read {read:?} polled {polled:?}");
+    }
+    Ok(())
+}
+
+/// What `the` derived by a rule reads as, beside a note of `memory:notes`.
+fn derived_beside() -> Result<PremiseQuery> {
+    let derived = AttributeQuery::new(
+        Term::from(QueryRelation::from("doc/r".parse::<Relation>()?)),
+        Term::<Entity>::var("of"),
+        Term::var("is"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::One),
+    )
+    .with_layer(Term::Constant(Value::Entity("memory:notes".parse()?)));
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Attribute(Box::new(derived)))],
+        ["of", "is"],
+    )?)
+}
+
+/// The blocks of a layer's tree arrive after the claim naming it, and then
+/// the head moves for something else.
+#[dialog_common::test]
+async fn review_blocks_late() -> Result<()> {
+    use dialog_common::Blake3Hash;
+    let (env, peer) = &test_session_with_peer().await;
+    let away = test_repo(env, peer).await;
+    let donor = away.branch("donor").open().perform(env).await?;
+    arrive(&donor, env, refused()?).await?;
+    donor.refresh(env).await?;
+    let with = donor.revision().expect("a revision");
+    let repo = test_repo(env, peer).await;
+    assert_ne!(repo.did(), away.did());
+    let notes: Entity = "memory:notes".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    arrive(&branch, env, at(&notes, None, &with)).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut subscriptions = Vec::new();
+    for the in REPORTS {
+        let mut subscription = stack.subscription(report_of(the)?);
+        println!(
+            "LATE {the} before: {:?}",
+            subscription.poll(env).await.map(|d| d.is_some())
+        );
+        subscriptions.push(subscription);
+    }
+    let root = Blake3Hash::from(*with.tree.hash());
+    for block in crate::helpers::reachable_blocks(env, &away.did(), [root]).await? {
+        let scope = |did: dialog_varsig::Did| {
+            dialog_effects::archive::prelude::ArchiveScope::new(dialog_capability::Subject::from(
+                did,
+            ))
+            .index()
+        };
+        let bytes = scope(away.did())
+            .get(block)
+            .perform(env)
+            .await?
+            .expect("held");
+        scope(repo.did()).put(bytes).perform(env).await?;
+    }
+    stack
+        .assert(
+            dialog_query::the!("doc/said")
+                .of("doc:1".parse::<Entity>()?)
+                .is("x".to_owned()),
+        )
+        .perform(env)
+        .await?;
+    for (subscription, the) in subscriptions.iter_mut().zip(REPORTS) {
+        let polled = subscription.poll(env).await.map(|d| d.is_some());
+        let read: Vec<PremiseRow> = stack
+            .query()
+            .select(report_of(the)?)
+            .perform(env)
+            .try_vec()
+            .await?;
+        println!(
+            "LATE {the} after: {polled:?} held {} read {}",
+            subscription.results().len(),
+            read.len()
+        );
+    }
+    let reopened = branch.stack().perform(env).await?;
+    let read: Vec<PremiseRow> = reopened
+        .query()
+        .select(report_of(REPORTS[0])?)
+        .perform(env)
+        .try_vec()
+        .await?;
+    println!("LATE reopened reads {}", read.len());
+    Ok(())
+}

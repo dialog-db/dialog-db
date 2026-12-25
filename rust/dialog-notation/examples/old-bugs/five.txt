@@ -1,0 +1,28 @@
+# 1388 equal rows
++ (claim (:z/a* any) :app.z/m) (claim (:z/i* integer) :app.z/m) (claim (:z/n* natural) :app.z/m) (claim (:z/f* float) :app.z/m) (claim (:o/x* any) :app.o/x) (claim (:o/n* any) :app.o/n)
+raw app.z/m p:1 f:1.25 many
+raw app.z/m p:1 f:1.5 many
+> (select (?p :z/i* ?n))
+> (select (?p :z/i* 1))
+> (select (?p :z/i* _))
+> (select (?p :z/a* ?n))
+> (select (?p :z/f* ?n))
+live (select (?p :z/i* ?n))
+live (select (?p :z/i* _))
+> (retract (p:1 :z/a* 1.25))
+> (select (?p :z/i* ?n))
+> (select (?p :z/i* _))
+> (retract (p:1 :z/a* 1.5))
+> (select (?p :z/i* ?n))
+> (select (?p :z/i* _))
+# 1388 layers
++ (claim (:z/i* integer) :app.z/m)
++ (assert (p:1 :z/i* 1)) (assert (p:1 :z/i* 1 :in memory:a)) (assert (p:1 :z/i* 1 :in :session))
+> (select (?p :z/i* 1))
+> (select (?p :z/i* 1 :in _))
+> (select (?p :z/i* ?n :in _))
+> (select (?p :z/i* 1 :in ?l))
+live (select (?p :z/i* 1 :in _))
+> (retract (p:1 :z/i* 1))
+> (retract (p:1 :z/i* 1 :in memory:a))
+> (retract (p:1 :z/i* 1 :in :session))

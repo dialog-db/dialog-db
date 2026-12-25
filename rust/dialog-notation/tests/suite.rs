@@ -220,6 +220,8 @@ mod optional;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "older_reports.rs"]
+mod older_reports;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "own_name.rs"]
@@ -348,6 +350,8 @@ mod written_constants;
 mod written_number_heads;
 #[path = "written_types.rs"]
 mod written_types;
+#[path = "zz_triage.rs"]
+mod zz_triage;
 
 /// Each file of `tests` is a module above.
 #[cfg(not(target_arch = "wasm32"))]

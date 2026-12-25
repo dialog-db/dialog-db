@@ -1,0 +1,146 @@
+# 1044
++ (claim (:v/n natural) :xyz.v/n) (claim (:v/i integer) :xyz.v/i) (claim (:v/f float) :xyz.v/f) (claim (:v/f32 float32) :xyz.v/f32) (claim (:v/t text) :xyz.v/t)
++ (assert (x:1 :v/n 2 :v/i 2 :v/f 2.0 :v/f32 2.0 :v/t "t")) (assert (x:2 :v/n 5 :v/i -5 :v/f 1.0e25 :v/f32 0.5)) 
+forms ?v | ?p | (?p :v/f ?v) ;; (?v < 1e20)
+forms ?v | ?p | (?p :v/f ?v) ;; (?v > 1e20)
+forms ?v | ?p | (?p :v/f ?v) ;; (?v > 1.0e20)
+forms ?v | ?p | (?p :v/f ?v) ;; (?v > 1e-46)
+forms ?v | ?p | (?p :v/f32 ?v) ;; (?v < 1e39)
+forms ?v | ?p | (?p :v/n ?v) ;; (?v < 1e20)
+forms ?v | ?p | (?p :v/n ?v) ;; (?v = 2.0)
+forms ?v | ?p | (?p :v/i ?v) ;; (?v = 2.0)
+forms ?h | ?p | (?p :v/t ?t) ;; (?h = 1) ;; (?h = true)
+# 1067
++ (claim (:a/n natural) :xyz.a/n) (claim (:r/n natural) :xyz.r/n) (claim (:r/f float) :xyz.r/f) (claim (:r/f32 float32) :xyz.r/f32)
++ (assert (x:1 :a/n 3 :r/n 5 :r/f 2.5)) (assert (x:2 :a/n 3 :r/n 6 :r/f 2.0))
++ (concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))
++ (concept (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r))
+> (select (?p :c/s {:v 4}))
+> (select (?p :c/s {:v ?v}))
+forms ?w | ?p | (?p :c/s {:v ?v}) ;; (?p :r/n ?w) ;; ({:of ?v :with 1} math/sum ?w)
+forms ?w | ?p | (?p :c/q {:v ?v}) ;; (?p :r/f ?w) ;; ({:of ?v :with 1} math/sum ?w)
+forms ?w | ?p | (?p :c/s {:v ?v}) ;; ({:of ?v :with 1} math/sum ?w)
+# 1074
++ (claim (:a/n natural) :xyz.a/n) (claim (:a/i integer) :xyz.a/i) (claim (:a/any any) :xyz.a/any) (claim (:r/f32 float32) :xyz.r/f32) (claim (:r/f float) :xyz.r/f)
++ (concept (?p :c/u {:v ?r}) (?p :a/any ?r))
++ (assert (n:1 :a/n 3 :a/i 3 :a/any 3 :r/f 3.0 :r/f32 3.0)) (assert (n:2 :a/n 4 :a/i -3 :a/any "x" :r/f 0.5 :r/f32 0.5)) (assert (n:3 :a/any 0.5))
+forms ?x | ?p | (?p :a/n ?x) ;; (?q :a/i ?y) ;; (?x = ?y)
+forms ?v | ?p | (?p :c/u {:v ?v}) ;; (?q :r/f32 ?v)
+forms ?v | ?p | (?p :c/u {:v ?v}) ;; (?q :r/f ?v)
+# 1080
++ (claim (:a/any any) :xyz.a/any) (claim (:r/f32 float32) :xyz.r/f32) (claim (:r/f float) :xyz.r/f) (claim (:d/n natural) :xyz.d/n) (claim (:s/n natural) :xyz.s/n)
++ (deduce (?p :d/n ?r) (?p :a/any ?r))
+raw xyz.a/any x:9 n:16777217
+raw xyz.s/n x:9 n:16777217
+raw xyz.r/f32 y:10 n:16777217
+raw xyz.a/any x:8 n:9007199254740993
+raw xyz.s/n x:8 n:9007199254740993
+raw xyz.r/f y:11 n:9007199254740993
+> (select (?p :d/n 16777217))
+forms ?v | ?p | (?p :d/n ?v) ;; (?q :r/f32 ?v)
+forms ?v | ?p | (?p :s/n ?v) ;; (?q :r/f32 ?v)
+forms ?v | ?p | (?p :d/n ?v) ;; (?q :r/f ?v)
+forms ?v | ?p | (?p :s/n ?v) ;; (?q :r/f ?v)
+# 1111
++ (claim (:a/f32 float32) :xyz.a/f32) (claim (:a/f float) :xyz.a/f)
++ (assert (x:1 :a/f32 0.1 :a/f 0.1)) (assert (x:2 :a/f32 0.5 :a/f 0.5)) 
+forms ?v | ?p | (?p :a/f32 ?x) ;; ({:of ?x :with 1} math/sum ?v) ;; (?v = 1.1)
+forms ?v | ?p | (?p :a/f32 ?x) ;; ({:with 1 :of ?x} math/sum ?v) ;; (?v = 1.1)
+forms ?v | ?p | (?p :a/f ?x) ;; ({:of ?x :with 1} math/sum ?v) ;; (?v = 1.1)
+forms ?v | ?p | (?p :a/f ?x) ;; ({:with 1 :of ?x} math/sum ?v) ;; (?v = 1.1)
+forms ?v | ?p | (?p :a/f ?x) ;; ({:of ?x :with 1} math/sum ?v) ;; (?w = 1.1) ;; (?v = ?w)
+forms ?x | ?p | (?p :a/f ?x) ;; ({:of ?x :with 1} math/sum 1.1)
+forms ?x | ?p | (?p :a/f32 ?x) ;; ({:of ?x :with 1} math/sum 1.1)
+# 1124
++ (claim (:a/n8 natural8) :xyz.a/n8) (claim (:a/n natural) :xyz.a/n)
++ (assert (x:1 :a/n8 3 :a/n 3)) (assert (x:2 :a/n8 0 :a/n 0)) (assert (x:3 :a/n8 3 :a/n 4)) (assert (x:4 :a/n 7)) (assert (x:6 :a/n8 7))
+raw xyz.a/n8 x:5 n:300
+raw xyz.a/n x:5 n:0
+raw xyz.a/n8 x:7 n:300
+raw xyz.a/n x:7 n:300
+forms ?y | ?q | (?q :a/n8 (option ?y)) ;; (?q :a/n ?y)
+forms ?y | ?q | (?q :a/n8 ?y) ;; (?q :a/n (option ?y))
+# 1135
++ (claim (:a/n natural) :xyz.a/n) (claim (:a/f float) :xyz.a/f)
++ (assert (x:1 :a/n 4 :a/f 4.3)) (assert (x:2 :a/n 4 :a/f 4.0)) (assert (x:5 :a/n 3 :a/f 3.0))
+forms ?y | ?q | (?q :a/n ?y) ;; (_ claim/one {:the :xyz.a/f :of ?q :is ?y})
+forms ?y | ?q | (?q :a/n ?y) ;; (_ claim/one {:the :xyz.a/f :of ?q :is (option ?y)})
+forms ?y | ?q | (?q :a/n ?y) ;; (_ claim/one {:the :xyz.a/f :of ?q :is (option (float ?y))})
+forms ?y | ?q | (?q :a/n ?y) ;; (_ claim/one {:the :xyz.a/f :of ?q :is (float ?y)})
+forms ?y | ?q | (?q :a/n ?y) ;; (?q :a/f ?y)
+# 1142
++ (claim (:a/s float32) :xyz.a/s) (claim (:a/i integer) :xyz.a/i) (claim (:a/n natural) :xyz.a/n) (claim (:a/f float) :xyz.a/f) (claim (:a/f64 float64) :xyz.a/f64) (claim (:a/u any) :xyz.a/u) (claim (:a/t text) :xyz.a/t)
+raw xyz.a/s x:1 f:3.0
+raw xyz.a/i x:1 i:3
+raw xyz.a/f64 x:1 f:3.0
+raw xyz.a/s x:4 f:3.5
+raw xyz.a/i x:4 i:3
+raw xyz.a/f64 x:4 f:3.5
+raw xyz.a/f x:5 f:2.5
+raw xyz.a/u x:5 n:2
+raw xyz.a/u x:1 n:3
+raw xyz.a/f x:1 f:3.0
+raw xyz.a/u x:4 t:u
+raw xyz.a/t x:1 t:t
+raw xyz.a/t x:4 t:t
+raw xyz.a/t x:5 t:t
+forms ?x | ?p | (?p :a/s ?x) ;; (?p :a/i ?x)
+forms ?x | ?p | (?p :a/s ?x) ;; (?p :a/i ?y) ;; (?x = ?y)
+forms ?x | ?p | (?p :a/f64 ?x) ;; (?p :a/i ?x)
+forms ?x | ?p | (?p :a/f ?x) ;; (?p :a/i ?x)
+forms ?t | ?p | (?p :a/t ?t) ;; (?p :a/f (option ?y)) ;; (?p :a/u ?y)
+# 1152
++ (claim (:a/i integer) :xyz.a/i) (claim (:a/f float) :xyz.a/f)
++ (assert (x:1 :a/i 3 :a/f 3.0)) (assert (x:2 :a/i -3 :a/f -3.0)) (assert (x:3 :a/i 3 :a/f 3.5))
+forms ?y any | ?p | (?p :a/i ?x) ;; (?p :a/f ?y) ;; (?x = ?y)
+forms ?y integer | ?p | (?p :a/i ?x) ;; (?p :a/f ?y) ;; (?x = ?y)
+forms ?y float | ?p | (?p :a/i ?x) ;; (?p :a/f ?y) ;; (?x = ?y)
+forms ?x any | ?p | (?p :a/i ?x) ;; (?x = 3.5)
+# 1156
++ (claim (:a/n natural) :xyz.a/n) (claim (:a/i integer) :xyz.a/i) (claim (:a/f float) :xyz.a/f) (claim (:a/t text) :xyz.a/t) (claim (:s/n8 natural8) :xyz.s/n8) (claim (:rec/r {:a integer}) :xyz.rec/r)
++ (concept (?p :k/c {:x ?x}) (?p :a/i ?x))
++ (assert (x:1 :a/n 3 :a/i 3 :a/f 1.0e20 :a/t "t" :s/n8 3 :rec/r {:a 3})) (assert (x:4 :a/n 4 :a/i 3 :a/f 0.5 :a/t "3" :s/n8 4 :rec/r {:a 4}))
+forms ?x | ?p | (?p :a/t ?x) ;; (?x = 3)
+forms ?x | ?p | (?p :s/n8 ?x) ;; (?x = 300)
+forms ?x | ?p | (?p :k/c {:x ?x}) ;; (?x = 3)
+forms ?x | ?p | (?p :rec/r {:a ?x}) ;; (?x = 3)
+forms ?x | ?p | (?p :a/f ?x) ;; (?x = 1e20)
+forms ?y | ?p | (?p :a/i ?x) ;; ({:of ?x :with 1} math/sum ?y) ;; (?y = 3.5)
+forms ?x | ?p | (?p :a/i ?x) ;; (== ?x is: 3)
+forms ?x | ?p | (?p :a/i ?x) ;; (?x = 1e30)
+# 1241
++ (claim (:c/v* integer) :xyz.c/v)
++ (concept (?x :k/w ?v) (?x :c/v* (max ?v)))
++ (concept (?x :k/s* ?v) (?x :c/v* ?v))
++ (assert (x:1 :c/v* 5)) (assert (x:1 :c/v* 3)) (assert (x:2 :c/v* 7))
+> (select (?t :k/w ?v))
+> (select (?t :k/w 5))
+> (select (?t :k/s* 5))
+> (select (?t :k/s* (max ?v)))
+forms ?n | ?t | (?t :k/w 5) ;; (?t :c/v* ?n)
+forms ?n | ?t | (?t :k/s* (max ?n)) ;; (?t :c/v* _)
+# 1251
++ (claim (:c/s text) :xyz.c/s) (claim (:c/t text) :xyz.c/t) (claim (:c/i integer) :xyz.c/i) (claim (:c/f float) :xyz.c/f) (claim (:c/a any) :xyz.c/a) (claim (:out/f float) :xyz.out/f)
++ (assert (c:1 :c/s "s" :c/t "tt" :c/i 2 :c/f 2.0 :c/a 2))
+perms (select %) || (?c :c/s ?z) ;; (?n = 1.5) ;; (?c :c/i ?a) ;; ({:of ?a :with 1} math/sum ?b) ;; (?n = ?b) ;; ({:of ?n :with 1} math/sum ?r)
+perms (select %) || (?c :c/s ?z) ;; (?c :c/f ?a) ;; (?n = ?a) ;; (?c :c/t ?b) ;; (?b text/length ?n) ;; ({:of ?n :by 2} math/quotient ?r)
+perms (deduce (?c :out/f ?n) %) || (?c :c/s ?z) ;; (?c :c/a ?n) ;; (?c :c/t ?a) ;; (?a text/length ?n)
+perms (select %) || (?n = ?a) ;; (?c :c/i ?a) ;; (?n = ?b) ;; (?c :c/t ?b)
+perms (select %) || (?c :c/f ?n) ;; (?n = 1.5) ;; (?n = 5)
+perms (select %) || (?c :c/a ?n) ;; (?n = "a") ;; (?n = :todo)
+perms (select %) || (?c :c/i ?n) ;; (?n = "x") ;; ({:of ?n :with 1} math/sum ?r)
+perms (deduce (?c :out/f ?n) %) || (?c :c/i ?a) ;; (?n = ?a) ;; (?n = ?b) ;; (?c :c/t ?b)
+# 1274
++ (claim (:a/n natural) :xyz.a/n) (claim (:a/i integer) :xyz.a/i) (claim (:a/t text) :xyz.a/t) (claim (:n/f float) :xyz.n/f) (claim (:m/out* any) :xyz.m/out) (claim (:go/go entity) :xyz.go/go)
++ (assert (x:1 :a/n 3 :a/i 3 :a/t "t" :n/f 1.5)) (assert (x:3 :a/i -3 :n/f 2.5))
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/n ?x)) ;; (?x = -3)
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/n ?x)) ;; (?x = 1.5)
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/i ?x)) ;; (?x = 1.5)
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/n ?x)) ;; (?x = "u")
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/t ?x)) ;; (?x = 3)
+forms ?z | ?p | (?p :a/t ?z) ;; (unless (?p :a/n -3))
+forms ?f | ?n | (?n :n/f ?f) ;; (?k = 3.5) ;; (unless (?n :a/i ?k))
+forms ?f | ?n | (?n :n/f ?f) ;; (?k = 3.5) ;; (?j = ?k) ;; (unless (?n :a/i ?j))
+forms ?x | ?p | (?p :a/i ?x) ;; (unless (?p :a/n ?x)) ;; (?x = -3)
+perms (effect (_ :go/go! ?p) % (assert (?p :m/out* 1))) || (?p :n/f ?f) ;; (?k = 3.5) ;; (unless (?p :a/i ?k))
+perms (induce {:when #{(_ :go/go! ?p) %} :assert #{(?p :m/out* 1)}}) || (?p :n/f ?f) ;; (?k = 3.5) ;; (unless (?p :a/i ?k))

@@ -1,0 +1,6 @@
+# 1067
++ (claim (:a/i integer) :xyz.a/i)
++ (assert (x:1 :a/i 3)) (assert (x:2 :a/i 5))
++ (concept (?p :c/s {:v ?r}) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?r))
+forms ?z integer | ?p | (?p :c/s {:v ?v}) ;; ({:of ?v :with 1} math/sum ?z)
+forms ?z integer | ?p | (?p :c/s {:v (integer ?v)}) ;; ({:of ?v :with 1} math/sum ?z)

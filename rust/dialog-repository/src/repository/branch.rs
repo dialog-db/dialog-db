@@ -205,6 +205,8 @@ mod missed_cycle_tests;
 #[cfg(test)]
 mod named_layer_tests;
 #[cfg(test)]
+mod old_bugs_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
@@ -309,6 +311,8 @@ mod unparsed_key_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod variable_relation_tests;
+#[cfg(test)]
+mod zz_triage_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
