@@ -326,15 +326,16 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             ] {
                 notebook.submit(&line).await?;
             }
-            // A select starts with a fact.
-            if !order[0].starts_with("(?c ") {
-                continue;
-            }
-            let selected = notebook.submit(&format!("(select {body})")).await?.0;
             let ruled = notebook.submit("(select (?c :o/v* ?n))").await?.0;
+            // A select starts with a fact.
+            let selected = match order[0].starts_with("(?c ") {
+                true => notebook.submit(&format!("(select {body})")).await?.0,
+                false => ruled.clone(),
+            };
             let folded = notebook
                 .submit(&format!("(select (?c :o/top (max ?n)) {body})"))
-                .await?.0;
+                .await?
+                .0;
             let mut sent = Vec::new();
             for thing in ["c:1", "c:2", "c:3", "c:4"] {
                 let view = format!("(select ({thing} :o/view {{:html ?h}}))");
@@ -349,7 +350,9 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                 }
             }
             if folded.len() != ruled.len() || sent.len() != ruled.len() || ruled.is_empty() {
-                wrong.push(format!("{body}: rule {ruled:?}, fold {folded:?}, sent {sent:?}"));
+                wrong.push(format!(
+                    "{body}: rule {ruled:?}, fold {folded:?}, sent {sent:?}"
+                ));
             }
             every.insert((subjects(&selected), ruled, folded, sent));
         }

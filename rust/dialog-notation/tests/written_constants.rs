@@ -139,7 +139,12 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
             if first == second {
                 continue;
             }
-            for (from, to) in [("k/e", "k/x"), ("k/x", "k/e"), ("k/x", "k/y"), ("k/e", "k/e")] {
+            for (from, to) in [
+                ("k/e", "k/x"),
+                ("k/x", "k/e"),
+                ("k/x", "k/y"),
+                ("k/e", "k/e"),
+            ] {
                 let mut text = String::from(
                     "(claim (:c/go any) :xyz.c/go) (claim (:out/v* any) :xyz.out/v)
                      (claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)

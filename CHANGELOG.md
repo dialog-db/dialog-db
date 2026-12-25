@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A field a rule concludes into elects among the values of the type asked for
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
+[#1530](https://github.com/dialog-db/dialog-db/issues/1530).
+
+A field of one value may hold `1` and then `"x"`, and a read for a number
+answers `1`. Once a rule concluded into the same relation, the read elected
+`"x"` before it looked at the type, and found nothing.
+
+What this changes for you:
+
+- With `1` and then `"x"` stored in `:k/e`, and a `deduce` that concludes
+  `:k/e`, `(?t :k/e ?v) (?v = 1)` and `(?t :k/e 1)` answer `1` in a rule, a
+  concept, an effect and an `induce`, as they do where no rule concludes there.
+  `unless` over such a read no longer holds.
+- The same goes for a written entity or text, and for a blank with a type,
+  `(?t :k/e (integer _))`.
+- A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
+
+Why: that a rule may conclude a relation should not change what a stored value
+of it answers.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. A stored rule with such
+a read answers by this once it is read by this release, so a replica of an older
+release may derive differently until it is upgraded.
+
 ### A window over a keyed list reads the entries of the window, however it is written
 
 [#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
@@ -742,10 +770,6 @@ What this changes for you:
   :a)`, the value does.
 - To ask whether the value elected among every type is `:a`, read it in a rule
   of its own and compare what that concludes.
-- Not yet so where a rule concludes into the relation read
-  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
-  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
-  = 1)` holds in a select and not in a rule, an effect or an `induce`.
 - A tie refuses nothing it did not refuse: a constant no value of the
   variable's type equals holds of no row, as before.
 
