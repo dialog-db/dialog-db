@@ -118,7 +118,9 @@ pub fn quarantined_attr() -> CorpusRelation {
 /// release reads is waiting for `Branch::upgrade_rules`; one in a newer
 /// format, for a newer release; one that does not decode, or is stored
 /// under an identity it does not hash to, is not a rule. None of them
-/// is evaluated, and no query fails over one. Never stored: a branch
+/// is evaluated, and no query fails over one. Where such a body stands
+/// beside the rule's own, the rule is evaluated as if it were not there,
+/// and the reason begins with `beside`. Never stored: a branch
 /// answers it from the rule bodies its layers hold.
 pub fn invalid_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/invalid").into());
@@ -138,7 +140,9 @@ pub fn dormant_attr() -> CorpusRelation {
 
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
-/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`). It answers
+/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`), and `beside`
+/// for another body stored under the entity of a rule that is evaluated
+/// by its own. It answers
 /// every rule `dialog.rule/invalid` and `dialog.rule/quarantined` answer,
 /// as one kind of thing: a rule that did not compile here. Never stored:
 /// a branch answers it from the rules its layers hold.

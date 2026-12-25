@@ -334,7 +334,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    branch.revision.resolve().perform(env).await?;
+                    super::resolve_readable(&branch.revision, env).await?;
                 }
                 done => return done,
             }
@@ -390,7 +390,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                branch.revision.resolve().perform(env).await?;
+                super::resolve_readable(&branch.revision, env).await?;
             }
         }
 
@@ -400,7 +400,9 @@ where
         // publish fail with `VersionMismatch` rather than silently overwriting
         // it — the caller refreshes and retries. See `Cell::checkpoint`. The
         // revision built on and the version CAS'd against are one read of
-        // the cell, so they name the same head.
+        // the cell, so they name the same head. A head this release
+        // cannot read is not built on, however this handle came to hold it.
+        super::readable(&branch.revision)?;
         let pinned = branch.revision.edition();
         let base_version = pinned.as_ref().map(|edition| edition.version.clone());
         let head = branch.revision.checkpoint_at(base_version.clone());
@@ -453,7 +455,7 @@ where
             // `VersionMismatch` any other stale write gets, so the caller
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
-                branch.revision.resolve().perform(env).await?;
+                super::resolve_readable(&branch.revision, env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {
@@ -721,7 +723,7 @@ where
             + 'static,
     {
         let source = self.view;
-        let base_revision = source.revision().cloned();
+        let base_revision = source.revision();
         let changes = self.changes;
 
         // If the line tracks a remote upstream, commits must be able
@@ -748,7 +750,7 @@ where
         let (line_entity, origin) = line(&profile, &issuer);
         // An amend writes more under the version it amends; anything else
         // mints the successor of its base.
-        let version = match (&self.amend, base_revision.as_ref()) {
+        let version = match (&self.amend, base_revision) {
             (Some(_), Some(base)) => {
                 let amended = base.version();
                 // Only the actor that minted a staged revision may amend
@@ -781,7 +783,7 @@ where
         // commits and queries already fetched (and blocks the persist below
         // seeds), instead of re-fetching everything into a cache that dies
         // with this commit.
-        let mut tree = match (self.rebuild, base_revision.as_ref()) {
+        let mut tree = match (self.rebuild, base_revision) {
             (Some(rebuilt), _) => rebuilt,
             (None, Some(base)) => {
                 let tree = Index::at(subject.clone(), NodeHash::from(*base.tree.hash()));
@@ -910,7 +912,7 @@ where
             // The batch wrote nothing, so its spine still persists as the
             // base's root: hand it back for the next commit to append to.
             batch.release();
-            return Ok(Outcome::Unchanged(base));
+            return Ok(Outcome::Unchanged(base.clone()));
         }
 
         // An amend replaces its base in place: the revision keeps its
@@ -919,7 +921,7 @@ where
         // batch. The record is already in the tree; the batch folded its
         // history into what the base recorded.
         if let Some(Amended { record, context }) = self.amend {
-            let Some(mut revision) = base_revision else {
+            let Some(mut revision) = base_revision.cloned() else {
                 return Err(CommitError::Amend(
                     "there is no revision to amend".to_string(),
                 ));
@@ -951,8 +953,8 @@ where
         // `common_ancestor` — see `dialog_corpus::history::extend_skips`)
         // is lifted from the parent's recorded table, read out of the base
         // tree through the line's shared node cache.
-        let parent = base_revision.as_ref().map(Revision::version);
-        let skips = match base_revision.as_ref() {
+        let parent = base_revision.map(Revision::version);
+        let skips = match base_revision {
             Some(base) => {
                 let history = TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records());
@@ -975,15 +977,13 @@ where
             region,
             context,
         } = successor(
-            base_revision.as_ref(),
+            base_revision,
             version,
             &source.contexts(),
             &subject,
             &store,
             || {
-                let base = base_revision
-                    .as_ref()
-                    .expect("only a commit with a parent walks its history");
+                let base = base_revision.expect("only a commit with a parent walks its history");
                 TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records())
             },
@@ -994,7 +994,7 @@ where
         // record must enter the tree before the root is final); until then
         // it carries the tree the commit started from — the base revision's
         // root, or the derived empty tree for a genesis commit.
-        let starting_tree = match base_revision.as_ref() {
+        let starting_tree = match base_revision {
             Some(base) => base.tree.clone(),
             None => TreeReference::from(
                 *Index::empty_root(batch.manifest())
@@ -1003,7 +1003,9 @@ where
             ),
         };
         let mut revision = match base_revision {
-            Some(base) => base.advance(starting_tree, line_entity.clone(), issuer),
+            Some(base) => base
+                .advance(starting_tree, line_entity.clone(), issuer)
+                .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
         debug_assert_eq!(revision.version(), version);
