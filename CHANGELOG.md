@@ -30,7 +30,8 @@ What this changes for you:
 - A bound written out narrows the read as one that a variable holds does, from
   either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
   reads 100 rows, and 450.
-- The order of the premises no longer decides what such a rule reads. The
+- The order of the premises decides less of what such a rule reads. It still
+  does where two ways to go on cost the same by the planner's count. The
   premises that lead to a bound of the key are read before the list, unless they
   read the entries' own members. So are those that name the list, where the
   bound is written out or is of the same thing: the page a window is of names
