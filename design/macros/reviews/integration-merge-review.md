@@ -128,3 +128,53 @@ takes the relation from `TypedRecursion` rightly, from reading.
 
 Set patterns (#1659, #1685) are not joined at this commit, so
 `(option ?x)` is not looked at here.
+
+## The third merge, at `0fa6d1772`
+
+`claude/project-thread-b95erw`: set patterns to `f8b9c894d`, the approval of two
+rules (#1691) at `0d90746dd`, and the fixes to T1 to T4. The probe is
+`probes/parts-against-constants.rs`. "Ran" is a test on both evaluators unless
+it says otherwise.
+
+T1, T3 and T4 hold (ran). T2 holds for the test itself, see U2. `unless` over a
+variable a form leaves out holds as settled (ran by the default evaluator, 17
+rules over 11 forms; the engine refuses a key a form may leave out, as listed).
+The merge of tuples with set patterns: 5 rules over 13 forms, no `[ ]` taken for
+a `( )` or the other way (ran). V1 to V3 of the approval are as they were, since
+the merge takes the commit they were found in.
+
+### U1. A part compared with a constant never matches (ran, both evaluators)
+
+    (deduce (?f :syntax/expansion* `(app/yes))
+      (?f :syntax/form `(app/a ?x))
+      (?x = 1))
+
+is accepted and concludes nothing of `(app/a 1)`. The same for `:k`, `"s"`,
+`true`, `1.0` and `[1]`, for `(1 = ?x)`, for `(?z = 1) (?x = ?z)`, for
+`(?x > 1)`, also beside `(integer ?x)`, and for `(?xs collection/member 1)`.
+Under `unless` each always holds, so `(unless (?x = 1))` lets 1 through. By the
+engine `({:of ?x :with 1} math/sum ?y)` never holds either; the default
+evaluator refuses it.
+
+A part is kept as the value of a form and a constant in a premise is a plain
+value, so the two are never equal. ``(?x = `1)`` works, by both. Its `unless`
+and ``(?xs collection/member `1)`` are refused as not supported yet, so a rule
+that means "any part but 1" has no spelling that works, and the one an author
+tries first is accepted and does the opposite.
+
+It is the fault T1 was: a test that can never hold is accepted. `(integer ?x)`
+now reads a part by its value, and `(?x = 1)` beside it does not. Reading a
+constant compared with a part as that constant's form would settle equality and
+`collection/member`; a comparison or a formula over a part has to be read by its
+value or refused. Probably older than this merge: I did not run it on an older
+head.
+
+### U2. A map's key passes `keyword` and is written as a bare name (ran, default evaluator)
+
+``(app/a 0 {?k ?v})`` over `(app/a 0 {:k 1})`, with `(keyword ?k)`, fits.
+Written out by ``(app/o ?k ?v)`` it gives `(app/o k 1)` and not `(app/o :k 1)`.
+And ``(app/a {?k ?v} ?k)`` fits `(app/a {:k 1} k)` and not `(app/a {:k 1} :k)`.
+Put back as a key it is right. If a key is a keyword to a test it should be one
+where it is written and compared.
+
+Not run: the branch's own suites, wasm, and the cost.
