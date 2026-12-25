@@ -956,6 +956,9 @@ mod layer_merge_tests;
 #[cfg(test)]
 mod cold_layer_merge_tests;
 
+#[cfg(test)]
+mod merge_order_tests;
+
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
 // no remote a browser reaches is provisioned for these tests. On wasm
