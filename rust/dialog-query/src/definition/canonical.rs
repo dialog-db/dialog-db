@@ -93,7 +93,7 @@ impl Definition {
 enum Mode {
     /// A list is a form of the grammar.
     Plain,
-    /// Under a quasiquote: a list is data, but one that opens with `unquote`.
+    /// Under a quasiquote: a list is data, whatever it opens with.
     Quoted,
 }
 
@@ -128,7 +128,6 @@ fn renamed(
         _ if !composite.is_list() => mode,
         (Mode::Plain, Some(word::QUOTE)) => return Ok(Draft::Value(value.clone())),
         (Mode::Plain, Some(word::QUASIQUOTE)) => Mode::Quoted,
-        (Mode::Quoted, Some(word::UNQUOTE)) => Mode::Plain,
         _ => mode,
     };
     let mut replaced = Vec::with_capacity(items.len());

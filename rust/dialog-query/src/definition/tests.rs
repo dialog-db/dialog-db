@@ -1044,10 +1044,7 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
     };
     let rules = [
         (fact("_", ":a/b", "{0}", "[{1} (text {2}) ... {3}]"), 4),
-        (
-            fact("_", ":a/b", "{0}", "`({1} ~(text {2}) (quote {3}))"),
-            4,
-        ),
+        (fact("_", ":a/b", "{0}", "`({1} (text {2}) (quote {3}))"), 4),
         (
             fact(
                 "{1}",
