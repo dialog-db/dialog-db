@@ -27,7 +27,7 @@ use dialog_baseline::repo::{DialogRepo, VolatileRepo};
 use dialog_baseline::se::{SeLog, se_instructions};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::Corpus;
-use dialog_corpus::{Instruction, Relation, Selector};
+use dialog_corpus::{Relation, Selector};
 use dialog_repository::TransactionBatch;
 
 fn txn_count() -> usize {
