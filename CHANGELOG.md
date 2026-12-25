@@ -242,6 +242,47 @@ What this changes for you:
 Why: what a claim may declare, a read has to be able to name, or the claim
 cannot be read once its name is shared.
 
+### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
+
+[#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
+[#1055](https://github.com/dialog-db/dialog-db/issues/1055) and
+[#1493](https://github.com/dialog-db/dialog-db/issues/1493).
+
+A definition that folds in a premise, `(?b :board/score* (count ?n))`,
+stores the fold as a rule of its own, under `dialog.n.f.<hash>/count`. The
+hash was of the read as written, without the type it reads values as, and
+nothing compared a rule stored there with its name. So a peer could store
+another rule, or a fact, under the name and change every count read by it,
+and nobody could retract that rule. Two sessions that claimed one attribute at
+two types shared one name, and each counted what the other's rule read as
+well.
+
+Now the hash is of the rule itself, and a rule is a fold only where the
+name is made from it.
+
+What this changes for you:
+
+- A rule that concludes a fold's relation and is not that fold is refused
+  where a commit writes it, `CommitError::InvalidRule` with
+  `RuleError::Reserved`. One a peer stored is set aside and listed under
+  `dialog.rule/invalid`, and every count answers as before.
+- `(retract rule:…)` of such a rule works. It was refused,
+  `ApplyError::Generated`, as the fold's own rule still is.
+- A fact stored under any relation of the notation's own (`dialog.n`)
+  answers nothing. A commit already refused one; one a peer wrote was
+  added to the counts.
+- A `count` of a `text` claim no longer counts what another session's `any`
+  claim of the same attribute holds.
+- A document that writes the short name of a fold, `:fold-<hash>/count`, is
+  refused, `Error::Reserved`. A name of your own such as
+  `:fold-line/count` is not one.
+- New: `dialog_query::notation::fold` (`name`, `names`, `is_fold`) and
+  `dialog_query::notation::is_own`.
+
+Why: what a count answers must not depend on what a peer chose to store
+under its name, and the name can now be checked from the rule's bytes
+alone.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
@@ -4353,6 +4394,28 @@ What this changes for you:
 Why: data a peer writes must never break a working replica, and what
 the checker accepts must run.
 
+### A sync does not ask a remote for a layer's tree the remote just served it
+
+For [#1348](https://github.com/dialog-db/dialog-db/issues/1348).
+
+A push that moves a durable layer sends what the layer's new tree adds over the
+one the remote held, once it knows the remote holds that one. It asked by
+fetching the root of the tree and dropping it. When the sync had just read that
+root from the same remote, it fetched it twice. It now takes the first as the
+answer.
+
+What this changes for you:
+
+- A `Stack::sync` that pulls and pushes a layer another replica moved takes one
+  request and one round trip less for it.
+- The remote is still asked when the root came from the local store, from a
+  cache or from another remote, or when the sync pulled nothing. A plain push
+  asks as before.
+- `hydrate` asks that its environment `Holds`. A peer does.
+
+Why: a remote holds a block only with every block under it, so a remote that
+served the root holds the tree.
+
 ### A rule reading a keyed collection sees the entries another rule concludes into it
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
@@ -4400,6 +4463,24 @@ accepted and answered less than the same read in a select.
   the upgrade with nothing run, and v0.5.0 reads the rules this release
   stores as before (it answers their keyed reads from written entries
   alone).
+
+### `(max ?v)` and `(min ?v)` read a relation that is derived from itself
+
+[#1477](https://github.com/dialog-db/dialog-db/pull/1477), for [#1378](https://github.com/dialog-db/dialog-db/issues/1378).
+
+`(?x :k/r* (max ?v))` in a rule's body, where a rule of `:k/r*` reads `:k/r*`,
+picks among every value the rules derive for `?x`, stored values included, as
+it does for a relation no rule reads itself.
+
+What this changes for you:
+
+- Such a rule was accepted, and every read of it failed: "is derived on a
+  cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
+  asked once and live. So do the engine's `last` and `top`.
+- A read that binds the layer, the cause or whether a fact was deduced is
+  still refused of such a relation, with the same error less the pick.
+
+Why: what the check accepts must answer.
 
 ### A value read as two types no value is of is refused by name at the check, and a select whose first read takes a record apart joins
 
@@ -13596,6 +13677,15 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored fold is named by its own rule
+  ([#1608](https://github.com/dialog-db/dialog-db/pull/1608)). v0.5.0
+  stores no fold, so a replica written by a release has nothing to run. One
+  written by an unreleased build may hold folds under names of the earlier
+  kind: each is set aside with the definitions that read it, and
+  `dialog.rule/error` lists both. Store those definitions again and they
+  answer; `Branch::upgrade_rules` does not rename them, and the folds set
+  aside can be retracted. An earlier unreleased build reads the new names,
+  since it checks none.
 - A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`

@@ -2066,7 +2066,8 @@ impl ConceptQuery {
     /// A relation on a cycle of rules is read by its fixpoint, which
     /// keeps no layer, deduction or cause of a row: a read asking for
     /// any of them there is refused, but a read naming its layer by a
-    /// constant, which reads the fixpoint as a read naming none does.
+    /// constant, which reads the fixpoint as a read naming none does. A
+    /// `ranking` picks among the rows of the finished fixpoint.
     ///
     /// `exact` is the narrowing of a read the rule joins with a read of
     /// another number type ([`ConceptNarrowing::exact_value`]), `None`
@@ -2100,12 +2101,26 @@ impl ConceptQuery {
                 return Box::pin(stream::once(future::ready(Err(EvaluationError::Store(
                     format!(
                         "`{relation}` is derived on a cycle of rules, whose rows keep no layer, \
-                         cause, pick or whether they were deduced: an attribute read asking \
+                         cause or whether they were deduced: an attribute read asking \
                          for one is not supported there"
                     ),
                 )))));
             }
-            return Box::pin(self.evaluate_proved(selection, env, None, exact, descent));
+            return match ranking {
+                Some(ranking) => {
+                    let descent = descent.root();
+                    let selection = Input::within(descent.clone(), selection);
+                    let identity = self.identity();
+                    Box::pin(Nested::within(
+                        descent.clone(),
+                        identity,
+                        Box::pin(
+                            self.pick_of_cycle(rules, ranking, selection, env, exact, descent),
+                        ),
+                    ))
+                }
+                None => Box::pin(self.evaluate_proved(selection, env, None, exact, descent)),
+            };
         }
         // The rows are boxed for the read to hand to its driver, and what
         // reads the relation is held in that box, where it had a box of
@@ -2127,6 +2142,76 @@ impl ConceptQuery {
                 }
             }),
         ))
+    }
+
+    /// Read this attribute concept, which is on a cycle of rules, picking
+    /// one value of each entity by `ranking`: among every row its fixpoint
+    /// holds, before the caller's bindings narrow them, as a relation on no
+    /// cycle is picked from its candidates. A row stands as the newest fact
+    /// its derivations consumed, which decides between equal values.
+    fn pick_of_cycle<'a, Env, M: Selection + 'a>(
+        self,
+        rules: ConceptRules,
+        ranking: Ranking,
+        selection: M,
+        env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
+        try_stream! {
+            let mut selection = Box::pin(selection);
+            let (Some(first), Some(analysis)) = (selection.next().await, rules.recursion()) else {
+                return;
+            };
+            let first = first?;
+            let mut table = match rules.continuation() {
+                Some(continuation) => {
+                    Box::pin(continuation.rows(&self.predicate, analysis, env, &descent)).await?
+                }
+                None => {
+                    Box::pin(fixpoint::evaluate_within(&self.predicate, analysis, env, &descent))
+                        .await?
+                }
+            }
+            .to_vec();
+            // What the type of the field or of the caller's variable does
+            // not read is a value of another attribute, and is no candidate.
+            let narrowing = narrowing.as_deref();
+            let alone = narrowing.is_some_and(ConceptNarrowing::reads_value_alone);
+            let declared = declared(&self.predicate);
+            let lens = lens(&self.terms).filter(|_| !alone);
+            table.retain_mut(|answer| {
+                answer.row.get_mut(ConceptDescriptor::VALUE).is_some_and(|value| {
+                    declared.as_ref().is_none_or(|kind| read_as(kind, value))
+                        && lens.as_ref().is_none_or(|kind| kind.reads(value))
+                })
+            });
+            fixpoint::rank_successions(&mut table, ConceptDescriptor::VALUE);
+            let picked = pick_rows(table, &ranking);
+            let widen = self.widens();
+            let rows = stream::iter([Ok(first)]).chain(selection);
+            for await input in rows {
+                let input = input?;
+                let mut matched = false;
+                for answer in &picked {
+                    let merged = exact_join(&input, &self.terms, &answer.row, unseeded_of(narrowing))?;
+                    if let Some(mut merged) = merged {
+                        fixpoint::cite(&mut merged, &self.terms, answer);
+                        matched = true;
+                        yield merged;
+                    }
+                }
+                if widen && !matched {
+                    let row = widened(&input, &self.terms)?;
+                    if let Some(row) = row {
+                        yield row;
+                    }
+                }
+            }
+        }
     }
 
     /// The terms that seed a rule's body, and so the terms its plan is
@@ -2160,8 +2245,9 @@ impl ConceptQuery {
     /// asks. `None` where the rows answer it.
     ///
     /// Outside its cycle a relation read in a layer a constant names, or
-    /// once for each place, answers as one read in no layer does. A rule of
-    /// the cycle joins the rows themselves, so it may name none.
+    /// once for each place, answers as one read in no layer does, and a pick
+    /// is made among the rows of the finished cycle. A rule of the cycle joins
+    /// the rows as they are derived, so it may name no layer and pick none.
     pub(crate) fn asks(&self, ranking: Option<&Ranking>, reader: Reader) -> Option<FactDetail> {
         let outside = reader == Reader::Outside;
         if !(self.layer_free() || outside && (self.layer_constant() || self.reads_by_place())) {
@@ -2173,7 +2259,7 @@ impl ConceptQuery {
         if self.terms.get(DEDUCED).is_some() {
             return Some(FactDetail::Deduced);
         }
-        ranking.map(|_| FactDetail::Pick)
+        ranking.filter(|_| !outside).map(|_| FactDetail::Pick)
     }
 
     /// Whether this query answers once for each place ([`by_place`]).
@@ -3751,6 +3837,41 @@ fn each_placed(
         }
     }
     Ok(kept)
+}
+
+/// The row of each entity `ranking` prefers, as [`pick`] picks among the
+/// candidates of a relation on no cycle.
+fn pick_rows(rows: Vec<fixpoint::Answer>, ranking: &Ranking) -> Vec<fixpoint::Answer> {
+    let mut picked: Vec<fixpoint::Answer> = Vec::new();
+    let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
+    for answer in rows {
+        let (Some(this), Some(value)) = (
+            answer.row.get("this"),
+            answer.row.get(ConceptDescriptor::VALUE),
+        ) else {
+            continue;
+        };
+        match at.entry(this.identity_key()) {
+            hash_map::Entry::Occupied(slot) => {
+                let incumbent = &picked[*slot.get()];
+                let held = incumbent.row.get(ConceptDescriptor::VALUE);
+                if held.is_none_or(|held| {
+                    ranking.aggregate.prefers(
+                        &ranking.listed,
+                        (value, answer.standing.as_ref()),
+                        (held, incumbent.standing.as_ref()),
+                    )
+                }) {
+                    picked[*slot.get()] = answer;
+                }
+            }
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(picked.len());
+                picked.push(answer);
+            }
+        }
+    }
+    picked
 }
 
 /// The candidates that survive the attribute's election under the

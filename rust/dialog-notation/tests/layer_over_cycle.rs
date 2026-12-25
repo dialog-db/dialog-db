@@ -54,6 +54,8 @@ const CLOSER: &str = "(concept (?x :k/r* ?v) (?x :c/up ?y) (?y :k/r* ?v))";
 const READER: &str = "(deduce (?x :out/in* ?l) (?x :k/r* _ :in ?l))";
 /// Names the layer: the relation is read as a bare read reads it.
 const CONSTANT: &str = "(deduce (?x :out/in* ?v) (?x :k/r* ?v :in :memory))";
+/// Picks one value of the relation, from outside its cycle.
+const PICK: &str = "(deduce (?x :out/in* ?v) (?x :k/r* (max ?v)))";
 const RELATION: &str = "(select (?x :k/r* ?v))";
 const OUT: &str = "(select (?x :out/in* ?v))";
 const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r :rule/error* ?v))";
@@ -107,18 +109,22 @@ async fn it_refuses_both_in_one_document() -> Result<()> {
     Ok(())
 }
 
-/// A layer named by a constant is not bound from a row, so the read stays
-/// accepted, and answers.
+/// A layer named by a constant is not bound from a row, and a pick outside the
+/// cycle is made once it is derived, so each stays accepted, and answers.
 #[dialog_common::test]
-async fn it_accepts_a_named_layer_of_a_cycle() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!("{BASE} {CLOSER} {CONSTANT}"))
-        .await?;
-    assert_eq!(
-        notebook.submit(OUT).await?.0,
-        ["(p:1 :out/in* 5)", "(p:2 :out/in* 5)"]
-    );
+async fn it_accepts_a_named_layer_of_a_cycle_and_a_pick() -> Result<()> {
+    for reader in [CONSTANT, PICK] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{BASE} {CLOSER} {reader}"))
+            .await?;
+        assert_eq!(
+            notebook.submit(OUT).await?.0,
+            ["(p:1 :out/in* 5)", "(p:2 :out/in* 5)"],
+            "{reader}"
+        );
+        assert_eq!(notebook.submit(ERRORS).await?.0, Vec::<String>::new());
+    }
     Ok(())
 }
 
