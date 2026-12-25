@@ -546,6 +546,9 @@ What this changes for you:
   alike.
 - A rule laid over a query that the branch already holds keeps its place
   there too. It counted as the newest.
+- A rule or a fact this replica retracts in a layer it cannot read whole
+  fires no effect once the layer reads. The commit that retracted it had
+  run the rules over that already.
 - `ConceptRules::install_at` keeps the first install of a rule installed
   twice, not the last.
 - New: `FactView::first_standing`, since when a fact has held.
