@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_query::EvaluationError;
 
-use super::caused::{committed_over, entry_from, from_entry, orders, refused_for, replace};
+use super::caused::{
+    committed_over, entry_from, from_entry, orders, refused_for, refused_on, replace,
+};
 use super::*;
 
 /// `y/w` as text of an entity whose `x/v` is read as text twice, by one
@@ -260,12 +262,10 @@ async fn waiting_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A cycle that a read of a keyed collection goes round and a read of
-/// `x/v` does not, since `x/v` is read there from the entry by its
-/// relation, which runs none of the collection's rules (a fault, #1082,
-/// whose fix makes this a cycle of `x/v` too): every read
-/// answers the rules concluding `x/v` under both types, so neither is
-/// reported as set aside.
+/// A cycle of `x/v` through an entry of a keyed collection, which one rule
+/// concludes and another reads by its relation: both names are one fact, so
+/// the cycle is seen from a read of either, and types `x/v` twice. The last
+/// rule of it to arrive is set aside and reported, and the others answer.
 async fn reported_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -277,16 +277,23 @@ async fn reported_scenario<S: PeerSpace>(
     let branch = seeded(&repo, operator, "main").await?;
     let rules = ["i1", "t", "entry-of-x", "x-of-relation"].map(|name| &pool[name]);
     plant(&branch, operator, &rules).await?;
-    assert_eq!(
-        read(&branch, operator, "x/v", None).await?,
-        vec![row(&alice, "integer:1"), row(&alice, "text:one")]
-    );
-    let entries = read_entries(&branch, operator).await?;
+    let (aside, errors) = set_aside(&branch, operator).await?;
+    assert_eq!(aside.len(), 1, "{errors:?}");
     assert!(
+        errors
+            .iter()
+            .all(|(_, error)| error.starts_with("typed-recursion: ")),
+        "{errors:?}"
+    );
+    let text = (aside[0] != pool["t"].this()).then(|| row(&alice, "text:one"));
+    let expected: Vec<_> = [row(&alice, "integer:1")].into_iter().chain(text).collect();
+    assert_eq!(read(&branch, operator, "x/v", None).await?, expected);
+    let entries = read_entries(&branch, operator).await?;
+    assert_eq!(
         entries.contains(&row(&alice, "integer:1")),
+        aside[0] != pool["entry-of-x"].this(),
         "the entry is derived from the integer: {entries:?}"
     );
-    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
     Ok(())
 }
 
@@ -360,11 +367,12 @@ fn own_of_entry(order: Order) -> Result<DeductiveRule> {
 
 /// `k.d/c` read by a premise naming the attribute, beside rules
 /// concluding the relation and rules concluding the entry: the read runs
-/// the collection's rules when none of the relation's is in force, so it
-/// closes a cycle through the entry whether one is held, waits or is in
-/// force. A rule typing that cycle a second time is refused, and from a
-/// peer set aside, before any read; the same read under `unless` closes a
-/// cycle through absence, which is set aside before any read too.
+/// both, so it closes a cycle through the entry whether one of the
+/// relation is held, waits or is in force. A rule typing that cycle a
+/// second time is refused, and from a peer set aside, before any read, a
+/// rule of the relation typing the entry so among them; the same read under
+/// `unless` closes a cycle through absence, which is set aside before any
+/// read too.
 async fn attribute_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -376,7 +384,7 @@ async fn attribute_scenario<S: PeerSpace>(
     for (own, name) in [
         (None, "none"),
         (Some("own-waiting"), "waits"),
-        (Some("own"), "holds"),
+        (Some("own-integer"), "holds"),
     ] {
         let mut names = vec!["i1", "entry-of-x", "x-of-attribute"];
         names.extend(own);
@@ -396,6 +404,13 @@ async fn attribute_scenario<S: PeerSpace>(
                 .any(|rule| rule.this() == refused_for(name, &committed)),
             "{name}: one of the rules written is named"
         );
+        let committed = install(&branch, operator, &[&pool["own"]]).await;
+        assert_eq!(
+            refused_on("k.d/c", name, &committed),
+            pool["own"].this(),
+            "{name}: the relation types the entry twice"
+        );
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
         // The relation's own rule written last changes no verdict.
         if let Some(own) = own {
             let last = seeded(&repo, operator, &format!("{name}-last")).await?;
@@ -440,6 +455,10 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
     Ok(BTreeMap::from([
         ("own-waiting", waiting_copy(order, "k.d/c", "x/s")?),
         ("own", own),
+        (
+            "own-integer",
+            copy(order, "k.d/c", Some("integer:"), "x/n", Some("integer:"))?,
+        ),
         ("x-of-attribute", from_attribute(order, false)?),
         ("x-unless-attribute", from_attribute(order, true)?),
         ("entry-unless", entry_unless(order)?),
@@ -836,7 +855,7 @@ providers!({
     it_judges_one_commit_as_the_commits_it_splits_into => split_scenario,
     it_names_the_rule_with_two_heads_that_causes_a_typed_recursion => heads_scenario,
     it_judges_a_rule_waiting_for_a_relation_once_it_is_in_force => waiting_scenario,
-    it_reports_no_rule_every_read_answers => reported_scenario,
+    it_sets_aside_a_rule_of_a_cycle_through_either_name => reported_scenario,
     it_sees_a_cycle_through_a_relation_whose_rules_are_not_in_force => attribute_scenario,
 });
 

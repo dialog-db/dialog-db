@@ -919,7 +919,7 @@ fn in_component(
         Premise::Assert(Proposition::OptionalAttribute(read)) => Some(read.query()),
         _ => None,
     };
-    if let Some((collection, _, _)) = read.and_then(|read| read.unrewritten_collection_read()) {
+    if let Some((collection, _, _)) = read.and_then(|read| read.entries_read()) {
         let target = ProgramAnalysis::node(&collection.predicate);
         if analysis.in_same_cycle(root, &target) {
             return Err(EvaluationError::AbsenceThroughRecursion {

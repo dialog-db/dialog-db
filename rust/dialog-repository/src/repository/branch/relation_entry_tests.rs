@@ -28,6 +28,8 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, Stack, session_layer};
 
+mod generated;
+
 fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
@@ -920,4 +922,76 @@ async fn it_reads_a_relation_and_its_entry_alike_in_each_layer_on_a_filesystem_b
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layered(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_answers_generated_programs_alike_under_either_name_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    generated::answer_alike(&session, &peer, 0..150).await
+}
+
+/// Native only: see
+/// `it_answers_generated_programs_alike_under_either_name_on_a_volatile_branch`
+/// for the web run.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_generated_programs_alike_under_either_name_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    generated::answer_alike(&session, &peer, 150..200).await
+}
+
+/// A rule concluding two relations where one of them holds nothing: its
+/// concept is not the one it negates, so it compiles, while the head split
+/// from it for that relation negates its own.
+///
+/// It is set aside as any cycle through an `unless` is, and fails no read,
+/// under either name.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_a_head_of_which_negates_itself() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    for the in ["s/title", "l/title"] {
+        assert(&branch, &session, &(the, Value::String("one".into()))).await?;
+    }
+    let read = |the: &str| {
+        json!({
+            "assert": { "with": { "v": text(the, "many") } },
+            "where": { "this": variable("this"), "v": variable("v") }
+        })
+    };
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "v": text("l/title", "many"), "w": text("l/note", "many") } },
+        "when": [read("s/title"), {
+            "assert": { "with": { "w": text("s/title", "many") } },
+            "where": { "this": variable("this"), "w": variable("w") }
+        }],
+        "unless": [read("l/title")]
+    }))?;
+    let mut changes = Changes::new();
+    let rule = descriptor.compile()?;
+    rule.clone().assert(&mut changes);
+    arrive(&branch, &session, changes).await?;
+
+    let aside = generated::quarantined(&branch, &session).await?;
+    assert!(aside.contains(&rule.this()), "{aside:?}");
+    let entry = json!({
+        "assert": { "with": { "v": entries("l", "dictionary", "many") } },
+        "where": { "this": variable("this"), "v": variable("v"), "v/key": variable("k") }
+    });
+    for (premise, expected) in [
+        (read("l/title"), vec!["id:a one"]),
+        (read("l/note"), vec![]),
+        (entry, vec!["title id:a one"]),
+    ] {
+        let names = bound(&premise);
+        let query = branch.query();
+        let rows = query.select(selecting(&premise)?);
+        let rows = rows.perform(&session).try_vec().await?;
+        assert_eq!(listed(&rows, &names), expected, "{premise}");
+    }
+    Ok(())
 }

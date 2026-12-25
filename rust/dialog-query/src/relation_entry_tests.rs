@@ -13,7 +13,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::{Value as Json, json};
 
 use crate::query::{Application as _, Output as _, PremiseQuery};
-use crate::rule::DeductiveRuleDescriptor;
+use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::{AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Relation};
@@ -135,6 +135,94 @@ async fn it_resolves_a_relation_and_its_entry_alike() -> Result<()> {
                     "{named}: {fields}: {:?}, stored {:?}",
                     answers[0], answers[1]
                 ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// An entry on a cycle of its own, beside a rule deriving it from a stored
+/// fact: from outside the collection, or another entry of it, read by
+/// either name. Both names of the entry read what is derived, in whatever
+/// order the rules come.
+#[dialog_common::test]
+async fn it_reads_an_entry_that_recurs_beside_what_it_is_derived_from() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let at = |key: &str| {
+        json!({
+            "assert": { "with": { "a": entries("l") } },
+            "where": { "this": variable("this"), "a": variable("v"), "a/key": { "text:": key } }
+        })
+    };
+    let attribute = |the: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": variable("this"), "is": variable("v") }
+        })
+    };
+    let concept = |the: &str| {
+        json!({
+            "assert": { "with": { "a": title(the) } },
+            "where": { "this": variable("this"), "a": variable("v") }
+        })
+    };
+    let compile = |entry: bool, when: Json| -> Result<DeductiveRule> {
+        let head = match entry {
+            true => json!({
+                "attribute": entries("l"), "of": variable("this"),
+                "key": { "text:": "title" }, "is": variable("v")
+            }),
+            false => json!({
+                "attribute": title("l/title"), "of": variable("this"), "is": variable("v")
+            }),
+        };
+        let descriptor: DeduceDescriptor =
+            serde_json::from_value(json!({ "deduce": [head], "when": [when] }))?;
+        Ok(descriptor.compile()?)
+    };
+    let mut wrong = Vec::new();
+    for (stored, from, when) in [
+        ("x/e", "outside, an attribute", attribute("x/e")),
+        ("l/note", "the relation, an attribute", attribute("l/note")),
+        ("l/note", "the relation, a concept", concept("l/note")),
+        ("l/note", "the entry, a concept", at("note")),
+    ] {
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(AttributeStatement {
+                the: stored.parse::<Relation>()?,
+                of: "id:a".parse()?,
+                is: Value::String("three".into()),
+                cardinality: Some(Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        for (entry, reversed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut rules = vec![compile(true, at("title"))?, compile(entry, when.clone())?];
+            if reversed {
+                rules.reverse();
+            }
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let source = TestEnv::new(&branch, &operator, registry);
+            for (name, premise) in [("relation", concept("l/title")), ("entry", at("title"))] {
+                let read: Proposition = serde_json::from_value(premise)?;
+                let query = PremiseQuery::new(vec![Premise::Assert(read)], ["v"])?;
+                let rows = query.perform(&source).try_vec().await?;
+                let rows: Vec<_> = rows.iter().map(|row| row.get("v").cloned()).collect();
+                if rows != [Some(Value::String("three".into()))] {
+                    wrong.push(format!(
+                        "from {from}, headed by the entry {entry}, reversed {reversed}, \
+                         the {name}: {rows:?}"
+                    ));
+                }
             }
         }
     }

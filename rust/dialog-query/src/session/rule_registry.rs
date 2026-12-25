@@ -75,17 +75,19 @@ fn poisoned<E: Display>(error: E) -> EvaluationError {
 /// (see [`DeductiveRule::reading_derived`]), or the rule as it is.
 fn reading_derived(
     rule: &DeductiveRule,
-    derived: &HashSet<Entity>,
+    derived: &BTreeSet<Entity>,
 ) -> Result<DeductiveRule, EvaluationError> {
-    let reads_derived = |relation: &The| {
-        Reach::of(relation)
-            .on_entity()
-            .is_some_and(|on| derived.contains(&on))
-    };
     Ok(rule
-        .reading_derived(&reads_derived)
+        .reading_derived(&|relation: &The| is_derived(relation, derived))
         .map_err(poisoned)?
         .unwrap_or_else(|| rule.clone()))
+}
+
+/// Whether a rule filed under one of the keys `derived` derives a fact
+/// `the` names, under that name or its other one
+/// ([`Reach::filed_under`]).
+fn is_derived(the: &The, derived: &BTreeSet<Entity>) -> bool {
+    !Reach::of(the).filed_under().among(derived).is_empty()
 }
 
 impl RuleRegistry {
@@ -167,8 +169,25 @@ impl RuleRegistry {
             .is_some_and(|on| index.contains_key(&on)))
     }
 
+    /// The heads deriving facts `the` names, each concluding them under
+    /// that name ([`DeductiveRule::facing`]) and with the head it is as
+    /// registered.
+    fn deriving(&self, the: &The) -> Result<Vec<(DeductiveRule, DeductiveRule)>, EvaluationError> {
+        let derived = self.derived()?;
+        let index = self.heads.read().map_err(poisoned)?;
+        let mut deriving = Vec::new();
+        for key in Reach::of(the).filed_under().among(&derived) {
+            for head in index.get(key).into_iter().flatten() {
+                if let Some(facing) = head.facing(the).map_err(poisoned)? {
+                    deriving.push((facing, head.clone()));
+                }
+            }
+        }
+        Ok(deriving)
+    }
+
     /// The relations some registered rule derives into, by `on:` entity.
-    fn derived(&self) -> Result<HashSet<Entity>, EvaluationError> {
+    fn derived(&self) -> Result<BTreeSet<Entity>, EvaluationError> {
         Ok(self
             .heads
             .read()
@@ -214,14 +233,15 @@ impl RuleRegistry {
             // the attribute concept over it, so it sees the derived
             // candidates too.
             let derived = self.derived()?;
-            let index = self.heads.read().map_err(poisoned)?;
-            if let Some(rules) = index.get(&relation_key(field)) {
-                let read = field.content_type().filter(|_| !every_type);
-                for rule in rules.iter().filter(|rule| rule.concludes_for(read)) {
-                    bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
+            let read = field.content_type().filter(|_| !every_type);
+            for (rule, registered) in self.deriving(field.the())? {
+                if rule.concludes_for(read) {
+                    bundle.install_at(
+                        reading_derived(&rule, &derived)?,
+                        self.installed(&registered)?,
+                    );
                 }
             }
-            drop(index);
             match self.exact(&canonical)? {
                 Some(exact) if !every_type => bundle.with_exact(exact),
                 _ => bundle,
@@ -230,7 +250,7 @@ impl RuleRegistry {
             let derived = self.derived()?;
             // A field reads through its attribute concept when a rule
             // derives it: its candidates are gathered and elected.
-            let through = |field: &ConceptFieldDescriptor| derived.contains(&relation_key(field));
+            let through = |field: &ConceptFieldDescriptor| is_derived(field.the(), &derived);
             let reads_derived = predicate.with().iter().any(|(_, field)| through(field));
             if reads_derived {
                 let selecting = DeductiveRule::selecting(predicate, &through)
@@ -248,26 +268,32 @@ impl RuleRegistry {
     }
 
     /// The covering rule for `predicate`, when exactly one source rule
-    /// derives every derived attribute of it, no attribute-headed rule
-    /// stands beside it, and none of them is a keyed collection.
+    /// derives every derived attribute of it, under the name the concept
+    /// reads it by, no attribute-headed rule stands beside it, and none of
+    /// them is a keyed collection.
     fn exact(&self, predicate: &ConceptDescriptor) -> Result<Option<Exact>, EvaluationError> {
-        let index = self.heads.read().map_err(poisoned)?;
         let mut source: Option<DeductiveRule> = None;
         let mut attributes = Vec::new();
         for (_, field) in predicate.with().iter() {
-            let key = relation_key(field);
             let read = field.content_type();
-            let Some(heads) = index.get(&key) else {
+            let mut heads = self.deriving(field.the())?;
+            heads.retain(|(head, _)| head.concludes_for(read));
+            if heads.is_empty() {
                 continue;
-            };
-            if !heads.iter().any(|head| head.concludes_for(read)) {
-                continue;
+            }
+            // A rule read by the other name of what it concludes covers no
+            // concept: its body's rows are of every entry, or of one the
+            // concept may hold beside others.
+            if heads.iter().any(|(_, registered)| {
+                registered.derived_attribute().map(|it| it.the()) != Some(field.the())
+            }) {
+                return Ok(None);
             }
             let Some(attribute) = field.the().attribute() else {
                 return Ok(None);
             };
             attributes.push(attribute);
-            for head in heads.iter().filter(|head| head.concludes_for(read)) {
+            for (head, _) in &heads {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
@@ -278,7 +304,6 @@ impl RuleRegistry {
                 }
             }
         }
-        drop(index);
         let Some(rule) = source else { return Ok(None) };
         // The covering rule is the source's body as the bundle reads it:
         // a derived relation it names through an attribute premise is
@@ -382,33 +407,47 @@ impl RuleRegistry {
         if let Some(analysis) = self.analysis.read().map_err(poisoned)?.as_ref() {
             return Ok(analysis.clone());
         }
-        // Every derived attribute is a node with its own bundle; the
-        // concepts those bundles' bodies reference join the graph
-        // through their selecting edges.
-        let keys: Vec<Entity> = self
+        // Every derived attribute is a node with its own bundle, under
+        // each name a rule concludes it by or some body reads it by; the
+        // concepts those bundles' bodies reference join the graph through
+        // their selecting edges.
+        let derived = self.derived()?;
+        let mut named: Vec<The> = self
             .heads
             .read()
             .map_err(poisoned)?
-            .keys()
-            .cloned()
+            .values()
+            .filter_map(|rules| Some(rules.first()?.derived_attribute()?.the().clone()))
             .collect();
-        let derived = self.derived()?;
-        let mut entries: Vec<(Entity, ConceptRules)> = Vec::with_capacity(keys.len());
-        for key in keys {
-            let index = self.heads.read().map_err(poisoned)?;
-            let Some(rules) = index.get(&key) else {
+        named.sort_by_key(The::to_string);
+        let mut entries: Vec<(Entity, ConceptRules)> = Vec::with_capacity(named.len());
+        let mut nodes: HashSet<Entity> = HashSet::with_capacity(named.len());
+        while let Some(the) = named.pop() {
+            let Some(node) = Reach::of(&the).on_entity() else {
                 continue;
             };
-            let Some(first) = rules.first() else { continue };
-            let mut bundle = ConceptRules::new(first.conclusion());
-            for rule in rules {
-                bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
+            if !nodes.insert(node.clone()) {
+                continue;
             }
-            entries.push((key, bundle));
+            let rules = self.deriving(&the)?;
+            let Some((first, _)) = rules.first() else {
+                continue;
+            };
+            let mut bundle = ConceptRules::new(first.conclusion());
+            for (rule, registered) in &rules {
+                let rule = reading_derived(rule, &derived)?;
+                named.extend(
+                    ProgramAnalysis::reads_named(&rule)
+                        .into_iter()
+                        .filter(|the| is_derived(the, &derived)),
+                );
+                bundle.install_at(rule, self.installed(registered)?);
+            }
+            entries.push((node, bundle));
         }
         let analysis = Arc::new(ProgramAnalysis::analyze_with(
             entries.iter().map(|(entity, bundle)| (entity, bundle)),
-            derived,
+            nodes,
         ));
         *self.analysis.write().map_err(poisoned)? = Some(analysis.clone());
         Ok(analysis)

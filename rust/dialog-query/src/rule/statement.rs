@@ -195,7 +195,33 @@ pub(crate) fn half_name(shape: NameShape) -> &'static str {
     }
 }
 
+/// How the name of the entries of one half of a domain ends, after the
+/// half's own ([`Reach::entries_name`]).
+const ENTRIES: char = '*';
+
 impl Reach {
+    /// What a rule reading every entry of a domain half is said to read
+    /// beside the half's own name: the relations that are its entries,
+    /// which rules concluding one by its own name conclude. No index is
+    /// spelled so ([`RuleNames`](crate::session::RuleNames)).
+    pub(crate) fn entries_name(shape: NameShape) -> &'static str {
+        match shape {
+            NameShape::Position => "_position*",
+            NameShape::Symbol => "_symbol*",
+        }
+    }
+
+    /// The domain half whose entries `name` names, where it is a name of
+    /// some.
+    pub fn of_entries(name: &str) -> Option<Reach> {
+        let (domain, half) = name.strip_suffix(ENTRIES)?.split_once('/')?;
+        let shapes = [NameShape::Position, NameShape::Symbol];
+        Some(Reach::Domain {
+            shape: shapes.into_iter().find(|at| half_name(*at) == half)?,
+            domain: domain.parse().ok()?,
+        })
+    }
+
     /// The reach of a concept field.
     pub fn of(relation: &The) -> Reach {
         match relation {
@@ -254,6 +280,38 @@ impl Reach {
         }
     }
 
+    /// The keys rules naming a fact inside this reach are filed under:
+    /// those deriving one (`dialog.rule/derives`), which a reader of it
+    /// asks for, and those reading or watching one (`dialog.rule/reads`,
+    /// `dialog.rule/on`), which a change of it wakes.
+    ///
+    /// The relation `l/title` and the entry `title` of the keyed
+    /// collection `l` are one fact under two names, so a rule concluding
+    /// it is filed under either. A relation has its own key and its
+    /// collection's; a collection its own, and the range of the keys of
+    /// the relations that are entries of it.
+    pub fn filed_under(&self) -> FiledUnder {
+        FiledUnder {
+            keys: self.probes(),
+            entries: match self {
+                Reach::Relation(_) => None,
+                Reach::Domain { domain, shape } => Self::entry_keys(domain.as_str(), *shape),
+            },
+        }
+    }
+
+    /// The first key an entry of this half of `domain` can be filed under,
+    /// and the first one after them all. A name of the other half, and the
+    /// half's own cover key, sort outside of them.
+    fn entry_keys(domain: &str, shape: NameShape) -> Option<(Entity, Entity)> {
+        let (first, after) = match shape {
+            NameShape::Position => ('A', '_'),
+            NameShape::Symbol => ('a', '~'),
+        };
+        let key = |edge: char| format!("on:{domain}/{edge}").parse().ok();
+        Some((key(first)?, key(after)?))
+    }
+
     /// The trigger-index entities a touched reach probes: an attribute
     /// probes its own key and its half's cover key, so both a rule
     /// reading that attribute and a rule reading the collection it
@@ -270,6 +328,32 @@ impl Reach {
             }
             Reach::Domain { .. } => self.on_entity().into_iter().collect(),
         }
+    }
+}
+
+/// The keys the rules naming a fact inside a reach are filed under
+/// ([`Reach::filed_under`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FiledUnder {
+    /// The keys known by the reach alone.
+    pub keys: Vec<Entity>,
+    /// Of a keyed collection, the range its entries' own keys lie in: from
+    /// the first, to before the second.
+    pub entries: Option<(Entity, Entity)>,
+}
+
+impl FiledUnder {
+    /// Which of `known` are of these keys, in order.
+    pub fn among<'k>(&self, known: &'k BTreeSet<Entity>) -> Vec<&'k Entity> {
+        let entries = self
+            .entries
+            .iter()
+            .flat_map(|(first, after)| known.range(first..after));
+        self.keys
+            .iter()
+            .filter_map(|key| known.get(key))
+            .chain(entries)
+            .collect()
     }
 }
 

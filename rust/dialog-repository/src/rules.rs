@@ -75,6 +75,7 @@ use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
+use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
@@ -151,6 +152,18 @@ pub(crate) fn derives_selector(on: &Entity) -> Selector<Constrained> {
     Selector::new()
         .the(derives_attr())
         .is(Value::Entity(on.clone()))
+}
+
+/// Selects every rule filed as deriving under a key from the first of
+/// `entries` to before the second: the relations that are entries of a
+/// keyed collection ([`FiledUnder::entries`]).
+///
+/// [`FiledUnder::entries`]: dialog_query::rule::statement::FiledUnder::entries
+pub(crate) fn entries_selector((first, after): &(Entity, Entity)) -> Selector<Constrained> {
+    Selector::new()
+        .the(derives_attr())
+        .is_at_least(Value::Entity(first.clone()))
+        .is_less_than(Value::Entity(after.clone()))
 }
 
 /// The head-index entities of an attribute concept: one per relation
@@ -741,6 +754,10 @@ struct RuleCacheInner {
     /// branch's reads and a transaction's, whose staged rules key answers
     /// of their own, do not evict each other's.
     derives: Vec<(RuleKey, HashMap<String, bool>)>,
+    /// The keys of the entries of a keyed collection some rule is filed
+    /// under, by the first key an entry of it can have, kept as `derives`
+    /// is.
+    entries: Vec<(RuleKey, HashMap<Entity, Arc<[Entity]>>)>,
     /// The rules of a line or a layer by the names they lead from and to,
     /// each graph under the rule facts it is a function of, the latest
     /// last: at most [`GRAPHS`] of the line and as many of layers.
@@ -759,9 +776,9 @@ struct RuleCacheInner {
 #[derive(Debug, Default)]
 pub(crate) struct RuleContent {
     /// A rule's head re-spelled onto an attribute concept, keyed by
-    /// (rule entity, attribute concept entity). Both halves are
-    /// content-addressed, so an entry is never stale.
-    heads: Cache<(Entity, Entity), Arc<[DeductiveRule]>>,
+    /// (rule entity, the key it is filed under, the name it is read by).
+    /// The rule is content-addressed, so an entry is never stale.
+    heads: Cache<(Entity, Entity, The), Arc<[DeductiveRule]>>,
     /// Hydrated rule bodies, keyed by the rule entity and the hash of the
     /// bytes they were decoded from. A body is looked up only with bytes
     /// the reader read itself, so the cache decodes and never answers
@@ -1083,15 +1100,28 @@ impl RuleCache {
     }
 
     /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
-    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Arc<[DeductiveRule]>> {
+    /// They conclude it as `the` names it: that name, or its other one.
+    pub(crate) fn head(
+        &self,
+        rule: &Entity,
+        attribute: &Entity,
+        the: &The,
+    ) -> Option<Arc<[DeductiveRule]>> {
         self.content
             .heads
-            .get_cached(&(rule.clone(), attribute.clone()))
+            .get_cached(&(rule.clone(), attribute.clone(), the.clone()))
     }
 
-    /// Record the heads of `rule` re-spelled onto `attribute`.
-    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Arc<[DeductiveRule]>) {
-        self.content.heads.insert((rule, attribute), head);
+    /// Record the heads of `rule` indexed by `attribute`, as `the` names
+    /// what they conclude.
+    pub(crate) fn record_head(
+        &self,
+        rule: Entity,
+        attribute: Entity,
+        the: The,
+        head: Arc<[DeductiveRule]>,
+    ) {
+        self.content.heads.insert((rule, attribute, the), head);
     }
 
     /// The rules root of the tree at `root`: the root a commit that
@@ -1286,6 +1316,36 @@ impl RuleCache {
             .iter()
             .find(|(at, _)| at == key)
             .and_then(|(_, answers)| answers.get(name).copied())
+    }
+
+    /// The keys of the entries some rule is filed under of the keyed
+    /// collection the first of whose keys is `first`, over layers holding
+    /// the rule facts `key` names, if they were listed over exactly those.
+    pub(crate) fn entries(&self, key: &RuleKey, first: &Entity) -> Option<Arc<[Entity]>> {
+        let inner = self.inner.read();
+        let (_, listed) = inner.entries.iter().find(|(at, _)| at == key)?;
+        listed.get(first).cloned()
+    }
+
+    /// Record the keys [`entries`](Self::entries) answers, dropping the
+    /// oldest key's past [`SPELLINGS`].
+    pub(crate) fn record_entries(&self, key: RuleKey, first: Entity, listed: Arc<[Entity]>) {
+        let mut inner = self.inner.write();
+        let at = match inner.entries.iter().position(|(at, _)| *at == key) {
+            Some(at) => at,
+            None => {
+                if inner.entries.len() == SPELLINGS {
+                    inner.entries.remove(0);
+                }
+                inner.entries.push((key, HashMap::new()));
+                inner.entries.len() - 1
+            }
+        };
+        let kept = &mut inner.entries[at].1;
+        if kept.len() == ANSWERS {
+            kept.clear();
+        }
+        kept.insert(first, listed);
     }
 
     /// Record whether some rule is filed under the `derives` key `name`
@@ -1699,19 +1759,23 @@ pub(crate) fn assemble(
 /// The heads of `rule` deriving the relation indexed by `on`: each head
 /// concluding that relation's attribute concept, whatever type or
 /// cardinality the reader declares over it. A rule writing one relation
-/// about two entities has two.
+/// about two entities has two. Each is turned to conclude what `the`
+/// names under that name ([`DeductiveRule::facing`]), and one that derives
+/// nothing of it is left out.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
+    the: &The,
 ) -> Result<Vec<DeductiveRule>, EvaluationError> {
     let heads = rule
         .heads()
         .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
-    Ok(heads
+    heads
         .into_iter()
-        .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
-        .map(|head| head.rule)
-        .collect())
+        .filter(|head| Reach::of(head.field.the()).on_entity().as_ref() == Some(on))
+        .filter_map(|head| head.rule.facing(the).transpose())
+        .collect::<Result<_, _>>()
+        .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))
 }
 
 // Re-export a shared cache handle type alias for the branch to hold.

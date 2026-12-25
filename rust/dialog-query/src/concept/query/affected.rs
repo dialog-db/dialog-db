@@ -925,8 +925,8 @@ struct DerivedRead {
 /// the environment holds may derive ([`DerivesRelation`]), each as the
 /// read of the relation's attribute concept the premise makes
 /// ([`AttributeQuery::relation_read`](crate::AttributeQuery)), and each
-/// that reads an entry of a keyed collection some rule concludes entries
-/// of as the read of the collection's attribute concept. A read of
+/// that reads the entries of a keyed collection by a variable attribute as
+/// the read of the collection's attribute concept. A read of
 /// written facts alone, and one whose relation is a variable over no
 /// collection, are none. The body is evaluated within `within`.
 async fn derived_reads<'a, Env>(
@@ -945,11 +945,11 @@ where
             Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
             _ => continue,
         };
-        // A named relation is read through its attribute concept, and,
-        // where some rule concludes entries of the keyed collection it
-        // is an entry of, through the collection's too; a variable one
-        // over a collection's entries through the collection's. Each
-        // read is built only once something is found to derive it.
+        // A named relation is read through its attribute concept, whose
+        // rules hold those concluding it as an entry of a collection; a
+        // variable one over a collection's entries through the
+        // collection's. Each read is built only once something is found to
+        // derive it.
         if query.written_only() {
             continue;
         }
@@ -964,12 +964,13 @@ where
                     target: Target::of(&read, within),
                 });
             }
+            continue;
         }
         let Some((collection, _)) = query.collection() else {
             continue;
         };
         if Provider::<DerivesRelation>::execute(env, Reach::of(&collection)).await?
-            && let Some((read, _, _)) = query.collection_read()
+            && let Some((read, _, _)) = query.entries_read()
         {
             reads.push(DerivedRead {
                 premise: at,

@@ -699,72 +699,74 @@ fn compile_rule_as<T: Compile>(
             }
         }
     }
-    let analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
-            Ok(analysis) => analysis,
-            Err(err) => {
-                let rule = T::in_progress(conclusion, display_premises);
-                return Err(match err {
-                    AnalysisError::Inference { reason } => TypeError::TypeInference { reason },
-                    AnalysisError::RequiredHeadFromOptional { variable } => {
-                        TypeError::RequiredHeadFromOptional {
-                            rule: Box::new(rule.into()),
-                            variable,
-                        }
-                    }
-                    AnalysisError::CoalesceTypeMismatch { reason } => {
-                        TypeError::CoalesceTypeMismatch {
-                            rule: Box::new(rule.into()),
-                            reason,
-                        }
-                    }
-                    AnalysisError::NegatedOptional => TypeError::NegatedOptional {
+    let analysis = match analyzer::analyze_head(
+        conclusion.clone(),
+        premises,
+        T::KIND,
+        reduce,
+        unshaped,
+        spelling == Spelling::Stored,
+    ) {
+        Ok(analysis) => analysis,
+        Err(err) => {
+            let rule = T::in_progress(conclusion, display_premises);
+            return Err(match err {
+                AnalysisError::Inference { reason } => TypeError::TypeInference { reason },
+                AnalysisError::RequiredHeadFromOptional { variable } => {
+                    TypeError::RequiredHeadFromOptional {
                         rule: Box::new(rule.into()),
-                    },
-                    AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
-                        rule: Box::new(rule.into()),
-                        concept,
-                    },
-                    AnalysisError::SuppliedInRule { formula } => {
-                        TypeError::SuppliedInRule { formula }
-                    }
-                    AnalysisError::ReducedFieldCollision { field } => {
-                        TypeError::ReducedFieldCollision {
-                            rule: Box::new(rule.into()),
-                            field,
-                        }
-                    }
-                    AnalysisError::HeadField {
-                        field,
-                        declared,
                         variable,
-                        inferred,
-                        reason,
-                        bound_by,
-                    } => TypeError::HeadField {
+                    }
+                }
+                AnalysisError::CoalesceTypeMismatch { reason } => TypeError::CoalesceTypeMismatch {
+                    rule: Box::new(rule.into()),
+                    reason,
+                },
+                AnalysisError::NegatedOptional => TypeError::NegatedOptional {
+                    rule: Box::new(rule.into()),
+                },
+                AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
+                    rule: Box::new(rule.into()),
+                    concept,
+                },
+                AnalysisError::SuppliedInRule { formula } => TypeError::SuppliedInRule { formula },
+                AnalysisError::ReducedFieldCollision { field } => {
+                    TypeError::ReducedFieldCollision {
                         rule: Box::new(rule.into()),
                         field,
-                        declared,
-                        variable,
-                        inferred,
-                        reason,
-                        bound_by,
-                    },
-                    AnalysisError::HeadLayer {
-                        field,
-                        layer,
-                        reason,
-                    } => TypeError::HeadLayer {
-                        rule: Box::new(rule.into()),
-                        field,
-                        layer,
-                        reason,
-                    },
-                    // Entry-scoped reduce errors pass through unchanged.
-                    AnalysisError::Reduce(error) => *error,
-                });
-            }
-        };
+                    }
+                }
+                AnalysisError::HeadField {
+                    field,
+                    declared,
+                    variable,
+                    inferred,
+                    reason,
+                    bound_by,
+                } => TypeError::HeadField {
+                    rule: Box::new(rule.into()),
+                    field,
+                    declared,
+                    variable,
+                    inferred,
+                    reason,
+                    bound_by,
+                },
+                AnalysisError::HeadLayer {
+                    field,
+                    layer,
+                    reason,
+                } => TypeError::HeadLayer {
+                    rule: Box::new(rule.into()),
+                    field,
+                    layer,
+                    reason,
+                },
+                // Entry-scoped reduce errors pass through unchanged.
+                AnalysisError::Reduce(error) => *error,
+            });
+        }
+    };
 
     // A read of blanks alone is feasible as the planner orders by, since a
     // blank requires no binding, and has nothing to look up by in any
@@ -961,6 +963,7 @@ fn compile_rule_as<T: Compile>(
         T::KIND,
         canonical.reduce,
         unshaped,
+        spelling == Spelling::Stored,
     )
     .map_err(|error| TypeError::TypeInference {
         reason: format!("canonical spelling fails analysis: {error:?}"),

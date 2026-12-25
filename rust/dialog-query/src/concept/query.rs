@@ -1663,11 +1663,12 @@ impl ConceptQuery {
                     };
                     let this_term = app.terms.get("this").cloned();
                     let key_operand = entry_key();
-                    let key_term = app
+                    // Whether the read is of a keyed collection's entries.
+                    let keyed = app
                         .predicate
                         .attribute_field()
-                        .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
-                        .and_then(|_| app.terms.get(key_operand).cloned());
+                        .is_some_and(|(_, field)| matches!(field.the(), The::Collection { .. }));
+                    let key_term = keyed.then(|| app.terms.get(key_operand).cloned()).flatten();
                     let relation_name = || {
                         app.predicate
                             .attribute_field()
@@ -1790,7 +1791,7 @@ impl ConceptQuery {
                             let unbound = head.is_some_and(|at| planned.unbound(at));
                             match conjunction.steps.as_slice() {
                                 [Plan::Recall(_, recall)] => {
-                                    if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
+                                    if let (Some(Term::Constant(key)), Some(asked)) = (recall.binds_key(), &asked_key)
                                         && !key.same_number(asked)
                                     {
                                         continue;
@@ -1821,7 +1822,10 @@ impl ConceptQuery {
                                             continue;
                                         }
                                         let Some(value) = read(&recall.value) else { continue };
-                                        let key = match &recall.key {
+                                        if !recall.takes(row) {
+                                            continue;
+                                        }
+                                        let key = match recall.binds_key() {
                                             Some(operand) => match read(operand) {
                                                 Some(key @ Value::String(_)) => Some(key),
                                                 _ => continue,
@@ -1891,7 +1895,10 @@ impl ConceptQuery {
                                         let Some(value) = row.value_of(ConceptDescriptor::VALUE).cloned() else {
                                             continue;
                                         };
-                                        let key = row.value_of(key_operand).cloned();
+                                        // Only an entry has a key: a head
+                                        // turned to conclude the relation
+                                        // under it keeps its own to its body.
+                                        let key = row.value_of(key_operand).filter(|_| keyed).cloned();
                                         if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
                                             continue;
                                         }

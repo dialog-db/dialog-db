@@ -743,44 +743,32 @@ pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<Deducti
 /// entry or binding the key: typed twice, by another head or by its own
 /// read, it is refused in every order and as one commit, and from a peer
 /// a rule of it is set aside, the same one in every order of arrival, and
-/// stops no commit. A read of the relation `k.d/c` runs none of the
-/// collection's rules, so rules reading an entry so close no cycle: they
-/// are accepted in every order, and nothing is set aside. That the read
-/// runs none of them is a fault (#1082); once it does, they close one.
+/// stops no commit. All of it alike where the entry is read as the relation
+/// `k.d/c`, which is the same fact: the cycle is then the relation's.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
-    let collection = on("k.d/_symbol")?;
     let named = serde_json::json!({ "text:": "c" });
     let bound = serde_json::json!({ "?": { "name": "k" } });
     for (head, key) in [("named", &named), ("bound", &bound)] {
         for keyed in [true, false] {
+            let (read_by, cycled) = match keyed {
+                true => ("entry", on("k.d/_symbol")?),
+                false => ("relation", on("k.d/c")?),
+            };
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
             let reads = from_entry(order, "integer:", keyed)?;
             let reads_text = from_entry(order, "text:", keyed)?;
-            if !keyed {
-                let rules = [&integers, &reads, &texts, &reads_text];
-                let name = format!("{head}-apart");
-                assert_eq!(
-                    order_free(&repo, operator, &name, &rules).await?,
-                    Vec::<Vec<usize>>::new()
-                );
-                let branch = seeded(&repo, operator, &name).await?;
-                install(&branch, operator, &rules).await?;
-                read(&branch, operator, "y/w", None).await?;
-                assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
-                continue;
-            }
             let cases = [
                 ("head", vec![&integers, &reads, &texts]),
                 ("read", vec![&integers, &reads_text]),
             ];
             for (what, rules) in cases {
-                let name = format!("{head}-{what}");
+                let name = format!("{head}-{what}-{read_by}");
                 let every: Vec<usize> = (0..rules.len()).collect();
                 let mut orders = orders(&every);
                 for positions in &orders {
@@ -798,7 +786,7 @@ async fn keyed_scenario<S: PeerSpace>(
                             Err(CommitError::InvalidRule {
                                 rule,
                                 reason: RuleError::TypedRecursion { relation, .. },
-                            }) if *rule == rules[*last].this() && *relation == collection
+                            }) if *rule == rules[*last].this() && *relation == cycled
                         ),
                         "{name}-{spelled}: {committed:?}"
                     );

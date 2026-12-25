@@ -54,7 +54,7 @@ pub struct Attribution {
 /// The key kind is the variant rather than a field, so a collection
 /// cannot be described with a key kind that disagrees with it: there
 /// is no state to validate.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum The {
     /// One relation, named in full: `todo.list/title`.
@@ -70,7 +70,7 @@ pub enum The {
 }
 
 /// Which half of a domain a [`The::Collection`] selects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Keyed {
     /// Symbol-named entries: a dictionary.
@@ -657,6 +657,14 @@ impl AttributeDescriptor {
     /// Returns a relation identifier comprised of the attribute's domain and name.
     pub fn the(&self) -> &The {
         &self.the
+    }
+
+    /// This descriptor over `the` in the place of its own relation: how a
+    /// fact is read under its other name, as the relation `l/title` or as
+    /// the entry `title` of the collection `l`.
+    pub(crate) fn named(mut self, the: The) -> Self {
+        self.the = the;
+        self
     }
 
     /// Returns the attribute domain.

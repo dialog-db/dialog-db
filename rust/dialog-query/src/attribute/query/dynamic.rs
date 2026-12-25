@@ -521,11 +521,13 @@ impl DynamicAttributeQuery {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
-        // An entry of a keyed collection some rule concludes entries of:
-        // read as the collection's attribute concept gathers them, at the
-        // key the attribute names, or at every key, each row then binding
-        // the attribute variable to the entry it read.
-        if let Some((read, ranking, attribute)) = self.collection_read() {
+        // The entries of a keyed collection some rule concludes entries of:
+        // read as the collection's attribute concept gathers them, at every
+        // key, each row then binding the attribute variable to the entry it
+        // read. A read of one entry is the read of the relation above, and
+        // the scan where no rule derives that: through the collection it
+        // would go round a cycle the analysis draws no edge for.
+        if let Some((read, ranking, attribute)) = self.entries_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
                 let rows = read.read_relation(rules, ranking, selection, env, descent);
@@ -575,55 +577,35 @@ impl DynamicAttributeQuery {
         Some(self.read_of(relation, None))
     }
 
-    /// This read as a read of the attribute concept of the keyed
-    /// collection it reads an entry of ([`collection`](Self::collection)),
-    /// which gathers the entries rules conclude beside the written ones,
-    /// at the key its attribute names or at every key. `None` for a read
-    /// of written facts alone and for one of no collection.
+    /// This read, whose attribute is a variable, as a read of the attribute
+    /// concept of the keyed collection it reads the entries of
+    /// ([`collection`](Self::collection)), which gathers those rules
+    /// conclude beside the written ones, at every key. `None` for a read of
+    /// written facts alone and for one of no collection.
     ///
-    /// A read whose attribute is a named variable binds the entry's key
-    /// under a name of its own, given with the variable and the
-    /// collection, so each row can bind the variable to the entry it read
-    /// ([`entries`]).
-    pub(crate) fn collection_read(&self) -> Option<CollectionRead> {
+    /// `None` too for a read of one entry: it names its relation, whose
+    /// rules ([`relation_read`](Self::relation_read)) hold those the
+    /// collection's rules conclude for it.
+    ///
+    /// A named variable binds the entry's key under a name of its own, given
+    /// with the variable and the collection, so each row can bind the
+    /// variable to the entry it read ([`entries`]).
+    pub(crate) fn entries_read(&self) -> Option<CollectionRead> {
         if self.written_only() {
             return None;
         }
-        let (collection, key) = self.collection()?;
-        let (key, attribute) = match (key, self.the()) {
-            (Some(key), _) => (Term::Constant(Value::String(key)), None),
-            (
-                None,
-                Term::Variable {
-                    name: Some(name), ..
-                },
-            ) => (
+        let (collection, None) = self.collection()? else {
+            return None;
+        };
+        let (key, attribute) = match self.the().name() {
+            Some(name) => (
                 Term::var(The::key_operand(name)),
                 Some((name.to_string(), collection.clone())),
             ),
-            (None, _) => (Term::blank(), None),
+            None => (Term::blank(), None),
         };
         let (read, ranking) = self.read_of(collection, Some(key));
         Some((read, ranking, attribute))
-    }
-
-    /// [`collection_read`](Self::collection_read) where this read stays
-    /// an attribute read once a rule holding it is rewritten to read the
-    /// collections rules conclude entries of
-    /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
-    /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause, layer or whether it was deduced, which no rewrite turns into
-    /// a concept read. Any other read of an entry is rewritten wherever
-    /// some rule concludes entries of its collection, so it reads the
-    /// collection's attribute concept as a concept premise, and none is
-    /// built for it here.
-    pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks =
-            !self.cause().is_blank() || !self.layer().is_blank() || !self.deduced().is_blank();
-        if matches!(self.the(), Term::Constant(_)) && !asks {
-            return None;
-        }
-        self.collection_read()
     }
 
     /// The read of the attribute concept over `relation` this read makes,
@@ -887,7 +869,7 @@ impl DynamicAttributeQuery {
 }
 
 /// A read of a keyed collection's attribute concept
-/// ([`DynamicAttributeQuery::collection_read`]): the concept read, the
+/// ([`DynamicAttributeQuery::entries_read`]): the concept read, the
 /// ranking it elects by, and the attribute variable each row binds with
 /// the collection its entries are of, where the read names one.
 pub(crate) type CollectionRead = (ConceptQuery, Option<Ranking>, Option<(String, The)>);
