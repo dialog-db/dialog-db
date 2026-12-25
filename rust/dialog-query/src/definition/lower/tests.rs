@@ -565,3 +565,116 @@ async fn it_reads_and_writes_one_of_the_cases() -> anyhow::Result<()> {
     assert!(matches!(empty.lower(), Err(LowerError::NoCase)));
     Ok(())
 }
+
+/// An `unless` that takes a value apart or reads by key is of one premise to
+/// the engine too, and what reads the tree's nodes is no formula.
+#[dialog_common::test]
+async fn it_asks_that_no_such_value_or_entry_is_there() -> anyhow::Result<()> {
+    let facts = [value("{:k 1}"), value("{:k 2 :m 1}"), Value::UnsignedInt(7)];
+    let found = |unless: &str| {
+        concluding(
+            &format!("(_ claim/one {{:the :a/n :of ?0 :is ?1}}) (unless {unless})"),
+            "?1",
+        )
+    };
+    for (unless, left) in [
+        ("(_ claim/one {:the :a/n :of ?0 :is {:k 1}})", &facts[1..]),
+        (
+            "(_ claim/one {:the :a/n :of ?0 :is {:m 1}})",
+            &[facts[0].clone(), facts[2].clone()],
+        ),
+        ("(_ claim/many {:the :a/n :of ?0 :is {:k _}})", &facts[2..]),
+        (
+            "(:memory claim/one {:the :a/n :of ?0 :is {:k (natural _)}})",
+            &facts[2..],
+        ),
+        (
+            "(:session claim/one {:the :a/n :of ?0 :is {:k _}})",
+            &facts[..],
+        ),
+        (
+            "(_ claim/one {:the {:domain :a :name \"n\"} :of ?0 :is ?1})",
+            &[],
+        ),
+        (
+            "(_ claim/one {:the {:domain :a :name _} :of ?0 :is (natural _)})",
+            &facts[..2],
+        ),
+        (
+            "(_ claim/one {:the {:domain :a :name \"other\"} :of ?0 :is _})",
+            &facts[..],
+        ),
+        ("(_ claim/max {:the :a/n :of ?0 :is {:k 1}})", &facts[1..]),
+    ] {
+        let mut left = left.to_vec();
+        left.sort_by_key(|value| format!("{value:?}"));
+        assert_eq!(answers(&found(unless), &facts).await?, left, "{unless}");
+    }
+    for unless in [
+        "(_ claim/one {:the :a/n :of ?0 :is {:k 1} :deduced true})",
+        "(_ claim/one {:the {:domain :a :name \"n\"} :of ?0 :is (option ?1)})",
+    ] {
+        let error = refused(&found(unless));
+        assert!(
+            matches!(
+                error,
+                LowerError::Misplaced {
+                    place: Place::Unless,
+                    ..
+                }
+            ),
+            "{unless}: {error}"
+        );
+    }
+    let greatest = found("(_ claim/max {:the {:domain :a :name \"n\"} :of ?0 :is 7})");
+    assert!(matches!(
+        refused(&greatest),
+        LowerError::Rule(TypeError::SelectiveAggregate { .. })
+    ));
+    Ok(())
+}
+
+/// What reads the tree's own nodes is lowered to the resolver of that name.
+#[dialog_common::test]
+fn it_lowers_what_reads_a_node() {
+    let node = "(_ claim/one {:the :a/node :of ?0 :is (entity ?2)}) \
+                (?2 tree/node {:kind ?1})";
+    let kind = json!({ "assert": "tree/node", "where": { "of": var("?2"), "kind": var("?1") } });
+    let of = serde_json::to_value(EngineTerm::<Any>::typed_var(
+        "?2",
+        Kind::from(ValueType::Entity),
+    ))
+    .expect("a term");
+    assert_eq!(
+        deduced(&concluding(node, "?1")).this(),
+        spelled(
+            json!([read("a/node", "one", var("?0"), of), kind]),
+            json!([])
+        )
+        .this()
+    );
+    assert_eq!(
+        refused(&concluding(
+            &node.replace("tree/node", "tree/nothing"),
+            "?1"
+        )),
+        LowerError::UnknownFormula("tree/nothing".into())
+    );
+}
+
+/// `(option (natural _))` in a record is what a variable nothing else names is
+/// there: a member that is a natural, or is not there. That a rule of either
+/// answers for a record without the member is the engine's part.
+#[dialog_common::test]
+fn it_lowers_a_member_that_may_be_absent_and_is_not_named() {
+    let of = |term: &str| {
+        let read = format!(
+            "(_ claim/one {{:the :a/n :of ?0 :is {{:k (option {term})}}}}) \
+             (_ claim/one {{:the :a/n :of ?0 :is ?1}})"
+        );
+        deduced(&concluding(&read, "?1")).this()
+    };
+    assert_eq!(of("(natural _)"), of("(natural ?2)"));
+    assert_eq!(of("([:done] _)"), of("([:done] ?2)"));
+    assert_ne!(of("(natural _)"), of("(integer _)"));
+}

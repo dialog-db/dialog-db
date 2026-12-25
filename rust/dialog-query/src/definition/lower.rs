@@ -13,6 +13,8 @@
 //! - `(text ?0)` where only a term can stand is that term and a premise of its
 //!   type.
 //! - A record a fact is read through takes a record that holds more.
+//! - An `unless` that reads by key or takes a value apart asks of a concept of
+//!   that one relation, as it is of one premise.
 //!
 //! A definition is lowered where it is checked. One that lowers is a rule that
 //! plans, and one that does not is refused here, with the reason.
@@ -28,6 +30,8 @@ use super::{
     Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
 use crate::constraint::{self, Coalesce, Equality};
 use crate::corpus::{Entity, Type as ValueType, Value};
 use crate::error::TypeError;
@@ -37,6 +41,7 @@ use crate::parameters::Parameters;
 use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Read, Selected, Shaped};
+use crate::resolver::ResolverQuery;
 use crate::rule::canonical::Label;
 use crate::rule::write;
 use crate::rule::{DeduceDescriptor, DeductiveRule, InduceDescriptor, InductiveRule, TypeEnv};
@@ -105,6 +110,10 @@ pub enum Place {
     Number,
     /// A cell of `coalesce`.
     Coalesced,
+    /// A cell of what reads the tree's own nodes.
+    Cell,
+    /// A read by key, or of a pattern, in an `unless`.
+    Unless,
     /// `(option …)`.
     Optional,
     /// `(type term)` as a premise.
@@ -135,6 +144,11 @@ impl fmt::Display for Place {
             Place::Prefix => "`starts-with` takes a text or a variable after it",
             Place::Number => "a formula of numbers takes and gives terms",
             Place::Coalesced => "`coalesce` takes and gives terms",
+            Place::Cell => "what reads a node takes and gives terms",
+            Place::Unless => {
+                "an `unless` that reads by key or takes a value apart asks for a value that is \
+                 there, and not of `:deduced`"
+            }
             Place::Optional => {
                 "a value that may be absent is a variable: the value of a fact, or a member of a \
                  record, a tuple or a list"
@@ -502,6 +516,7 @@ impl Body {
                 // An entry of any key is one entry a row, so its key is a
                 // variable, one that nothing else reads.
                 let key = match name {
+                    Term::Blank { kind: None } if self.negated => EngineTerm::blank(),
                     Term::Blank { kind: None } => EngineTerm::var(self.fresh()),
                     name => entry_key(name, *position)?,
                 };
@@ -553,6 +568,24 @@ impl Body {
             }
             Some(other) => return misplaced(Place::Deduced, other),
         };
+        // A read by key or of a pattern is more than one premise to the engine,
+        // and an `unless` is of one: a concept of that one relation.
+        if self.negated && (key.is_some() || !matches!(is, Shape::Term(_))) {
+            if fact.deduced.is_some() || optional {
+                return misplaced(Place::Unless, &fact.is);
+            }
+            let the = match (the, &fact.the) {
+                (Selected::Collection(the), _) => the,
+                (_, The::Relation(relation)) => Attribute::Relation(related(relation)?),
+                (
+                    _,
+                    The::Entry {
+                        domain, position, ..
+                    },
+                ) => Attribute::collection(domain.clone(), keyed(*position)),
+            };
+            return one_of_concept(the, cardinality, pick, layer, entity(&fact.of)?, is, key);
+        }
         Ok(Shaped::read(Read {
             the,
             cardinality,
@@ -599,11 +632,17 @@ impl Body {
             return self.coalesce(formula);
         }
         let name = formula.name.as_str();
-        let Some((_, schema)) = FormulaQuery::registered()
-            .into_iter()
-            .find(|(known, _)| *known == name)
-        else {
-            return Err(LowerError::UnknownFormula(name.into()));
+        let resolver = resolver(name);
+        let schema = match &resolver {
+            Some(resolver) => resolver.schema(),
+            None => {
+                let registered = FormulaQuery::registered().into_iter();
+                registered
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, schema)| schema)
+                    .next()
+                    .ok_or_else(|| LowerError::UnknownFormula(name.into()))?
+            }
         };
         let known = || schema.iter().map(|(cell, _)| cell.as_str());
         let inputs: Vec<&str> = schema
@@ -690,9 +729,15 @@ impl Body {
         }
         let mut parameters = Parameters::new();
         for (cell, held) in cells {
-            parameters.set(cell, self.side(held)?);
+            match &resolver {
+                Some(_) => parameters.insert(cell, self.operand(held, Place::Cell)?),
+                None => parameters.set(cell, self.side(held)?),
+            };
         }
-        apply(name, parameters)
+        match resolver {
+            Some(resolver) => Ok(resolver.with_parameters(&parameters).into()),
+            None => apply(name, parameters),
+        }
     }
 
     /// `cells` of the arithmetic `name`, each operand a term.
@@ -1032,6 +1077,71 @@ fn kind_of(said: &Said) -> Result<Kind, LowerError> {
     }
 }
 
+/// The resolver `name`, of nothing yet. What the notation supplies is one no
+/// rule may hold.
+fn resolver(name: &str) -> Option<ResolverQuery> {
+    let tree = name.starts_with("tree/");
+    tree.then(|| serde_json::from_value(serde_json::json!({ "assert": name, "where": {} })).ok())
+        .flatten()
+}
+
+/// The premise that reads one relation as a concept of that one field.
+fn one_of_concept(
+    the: Attribute,
+    cardinality: Cardinality,
+    pick: Option<Selective>,
+    layer: EngineTerm<Entity>,
+    of: EngineTerm<Entity>,
+    is: &Shape,
+    key: Option<EngineTerm<Any>>,
+) -> Result<Proposition, LowerError> {
+    const FIELD: &str = "value";
+    const LAYER: &str = "layer";
+    // The type said of the whole value is the relation's.
+    let (kind, is) = match is {
+        Shape::Term(Term::Variable {
+            name,
+            kind: Some(Said::Type(word)),
+        }) => (
+            Some(word.value_type()),
+            EngineTerm::<Any>::var(named(name)).into(),
+        ),
+        Shape::Term(Term::Blank {
+            kind: Some(Said::Type(word)),
+        }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
+        is => (None, pattern(is, true)?),
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), of.into());
+    terms.set(FIELD.into(), is);
+    if let Some(key) = key {
+        terms.insert(Attribute::key_operand(FIELD), key);
+    }
+    // What is picked by its rank is picked among every value.
+    let cardinality = match pick {
+        Some(_) => Cardinality::Many,
+        None => cardinality,
+    };
+    let mut attribute = AttributeDescriptor::over(the, "", cardinality, kind);
+    match layer {
+        EngineTerm::Variable { name: None, .. } => {}
+        EngineTerm::Variable { .. } => {
+            attribute = attribute.in_layer(EngineTerm::var(LAYER));
+            terms.insert(LAYER.into(), layer.into());
+        }
+        layer => attribute = attribute.in_layer(layer),
+    }
+    let mut field = ConceptFieldDescriptor::required(attribute);
+    if let Some(pick) = pick {
+        field = field.picking(pick)?;
+    }
+    Ok(ConceptQuery {
+        predicate: ConceptDescriptor::try_from(vec![(FIELD.to_string(), field)])?,
+        terms,
+    }
+    .into())
+}
+
 fn apply(name: &str, parameters: Parameters) -> Result<Proposition, LowerError> {
     let shapes: Vec<(String, Pattern)> = parameters
         .shapes()
@@ -1154,6 +1264,10 @@ fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
         Shape::Tuple(items) => sequence(items, ListPattern::tuple)?,
         Shape::List(items) => sequence(items, ListPattern::new)?,
         Shape::Optional(inner) => match &**inner {
+            // One of a type or none at all, and which is not asked.
+            Shape::Term(Term::Blank { kind: Some(kind) }) => EngineTerm::blank()
+                .with_kind(kind_of(kind)?.optional())
+                .into(),
             Shape::Term(Term::Variable { name, kind }) => EngineTerm::typed_var(
                 named(name),
                 match kind {
