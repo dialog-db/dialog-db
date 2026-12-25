@@ -260,7 +260,7 @@ const CONCLUDING: [(&str, &str); 4] = [
     ("(concept (?t :c/read ?y) BODY)", ":c/read"),
     ("(deduce (?t :todo/copy ?y) BODY)", ":todo/copy"),
     (
-        "(effect (?t :todo/go _) :name :app/copy BODY (assert (?t :todo/copy ?y)))",
+        "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
         ":todo/copy",
     ),
 ];
