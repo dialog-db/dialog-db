@@ -307,7 +307,10 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     for open in [
         vec![SetPart::one(var("m"))],
         vec![SetPart::one(blank())],
-        vec![SetPart::one(tagged("item", &[var("a")])), SetPart::run(blank())],
+        vec![
+            SetPart::one(tagged("item", &[var("a")])),
+            SetPart::run(blank()),
+        ],
         vec![
             SetPart::one(tagged("item", &[var("a")])),
             SetPart::run(tagged("item", &[var("b")])),
@@ -971,7 +974,10 @@ fn it_builds_the_set_it_takes_apart() {
     );
     // A run of a variable holds a set, and no list.
     assert_eq!(
-        item.build(&bound(&[("a", one.clone()), ("others", list(&[text("x")]))])),
+        item.build(&bound(&[
+            ("a", one.clone()),
+            ("others", list(&[text("x")]))
+        ])),
         None
     );
     // A variable with no value.
@@ -1035,10 +1041,7 @@ fn it_writes_its_parts_under_set_and_runs() {
         "set": [{ "?": { "name": "first" } }],
         "runs": [{ "?": { "name": "rest" } }],
     }));
-    assert!(
-        first_and_rest.contains("without `...`"),
-        "{first_and_rest}"
-    );
+    assert!(first_and_rest.contains("without `...`"), "{first_and_rest}");
     let level = refused(serde_json::json!({
         "set": [{ "?": { "name": "a" } }, { "?": { "name": "b" } }],
     }));

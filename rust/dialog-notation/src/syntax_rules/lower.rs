@@ -465,6 +465,9 @@ pub enum Takes {
     /// set after `...`, or what a variable of a pattern written after
     /// `...` took of each part.
     Many,
+    /// The members of a set a variable alone took, `#{... ?rest}`: one
+    /// set.
+    Set,
     /// The named parts of a call, or the entries of a map, that a
     /// struct does not name, each under its label.
     Row,
@@ -568,7 +571,11 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     // What a part written `... PATTERN` collects is written back under
     // `...` in what the rule concludes, and read nowhere else.
     crate::pattern::collected::check(
-        core.when.iter().chain(&core.unless).map(|member| &member.form),
+        crate::pattern::collected::Over::Syntax,
+        core.when
+            .iter()
+            .chain(&core.unless)
+            .map(|member| &member.form),
         core.assert.iter().map(|member| &member.form),
     )
     .map_err(Error::Collected)?;
@@ -953,14 +960,15 @@ fn matched_members(rule: &Core) -> Core {
             if matches!(shape, Syntax::Variable(_)) || uses(&core, member) != 2 {
                 return None;
             }
-            let (read, set) = core.when.iter().enumerate().find_map(|(read, premise)| {
-                match phase::formula_parts(&premise.form)? {
-                    (Syntax::Variable(set), MEMBER, Syntax::Variable(out)) if out == member => {
-                        Some((read, set.clone()))
-                    }
-                    _ => None,
-                }
-            })?;
+            let (read, set) =
+                core.when.iter().enumerate().find_map(
+                    |(read, premise)| match phase::formula_parts(&premise.form)? {
+                        (Syntax::Variable(set), MEMBER, Syntax::Variable(out)) if out == member => {
+                            Some((read, set.clone()))
+                        }
+                        _ => None,
+                    },
+                )?;
             if uses(&core, &set) != 2 || set == *taken {
                 return None;
             }
@@ -998,7 +1006,8 @@ fn matched_members(rule: &Core) -> Core {
 /// that says it beside members written out alone. `false`, and nothing
 /// changed, where no set of `node` says so.
 fn member_run(node: &mut Syntax, set: &str, run: &Syntax) -> bool {
-    let takes = |member: &Syntax| matches!(rest_of(member), Some(Syntax::Variable(name)) if name == set);
+    let takes =
+        |member: &Syntax| matches!(rest_of(member), Some(Syntax::Variable(name)) if name == set);
     match node {
         Syntax::Map(entries) if crate::select::is_set(&Syntax::Map(entries.clone())) => {
             let Some(at) = entries.iter().position(|(_, member)| takes(member)) else {
@@ -1167,6 +1176,13 @@ impl Lowering {
         let both = match (self.holds.get(name), takes) {
             (None | Some(Reads::Gathered | Reads::Other), takes) => takes,
             (Some(Reads::Part(before)), takes) if *before == takes => takes,
+            (Some(Reads::Part(Takes::Set)), _) | (Some(Reads::Part(_)), Takes::Set) => {
+                return Err(Error::Refused(format!(
+                    "{at}: ?{name} takes the members of a set in one place of a pattern and \
+                     another thing in another, and a variable is one thing wherever it stands: \
+                     no form fits the pattern"
+                )));
+            }
             (Some(Reads::Part(Takes::One)), _) | (Some(Reads::Part(_)), Takes::One) => {
                 return Err(Error::Refused(format!(
                     "{at}: ?{name} takes one form in one place of a pattern and the parts not \
@@ -1308,7 +1324,7 @@ impl Lowering {
                         .iter()
                         .filter(|member| reads_member_of(&member.form, name))
                         .count();
-                    **takes == Takes::Many
+                    matches!(takes, Takes::Many | Takes::Set)
                         && here == 1
                         && read > 0
                         && self.uses.get(*name).copied().unwrap_or(0) == here + read
@@ -1719,7 +1735,7 @@ impl Lowering {
                 }
                 self.surveyed(operator, repeated)?;
                 let items: Vec<&Syntax> = operand.items.iter().collect();
-                self.surveyed_run(&items, repeated, true, node)?;
+                self.surveyed_run(&items, repeated, Among::Call, node)?;
                 operand
                     .terms
                     .values()
@@ -1727,11 +1743,11 @@ impl Lowering {
             }
             Syntax::Tuple(items) => {
                 let items: Vec<&Syntax> = items.iter().collect();
-                self.surveyed_run(&items, repeated, false, node)
+                self.surveyed_run(&items, repeated, Among::List, node)
             }
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 let members: Vec<&Syntax> = entries.iter().map(|(_, member)| member).collect();
-                self.surveyed_run(&members, repeated, false, node)
+                self.surveyed_run(&members, repeated, Among::Set, node)
             }
             Syntax::Map(entries) => {
                 for (key, value) in entries {
@@ -1760,13 +1776,13 @@ impl Lowering {
     }
 
     /// [`surveyed`](Self::surveyed), of a run of parts: those of a list,
-    /// the members of a set, or, where `call`, the parts of a call,
+    /// the members of a set, or the parts of a call,
     /// whose first rest that is a variable takes its named parts too.
     fn surveyed_run(
         &mut self,
         parts: &[&Syntax],
         repeated: bool,
-        mut call: bool,
+        mut of_what: Among,
         of: &Syntax,
     ) -> Result<(), Error> {
         for part in parts {
@@ -1778,13 +1794,17 @@ impl Lowering {
                 return Err(nested(of));
             }
             match rest {
-                Syntax::Variable(name) => {
-                    self.take(name, Takes::Many, rest)?;
-                    if std::mem::take(&mut call) {
+                Syntax::Variable(name) => match of_what {
+                    Among::Set => self.take(name, Takes::Set, rest)?,
+                    Among::List => self.take(name, Takes::Many, rest)?,
+                    Among::Call => {
+                        self.take(name, Takes::Many, rest)?;
                         self.take(name, Takes::Row, rest)?;
+                        of_what = Among::List;
                     }
-                }
-                Syntax::Blank => call = false,
+                },
+                Syntax::Blank if of_what == Among::Call => of_what = Among::List,
+                Syntax::Blank => {}
                 other => self.surveyed(other, true)?,
             }
         }
@@ -1925,7 +1945,11 @@ impl Lowering {
         let several = names.iter().any(|name| {
             matches!(
                 self.holds.get(name),
-                Some(Reads::Part(Takes::Many | Takes::ManyRow) | Reads::Gathered | Reads::Other)
+                Some(
+                    Reads::Part(Takes::Many | Takes::Set | Takes::ManyRow)
+                        | Reads::Gathered
+                        | Reads::Other
+                )
             )
         });
         if !several {
@@ -2036,7 +2060,12 @@ impl Lowering {
                 let entries = match (before.is_empty(), rest) {
                     (true, Some(Some(rest))) => self.spliced(
                         rest,
-                        &[Reads::Part(Takes::Many), Reads::Gathered, Reads::Other],
+                        &[
+                            Reads::Part(Takes::Many),
+                            Reads::Part(Takes::Set),
+                            Reads::Gathered,
+                            Reads::Other,
+                        ],
                         node,
                     )?,
                     _ => {
@@ -2133,11 +2162,23 @@ impl Lowering {
     }
 }
 
+/// What a run of parts is of, as a pattern says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Among {
+    /// The parts of a call, whose first rest takes its named parts too.
+    Call,
+    /// The parts of a list, or of a call after such a rest.
+    List,
+    /// The members of a set.
+    Set,
+}
+
 /// What a variable holds, as a refusal says it.
 fn holding(held: Option<&Reads>) -> &'static str {
     match held {
         Some(Reads::Part(Takes::One)) => "one form",
-        Some(Reads::Part(Takes::Many)) => "the parts of a list or the members of a set",
+        Some(Reads::Part(Takes::Many)) => "the parts of a list or of a call",
+        Some(Reads::Part(Takes::Set)) => "the members of a set",
         Some(Reads::Part(Takes::Row)) => "the named parts of a struct",
         Some(Reads::Part(Takes::ManyRow)) => "the parts of a call",
         Some(Reads::Gathered) => "the set a premise gathers",

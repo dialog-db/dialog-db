@@ -364,8 +364,16 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
     let asserts = r#"(?o :order/effects #{... ["assert" ?a] ...})"#;
     let both = r#"(?o :order/effects #{... ["assert" ?a] ... ["retract" ?r]})"#;
     for (when, concluded, told) in [
-        (format!("{asserts} (?a collection/member ?m)"), "?m", premise),
-        (format!("{asserts} (?a = [?first ... _])"), "?first", premise),
+        (
+            format!("{asserts} (?a collection/member ?m)"),
+            "?m",
+            premise,
+        ),
+        (
+            format!("{asserts} (?a = [?first ... _])"),
+            "?first",
+            premise,
+        ),
         (
             format!(r#"{asserts} (?o :order/steps [... ["assert" ?a]])"#),
             "1",
@@ -377,9 +385,8 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
         (asserts.to_string(), "[... [1 ?a]]", ordered),
         (both.to_string(), "#{... [?a ?r]}", two),
     ] {
-        let rule = format!(
-            "(deduce {{:when #{{{when}}} :assert #{{(?o :order/first {concluded})}}}})"
-        );
+        let rule =
+            format!("(deduce {{:when #{{{when}}} :assert #{{(?o :order/first {concluded})}}}})");
         let checked = checked(&rule)?;
         let refused: Vec<_> = checked
             .refusals()
@@ -408,9 +415,8 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
             "?m",
         ),
     ] {
-        let rule = format!(
-            "(deduce {{:when #{{{when}}} :assert #{{(?o :order/first {concluded})}}}})"
-        );
+        let rule =
+            format!("(deduce {{:when #{{{when}}} :assert #{{(?o :order/first {concluded})}}}})");
         let checked = checked(&rule)?;
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{rule}: {refused:?}");

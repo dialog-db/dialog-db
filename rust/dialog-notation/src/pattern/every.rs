@@ -61,7 +61,7 @@ mod tests {
                     .iter()
                     .map(|name| match way.get(*name) {
                         Some(Binding::One(tree)) => tree.to_string(),
-                        Some(Binding::Many(trees)) => format!(
+                        Some(Binding::Many(trees) | Binding::Set(trees)) => format!(
                             "[{}]",
                             trees
                                 .iter()

@@ -87,6 +87,14 @@ pub fn list(items: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
         .map_err(|error| Error::Refused(error.to_string()))
 }
 
+/// The set of `members`, each once, in the order a stored set keeps
+/// them. Refused only for what a composite cannot hold.
+pub fn set(members: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
+    Composite::set(members)
+        .map(Value::from)
+        .map_err(|error| Error::Refused(error.to_string()))
+}
+
 /// A map of `entries`, in whatever order. A key is text, and one given
 /// twice is refused.
 pub fn map<K: Into<String>>(entries: impl IntoIterator<Item = (K, Value)>) -> Result<Value, Error> {

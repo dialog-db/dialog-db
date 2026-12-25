@@ -14,9 +14,9 @@ use crate::syntax::{Parameters, Syntax};
 
 // The driver of the rules about syntax is its one caller, and is not built
 // without the repository.
+pub mod collected;
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
-pub mod collected;
 pub(crate) mod parts;
 
 /// What a pattern's variable took.
@@ -31,6 +31,11 @@ pub enum Binding<'t> {
     One(Cow<'t, Syntax>),
     /// The trees a repeated part took, in order.
     Many(Vec<Cow<'t, Syntax>>),
+    /// The members of a set a variable alone took, `#{... ?rest}`: one
+    /// set, as they stand in the tree. A set has no order, so where
+    /// they are written in one, a list or the parts of a call, they are
+    /// put in the order a stored set keeps them in ([`rank`]) then.
+    Set(Vec<Cow<'t, Syntax>>),
     /// The named parts a `... ?rest` took. The parts with no parameter name
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
@@ -45,6 +50,7 @@ impl Binding<'_> {
         match self {
             Binding::One(tree) => Binding::One(owned(tree)),
             Binding::Many(trees) => Binding::Many(trees.into_iter().map(owned).collect()),
+            Binding::Set(trees) => Binding::Set(trees.into_iter().map(owned).collect()),
             Binding::Row(row) => Binding::Row(
                 row.into_iter()
                     .map(|(label, tree)| (label, owned(tree)))
@@ -429,6 +435,20 @@ fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
     }
 }
 
+/// The members `taken` of a set in the order a stored set keeps them in
+/// ([`rank`]): the same however the set was written. `None` where the
+/// budget ran out ([`burn`]).
+fn in_order<'a>(taken: &'a [Cow<'_, Syntax>]) -> Option<Vec<&'a Syntax>> {
+    let mut members: Vec<&Syntax> = taken.iter().map(|member| &**member).collect();
+    if members.len() > 1 {
+        if !burn_ranking(members.iter().copied()) {
+            return None;
+        }
+        members.sort_by_cached_key(|member| rank(member));
+    }
+    Some(members)
+}
+
 /// Burn what ranking `trees` and sorting them by their ranks walks: each
 /// tree twice, to rank it and to compare it, once for each halving of
 /// how many there are. `false` where the budget ran out ([`burn`]).
@@ -485,9 +505,11 @@ pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
 /// both times. What is bound already is compared once the set is
 /// parted, and never moves a member to another part. Neither the order
 /// the parts are written in nor the order of the members changes which
-/// part a member is in, and neither changes what a run holds: its
-/// members are listed in the set's own order ([`rank`]) whatever
-/// `order` is.
+/// part a member is in, and neither changes which members a run holds.
+/// They are bound as they stand, in no order of their own: what a
+/// variable alone took is a set ([`Binding::Set`]), and what a pattern's
+/// variables took is written back into sets and maps alone
+/// ([`collected`]).
 ///
 /// A set pattern two of whose parts can hold one member, with neither
 /// the more specific, matches nothing: it is refused where a rule is
@@ -533,19 +555,18 @@ fn among<'t>(
         // A member no part holds.
         return None;
     }
-    for (part, mut held) in parts.iter().zip(held) {
-        // What a run holds is listed in the set's own order, by the
-        // bytes each member is kept as, in whatever order the set was
-        // written: a set written two ways is one set, and what is made
-        // of it is the same.
-        if part.run && order == Order::Written && held.len() > 1 {
-            if !burn_ranking(held.iter().copied()) {
-                return None;
-            }
-            held.sort_by_cached_key(|member| rank(member));
-        }
+    for (part, held) in parts.iter().zip(held) {
         bindings = match part.run {
-            true => repeat(held.into_iter(), part.pattern, bindings, order)?,
+            true => match part.pattern {
+                Syntax::Variable(name) => {
+                    let members: Vec<_> = held.into_iter().map(Cow::Borrowed).collect();
+                    if !members.iter().all(burn_held) {
+                        return None;
+                    }
+                    bind(bindings, name, Binding::Set(members))?
+                }
+                pattern => repeat(held.into_iter(), pattern, bindings, order)?,
+            },
             false => {
                 let [member] = held.as_slice() else {
                     return None;
@@ -809,6 +830,19 @@ fn same_binding(a: &Binding, b: &Binding) -> Option<bool> {
                 return Some(false);
             }
             for (a, b) in a.iter().zip(b) {
+                if !same(a, b)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        // Two sets are one where they hold the same members.
+        (Binding::Set(a), Binding::Set(b)) => {
+            if a.len() != b.len() {
+                return Some(false);
+            }
+            let (a, b) = (in_order(a)?, in_order(b)?);
+            for (a, b) in a.into_iter().zip(b) {
                 if !same(a, b)? {
                     return Some(false);
                 }
@@ -1315,6 +1349,14 @@ fn no_members<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Opt
         return repeat(std::iter::empty(), repeated, bindings, order);
     }
     match pattern {
+        Syntax::Map(entries) if is_set(pattern)? => {
+            entries
+                .iter()
+                .try_fold(bindings, |bindings, (_, member)| match rest_of(member) {
+                    Some(Syntax::Variable(name)) => bind(bindings, name, Binding::Set(Vec::new())),
+                    _ => no_members(member, bindings, order),
+                })
+        }
         Syntax::Tuple(items) => items
             .iter()
             .try_fold(bindings, |bindings, item| no_members(item, bindings, order)),
@@ -1745,6 +1787,7 @@ struct Scope<'a> {
 enum Took<'a> {
     One(&'a Syntax),
     Many(&'a [Cow<'a, Syntax>]),
+    Set(&'a [Cow<'a, Syntax>]),
     Row,
 }
 
@@ -1763,9 +1806,19 @@ impl<'a> Scope<'a> {
         Some(match self.bindings.get(name)? {
             Binding::One(tree) => Took::One(tree),
             Binding::Many(trees) => Took::Many(trees),
+            Binding::Set(trees) => Took::Set(trees),
             Binding::Row(_) => Took::Row,
         })
     }
+}
+
+/// Where what a repeat fills stands: among parts that have an order, a
+/// list's or a call's, or in a set or among the entries of a map, which
+/// have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    InOrder,
+    Unordered,
 }
 
 /// What a fill gives up with when the budget runs out ([`burn`]): its
@@ -1795,6 +1848,7 @@ fn fill_run(
     scope: &Scope,
     fresh: &str,
     order: Order,
+    placed: Placed,
 ) -> Result<Vec<Syntax>, Error> {
     let mut filled = Vec::new();
     for template in templates {
@@ -1805,12 +1859,12 @@ fn fill_run(
         };
         match entry(repeated).ok_or_else(spent)? {
             Some(entry) => {
-                for (key, value) in fill_entries(entry, scope, fresh, order)? {
+                for (key, value) in fill_entries(entry, scope, fresh, order, placed)? {
                     filled.push(key);
                     filled.push(value);
                 }
             }
-            None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
+            None => fill_repeat(repeated, scope, fresh, &mut filled, order, placed)?,
         }
     }
     Ok(filled)
@@ -1823,11 +1877,12 @@ fn fill_entries(
     scope: &Scope,
     fresh: &str,
     order: Order,
+    placed: Placed,
 ) -> Result<Vec<(Syntax, Syntax)>, Error> {
     burn_or_spent(burn_copy(key) && burn_copy(value))?;
     let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
     let mut pairs = Vec::new();
-    fill_repeat(&pair, scope, fresh, &mut pairs, order)?;
+    fill_repeat(&pair, scope, fresh, &mut pairs, order, placed)?;
     Ok(pairs
         .into_iter()
         .filter_map(|pair| match pair {
@@ -1849,20 +1904,32 @@ fn fill_repeat(
     fresh: &str,
     filled: &mut Vec<Syntax>,
     order: Order,
+    placed: Placed,
 ) -> Result<(), Error> {
     // Its variables are read from the whole template.
     burn_or_spent(burn_bulk(repeated))?;
     let mut names = Vec::new();
     repeated.variables(&mut names);
-    let mut many: Vec<(&str, &[Cow<'_, Syntax>])> = Vec::new();
+    let mut many: Vec<(&str, Vec<&Syntax>)> = Vec::new();
     for name in &names {
         burn_or_spent(burn(1 + name.len()))?;
         if scope.each.contains_key(name.as_str()) {
             continue;
         }
-        if let Some((name, Binding::Many(trees))) = scope.bindings.get_key_value(name) {
-            many.push((name.as_str(), trees.as_slice()));
+        if many.iter().any(|(held, _)| held == name) {
+            continue;
         }
+        let trees = match scope.bindings.get(name) {
+            Some(Binding::Many(trees)) => trees.iter().map(|tree| &**tree).collect(),
+            // The members of a set, written where parts have an order,
+            // are written in the one every replica gives them.
+            Some(Binding::Set(trees)) => match placed {
+                Placed::InOrder => in_order(trees).ok_or_else(spent)?,
+                Placed::Unordered => trees.iter().map(|tree| &**tree).collect(),
+            },
+            _ => continue,
+        };
+        many.push((name.as_str(), trees));
     }
     // Each repeating variable took as many as the others: the repeat
     // is filled once for each.
@@ -1888,7 +1955,7 @@ fn fill_repeat(
     for index in 0..count {
         for (name, trees) in &many {
             burn_or_spent(burn(1 + name.len()))?;
-            each.each.insert(name, &trees[index]);
+            each.each.insert(name, trees[index]);
         }
         filled.push(fill_scoped(repeated, &each, fresh, order)?);
     }
@@ -2052,6 +2119,15 @@ fn fill_scoped(
                 burn_or_spent(trees.iter().all(|tree| burn_copy(tree)))?;
                 Syntax::Tuple(trees.iter().map(|tree| Syntax::clone(tree)).collect())
             }
+            // One set, whatever holds it.
+            Some(Took::Set(trees)) => {
+                burn_or_spent(trees.iter().all(|tree| burn_copy(tree)))?;
+                let members = trees.iter().map(|tree| Syntax::clone(tree)).collect();
+                match order {
+                    Order::Ranked => set_of(members)?,
+                    Order::Written => written_set(members).ok_or_else(spent)?,
+                }
+            }
             Some(Took::Row) | None => {
                 burn_or_spent(burn(fresh.len()))?;
                 Syntax::Variable(crate::syntax::tagged(name, fresh))
@@ -2059,12 +2135,12 @@ fn fill_scoped(
         },
         Syntax::Tuple(items) => {
             unplaced(items, scope.bindings)?;
-            Syntax::Tuple(fill_run(items, scope, fresh, order)?)
+            Syntax::Tuple(fill_run(items, scope, fresh, order, Placed::InOrder)?)
         }
         Syntax::Map(_) if set => {
             let members = members(template).ok_or_else(spent)?;
             unplaced(&members, scope.bindings)?;
-            let filled = fill_run(&members, scope, fresh, order)?;
+            let filled = fill_run(&members, scope, fresh, order, Placed::Unordered)?;
             match order {
                 Order::Ranked => set_of(filled)?,
                 Order::Written => written_set(filled).ok_or_else(spent)?,
@@ -2104,7 +2180,9 @@ fn fill_scoped(
                         }
                     }
                     (true, None, Some(entry)) => {
-                        for (key, value) in fill_entries(entry, scope, fresh, order)? {
+                        for (key, value) in
+                            fill_entries(entry, scope, fresh, order, Placed::Unordered)?
+                        {
                             put(key, value)?;
                         }
                     }
@@ -2118,7 +2196,7 @@ fn fill_scoped(
         }
         Syntax::Application(operator, operand) => {
             let mut filled = Parameters {
-                items: fill_run(&operand.items, scope, fresh, order)?,
+                items: fill_run(&operand.items, scope, fresh, order, Placed::InOrder)?,
                 ..Parameters::default()
             };
             for (label, item) in &operand.terms {
@@ -2263,7 +2341,8 @@ mod tests {
                 "(todo ?t)",
                 "(todo ?t text: (option ?x))",
                 "(xyz.todo ?t text: ?x)"
-            ).as_deref(),
+            )
+            .as_deref(),
             Some("(xyz.todo ?t text: ?x[s])")
         );
     }
@@ -2466,10 +2545,7 @@ mod tests {
         // A part without `...` is one member written out: one that
         // holds a variable is refused, and matches nothing.
         for pattern in ["(f #{(assert ?a) ?other})", "(f #{?other (assert ?a)})"] {
-            assert_eq!(
-                rewrite("(f #{(retract y) (assert x)})", pattern, "x"),
-                None
-            );
+            assert_eq!(rewrite("(f #{(retract y) (assert x)})", pattern, "x"), None);
         }
         // A member written out has to be there, and takes no part's
         // member.
@@ -2651,7 +2727,11 @@ mod tests {
             "(do effect: #{... ?e} when: [... ?w])",
             "(do effect: #{... ?e} when: {?k ?v})",
         ] {
-            assert_eq!(rewrite("(do {:effect #{x}})", pattern, "x"), None, "{pattern}");
+            assert_eq!(
+                rewrite("(do {:effect #{x}})", pattern, "x"),
+                None,
+                "{pattern}"
+            );
         }
         // One run and several behave alike under the mark, and so does
         // a map below the top of a form.

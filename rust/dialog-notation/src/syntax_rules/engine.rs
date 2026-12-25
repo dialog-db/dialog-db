@@ -233,7 +233,7 @@ fn compile(
     }
     let checked = check(analyzer, &whole);
     if checked.refusals().next().is_some() {
-        *analyzer = Analyzer::new()?;
+        *analyzer = Analyzer::for_lowered()?;
         for (at, (text, what)) in submitted.iter().enumerate() {
             let checked = check(analyzer, text);
             if let Some(refusal) = checked.refusals().next() {
@@ -290,7 +290,7 @@ fn compile(
             let Some((text, _)) = submitted.get(at) else {
                 continue;
             };
-            let mut alone = Analyzer::new()?;
+            let mut alone = Analyzer::for_lowered()?;
             let checked = check(&mut alone, &format!("{claims}{text}"));
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
@@ -833,7 +833,7 @@ impl Rules {
         }
 
         // The lowered rules are checked and compiled as any rule is.
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::for_lowered()?;
         let rules = compile(&mut analyzer, &submitted, &laid, None)?;
 
         // Two rules about syntax that are the same ordinary rules are one
@@ -1016,7 +1016,7 @@ impl Rules {
             }
         }
         let mut refused = Vec::new();
-        let rules = Analyzer::new()
+        let rules = Analyzer::for_lowered()
             .and_then(|mut analyzer| compile(&mut analyzer, &submitted, &laid, Some(&mut refused)))
             .unwrap_or_default();
         let whole = ordinary(count, &rules, &laid);
@@ -1236,7 +1236,7 @@ impl Rules {
                         .into_iter()
                         .filter(|way| {
                             !read.said.members.iter().any(|name| {
-                                matches!(way.get(name), Some(Binding::Many(none)) if none.is_empty())
+                                matches!(way.get(name), Some(Binding::Many(none) | Binding::Set(none)) if none.is_empty())
                             })
                         })
                         .collect(),
@@ -1255,7 +1255,9 @@ impl Rules {
                             // A run the rule reads member by member is
                             // kept so: a fact a member, and no list.
                             if read.said.members.contains(name) {
-                                if let Some(Binding::Many(members)) = way.get(name) {
+                                if let Some(Binding::Many(members) | Binding::Set(members)) =
+                                    way.get(name)
+                                {
                                     for member in members {
                                         parts.push(resolved(attribute, member.value()?)?);
                                     }
@@ -2292,6 +2294,9 @@ impl Rules {
                 Reads::Part(Takes::Many) => {
                     bindings.insert(name.clone(), Binding::Many(trees(value, "list of parts")?));
                 }
+                Reads::Part(Takes::Set) => {
+                    bindings.insert(name.clone(), Binding::Set(trees(value, "set of parts")?));
+                }
                 Reads::Part(Takes::Row) => {
                     bindings.insert(row_key(name), Binding::Row(row(value)?));
                 }
@@ -2390,6 +2395,16 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
             _ => None,
         },
         Takes::Many => many.map(|trees| list(trees)).transpose()?,
+        Takes::Set => match way.get(name) {
+            Some(Binding::Set(members)) => {
+                let members = members
+                    .iter()
+                    .map(|member| member.value())
+                    .collect::<Result<Vec<_>, _>>()?;
+                Some(data::set(members)?)
+            }
+            _ => None,
+        },
         Takes::Row => row.map(record).transpose()?,
         Takes::ManyRow => match (many, row) {
             (Some(trees), Some(row)) => {

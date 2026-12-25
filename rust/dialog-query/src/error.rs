@@ -400,6 +400,12 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// A rule reads what a run of a set pattern took of each member
+    /// anywhere but under a run of a set in what it concludes: see
+    /// [`CollectedError`](crate::rule::collected::CollectedError).
+    #[error(transparent)]
+    Collected(#[from] crate::rule::collected::CollectedError),
+
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
     /// or a constant of another type. A commit wakes an inductive rule

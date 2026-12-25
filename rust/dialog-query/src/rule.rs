@@ -41,6 +41,8 @@ use std::sync::Arc;
 pub mod analyzer;
 pub mod body;
 pub mod canonical;
+/// What a rule may do with what a set's part collected.
+pub mod collected;
 /// Deductive rule definitions for deriving new facts.
 pub mod deductive;
 /// Inductive rule definitions (a.k.a. effects).
@@ -643,6 +645,13 @@ fn compile_rule_as<T: Compile>(
                  is more than one premise, and a negation is of one"
             ),
         });
+    }
+    // What a set's part collected has an order no set has, and is read
+    // nowhere but under a run of a set in the head. Asked of every rule
+    // its writer compiles, one a peer stored among them, and of none the
+    // engine rebuilds of one, whose patterns may be lowered.
+    if spelling == Spelling::Stored {
+        collected::check(&premises, writes.as_ref(), &reduce)?;
     }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);

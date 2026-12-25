@@ -667,7 +667,9 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                     if let [Syntax::Map(entries)] = operand.items.as_mut_slice() {
                         entries
                             .iter_mut()
-                            .filter(|(name, _)| matches!(name, Syntax::Reference(name) if name == key))
+                            .filter(
+                                |(name, _)| matches!(name, Syntax::Reference(name) if name == key),
+                            )
                             .for_each(|(_, pattern)| unwrap(pattern));
                     }
                 }
@@ -786,9 +788,7 @@ fn emptied(node: &Syntax, name: &str) -> Syntax {
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .filter(|(key, value)| {
-                    !(dots(key) && names(value, name))
-                })
+                .filter(|(key, value)| !(dots(key) && names(value, name)))
                 .map(|(key, value)| (emptied(key, name), emptied(value, name)))
                 .collect(),
         ),

@@ -415,6 +415,14 @@ impl Analyzer {
         })
     }
 
+    /// An analyzer of the rules that rules about syntax are lowered to
+    /// ([`crate::phase::Rules::for_lowered`]).
+    pub(crate) fn for_lowered() -> Result<Self, Error> {
+        let mut analyzer = Analyzer::new()?;
+        analyzer.state.agreed = analyzer.state.agreed.for_lowered();
+        Ok(analyzer)
+    }
+
     /// This analyzer, for a host that serves the commands `attributes`
     /// name, each by the attribute its claim stores it under,
     /// `xyz.counter/reset`: the host reads a send of one, so the check

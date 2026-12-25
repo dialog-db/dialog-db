@@ -17,11 +17,23 @@
 //! - two variables collected by two parts are not written under one
 //!   `...`: they took of different members, and do not line up.
 //!
+//! A part inside a part collects of each member in turn: `?x` of
+//! `[... #{... (a ?x)}]` holds, for each item of the list, what each
+//! member of the item's set gave. It is written back under as many
+//! `...`, and which of them may stand in a list is asked of each.
+//!
 //! `... ?rest`, a variable alone, is no such variable: it holds what
-//! the part took as one value, a set in a set and a list in a list.
+//! the part took as one value, a set in a set and a list in a list. A
+//! rule about syntax may write a set's `... ?rest` in a list or in the
+//! parts of a call, where its members stand in the order a stored set
+//! keeps them in, the same on every replica. A rule over data may not:
+//! the engine builds a list of a list. In neither does it line up with
+//! what a part collected.
 //!
 //! Each is refused where the rule is defined ([`check`]), for a rule
-//! about syntax and for a rule over data alike.
+//! about syntax and for a rule over data alike. What a set's part
+//! collected is refused again by the engine, for a rule that was never
+//! written in this notation (`dialog_query::CollectedError`).
 
 use std::collections::BTreeMap;
 
@@ -77,6 +89,21 @@ pub enum CollectedError {
         /// The `... TEMPLATE` that writes it.
         spread: Box<str>,
     },
+    /// A rule over data writes a variable that alone took the rest of a
+    /// set inside a template under `...`.
+    #[error(
+        "`?{name}` holds what `{part}` took of a set, one set, and `{spread}` writes it inside \
+         a template under `...`, which a rule over data builds once for each item of a list: \
+         write it alone, `#{{... ?{name}}}`"
+    )]
+    Whole {
+        /// The variable.
+        name: Box<str>,
+        /// The part that takes it, as written.
+        part: Box<str>,
+        /// The `... TEMPLATE` that writes it.
+        spread: Box<str>,
+    },
     /// Two variables collected by two parts are written under one
     /// `...`.
     #[error(
@@ -98,148 +125,266 @@ pub enum CollectedError {
     },
 }
 
-/// A part that collects: where it stands among the premises, and
-/// whether it takes of a set.
+/// One `... PATTERN` a variable stands inside.
 #[derive(Clone, Debug)]
-struct Site {
-    /// Which `... PATTERN` of the rule it is.
+struct Level {
+    /// Which of the rule it is.
     at: usize,
-    /// Whether the part is a set's.
+    /// Whether it takes of a set.
     unordered: bool,
     /// The part as written.
     written: String,
 }
 
-/// What one premise says of variables: those a part of it collects,
-/// and those it names anywhere else.
+/// Where a variable is collected: every `... PATTERN` around it, the
+/// outermost first.
+#[derive(Clone, Debug)]
+struct Site(Vec<Level>);
+
+impl Site {
+    /// The parts, told from any other place's.
+    fn at(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().map(|level| level.at)
+    }
+
+    /// The outermost part, as written.
+    fn part(&self) -> Box<str> {
+        self.0
+            .first()
+            .map_or("...", |level| level.written.as_str())
+            .into()
+    }
+}
+
+/// Which rule a [`check`] is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// A rule about syntax, whose templates the notation fills.
+    Syntax,
+    /// A rule over data, which the engine evaluates.
+    Data,
+}
+
+/// What the premises say of variables.
 #[derive(Default)]
 struct Named {
+    /// Those a part collects, and where.
     collected: Vec<(String, Site)>,
+    /// Those named anywhere else.
     plain: Vec<String>,
+    /// Those that alone took the rest of a set, with the part.
+    rests: Vec<(String, Level)>,
+}
+
+/// The walk over the premises of a rule.
+#[derive(Default)]
+struct Premises {
+    /// How many parts it has come by.
+    parts: usize,
+    /// The parts it stands inside.
+    within: Vec<Level>,
 }
 
 fn is_set(node: &Syntax) -> bool {
     crate::select::is_set(node) || crate::select::is_empty_set(node)
 }
 
-fn premise(node: &Syntax, unordered: bool, sites: &mut usize, named: &mut Named) {
-    if let Some(repeated) = rest_of(node) {
-        match repeated {
-            Syntax::Variable(name) => named.plain.push(name.clone()),
-            Syntax::Blank => {}
-            pattern => {
-                *sites += 1;
-                let site = Site {
-                    at: *sites,
-                    unordered,
-                    written: node.to_string(),
-                };
-                let mut names = Vec::new();
-                pattern.variables(&mut names);
-                names.sort();
-                names.dedup();
-                named
-                    .collected
-                    .extend(names.into_iter().map(|name| (name, site.clone())));
-            }
+impl Premises {
+    fn level(&mut self, node: &Syntax, unordered: bool) -> Level {
+        self.parts += 1;
+        Level {
+            at: self.parts,
+            unordered,
+            written: node.to_string(),
         }
-        return;
     }
-    match node {
-        Syntax::Variable(name) => named.plain.push(name.clone()),
-        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
-        Syntax::Tuple(items) => items
-            .iter()
-            .for_each(|item| premise(item, false, sites, named)),
-        Syntax::Map(entries) if is_set(node) => entries
-            .iter()
-            .for_each(|(_, member)| premise(member, true, sites, named)),
-        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
-            premise(key, false, sites, named);
-            premise(value, false, sites, named);
-        }),
-        Syntax::Application(operator, operand) => {
-            premise(operator, false, sites, named);
-            operand
-                .items
+
+    fn read(&mut self, node: &Syntax, unordered: bool, named: &mut Named) {
+        if let Some(repeated) = rest_of(node) {
+            match repeated {
+                Syntax::Variable(name) => {
+                    if unordered && self.within.is_empty() {
+                        let level = self.level(node, true);
+                        named.rests.push((name.clone(), level));
+                    }
+                    self.read(repeated, false, named);
+                }
+                Syntax::Blank => {}
+                pattern => {
+                    let level = self.level(node, unordered);
+                    self.within.push(level);
+                    self.read(pattern, false, named);
+                    self.within.pop();
+                }
+            }
+            return;
+        }
+        match node {
+            Syntax::Variable(name) if self.within.is_empty() => named.plain.push(name.clone()),
+            Syntax::Variable(name) => named
+                .collected
+                .push((name.clone(), Site(self.within.clone()))),
+            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+            Syntax::Tuple(items) => items.iter().for_each(|item| self.read(item, false, named)),
+            Syntax::Map(entries) if is_set(node) => entries
                 .iter()
-                .chain(operand.terms.values())
-                .for_each(|item| premise(item, false, sites, named));
+                .for_each(|(_, member)| self.read(member, true, named)),
+            Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                self.read(key, false, named);
+                self.read(value, false, named);
+            }),
+            Syntax::Application(operator, operand) => {
+                self.read(operator, false, named);
+                operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .for_each(|item| self.read(item, false, named));
+            }
         }
     }
 }
 
-fn conclusion(
-    node: &Syntax,
+/// One `... TEMPLATE` of a conclusion, being walked.
+struct Spread {
+    /// Whether what it writes has an order.
     ordered: bool,
-    collected: &BTreeMap<String, Site>,
-    whole: &Syntax,
-) -> Result<(), CollectedError> {
-    let spread = |template: &Syntax, ordered: bool, written: &Syntax| {
-        let mut names = Vec::new();
-        template.variables(&mut names);
-        let mut first: Option<(&String, &Site)> = None;
-        for name in &names {
-            let Some(site) = collected.get(name) else {
-                continue;
-            };
-            if ordered && site.unordered {
-                return Err(CollectedError::Ordered {
-                    name: name.as_str().into(),
-                    part: site.written.as_str().into(),
-                    spread: written.to_string().into(),
-                });
+    /// It, as written.
+    written: String,
+    /// Whether it writes a variable alone.
+    alone: bool,
+    /// The first variable under it a part took, the part and how it is
+    /// written.
+    first: Option<(String, usize, Box<str>)>,
+}
+
+/// The walk over a conclusion of a rule.
+struct Conclusion<'a> {
+    over: Over,
+    collected: &'a BTreeMap<String, Site>,
+    rests: &'a BTreeMap<String, Level>,
+    whole: &'a Syntax,
+    within: Vec<Spread>,
+}
+
+impl Conclusion<'_> {
+    /// Note that the variable `name`, of the part `at`, is written under
+    /// the spread at `depth`: refused beside one of another part.
+    fn beside(
+        &mut self,
+        depth: usize,
+        name: &str,
+        at: usize,
+        part: Box<str>,
+    ) -> Result<(), CollectedError> {
+        let spread = &mut self.within[depth];
+        match &spread.first {
+            Some((other, other_at, other_part)) if *other_at != at => {
+                Err(CollectedError::TwoParts {
+                    name: other.as_str().into(),
+                    part: other_part.clone(),
+                    other: name.into(),
+                    other_part: part,
+                    spread: spread.written.as_str().into(),
+                })
             }
-            match first {
-                Some((other, other_site)) if other_site.at != site.at => {
-                    return Err(CollectedError::TwoParts {
-                        name: other.as_str().into(),
-                        part: other_site.written.as_str().into(),
-                        other: name.as_str().into(),
-                        other_part: site.written.as_str().into(),
-                        spread: written.to_string().into(),
-                    });
-                }
-                Some(_) => {}
-                None => first = Some((name, site)),
+            Some(_) => Ok(()),
+            None => {
+                spread.first = Some((name.to_string(), at, part));
+                Ok(())
             }
         }
-        Ok(())
-    };
-    if let Some(template) = rest_of(node) {
-        return spread(template, ordered, node);
     }
-    match node {
-        Syntax::Variable(name) => match collected.get(name) {
-            Some(site) => Err(CollectedError::Bare {
-                name: name.as_str().into(),
-                part: site.written.as_str().into(),
-                conclusion: whole.to_string().into(),
-            }),
-            None => Ok(()),
-        },
-        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => Ok(()),
-        Syntax::Tuple(items) => items
-            .iter()
-            .try_for_each(|item| conclusion(item, true, collected, whole)),
-        Syntax::Map(entries) if is_set(node) => entries
-            .iter()
-            .try_for_each(|(_, member)| conclusion(member, false, collected, whole)),
-        Syntax::Map(entries) => entries.iter().try_for_each(|(key, value)| {
-            // The entries a map spreads have no order.
-            if dots(key) {
-                return spread(value, false, node);
+
+    fn variable(&mut self, name: &str) -> Result<(), CollectedError> {
+        if let Some(rest) = self.rests.get(name) {
+            let Some(spread) = self.within.first() else {
+                return Ok(());
+            };
+            if spread.ordered && self.over == Over::Data {
+                return Err(CollectedError::Ordered {
+                    name: name.into(),
+                    part: rest.written.as_str().into(),
+                    spread: spread.written.as_str().into(),
+                });
             }
-            conclusion(key, false, collected, whole)?;
-            conclusion(value, false, collected, whole)
-        }),
-        Syntax::Application(operator, operand) => {
-            conclusion(operator, true, collected, whole)?;
-            operand
-                .items
+            if self.over == Over::Data && !(spread.alone && self.within.len() == 1) {
+                return Err(CollectedError::Whole {
+                    name: name.into(),
+                    part: rest.written.as_str().into(),
+                    spread: spread.written.as_str().into(),
+                });
+            }
+            let (at, part) = (rest.at, rest.written.as_str().into());
+            return self.beside(0, name, at, part);
+        }
+        let Some(site) = self.collected.get(name) else {
+            return Ok(());
+        };
+        for (depth, level) in site.0.iter().enumerate() {
+            let Some(spread) = self.within.get(depth) else {
+                return Err(CollectedError::Bare {
+                    name: name.into(),
+                    part: site.part(),
+                    conclusion: self.whole.to_string().into(),
+                });
+            };
+            if spread.ordered && level.unordered {
+                return Err(CollectedError::Ordered {
+                    name: name.into(),
+                    part: level.written.as_str().into(),
+                    spread: spread.written.as_str().into(),
+                });
+            }
+            self.beside(depth, name, level.at, level.written.as_str().into())?;
+        }
+        Ok(())
+    }
+
+    fn spread(
+        &mut self,
+        template: &Syntax,
+        ordered: bool,
+        written: &Syntax,
+    ) -> Result<(), CollectedError> {
+        self.within.push(Spread {
+            ordered,
+            written: written.to_string(),
+            alone: matches!(template, Syntax::Variable(_)),
+            first: None,
+        });
+        let checked = self.read(template, true);
+        self.within.pop();
+        checked
+    }
+
+    fn read(&mut self, node: &Syntax, ordered: bool) -> Result<(), CollectedError> {
+        if let Some(template) = rest_of(node) {
+            return self.spread(template, ordered, node);
+        }
+        match node {
+            Syntax::Variable(name) => self.variable(name),
+            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => Ok(()),
+            Syntax::Tuple(items) => items.iter().try_for_each(|item| self.read(item, true)),
+            Syntax::Map(entries) if is_set(node) => entries
                 .iter()
-                .chain(operand.terms.values())
-                .try_for_each(|item| conclusion(item, true, collected, whole))
+                .try_for_each(|(_, member)| self.read(member, false)),
+            Syntax::Map(entries) => entries.iter().try_for_each(|(key, value)| {
+                // The entries a map spreads have no order.
+                if dots(key) {
+                    return self.spread(value, false, node);
+                }
+                self.read(key, false)?;
+                self.read(value, false)
+            }),
+            Syntax::Application(operator, operand) => {
+                self.read(operator, true)?;
+                operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .try_for_each(|item| self.read(item, true))
+            }
         }
     }
 }
@@ -249,22 +394,25 @@ fn conclusion(
 /// what must hold and what must not, `conclusions` what the rule
 /// asserts, retracts or concludes. See the [module](self).
 pub(crate) fn check<'a>(
+    over: Over,
     premises: impl Iterator<Item = &'a Syntax>,
     conclusions: impl Iterator<Item = &'a Syntax>,
 ) -> Result<(), CollectedError> {
-    let mut sites = 0;
+    let mut walk = Premises::default();
     let read: Vec<(&Syntax, Named)> = premises
         .map(|form| {
             let mut named = Named::default();
-            premise(form, false, &mut sites, &mut named);
+            walk.read(form, false, &mut named);
             (form, named)
         })
         .collect();
-    if sites == 0 {
+    if walk.parts == 0 {
         return Ok(());
     }
     let mut collected: BTreeMap<String, Site> = BTreeMap::new();
+    let mut rests: BTreeMap<String, Level> = BTreeMap::new();
     for (_, named) in &read {
+        rests.extend(named.rests.iter().cloned());
         for (name, site) in &named.collected {
             // Named anywhere else among the premises, in a part that
             // collects or out of one.
@@ -273,11 +421,11 @@ pub(crate) fn check<'a>(
                     || other
                         .collected
                         .iter()
-                        .any(|(again, at)| again == name && at.at != site.at);
+                        .any(|(again, place)| again == name && !place.at().eq(site.at()));
                 if elsewhere {
                     return Err(CollectedError::Premise {
                         name: name.as_str().into(),
-                        part: site.written.as_str().into(),
+                        part: site.part(),
                         premise: form.to_string().into(),
                     });
                 }
@@ -285,5 +433,14 @@ pub(crate) fn check<'a>(
             collected.insert(name.clone(), site.clone());
         }
     }
-    conclusions.into_iter().try_for_each(|form| conclusion(form, true, &collected, form))
+    conclusions.into_iter().try_for_each(|whole| {
+        Conclusion {
+            over,
+            collected: &collected,
+            rests: &rests,
+            whole,
+            within: Vec::new(),
+        }
+        .read(whole, true)
+    })
 }
