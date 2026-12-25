@@ -50,10 +50,10 @@
 //! full fixpoint and joins the caller's bindings against the result
 //! afterwards.
 
-use super::ConceptQuery;
 use super::affected::{MovedRead, moved_reads};
 use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
+use super::{ConceptQuery, Election};
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -107,6 +107,12 @@ pub struct Answer {
     /// read finds it where another does not. `None` for a row every read of
     /// the concept finds, as one a rule concludes, which is in no layer.
     pub read: Option<LayersRead>,
+    /// The newest standing of each operand's own fact among the row's
+    /// derivations, in the order of `row`, for a row of a concept of several
+    /// fields: a field stands as its own fact does, not as a newer one
+    /// beside it, so what it is passed on to elects it by that. Empty for a
+    /// row of an attribute concept, which `standing` speaks for.
+    pub fields: Vec<Option<Standing>>,
     /// The other values of the row's own cell its derivations read, by
     /// identity key: what the row displaces as a candidate for the
     /// cell. The exit ranks a cell's candidates by these successions
@@ -129,6 +135,7 @@ impl Answer {
             row,
             standing,
             read: None,
+            fields: Vec::new(),
             displaced: BTreeSet::new(),
             held: None,
             repeats: false,
@@ -143,10 +150,42 @@ impl Answer {
         }
     }
 
+    /// Whether a row derived from this one could differ for `derived`,
+    /// another derivation of it found by the reads that find this one: one
+    /// newer, itself or in a field.
+    fn gains(&self, derived: &Answer) -> bool {
+        derived.standing > self.standing
+            || derived
+                .fields
+                .iter()
+                .zip(&self.fields)
+                .any(|(derived, held)| derived > held)
+    }
+
+    /// Stand each field as the newer of its fact and that of `others`, the
+    /// fields of another derivation of this row.
+    fn raise_fields(&mut self, others: &[Option<Standing>]) {
+        for (held, other) in self.fields.iter_mut().zip(others) {
+            if other > held {
+                held.clone_from(other);
+            }
+        }
+    }
+
+    /// What the operand at `index` of the row stands as: its own fact, or
+    /// the row where no fact is its own.
+    fn standing_at(&self, index: usize) -> Option<&Standing> {
+        self.fields
+            .get(index)
+            .and_then(Option::as_ref)
+            .or(self.standing.as_ref())
+    }
+
     /// Add `derived`, another derivation of this row found by the reads that
-    /// find this one: the row stands as the newer, and displaces what is
-    /// displaced by either.
+    /// find this one: the row stands as the newer, itself and in each field,
+    /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
+        self.raise_fields(&derived.fields);
         if derived.standing > self.standing {
             self.standing = derived.standing;
         }
@@ -204,8 +243,9 @@ pub struct InMemoryAnswerTable {
     staged: Rows,
 }
 
-/// The rows of each concept, by [`row_key`]. A component is a few concepts, so finding one by order costs a
-/// comparison or two where a hash reads its whole name.
+/// The rows of each concept, by [`row_key`]. A component is a few concepts,
+/// so finding one by order costs a comparison or two where a hash reads its
+/// whole name.
 type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Held>>;
 
 /// A row, once for each read that finds it apart from the others
@@ -247,21 +287,23 @@ fn answers(rows: Option<&BTreeMap<Vec<u8>, Held>>) -> Vec<&Answer> {
 }
 
 /// The derivation a row stands by among `held`, the newest, displacing what
-/// any of them does; `None` where there is none.
+/// any of them does, each field as new as in any of them; `None` where there
+/// is none.
 fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
     let mut held = held.into_iter();
     let mut chosen = held.next()?;
-    let mut displaced = Vec::new();
+    let mut rest = Vec::new();
     for answer in held {
         let other = match answer.standing > chosen.standing {
             true => mem::replace(&mut chosen, answer),
             false => answer,
         };
-        displaced.push(&other.displaced);
+        rest.push(other);
     }
     let mut answer = chosen.clone();
-    for others in displaced {
-        answer.displaced.extend(others.iter().cloned());
+    for other in rest {
+        answer.displaced.extend(other.displaced.iter().cloned());
+        answer.raise_fields(&other.fields);
     }
     Some(answer)
 }
@@ -354,7 +396,7 @@ impl AnswerTable for InMemoryAnswerTable {
             .and_then(|rows| rows.get_mut(&key))
             .and_then(|held| held.beside(&answer));
         if let Some(known) = known {
-            if answer.standing <= known.standing {
+            if !known.gains(&answer) {
                 known.displaced.extend(answer.displaced);
                 return false;
             }
@@ -435,6 +477,18 @@ fn standing_of(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Standi
         .attribute_field()
         .and_then(|(name, _)| matched.standing_of(name))
         .or_else(|| matched.standing())
+}
+
+/// The standing of each operand of `row`, projected from `matched`, as
+/// [`Answer::fields`] holds them.
+fn fields_of(descriptor: &ConceptDescriptor, row: &Row, matched: &Match) -> Vec<Option<Standing>> {
+    match descriptor.attribute_field() {
+        Some(_) => Vec::new(),
+        None => row
+            .keys()
+            .map(|operand| matched.standing_of(operand))
+            .collect(),
+    }
 }
 
 /// The key operand beside the canonical value operand, which an
@@ -1040,8 +1094,8 @@ fn in_component(
 /// Bind one recursive occurrence's terms from a table row, as
 /// [`join`] does: an operand the row lacks is an optional field the
 /// row resolved to `Absent`, and binds so. Every variable the row
-/// binds cites the row's standing, so what a rule derives from it
-/// stands at least as new. Returns `false` when the row conflicts
+/// binds cites its operand's standing, so a value a rule passes on
+/// stands as it does here. Returns `false` when the row conflicts
 /// with the bindings accumulated so far (the combination is a
 /// non-match).
 fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answer) -> bool {
@@ -1055,21 +1109,22 @@ fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answ
     }
 }
 
-/// Cite the standing of `answer` for every variable of `terms` that its
-/// row binds, keeping a newer standing the variable already cites.
+/// Cite for every variable of `terms` that the row of `answer` binds what
+/// its operand stands as, keeping a newer standing the variable already
+/// cites. `matched` stands at least as new as the row.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
     let Some(standing) = &answer.standing else {
         return;
     };
-    let row = &answer.row;
-    for (param, term) in terms.iter() {
-        let Some(name) = term.shared_name() else {
-            continue;
-        };
-        if !row.contains_key(param) {
-            continue;
+    for (index, operand) in answer.row.keys().enumerate() {
+        if let Some(name) = terms.get(operand).and_then(Term::shared_name)
+            && let Some(standing) = answer.standing_at(index)
+        {
+            matched.cite_variable_standing(name, standing.clone());
         }
-        matched.cite_variable_standing(name, standing.clone());
+    }
+    if !answer.fields.is_empty() {
+        matched.stand_as_new(standing);
     }
 }
 
@@ -1435,6 +1490,7 @@ pub(crate) fn project_complete(descriptor: &ConceptDescriptor, matched: &Match) 
 /// the values of its cell it displaces, for a row `split` derived.
 fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Option<Answer> {
     project_complete(&member.descriptor, matched).map(|row| Answer {
+        fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
         read: split.read.clone(),
@@ -1740,8 +1796,10 @@ where
                 let Some(row) = project(&member.descriptor, &matched) else {
                     continue;
                 };
+                let fields = fields_of(&member.descriptor, &row, &matched);
                 let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
                 answer.read = split.read.clone();
+                answer.fields = fields;
                 table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
             }
         }
@@ -1777,7 +1835,54 @@ where
     Env: crate::Scope<'a>,
 {
     let mut table = InMemoryAnswerTable::default();
-    evaluate_table_within(root, analysis, env, &mut table, descent).await
+    let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
+    elect_fields(root, analysis, &table, rows)
+}
+
+/// Of `rows`, those `table` holds of `root`, the ones holding in each field
+/// of one value the one its relation elects.
+///
+/// Inside a cycle a read of one value takes every candidate, and readers
+/// outside it elect. A field on `root`'s own cycle was read so by the
+/// concept's own rule, which joins each candidate with every one of the
+/// other fields; a field read from outside the cycle came elected. The
+/// field's relation is a member of the cycle, so its candidates and what
+/// each stands as are in `table`. An attribute concept is its own field,
+/// elected where it is read.
+fn elect_fields(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    table: &InMemoryAnswerTable,
+    mut rows: Vec<Answer>,
+) -> Result<Vec<Answer>, EvaluationError> {
+    if root.attribute_field().is_some() {
+        return Ok(rows);
+    }
+    let node = ProgramAnalysis::node(root);
+    for (name, field) in root.with().iter() {
+        let attribute = ConceptDescriptor::of_attribute(field);
+        let relation = ProgramAnalysis::node(&attribute);
+        let election = Election::of(field);
+        if !election.elects() || !analysis.in_same_cycle(&node, &relation) {
+            continue;
+        }
+        let candidates = read_out(table.total(&relation), &attribute);
+        let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
+        hold(&mut elected);
+        let cell = |row: &Row, value: &str, key: &str| {
+            [row.get("this"), row.get(key), row.get(value)]
+                .map(|operand| operand.map(Value::identity_key))
+        };
+        let elected: HashSet<_> = elected
+            .iter()
+            .map(|answer| cell(&answer.row, ConceptDescriptor::VALUE, &VALUE_KEY))
+            .collect();
+        let key = The::key_operand(name);
+        rows.retain(|answer| {
+            !answer.row.contains_key(name) || elected.contains(&cell(&answer.row, name, &key))
+        });
+    }
+    Ok(rows)
 }
 
 /// How a base premise participates in addition-seeding.
@@ -2601,6 +2706,7 @@ impl Continuation {
                 (table, rows)
             }
         };
+        let rows = elect_fields(root, analysis, &table, rows)?;
         *self.table.lock().expect("fixpoint table lock") = Some(table);
         Ok(rows)
     }
