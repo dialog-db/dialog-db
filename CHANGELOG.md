@@ -3276,6 +3276,13 @@ What this changes for you:
   for 200,000.
 - Where one side holds much that the other lacks, it fetches what it did.
 - The merged layer is the same.
+- A stack's sync pushes on what its pull just learned of the remote and does
+  not ask again where it stands, one round trip less for every sync that has
+  something to push. Where another replica publishes in between, the remote
+  refuses the head as before (`PushError::NonFastForward`), after the new
+  blocks were uploaded and not before.
+- The first sync of a large layer no longer downloads all of it, so a later
+  one may fetch a leaf the replica would have held.
 
 Why: what a sync fetches should go by what was written since, and a layer
 only grows.

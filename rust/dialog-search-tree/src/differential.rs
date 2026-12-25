@@ -60,10 +60,6 @@ const LOAD_CONCURRENCY: usize = 64;
 /// itself are as many as its fan-out.
 const COVERED_READS: usize = 4;
 
-/// How many leaves a tree may have to be read whole beside those that differ,
-/// however few those are (see [`SparseTree::in_one_sweep`]).
-const WHOLE_READS: usize = 16;
-
 /// How many entries the nodes under a root hold on average, at most, where
 /// they are taken for leaves (see [`SparseTree::in_one_sweep`]).
 const LEAF_ENTRIES: u64 = 1024;
@@ -791,10 +787,10 @@ where
     /// comparison never reads, and learn which only from what it finds: a
     /// fact that replaces another has the replaced one removed from the leaf
     /// that files it by its value. That is a round trip after the sweep, and
-    /// a caller that reads all of a small tree does not wait for it. So the
-    /// sweep reads these nodes beside the ones that differ where they are
-    /// [`WHOLE_READS`] at most, or where at least half of them differ: it
-    /// never reads more than that many, or twice what the comparison needs.
+    /// a caller that reads all of the tree does not wait for it. So where at
+    /// least half of these nodes differ, the sweep reads the others beside
+    /// them: never more than twice what the comparison needs, however large
+    /// the tree.
     ///
     /// Whether they are leaves is a guess from the sizes links carry. Wrong,
     /// it costs that round trip, or those reads.
@@ -2583,7 +2579,7 @@ where
         let shared = missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
         let mut attempted_target: HashSet<Blake3Hash> = HashSet::new();
         // For a caller that wants the target's additions, the nodes of a
-        // small target that the first sweep reads beside those that differ:
+        // target that the first sweep may read beside those that differ:
         // `None` until its root is open.
         let additions = reads == Reads::Eager
             && missing.source == MissingBlocks::Boundary
@@ -2784,7 +2780,7 @@ where
                     // environment.
                     let mut beside = beside.as_mut().map(core::mem::take).unwrap_or_default();
                     let differing = pending.iter().filter(|(is_target, ..)| *is_target).count();
-                    if beside.len() > WHOLE_READS && beside.len() > differing * 2 {
+                    if beside.len() > differing * 2 {
                         beside.clear();
                     }
                     for hash in &beside {
