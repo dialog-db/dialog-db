@@ -148,7 +148,8 @@ impl HtmlHost for Page {
 fn subscription(documents: &str, select: &str) -> Result<Subscription> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     for text in [documents, select] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         let refused: Vec<String> = checked
             .refusals()
             .map(|refused| refused.message.clone())

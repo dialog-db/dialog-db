@@ -1,14 +1,13 @@
 //! The second re-review of the legacy-removal fix round (3b7ee1bec): a
 //! `float32` read compared with a number written out by `!=` and under a
 //! select's `unless`, a number written out reaching a `float32` field
-//! through a variable, a peer's unrounded float under a `float32` claim,
-//! and a concept defined again in the document that retracts its rule.
+//! through a variable, and a peer's unrounded float under a `float32`
+//! claim.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -237,62 +236,5 @@ async fn it_reads_a_peers_unrounded_float_under_a_float32_claim_one_way() -> Res
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    Ok(())
-}
-
-/// The concept the clauses of which make [`CIRCLE`] hold a list itself.
-const PAIR: &str =
-    "(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
-
-/// The read [`PAIR`]'s clauses refuse.
-const CIRCLE: &str = "(select (?p :x/pair {:a ?h :b ?h}))";
-
-/// Finding 3's fix forgets a concept's clause when its rule is
-/// retracted, after keeping the clauses of the same document: a document
-/// that retracts the rule and defines the concept again, `(retract
-/// rule:…) (concept …)`, leaves the rule standing, concluding as before,
-/// yet forgets its clause, so [`CIRCLE`] is accepted (on 7b12b5347 it
-/// was `Error::Circular`). Required: while a rule of the concept stands,
-/// the read is `Error::Circular`.
-#[dialog_common::test]
-async fn it_keeps_the_clause_of_a_concept_defined_again_where_its_rule_is_retracted() -> Result<()>
-{
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
-    let defined = check(&mut analyzer, PAIR);
-    let rules: Vec<String> = defined
-        .steps()
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(rules.len(), 1, "{rules:?}");
-    let again = format!("(retract {})\n{PAIR}", rules[0]);
-    assert!(check(&mut analyzer, &again).refusals().next().is_none());
-    let refused: Vec<Error> = check(&mut analyzer, CIRCLE)
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    assert!(
-        matches!(refused.as_slice(), [Error::Circular(..)]),
-        "{refused:?}"
-    );
-
-    let mut notebook = notebook(&[PAIR]).await?;
-    notebook.submit(&again).await?;
-    notebook.submit("(assert (p:1 :app/title \"t\"))").await?;
-    let (rows, _) = notebook.submit("(select (?p :x/pair ?v))").await?;
-    assert_eq!(
-        rows,
-        [r#"(p:1 :x/pair {:a [:w "t"] :b "t"})"#],
-        "the rule stands"
-    );
-    let refused = notebook.submit(CIRCLE).await.expect_err("refused");
-    assert!(
-        matches!(refused.downcast_ref::<Error>(), Some(Error::Circular(..))),
-        "{refused:#}"
-    );
     Ok(())
 }

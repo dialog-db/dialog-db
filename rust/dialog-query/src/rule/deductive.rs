@@ -726,6 +726,15 @@ impl DeductiveRule {
         }
     }
 
+    /// The identity of the stored rule this one runs for: its own, or,
+    /// for a head split from a rule concluding several, or a rule
+    /// rewritten within a layer, that rule's. `None` for a concept's own
+    /// rule, which the engine builds.
+    pub(crate) fn source_identity(&self) -> Option<Entity> {
+        let source = self.origin().map_or(self, |origin| &origin.rule);
+        source.plan_key().map(|(identity, _)| identity)
+    }
+
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
@@ -868,11 +877,24 @@ impl DeductiveRule {
         }
     }
 
+    /// Whether this rule is `other` itself, or a clone of it: told without
+    /// an identity being computed.
+    pub(crate) fn shares_analysis(&self, other: &DeductiveRule) -> bool {
+        Arc::ptr_eq(&self.analysis, &other.analysis)
+    }
+
     /// This rule's stored body: its canonical spelling in the current
     /// [body format](crate::rule::body), the same bytes for every
     /// spelling of the rule, so a rule's body is found by encoding the
     /// rule. Every rule that compiles has one: each premise it can hold,
     /// a direct attribute read included, has a spelling.
+    ///
+    /// [`decode`](Self::decode) reads back the body of every rule an
+    /// author can write. It refuses some of a rule the engine builds to
+    /// read by ([`selecting`](Self::selecting), [`heads`](Self::heads)),
+    /// which no author can: one that folds a field by its `pick`, or that
+    /// reads one relation into two fields. No store holds such a body: a
+    /// commit reads every rule body back, and refuses what does not read.
     pub fn encode(&self) -> Vec<u8> {
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
@@ -1007,10 +1029,12 @@ fn spell(
     reduce: &[ReduceEntry],
 ) -> Result<Canonical, TypeError> {
     match writes {
-        Some(writes) => canonicalize_writes(writes, premises),
-        None if reduce.is_empty() => {
-            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
-        }
+        Some(writes) => canonicalize_writes(RuleKind::Deductive, writes, premises),
+        None if reduce.is_empty() => canonicalize_writes(
+            RuleKind::Deductive,
+            &Writes::of_concept(conclusion, Polarity::Assert),
+            premises,
+        ),
         None => {
             let reduce: Vec<(String, ReduceSpec)> = reduce
                 .iter()

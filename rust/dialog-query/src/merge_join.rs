@@ -35,7 +35,7 @@ use futures_util::stream::Peekable;
 use dialog_common::{ConditionalSend, ConditionalSync};
 
 use crate::error::EvaluationError;
-use crate::selection::{Match, Selection};
+use crate::selection::{Match, Selection, one_a_place};
 use crate::try_stream;
 
 /// Joins two selections sorted on a shared variable by merging their sorted
@@ -255,6 +255,29 @@ where
     }
 }
 
+/// `input`'s rows in ascending `key` order, for a merge of an input that
+/// arrives in another: a scan of a range of numbers, which is in value order.
+/// It reads the input to its end first, which is what a merge does with it
+/// anyway, so it asks a store for nothing more.
+pub(crate) fn sorted<'a, S, K, Key>(input: S, key: K) -> impl Selection + 'a
+where
+    S: Selection + 'a,
+    K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
+    Key: Ord + ConditionalSend + ConditionalSync + 'a,
+{
+    try_stream! {
+        let mut rows = Vec::new();
+        for await row in input {
+            let row = row?;
+            rows.push((key(&row), row));
+        }
+        rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (_, row) in rows {
+            yield row;
+        }
+    }
+}
+
 /// Intersects N selections all sorted on the same shared variable, joining
 /// every N-way group whose key is present on *every* input.
 ///
@@ -277,6 +300,23 @@ where
 /// (left-join) attributes are therefore NOT handled here; a concept with
 /// optional fields cannot use this directly without widening the missing side.
 pub fn multi_merge_join<'a, S, K, Key>(inputs: Vec<S>, key: K) -> impl Selection + 'a
+where
+    S: Selection + 'a,
+    K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
+    Key: Ord + Clone + ConditionalSend + ConditionalSync + 'a,
+{
+    multi_merge_join_placed(inputs, key, false)
+}
+
+/// [`multi_merge_join`], where `placed` says that the inputs answer once
+/// for each place: the partial rows of a group are kept to one for each
+/// place after every input ([`one_a_place`]), or they would double with
+/// each.
+pub(crate) fn multi_merge_join_placed<'a, S, K, Key>(
+    inputs: Vec<S>,
+    key: K,
+    placed: bool,
+) -> impl Selection + 'a
 where
     S: Selection + 'a,
     K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
@@ -331,7 +371,7 @@ where
             // All at max means the key is in every input. If any overshot,
             // restart the round with the new maximum.
             if cursors.iter().all(|c| c.key.as_ref() == Some(&max)) {
-                for combined in cross_combine(&cursors) {
+                for combined in cross_combine(&cursors, placed) {
                     yield combined;
                 }
                 // Step every cursor to its next group so the next round makes
@@ -376,11 +416,14 @@ type Side<S, Key> = (Cursor<S, Key>, Vec<Term<Any>>);
 ///   binds them, and the row passes. Binding Absent over a term already
 ///   Present is an error there as it is in the probe.
 ///
+/// `placed` is as [`multi_merge_join_placed`] takes it.
+///
 /// Rows come out in `left`'s order.
 pub(crate) fn left_merge_join<'a, L, S, K, Key>(
     left: L,
     optional: Vec<(S, Vec<Term<Any>>)>,
     key: K,
+    placed: bool,
 ) -> impl Selection + 'a
 where
     L: Selection + 'a,
@@ -416,7 +459,10 @@ where
                                 }
                             }
                         }
-                        rows = next;
+                        rows = match placed {
+                            true => one_a_place(next),
+                            false => next,
+                        };
                     }
                 } else {
                     let mut kept = Vec::with_capacity(rows.len());
@@ -452,8 +498,8 @@ where
 
 /// The cross product of every cursor's buffered group, folded left to right via
 /// [`Match::combine`]; combinations that disagree on a non-key variable are
-/// dropped.
-fn cross_combine<S, Key>(cursors: &[Cursor<S, Key>]) -> Vec<Match>
+/// dropped. `placed` is as [`multi_merge_join_placed`] takes it.
+fn cross_combine<S, Key>(cursors: &[Cursor<S, Key>], placed: bool) -> Vec<Match>
 where
     S: Selection,
     Key: Ord + Clone,
@@ -485,7 +531,10 @@ where
                 }
             }
         }
-        acc = next;
+        acc = match placed {
+            true => one_a_place(next),
+            false => next,
+        };
         if acc.is_empty() {
             break;
         }
@@ -970,7 +1019,7 @@ mod tests {
             .into_iter()
             .map(|(rows, name)| (seed(rows), vec![Term::var(name)]))
             .collect();
-        left_merge_join(seed(left), sides, key)
+        left_merge_join(seed(left), sides, key, false)
             .try_collect::<Vec<_>>()
             .await
             .unwrap()

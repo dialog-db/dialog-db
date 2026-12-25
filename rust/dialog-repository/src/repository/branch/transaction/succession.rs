@@ -431,6 +431,25 @@ async fn claims_in(
     Ok(claims)
 }
 
+/// Whether a read of one value of the cell of `fact` in `layer`, as
+/// `view` holds it, returns its value: whether a write of it there under
+/// cardinality one would change nothing.
+pub(crate) async fn reads_as(
+    view: &QueryEnv<'_>,
+    layer: &Entity,
+    fact: &Fact,
+) -> Result<bool, CommitError> {
+    let stratum = fact.is.stratum();
+    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
+    claims.retain(|claim| claim.value.stratum() == stratum);
+    let newest = Cardinality::One.elect(
+        claims
+            .iter()
+            .map(|claim| (&claim.value, claim.standing.as_ref())),
+    );
+    Ok(newest.is_some_and(|index| claims[index].value.reads_as(&fact.is)))
+}
+
 /// The stored claims a cell holds as `view` reads them, each with its
 /// standing: what a reference election runs over.
 #[cfg(test)]
@@ -512,7 +531,7 @@ impl Derives {
 /// read from the rule index alone, without assembling the relation's
 /// bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    view.rules_derive(the)
+    view.derives_key(the.as_str())
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
@@ -703,12 +722,11 @@ impl Cell {
                             .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
                     )
                     .map(|index| (pool[index].value.clone(), pool[index].claim));
-                // The read returns a claim the written value already reads
-                // as, through the lens of its type (see `Value::reads_as`):
-                // the write changes nothing, as writing the integer 4 over
-                // a held 4.3 does, since an integer reader observes 4. An
-                // overlay row or a derived candidate of the value is not a
-                // claim, and the write lands beside it.
+                // The read returns a claim of the written value's number,
+                // in whatever type: the write changes nothing, as writing
+                // the integer 4 over a held 4.0 does; over a held 4.3 it
+                // writes (#1145). An overlay row or a derived candidate of
+                // the value is not a claim, and the write lands beside it.
                 if let Some((elected, true)) = &elected
                     && elected.reads_as(value)
                 {
