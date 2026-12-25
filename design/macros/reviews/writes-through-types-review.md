@@ -31,8 +31,7 @@ The write reaffirms the 4.3 it reads as 4 (`note_held_claim`), and a
 reaffirmation withdraws the retraction. That was sound while the number
 reaffirmed was the number written. Now the author names 4.3 to retract it and
 it stays, with nothing said, and a text that says the same two things leaves 4.
-Over a held 4, every row but the `any` one is the old behavior: the number
-retracted is the number written.
+Over a held 4 all five leave 4 (the two effects and the rest ran too).
 
 Either a reaffirmation through a type gives way to a retraction of that exact
 number, and the write lands, or the difference between a text and a rule is
