@@ -880,15 +880,10 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                 let pair = paired(declared, cardinality, picks.then_some(policy))?;
                 let mut reads = Vec::new();
                 for cycle in [Cycle::None, Cycle::Whole, Cycle::Mark, Cycle::Own] {
-                    // A component elects nothing for a field that a rule
-                    // concluding the whole concept gives: under one it
-                    // answers both numbers, whatever type declares them
-                    // (#1292). It does not fold either, so a concept with
-                    // a pick answers nothing where the cycle runs through
+                    // A component does not fold, so a concept with a pick
+                    // answers nothing where the cycle runs through
                     // another of its fields, numbers or not.
-                    if (cycle == Cycle::Whole && policy == "one")
-                        || (picks && matches!(cycle, Cycle::Whole | Cycle::Mark))
-                    {
+                    if picks && matches!(cycle, Cycle::Whole | Cycle::Mark) {
                         continue;
                     }
                     let mut registry = RuleRegistry::new();

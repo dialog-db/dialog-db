@@ -1143,8 +1143,7 @@ impl ConceptQuery {
                 if let Some((name, field)) = app.predicate.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
-                        fixpoint::rank_successions(&mut table, name);
-                        table = election.elect_rows(table, name)?;
+                        table = election.elect_component(table, name)?;
                     }
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
@@ -3768,6 +3767,18 @@ fn agrees(
 }
 
 impl Election {
+    /// The candidates `rows` a recursive component holds of an attribute
+    /// concept, ranked by which rewrote which, and elected
+    /// ([`elect_rows`](Self::elect_rows)).
+    fn elect_component(
+        &self,
+        mut rows: Vec<fixpoint::Answer>,
+        field: &str,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError> {
+        fixpoint::rank_successions(&mut rows, field);
+        self.elect_rows(rows, field)
+    }
+
     /// The rows a recursive component yields, elected per cell (the
     /// entity, and a keyed collection's key) under this cardinality at the
     /// component's exit. The rows are keyed by the
