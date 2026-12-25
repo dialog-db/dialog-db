@@ -1331,6 +1331,8 @@ What this changes for you:
   check, over a relation no claim declares as over one declared `any`. Say the
   type beside the read, `(natural ?n)`, which counts over a relation declared
   `any` too.
+- A rule that is stored already keeps its identity, and answers this way from
+  the upgrade on. A replica on an older release answers it as before.
 
 Why: an infinity is in no number type but `number`, so a rule that divides
 should not make one, and one zero should not have two answers.
