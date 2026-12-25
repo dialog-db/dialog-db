@@ -2748,11 +2748,11 @@ mod spill_cache_tests {
             ),
             (Value::UnsignedInt(7), nested.clone()),
         ])?);
-        let short = Value::Composite(Composite::list([
+        let short = Value::Composite(Composite::tuple([
             Value::String("a".into()),
             Value::String("a".into()),
         ])?);
-        let long = Value::Composite(Composite::list(
+        let long = Value::Composite(Composite::tuple(
             (0..inline_n).map(|n| Value::String(format!("item {n}"))),
         )?);
         let facts: Vec<Fact> = [

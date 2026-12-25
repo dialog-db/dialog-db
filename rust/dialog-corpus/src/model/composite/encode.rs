@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::layout::{LIST, MAP, SET, TABLE, head, varint};
+use super::layout::{LIST, MAP, SET, TABLE, TUPLE, head, varint};
 use super::{CompositeError, MAX_DEPTH, SCAN_LIMIT};
 use crate::{NUMBER_BAND, Value, ValueDataType, encode_key_value};
 
@@ -17,7 +17,9 @@ pub(super) const TOKEN_REF: u8 = ValueDataType::ATOM_REFERENCE;
 pub(super) enum Node {
     /// Entries, each a key's slot and a value, in any order and repeated.
     Map(Vec<(Vec<u8>, Node)>),
-    /// Items, in order.
+    /// Items in order, of a tuple.
+    Tuple(Vec<Node>),
+    /// Items in order, of a list.
     List(Vec<Node>),
     /// Members, in any order and repeated.
     Set(Vec<Node>),
@@ -52,7 +54,7 @@ impl Node {
         match self {
             Node::Slot(_) => 0,
             Node::Map(entries) => 1 + entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
-            Node::List(items) | Node::Set(items) => {
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
                 1 + items.iter().map(Node::depth).max().unwrap_or(0)
             }
         }
@@ -66,7 +68,9 @@ impl Node {
                     value.tokens(into);
                 }
             }
-            Node::List(items) | Node::Set(items) => items.iter().for_each(|item| item.tokens(into)),
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
+                items.iter().for_each(|item| item.tokens(into))
+            }
             Node::Slot(bytes) => {
                 into.insert(bytes);
             }
@@ -74,7 +78,7 @@ impl Node {
     }
 }
 
-/// The canonical bytes of `node`, a map, a list or a set, refusing one nested
+/// The canonical bytes of `node`, a map, a tuple, a list or a set, refusing one nested
 /// deeper than [`MAX_DEPTH`].
 pub(super) fn canonical(node: &Node) -> Result<Vec<u8>, CompositeError> {
     if node.depth() > MAX_DEPTH {
@@ -108,15 +112,19 @@ pub(super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
     out
 }
 
-/// A map's, a list's or a set's sequence, naming keys by their place in
+/// A map's, a tuple's, a list's or a set's sequence, naming keys by their place in
 /// `index`. A set's members are sorted as a key's values are, each
 /// once.
 fn body(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize, out: &mut Vec<u8>) {
     match node {
-        Node::Slot(_) => unreachable!("a composite is a map, a list or a set"),
-        Node::List(items) => {
+        Node::Slot(_) => unreachable!("a composite is a map, a tuple, a list or a set"),
+        Node::Tuple(items) | Node::List(items) => {
+            let kind = match node {
+                Node::List(_) => LIST,
+                _ => TUPLE,
+            };
             let items: Vec<Vec<u8>> = items.iter().map(|item| slot(item, index, limit)).collect();
-            write_seq(LIST, &items, limit, out);
+            write_seq(kind, &items, limit, out);
         }
         Node::Set(members) => {
             let mut held: Vec<(Vec<u8>, &Node)> = members
