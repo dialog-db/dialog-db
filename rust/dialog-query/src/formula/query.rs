@@ -17,7 +17,7 @@ use crate::supplied::{
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Binding, Environment, Formula, Parameters, Schema, Value, try_stream};
+use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
 use dialog_common::Holds;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -216,10 +216,13 @@ impl FormulaQuery {
     /// polymorphic-literal split (see notes/formula-schemes.md).
     fn adapt_literals(&self, row: &Match) -> Option<Parameters> {
         let mut parameters = self.parameters();
-        let mut instantiation: HashMap<&str, ValueType> = HashMap::new();
+        let mut instantiation: HashMap<&str, ((bool, u8), ValueType)> = HashMap::new();
 
         // First pass: the row's instantiation per scheme group, from
-        // variable members bound to numeric values.
+        // variable members bound to numeric values: the widest type among
+        // what the formula is computed of. A result the row already holds
+        // may have been read as another type, and is compared by value, so
+        // it says the type only where nothing else does.
         for (slot, cell) in self.cells().iter() {
             // The signed image of a scheme, a difference's result, is the
             // instantiation read as a number that may be negative, not
@@ -237,7 +240,21 @@ impl FormulaQuery {
                 && let Ok(Binding::Present(value)) = row.lookup(term)
                 && Numeric::try_from(value.clone()).is_ok()
             {
-                instantiation.entry(label).or_insert(value.data_type());
+                let of = matches!(cell.requirement(), Requirement::Required(_));
+                let wide = match value.data_type() {
+                    ValueType::UnsignedInt => 0,
+                    ValueType::SignedInt => 1,
+                    _ => 2,
+                };
+                let found = ((of, wide), value.data_type());
+                instantiation
+                    .entry(label)
+                    .and_modify(|held| {
+                        if held.0 < found.0 {
+                            *held = found;
+                        }
+                    })
+                    .or_insert(found);
             }
         }
 
@@ -252,7 +269,7 @@ impl FormulaQuery {
             let Some(label) = cell.scheme_label() else {
                 continue;
             };
-            let Some(target) = instantiation.get(label) else {
+            let Some((_, target)) = instantiation.get(label) else {
                 continue;
             };
             // A literal in the signed image of a natural scheme, `-2` of a

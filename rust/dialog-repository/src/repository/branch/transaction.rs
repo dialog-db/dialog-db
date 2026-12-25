@@ -589,7 +589,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
@@ -599,6 +599,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            &[],
             self.tell,
             env,
         ))
@@ -610,6 +611,7 @@ impl TransactionCommit<&Snapshot> {
                     revision,
                     record,
                     context,
+                    replaced: _,
                 } = *minted;
                 snapshot.advance(&previous, revision.clone(), lineage)?;
                 // Seed the memos once the head has moved: the next

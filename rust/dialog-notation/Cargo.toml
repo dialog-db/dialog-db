@@ -74,17 +74,18 @@ wasm-bindgen-test = { workspace = true }
 # The filesystem provider the layer tests also run on is the native one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum.workspace = true
-# A directory as a remote, to count the round trips of opening a branch.
-dialog-remote-fs = { workspace = true }
 # The local S3 server two peers sync through, provisioned natively.
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
+# The remote a replica that holds nothing reads from, its round trips
+# counted (`tests/key_range_trips.rs`).
+dialog-remote-fs = { workspace = true }
 dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }
 tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.
-tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-util"] }
 
 [[test]]
 name = "suite"

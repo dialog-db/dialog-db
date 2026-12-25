@@ -98,14 +98,13 @@ const ANEW: usize = 4;
 /// finds them by: a text says a name that may be taken since. All is asked
 /// for together, and so is, where a form writes a name with several claims,
 /// which rules it may have come to: those that conclude what a concept does,
-/// or fire on what an effect does.
-/// Those it comes to by each claim of the names are asked about in the same
-/// round, where a name has few claims, so where the branch holds one nothing
-/// is waited for. Else one round more asks for the rules found, and what they
-/// stand on. A form not in
-/// force as first read is then read by the claims they stand on, so a claim
-/// that no rule stands on changes nothing, however many there are. A few
-/// rounds may follow, where what is found changes how others read.
+/// or fire on what an effect does. Those it comes to by each claim of the
+/// names are asked about in the same round, where a name has few claims, so
+/// where the branch holds one nothing is waited for. Else one round more asks
+/// for the rules found, and what they stand on. A form not in force as first
+/// read is then read by the claims they stand on, so a claim that no rule
+/// stands on changes nothing, however many there are. A few rounds may follow,
+/// where what is found changes how others read.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: of a word of the notation, or of a view's shape, that two
@@ -187,7 +186,7 @@ pub async fn landed<E: Reader>(
                 (Some(meant), true) => {
                     anew[at] += 1;
                     meant.take(&settled.documents[at], &mut aside[at]);
-                    readings.hidden[at] = meant.hidden;
+                    readings.hidden[at] = Some(meant.hidden);
                     again = true;
                 }
                 (Some(last), false) => {
@@ -210,7 +209,7 @@ pub async fn landed<E: Reader>(
             for meant in &meant {
                 let mut aside = aside.clone();
                 meant.take(&settled.documents[at], &mut aside[at]);
-                let before = std::mem::replace(&mut readings.hidden[at], meant.hidden.clone());
+                let before = readings.hidden[at].replace(meant.hidden.clone());
                 let from = Some(settled.landings.clone());
                 let tried = settle(&mut readings, &mut aside, &absent(&held), from);
                 readings.hidden[at] = before;
@@ -224,12 +223,17 @@ pub async fn landed<E: Reader>(
             });
             if let Some(meant) = most.map(|most| meant.swap_remove(most)) {
                 meant.take(&settled.documents[at], &mut aside[at]);
-                readings.hidden[at] = meant.hidden;
+                readings.hidden[at] = Some(meant.hidden);
                 again = true;
             }
         }
         if again {
             // It only put more in force: what rests on the rest stands.
+            from = Some(settled.landings);
+            continue;
+        }
+        // A rule guessed and held may be of another form that comes to it.
+        if readings.doubt_guesses(&settled, &held) {
             from = Some(settled.landings);
             continue;
         }
@@ -708,8 +712,8 @@ struct Readings<'a> {
     /// Whether each only claims names, and so rests on nothing of others.
     claims: Vec<bool>,
     /// The claims each document is read without, as its author did not know
-    /// them.
-    hidden: Vec<Hidden>,
+    /// them, where a way to read it was found. Else it is as first read.
+    hidden: Vec<Option<Hidden>>,
     /// The rules of the branch under each thing asked for.
     standing: BTreeMap<Under, BTreeSet<Entity>>,
     /// The attributes that each rule asked for is indexed under.
@@ -758,7 +762,7 @@ impl<'a> Readings<'a> {
             says: texts.iter().map(|text| says(text)).collect(),
             owned: texts.iter().map(|text| owned(text)).collect(),
             claims: texts.iter().map(|text| claims(text)).collect(),
-            hidden: vec![Hidden::new(); texts.len()],
+            hidden: vec![None; texts.len()],
             standing: BTreeMap::new(),
             stated: BTreeMap::new(),
             guessed: BTreeMap::new(),
@@ -886,7 +890,7 @@ impl<'a> Readings<'a> {
             let rests: Rests = (
                 by.0.iter().map(|by| (*by, given.which[*by])).collect(),
                 aside.keys().copied().collect(),
-                self.hidden[at].clone(),
+                self.hidden[at].clone().unwrap_or_default(),
                 by.1.clone(),
             );
             if let Some(made) = self.made[at].get(&rests) {
@@ -900,7 +904,7 @@ impl<'a> Readings<'a> {
                     self.times[at] += 1;
                 }
                 let mut known = self.knowing(&by.0, Some(&by.1), &given.landings);
-                known.hide(&self.hidden[at]);
+                known.hide(&rests.2);
                 check_landed(&known.landed(aside.clone()), self.texts[at])
             });
             self.learn(at, &made);
@@ -1061,7 +1065,8 @@ impl<'a> Readings<'a> {
     /// The rules to ask the branch about, not asked for before: those that
     /// conclude what a concept does, or fire on what an effect does, that is
     /// not in force in `settled`. Where the branch holds a rule the form was
-    /// guessed to come to, that one tells of it.
+    /// guessed to come to, that one tells of it
+    /// ([`doubt_guesses`](Self::doubt_guesses)).
     fn candidates(&self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
         let relations = settled.analyzer.relations();
         let mut rules = BTreeSet::new();
@@ -1399,6 +1404,17 @@ impl<'a> Readings<'a> {
         self.guessed.values().flatten().cloned().collect()
     }
 
+    /// Take no rule guessed to tell of a form that is still not in force in
+    /// `settled`, and say whether that leaves rules to ask the branch about.
+    fn doubt_guesses(&mut self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> bool {
+        for (at, document) in settled.documents.iter().enumerate() {
+            for form in self.amiss(at, document, held) {
+                self.guessed.remove(&(at, form));
+            }
+        }
+        !self.candidates(settled, held).is_empty()
+    }
+
     /// Whether the form `form` of the document at `at` writes one of `names`.
     fn writes(&self, at: usize, form: usize, names: &BTreeSet<String>) -> bool {
         let written = self.forms[at].get(form);
@@ -1492,7 +1508,7 @@ impl<'a> Readings<'a> {
         }
         match best.1 {
             Some((hidden, read)) => {
-                self.hidden[at] = hidden;
+                self.hidden[at] = Some(hidden);
                 read
             }
             None => made,
@@ -1519,20 +1535,17 @@ impl<'a> Readings<'a> {
     ///
     /// Where it is read `first`, a name it claims itself is read by that claim
     /// alone, whatever others give it: it is what the author wrote it by, but
-    /// where the branch says otherwise, and then what it is read without says
-    /// so. A name every document of a peer claims would else have each of them
-    /// read by all.
+    /// where the branch says otherwise, and then a way to read it was found. A
+    /// name every document of a peer claims would else have each of them read
+    /// by all.
     fn reads_by(&self, at: usize, given: &Given, first: bool) -> ReadBy {
         if self.claims[at] {
             return ReadBy::default();
         }
-        let mut own = self.owned[at].clone();
-        own.retain(|name| {
-            first
-                && !self.hidden[at]
-                    .iter()
-                    .any(|(hidden, _)| bare(hidden) == name)
-        });
+        let mut own = match first && self.hidden[at].is_none() {
+            true => self.owned[at].clone(),
+            false => BTreeSet::new(),
+        };
         let (mut by, mut names) = self.given_to(at, &given.giving, &own);
         #[cfg(test)]
         if self.whole {
@@ -1607,6 +1620,7 @@ impl<'a> Readings<'a> {
         // What another form of it was found to be read without stays.
         let kept: Hidden = self.hidden[at]
             .iter()
+            .flatten()
             .filter(|(name, _)| !amiss_names.contains(bare(name)))
             .cloned()
             .collect();

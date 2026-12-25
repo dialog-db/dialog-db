@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Changes, Statement as _, Value};
+use dialog_notation::apply::ApplyError;
 use dialog_notation::live::Reader;
 use dialog_notation::{Analyzer, Checked, Error, Step, answer, apply, check, landed};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_repository::helpers::{Counting, arrive};
-use dialog_repository::{Branch, HeldCaches};
+use dialog_repository::{Branch, CommitError, HeldCaches, RuleError};
 
 const CLAIMS: &str = "(claim (:task/name text) :app.task/name)
 (claim (:task/done boolean) :app.task/done)
@@ -45,6 +46,25 @@ fn taken(checked: Checked) -> Result<Checked> {
         bail!("refused: {}", refused.message);
     }
     Ok(checked)
+}
+
+/// Applies `checked`, and says whether it landed: a rule that wraps its own
+/// answer again is refused where it is saved, and nothing of its document is
+/// written.
+async fn lands<E: dialog_notation::apply::Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    checked: &Checked,
+    env: &E,
+) -> Result<bool> {
+    match apply(analyzer, branch, checked, env).await {
+        Ok(_) => Ok(true),
+        Err(ApplyError::Commit(CommitError::InvalidRule {
+            reason: RuleError::Deepens { .. },
+            ..
+        })) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Lands each of `replicas` on `branch`, the documents of a replica in
@@ -782,8 +802,9 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
                 6 => format!("(deduce (?t :{name} ?n) (?t :{other} ({kind} ?n)))"),
                 _ => format!("(select (?t :{name} ?n))"),
             };
-            if let Ok(checked) = taken(check(&open, &text)) {
-                apply(&mut open, &branch, &checked, &env).await?;
+            if let Ok(checked) = taken(check(&open, &text))
+                && lands(&mut open, &branch, &checked, &env).await?
+            {
                 texts.push(text);
             }
         }
@@ -957,7 +978,7 @@ async fn it_knows_what_the_effects_of_the_branch_are_called() -> Result<()> {
 /// them stands, and comes to the rule its author stored.
 #[dialog_common::test]
 async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
-    let programs: [&[&[&str]]; 4] = [
+    let programs: [&[&[&str]]; 5] = [
         &[&[
             "(concept (?t :b/x ?n) (?t :a/x ?n))
 (claim (:a/x any) :app.one/ax)",
@@ -980,6 +1001,12 @@ async fn it_reads_each_form_as_the_rule_its_author_stored() -> Result<()> {
             ],
             &["(claim (:b/x any) :app.two/bx)"],
         ],
+        // A name read by another claim than the one beside it.
+        &[&[
+            "(claim (:b/x any) :app.one/bx)",
+            "(claim (:b/x integer) :app.one/bx)
+(concept (?t :a/x ?n) (?t :b/x {:left ?n}))",
+        ]],
         // Both authors write one form, each over claims of their own.
         &[
             &["(claim (:a/x any) :app.one/ax)
@@ -1412,7 +1439,6 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
     use dialog_storage::provider::FileSystem;
     use dialog_storage::resource::Resource as _;
-    use dialog_varsig::Principal as _;
 
     const NAMES: &str = "(claim (:k/n text) :BY/n) (claim (:k/i natural) :BY/i) \
                          (claim (:k/end {:item entity}) :BY/end)";
@@ -1457,9 +1483,9 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             key.perform(&site).await?;
             let address = SiteAddress::Fs(FsAddress::new(location));
             let main = source.branch("main").open().perform(&owner).await?;
-            let known = contact(&vault.did()).add_address(address.clone());
+            let known = contact(vault.did()).add_address(address.clone());
             known.name("origin").perform(&owner).await?;
-            let origin = contact(&vault.did()).connect().repository(source.did());
+            let origin = contact(vault.did()).connect().repository(source.did());
             let origin = origin.open().perform(&owner).await?;
             let served = origin.branch("main").open().perform(&owner).await?;
             main.set_upstream(served).perform(&owner).await?;
@@ -1494,9 +1520,9 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 mine_too.access().save(grant).perform(&operator).await?;
                 let replica = mine_too.space(unique_name("replica")).open();
                 let replica = replica.perform(&operator).await?;
-                let known = contact(&vault.did()).add_address(address.clone());
+                let known = contact(vault.did()).add_address(address.clone());
                 known.name("origin").perform(&operator).await?;
-                let origin = contact(&vault.did()).connect().repository(source.did());
+                let origin = contact(vault.did()).connect().repository(source.did());
                 let origin = origin.open().perform(&operator).await?;
                 let served = origin.branch("main").open().perform(&operator).await?;
                 let branch = replica.branch("main").open().perform(&operator).await?;
@@ -1618,7 +1644,9 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
             if again || checked.refusals().next().is_some() {
                 continue;
             }
-            apply(&mut authors[who], &branch, &checked, &env).await?;
+            if !lands(&mut authors[who], &branch, &checked, &env).await? {
+                continue;
+            }
             for (form, count) in &mut taken {
                 *count += text.matches(*form).count();
             }

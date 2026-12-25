@@ -7,10 +7,10 @@ use base58::ToBase58;
 use dialog_capability::{Capability, Provider};
 use dialog_credentials::{Credential, CredentialExport};
 use dialog_effects::credential::prelude::{
-    LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt, SaveCredentialExt,
-    SaveSecretExt,
+    CreateCredentialExt, LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt,
+    SaveCredentialExt, SaveSecretExt,
 };
-use dialog_effects::credential::{CredentialError, Load, Retract, Save, Secret};
+use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save, Secret};
 
 const CREDENTIAL: &str = "credential";
 const KEY: &str = "key";
@@ -45,6 +45,23 @@ impl Provider<Load<Credential>> for FileSystem {
         Credential::import(export)
             .await
             .map_err(|e| CredentialError::Corrupted(e.to_string()))
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Create<Credential>> for FileSystem {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+        let handle = self.credential_key(input.address())?;
+        let export = input
+            .credential()
+            .export()
+            .await
+            .map_err(|e| CredentialError::Storage(e.to_string()))?;
+
+        if !handle.create_atomic(export.as_bytes()).await? {
+            return Err(CredentialError::AlreadyExists(input.address().to_string()));
+        }
+        Ok(())
     }
 }
 
