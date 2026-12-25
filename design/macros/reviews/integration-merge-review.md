@@ -25,6 +25,9 @@ Resolutions read and found to keep both sides:
   before, now drafted.
 - `match_bound.rs`: the two sides differed only in spelling; no case lost.
 
+The library tests of `dialog-repository`, 2,357, pass on `3f45bc79c`, which
+holds this merge. Ran.
+
 ## `collect_depths`
 
 Tried 11 recursions over a relation of many values and 9 over one of one
@@ -39,7 +42,8 @@ aside and reported, and one that hands the value on is not.
 `?a` could then count as handing it on. I could not get a wrong result:
 the rules I wrote for it are set aside all the same, and I did not find
 out by what. Push each run as its own leaf, and add a unit test of
-`depths()` over a set of two runs.
+`depths()` over a set of two runs. (The lead pushed a fix, `17303676e`; not
+reviewed.)
 
 It errs on the safe side elsewhere: `[... [1 ?a]]` read and written back
 counts as one deeper, so such a rule is set aside though it makes nothing
