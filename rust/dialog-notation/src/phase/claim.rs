@@ -69,6 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
+use super::resolve::Role;
 use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
@@ -1237,9 +1238,9 @@ impl Claim {
         }
     }
 
-    /// This claim, a concept's, with `value` as its value: of the same
+    /// This claim, of a concept's relation, with `value` as its value: of the same
     /// attribute, which is its own where the concept is named in full.
-    fn shaped(&self, value: Type) -> Claim {
+    pub(crate) fn shaped(&self, value: Type) -> Claim {
         let mut form = self.form.clone();
         value_mut(&mut form, value.form());
         Claim {
@@ -2151,6 +2152,19 @@ impl Relations {
     #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
+        // Of a concept's relation what the database says goes, as it types
+        // nothing: a claim of it an earlier document wrote is stored, and
+        // this analyzer reads what a new one would.
+        let of = format!("{INFERRED}.{name}");
+        if claims.iter().any(|claim| claim.the == of) {
+            let held = keys.iter().filter_map(|key| self.claims.get(key));
+            let held: Vec<Claim> = held
+                .flatten()
+                .filter(|claim| !claim.concept && claim.the == of)
+                .cloned()
+                .collect();
+            held.iter().for_each(|claim| self.leave(claim));
+        }
         let held = keys.iter().filter_map(|key| self.claims.get(key));
         // A concept is one whatever shape the definitions known here have.
         let one = |claim: &Claim| match claim.concept {
@@ -2262,6 +2276,17 @@ impl Relations {
         self.definitions.insert(name.to_string(), retractions);
     }
 
+    /// `concept`, found by its rules, is read and never written, as one a
+    /// document defines. What its rules read is not known by name.
+    #[cfg(feature = "repository")]
+    pub(crate) fn derives(&mut self, concept: &Claim) {
+        self.derive(&Derivation {
+            attribute: concept.the.clone(),
+            name: concept.name.clone(),
+            reads: Vec::new(),
+        });
+    }
+
     /// The claims of the short name `name`, every signature: none where
     /// they leave it open ([`contested`](Self::contested)).
     pub fn claims(&self, name: &str) -> &[Claim] {
@@ -2333,19 +2358,27 @@ impl Relations {
     /// the next rule. So it is contested wherever one of several came from
     /// the database.
     ///
-    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// A concept is read and never written, so what a use that is no read
+    /// means is a claim of the name where there is one, and the concept,
+    /// which refuses it, only where there is none. A deduction into a
+    /// concept no claim is written for is a definition of it, of whatever
+    /// shape.
+    ///
+    /// A retraction of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
     /// claim said otherwise, or what a peer wrote (data never breaks a
     /// working system).
-    pub fn fitting(
+    pub(crate) fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
-        retracts: bool,
+        role: Role,
     ) -> Result<&Claim, (Option<usize>, Error)> {
+        let retracts = role == Role::Retract;
         let declared = self.claims(name);
+        let claimed = declared.iter().any(|claim| !claim.concept);
         // A claim written for the relation a concept derives into says what
         // the relation holds: the concept is no second meaning of the name.
         let written_for = |concept: &Claim| {
@@ -2357,13 +2390,18 @@ impl Relations {
         };
         let claims: Vec<&Claim> = declared
             .iter()
-            .filter(|claim| !(claim.concept && written_for(claim)))
+            .filter(|claim| {
+                !(claim.concept && (written_for(claim) || (claimed && role != Role::Read)))
+            })
             .collect();
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
         let written = format!("({subject} :{name} {value})");
-        let misfit = |claim: &Claim| claim.value.misfit(value);
+        let misfit = |claim: &Claim| match role {
+            Role::Conclude => claim.written().misfit(value),
+            _ => claim.value.misfit(value),
+        };
         // Claims are held in the order they were told, which is no part of
         // what is said of them: they are listed sorted.
         let listed = |claims: &[&Claim], say: &dyn Fn(&Claim) -> String| {

@@ -27,6 +27,10 @@ use dialog_varsig::Principal as _;
 
 use crate::claimed_names_cost::REMOTE;
 
+/// A document that only makes a rule that reads a concept.
+const RULE: &str = "(claim (:k400/loud* text) :app.k400/loud)
+     (deduce (?t :k400/loud* ?x) (?t :k7/card* {:v ?x}))";
+
 /// How many claims the database holds.
 const HELD: usize = 400;
 
@@ -46,10 +50,11 @@ enum Names {
     Told,
 }
 
-/// The round trips made one after another, and the requests.
+/// The round trips the document waited for one after another, and the
+/// requests. A request made ahead that nothing waits for is no trip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cost {
-    trips: u64,
+    trips: u128,
     requests: u64,
 }
 
@@ -63,6 +68,12 @@ fn uses(at: usize) -> String {
 
 fn reads(at: usize) -> String {
     format!("(select (id:{at}-3 :k{at}/v ?x))\n")
+}
+
+/// A select of every fact of a relation, which is read by the relation's
+/// name in full.
+fn all_of(at: usize) -> String {
+    format!("(select (?t :k{at}/v ?x))\n")
 }
 
 /// The documents that claim names the database holds claims of, each beside
@@ -79,6 +90,12 @@ fn claiming() -> Vec<(&'static str, String, String)> {
     let (uses_all, only_uses) = all(uses);
     vec![
         ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
+        ("1 claim, 1 select of all", claim(7) + &all_of(7), all_of(7)),
+        (
+            "a concept's claim, a rule",
+            format!("(claim (:k7/card* any) :concept.k7/card) {RULE}"),
+            RULE.to_string(),
+        ),
         ("16 claims, 16 selects", reads_all, only_reads),
         ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
         ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
@@ -106,6 +123,27 @@ fn documents() -> Vec<(&'static str, String)> {
         (
             "a concept and a write",
             uses(9) + "(select (id:7-3 :k7/card* {:v ?x}))",
+        ),
+        (
+            "every row of a concept",
+            "(select (?t :k7/card* ?r))".to_string(),
+        ),
+        (
+            "an effect that reads a concept",
+            "(claim (:k400/loud* text) :app.k400/loud)
+             (effect (?t :k7/card* {:v ?x}) (assert (?t :k400/loud* ?x)))"
+                .to_string(),
+        ),
+        (
+            "a rule that reads a name",
+            "(deduce (?t :k400/loud* ?x) (?t :k7/v ?x))
+             (claim (:k400/loud* text) :app.k400/loud)"
+                .to_string(),
+        ),
+        ("one name read", reads(7)),
+        (
+            "one name written",
+            "(assert (new:7 :k7/v \"new\"))".to_string(),
         ),
         ("16 names", names().map(uses).collect()),
         (
@@ -258,7 +296,8 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     }
     simulation::lockstep(true);
     simulation::reset_tally();
-    let (chain, tally) = (simulation::longest_chain(), simulation::tally());
+    let started = tokio::time::Instant::now();
+    let tally = simulation::tally();
     let errors = match layers {
         1 => {
             let checked = match names {
@@ -294,11 +333,41 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     };
     assert_eq!(errors, 0);
     let cost = Cost {
-        trips: simulation::longest_chain() - chain,
+        // In lockstep a round of requests is one millisecond.
+        trips: started.elapsed().as_millis(),
         requests: simulation::tally().since(&tally).total().0,
     };
     simulation::lockstep(false);
     Ok(cost)
+}
+
+/// Two kinds of document have nothing to ask for before what a name means is
+/// there, and wait one round trip more than told it. No other measured does
+/// ([`documents`]).
+///
+/// - One that only reads every fact of a relation: the name gives the claim,
+///   the claim the relation, and the relation the facts.
+/// - One that only makes a rule that reads a concept: the name gives the
+///   concept's rules, their bodies say the concept is there, and only then is
+///   the rule, and where it is stored, known.
+#[tokio::test(start_paused = true)]
+async fn it_waits_once_more_where_a_name_is_all_there_is_to_ask_for() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let many = (0..16).map(|at| all_of(at * 23)).collect::<String>();
+    for (text, waits) in [
+        (all_of(7), [3, 7]),
+        (many, [20, 24]),
+        (RULE.to_string(), [5, 8]),
+    ] {
+        for (layers, waits) in [1, 3].into_iter().zip(waits) {
+            for ahead in [false, true] {
+                let told = cost(&text, Names::Told, layers, ahead).await?;
+                let stored = cost(&text, Names::Stored, layers, ahead).await?;
+                assert_eq!((told.trips, stored.trips), (waits, waits + 1), "{text}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// With the names of a document looked up in the database, evaluating it

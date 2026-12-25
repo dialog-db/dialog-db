@@ -530,7 +530,11 @@ async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let checked = check_on(&analyzer, &stack, title, desk.operator).await?;
     let (transaction, _) =
         dialog_notation::stage(stack.transaction(), &analyzer, &checked, desk.operator).await?;
-    transaction.commit().perform(desk.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(desk.operator)
+        .await?;
     let titles = check_on(&analyzer, stack.primary(), TITLES, desk.operator).await?;
     no_refusal(&titles);
     // And in a branch's session overlay.
@@ -614,11 +618,23 @@ async fn made<E: Writer>(desk: &Desk<'_, E>, text: &str) -> Result<Vec<Entity>> 
 /// have: a rule that reads it is one rule with one of them there, with two,
 /// and written beside them.
 async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let claims = format!("{CLAIMS} {SAID}");
+    let claims = format!(
+        "{CLAIMS} {SAID} (claim (:todo/label* text) :app.todo/label)
+         (claim (:todo/count* integer) :app.todo/count) (claim (:todo/on* entity) :app.todo/on)"
+    );
     let readers = [
         "(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))",
         "(concept (?t :todo/shown* {:card ?r}) (?t :todo/card* ?r))",
         "(effect (?t :todo/card* {:title ?x}) (assert (?t :todo/said* ?x)))",
+        // What a reader writes types what it reads, one way everywhere.
+        "(effect (?t :todo/card* {:title ?x}) (assert (?t :todo/label* ?x)))",
+        "(deduce (?t :todo/label* ?x) (?t :todo/card* {:title ?x}))",
+        "(deduce (?t :todo/count* ?x) (?t :todo/card* {:title ?x}))",
+        "(deduce (?t :todo/on* ?x) (?t :todo/card* {:title ?x}))",
+        "(effect (?t :todo/loud ?y) (?t :todo/card* {:title ?x}) (assert (?t :todo/label* ?x)))",
+        "(induce {:when #{(?t :todo/card* {:title ?x})} :assert #{(?t :todo/label* ?x)}})",
+        "(deduce (?t :todo/count* ?y)
+             (?t :todo/card* {:title (integer ?x)}) ({:of ?x :with 1} math/sum ?y))",
     ];
     let first = format!("{claims} {CARD} {MILK}");
     // What a rule written beside the definition is.
@@ -632,6 +648,7 @@ async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
                 .collect::<Vec<_>>(),
         );
     }
+    assert!(beside.iter().all(|rules| rules.len() == 1), "{beside:?}");
     desk.submit(&first).await?;
     assert_eq!(
         desk.submit(CARDS).await?,
@@ -654,6 +671,14 @@ async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "{}",
         taken.claim
     );
+    // Nor is one refused there and taken here: a member is of no type in
+    // either, so a sum of it is of none.
+    let sum =
+        "(deduce (?t :todo/count* ?y) (?t :todo/card* {:title ?x}) ({:of ?x :with 1} math/sum ?y))";
+    let one = check(&Analyzer::new()?, &format!("{claims} {CARD} {sum}"));
+    let one = one.refusals().next().and_then(|sum| sum.refusal.clone());
+    assert!(matches!(&one, Some(Error::Unsupported(_))), "{one:?}");
+    assert_eq!(Some(desk.refused(sum).await?), one);
     let mut with_one = Vec::new();
     for reader in readers {
         with_one.push(made(&desk, reader).await?);
@@ -777,9 +802,6 @@ async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert!(matches!(&read, Error::Derived(_)), "{read:?}");
         desk.arrive(|changes| theirs.clone().assert(changes))
             .await?;
-        // Neither a read nor a retraction chooses.
-        let refused = desk.refused(back).await?;
-        assert!(matches!(&refused, Error::Contested(..)), "{refused:?}");
         let refused = desk.refused(CARDS).await?;
         let Error::Contested(_, lines, _) = &refused else {
             panic!("{refused:?}");
@@ -798,6 +820,113 @@ async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     }
     Ok(())
 }
+
+/// A concept found by its rules is read and never written, as in the document
+/// that defines it: what writes or takes back by its name is refused, and
+/// where a claim of ours has the name, means that claim.
+async fn never_writes_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let claims = format!("{CLAIMS} {SAID}");
+    desk.submit(&format!("{claims} {CARD} {MILK}")).await?;
+    for writes in [
+        "(assert (todo:9 :todo/card* {:title \"mine\"}))",
+        "(retract (todo:1 :todo/card* {:title \"milk\"}))",
+        "(effect (?t :todo/title ?x) (assert (?t :todo/card* {:title ?x})))",
+        "(effect (?t :todo/title ?x) (assert (?t :todo/card* {})))",
+    ] {
+        for refused in [
+            desk.refused(writes).await?,
+            check(&Analyzer::new()?, &format!("{claims} {CARD} {writes}"))
+                .refusals()
+                .next()
+                .and_then(|refused| refused.refusal.clone())
+                .ok_or_else(|| anyhow!("{writes}"))?,
+        ] {
+            assert!(
+                matches!(&refused, Error::Derived(_)),
+                "{writes}: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(desk.submit(CARDS).await?.len(), 1);
+    // One more definition of it is taken in both, whatever its shape.
+    let another = "(deduce (?t :todo/card* {:loud ?x}) (?t :todo/loud ?x))";
+    let beside = made(&desk, &format!("{claims} {CARD} {another}")).await?;
+    let later = made(&desk, another).await?;
+    assert_eq!(later.len(), 1);
+    assert!(beside.contains(&later[0]));
+
+    // Ours is of integers. A peer's concept has the name.
+    desk.submit("(claim (:todo/size integer) :app.todo/size) (assert (todo:1 :todo/size 3))")
+        .await?;
+    let theirs = check(
+        &Analyzer::new()?,
+        &format!("{CLAIMS} (concept (?t :todo/size {{:v ?x}}) (?t :todo/title ?x))"),
+    );
+    let rule = theirs.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some((**rule).clone()),
+        _ => None,
+    });
+    let rule = rule.ok_or_else(|| anyhow!("a concept is a rule"))?;
+    desk.arrive(|changes| rule.assert(changes)).await?;
+    for wrong in ["\"q\"", "{:v 1}"] {
+        let refused = desk
+            .refused(&format!("(assert (todo:2 :todo/size {wrong}))"))
+            .await?;
+        assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+    }
+    desk.submit("(assert (todo:2 :todo/size 4))").await?;
+    desk.submit("(retract (todo:1 :todo/size 3))").await?;
+    let sizes = "(claim (:todo/size integer) :app.todo/size) (select (?t :todo/size ?x))";
+    assert_eq!(desk.submit(sizes).await?, ["(todo:2 :todo/size 4)"]);
+    Ok(())
+}
+
+on_both!(
+    never_writes_a_concept,
+    it_never_writes_a_concept_by_its_name_on_a_volatile_branch,
+    it_never_writes_a_concept_by_its_name_on_a_filesystem_branch
+);
+
+/// What a claim that is stored says of the relation of a concept's own types
+/// no use of it: a rule that reads the concept is the same rule with the
+/// claim there, and a read answers the same.
+async fn a_claim_of_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(&format!("{CLAIMS} {SAID} {CARD} {MILK}"))
+        .await?;
+    let reader = "(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))";
+    let title = "(select (?t :todo/card* {:title ?x}))";
+    let whole = made(&desk, reader).await?;
+    let rows = desk.submit(title).await?;
+    assert_eq!(rows.len(), 1);
+    for claimed in ["{:title text}", "{:title integer}", "text", "{:size any}"] {
+        let claim = format!("(claim (:todo/card* {claimed}) :concept.todo/card)");
+        let theirs = stored(&claim)?;
+        desk.arrive(|changes| theirs.clone().assert(changes))
+            .await?;
+        // An analyzer that read the claim in an earlier document reads what
+        // a new one does.
+        let mut told = Analyzer::new()?;
+        let earlier = check(&told, &claim);
+        no_refusal(&earlier);
+        told.applied(&earlier);
+        for analyzer in [Analyzer::new()?, told] {
+            let checked = check_on(&analyzer, desk.branch, reader, desk.operator).await?;
+            no_refusal(&checked);
+            assert_eq!(rules(&checked), whole, "{claim}");
+        }
+        assert_eq!(desk.submit(title).await?, rows, "{claim}");
+        assert_eq!(desk.submit(CARDS).await?, rows, "{claim}");
+        desk.arrive(|changes| theirs.clone().retract(changes))
+            .await?;
+    }
+    Ok(())
+}
+
+on_both!(
+    a_claim_of_a_concept,
+    it_reads_a_concept_alike_whatever_a_claim_says_of_it_on_a_volatile_branch,
+    it_reads_a_concept_alike_whatever_a_claim_says_of_it_on_a_filesystem_branch
+);
 
 on_both!(
     a_claim_beside_a_concept,
