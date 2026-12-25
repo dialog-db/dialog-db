@@ -3,6 +3,10 @@
 //! and syncs as before. Making or reading one once took twice as long for
 //! each level, so a value of under two kilobytes was one no replica finished
 //! reading.
+//!
+//! Here the replicas are branches of one store, which runs in the browser too.
+//! `stack::separate_stores_tests::nested_value_tests` syncs the same values
+//! between two peers that each keep a store of their own.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -27,7 +31,7 @@ fn text(text: &str) -> Value {
 
 /// `core` nested to the limit, every level a set of two composites, or a map
 /// with a key said twice.
-fn nested(core: Value, sets: bool) -> Result<Value> {
+pub(crate) fn nested(core: Value, sets: bool) -> Result<Value> {
     let other = Value::Composite(Composite::tuple([text("zzz")])?);
     let mut value = Value::Composite(Composite::tuple([core])?);
     for _ in 1..MAX_DEPTH {
@@ -41,7 +45,7 @@ fn nested(core: Value, sets: bool) -> Result<Value> {
 
 /// The values a peer writes: one of each kind, and one past the inline
 /// threshold, which spills to a block of its own.
-fn values() -> Result<Vec<(Entity, Value)>> {
+pub(crate) fn values() -> Result<Vec<(Entity, Value)>> {
     Ok(vec![
         ("id:set".parse()?, nested(text("core"), true)?),
         ("id:map".parse()?, nested(text("core"), false)?),
@@ -52,7 +56,7 @@ fn values() -> Result<Vec<(Entity, Value)>> {
     ])
 }
 
-fn statement(of: &Entity, the: &str, is: Value) -> Result<AttributeStatement> {
+pub(crate) fn statement(of: &Entity, the: &str, is: Value) -> Result<AttributeStatement> {
     Ok(AttributeStatement {
         the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
         of: of.clone(),
@@ -71,7 +75,7 @@ async fn commit<S: PeerSpace>(
     Ok(())
 }
 
-async fn read<S: PeerSpace>(
+pub(crate) async fn read<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     selector: Selector<Constrained>,
@@ -95,15 +99,14 @@ async fn synced<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Res
     let values = values()?;
     let own: Entity = "id:own".parse()?;
 
-    let theirs = test_repo(session, peer).await;
-    let theirs = theirs.branch("main").open().perform(session).await?;
+    let repo = test_repo(session, peer).await;
+    let theirs = repo.branch("theirs").open().perform(session).await?;
     let mut changes = Changes::new();
     for (of, is) in &values {
         statement(of, "x/kept", is.clone())?.assert(&mut changes);
     }
     arrive(&theirs, session, changes).await?;
 
-    let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     commit(&branch, session, statement(&own, "x/note", text("before"))?).await?;
     pull(&branch, &theirs, session).await?;
