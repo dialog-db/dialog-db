@@ -707,11 +707,16 @@ impl Claim {
                 kind => kind.clone(),
             }
         }
+        self.to_write_as(&said(self.reads()))
+    }
+
+    /// The claim to write for it, typed `kind`.
+    pub(crate) fn to_write_as(&self, kind: &Type) -> String {
         let own = self.name.rsplit('/').next().unwrap_or(&self.name);
         format!(
             "(claim (:{} {}) :domain.name/{})",
             self.name,
-            said(self.reads()).form(),
+            kind.form(),
             own.trim_end_matches('*')
         )
     }
@@ -1311,11 +1316,32 @@ pub(crate) fn shape(one: &Type, other: &Type) -> Type {
     let (Type::Record(members), Type::Record(others)) = (one, other) else {
         return Type::Any;
     };
+    members_of_either(members, others, shape)
+}
+
+/// The type of a value that is of `one` or of `other`, as [`shape`] is of
+/// their shapes: of two records, one of every member of either, each of the
+/// type a value of either is ([`either`]).
+pub(crate) fn between(one: &Type, other: &Type) -> Type {
+    match (one, other) {
+        (Type::Record(members), Type::Record(others)) => members_of_either(members, others, either),
+        (one, other) => either(one, other),
+    }
+}
+
+/// The record of every member of `members` or of `others`, one both have of
+/// the type `kind` gives the two, and each that may be missing unless both
+/// have it.
+fn members_of_either(
+    members: &[(String, Field)],
+    others: &[(String, Field)],
+    kind: fn(&Type, &Type) -> Type,
+) -> Type {
     let mut between: BTreeMap<String, Field> = BTreeMap::new();
     for (name, field) in members {
         let field = match others.iter().find(|(other, _)| other == name) {
             Some((_, beside)) => Field {
-                kind: shape(&field.kind, &beside.kind),
+                kind: kind(&field.kind, &beside.kind),
                 optional: field.optional || beside.optional,
             },
             None => Field {
