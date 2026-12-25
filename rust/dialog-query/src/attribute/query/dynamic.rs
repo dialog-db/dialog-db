@@ -521,10 +521,10 @@ impl DynamicAttributeQuery {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
-        // An entry of a keyed collection some rule concludes entries of:
-        // read as the collection's attribute concept gathers them, at the
-        // key the attribute names, or at every key, each row then binding
-        // the attribute variable to the entry it read.
+        // The entries of a keyed collection some rule concludes entries of:
+        // read as the collection's attribute concept gathers them, at every
+        // key, each row then binding the attribute variable to the entry it
+        // read. A read of one entry is the read of the relation above.
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {

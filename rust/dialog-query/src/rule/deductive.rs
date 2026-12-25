@@ -341,16 +341,10 @@ impl DeductiveRule {
                 let (relation, key) = match query.the() {
                     Term::Constant(the) => {
                         let relation = The::from(Relation::try_from(the.clone()).ok()?);
-                        let entry = || {
-                            query
-                                .collection()
-                                .is_some_and(|(collection, _)| derived(&collection))
-                        };
-                        match derived(&relation) {
-                            true if collections => return None,
-                            false if !entry() => return None,
-                            _ => (relation, None),
+                        if collections || !derived(&relation) {
+                            return None;
                         }
+                        (relation, None)
                     }
                     Term::Variable {
                         name: Some(name), ..

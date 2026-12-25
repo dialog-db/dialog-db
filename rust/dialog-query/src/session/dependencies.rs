@@ -62,6 +62,7 @@
 //!   quarantine could break fails the queries that touch it (and only
 //!   those).
 
+use crate::AttributeQuery;
 use crate::Cardinality;
 use crate::Entity;
 use crate::attribute::{Relation, The};
@@ -2504,12 +2505,10 @@ impl ProgramAnalysis {
     /// it: the targets of the edges the analysis draws
     /// from the rule ([`rule_edges`]), concept premises and attribute
     /// premises alike. A concept premise reads its concept, whatever
-    /// derives it. An attribute premise reads its
-    /// relation's attribute concept where `relation` says some rule
-    /// derives the relation (by its name), and the attribute concept of
-    /// the keyed collection it reads an entry of where it stays an
-    /// attribute read (a derived relation read by name among them) and
-    /// `derived` says some rule concludes entries of the collection. A
+    /// derives it. An attribute premise reads its relation's attribute
+    /// concept, or, where its attribute is a variable, that of the keyed
+    /// collection it reads an entry of, where `derived` says some rule
+    /// derives a fact it names, under that name or its other one. A
     /// relation whose node `known` holds is left out, so a walk that
     /// reached it builds no read of it again. A walk of the
     /// program that resolves these reaches every rule an evaluation of
@@ -2518,7 +2517,6 @@ impl ProgramAnalysis {
     /// reaches no rule, and no read of it is built.
     pub fn reads(
         rule: &DeductiveRule,
-        relation: &dyn Fn(&str) -> bool,
         derived: &dyn Fn(&The) -> bool,
         known: &dyn Fn(&Entity) -> bool,
     ) -> Vec<ConceptDescriptor> {
@@ -2539,54 +2537,48 @@ impl ProgramAnalysis {
             if read.written_only() {
                 continue;
             }
-            if let Term::Constant(crate::Value::Symbol(name)) = read.the()
-                && relation(name.as_str())
+            if let Some(the) = Self::named(read)
+                && Reach::of(&the)
+                    .on_entity()
+                    .is_some_and(|node| !known(&node))
+                && derived(&the)
+                && let Some(read) = Self::gathers(read)
             {
-                if on_entity(name).is_some_and(|node| !known(&node))
-                    && let Some((query, _)) = read.relation_read()
-                {
-                    reads.push(query.predicate);
-                }
-                // A derived relation is also the entry under its name of a
-                // keyed collection over its domain, which a read of it is
-                // not rewritten to: the collection's rules concluding that
-                // entry are read too, so a cycle through them is seen from
-                // either end.
-                if let Some((query, _, _)) = read.collection_read()
-                    && query
-                        .predicate
-                        .attribute_field()
-                        .is_some_and(|(_, field)| derived(field.the()))
-                    && !known(&Self::node(&query.predicate))
-                {
-                    reads.push(query.predicate);
-                }
-            }
-            if let Some((query, _, _)) = read.unrewritten_collection_read()
-                && query
-                    .predicate
-                    .attribute_field()
-                    .is_some_and(|(_, field)| derived(field.the()))
-            {
-                reads.push(query.predicate);
+                reads.push(read);
             }
         }
         reads
+    }
+
+    /// The relation an attribute read names, or the keyed collection it
+    /// reads the entries of by a variable attribute.
+    fn named(read: &AttributeQuery) -> Option<The> {
+        match read.the() {
+            Term::Constant(crate::Value::Symbol(name)) => {
+                Some(The::from(crate::Relation::from(name.clone())))
+            }
+            Term::Constant(_) => None,
+            _ => read.collection().map(|(collection, _)| collection),
+        }
+    }
+
+    /// The attribute concept an attribute read gathers the candidates of,
+    /// written and derived.
+    fn gathers(read: &AttributeQuery) -> Option<ConceptDescriptor> {
+        match read.the() {
+            Term::Constant(_) => read.relation_read().map(|(query, _)| query.predicate),
+            _ => read.collection_read().map(|(query, _, _)| query.predicate),
+        }
     }
 
     /// Whether some premise of `rule` may reach a rule deriving what it
     /// reads, as [`reads`](Self::reads) would draw an edge to it: a
     /// concept premise over a concept a field of which `derived` says
     /// some rule derives, or a field of the concept a field of it conforms
-    /// to, however deep, an attribute premise reading a relation
-    /// `relation` says some rule derives, or the keyed collection it reads
-    /// an entry of where `derived` says so. A rule for which this is `false` is on
+    /// to, however deep, or an attribute premise reading a relation, or
+    /// the entries of a keyed collection, `derived` says so of. A rule for which this is `false` is on
     /// no cycle of rules. Nothing is built to answer it.
-    pub fn reads_derived(
-        rule: &DeductiveRule,
-        relation: &dyn Fn(&str) -> bool,
-        derived: &dyn Fn(&The) -> bool,
-    ) -> bool {
+    pub fn reads_derived(rule: &DeductiveRule, derived: &dyn Fn(&The) -> bool) -> bool {
         rule.analysis().premises().any(|premise| {
             let read = match premise {
                 Premise::Assert(Proposition::Concept(query))
@@ -2598,21 +2590,7 @@ impl ProgramAnalysis {
                 Premise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
                 _ => return false,
             };
-            if read.written_only() {
-                return false;
-            }
-            if let Term::Constant(crate::Value::Symbol(name)) = read.the()
-                && relation(name.as_str())
-            {
-                return true;
-            }
-            read.unrewritten_collection_read()
-                .is_some_and(|(query, _, _)| {
-                    query
-                        .predicate
-                        .attribute_field()
-                        .is_some_and(|(_, field)| derived(field.the()))
-                })
+            !read.written_only() && Self::named(read).is_some_and(|the| derived(&the))
         })
     }
 
@@ -2640,8 +2618,8 @@ impl ProgramAnalysis {
     }
 
     /// Whether some premise of `rule` reads a relation as an attribute
-    /// read that may reach a rule: one [`reads`](Self::reads) asks its
-    /// `relation` and `derived` of. A rule whose attribute premises all
+    /// read that may reach a rule: one [`reads`](Self::reads) asks
+    /// `derived` of. A rule whose attribute premises all
     /// read written facts alone, or that has none, asks neither, so a
     /// caller need not learn what rules derive to walk it.
     pub fn reads_relations(rule: &DeductiveRule) -> bool {

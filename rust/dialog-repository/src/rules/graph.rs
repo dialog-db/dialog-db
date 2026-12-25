@@ -1096,7 +1096,7 @@ mod tests {
         };
         for body in bodies {
             let rule = rule(body.clone()).with_context(|| body.to_string())?;
-            let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| true, &|_| false);
+            let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| false);
             let nodes: HashSet<Entity> = read.iter().map(ProgramAnalysis::node).collect();
             let known = HashSet::from_iter(["on:x/n".parse::<Entity>()?]);
             assert_eq!(nodes, known, "{body}");

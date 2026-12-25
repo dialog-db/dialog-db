@@ -21,7 +21,7 @@ use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
-use dialog_query::attribute::The;
+use dialog_query::attribute::{Relation, The};
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
@@ -74,9 +74,9 @@ use crate::rules::source;
 use crate::rules::{
     Before, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
     SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr, source_bodies,
-    source_selector,
+    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, entries_selector,
+    error_attr, head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr,
+    source_bodies, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3593,18 +3593,14 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
         let derived = self.derives(&input).await?;
         if let Some(demand) = &self.demand {
             let manifest = &self.format().await?.manifest;
-            // The relation's own key, and the key of the collection it is
-            // an entry of, so a rule installed later for either wakes the
-            // read; a domain half has its key alone.
-            let (own, cover) = match &input {
-                Reach::Relation(_) => (
-                    input.on_entity(),
-                    input.half().and_then(|half| half.on_entity()),
-                ),
-                Reach::Domain { .. } => (input.on_entity(), None),
-            };
-            for on in own.into_iter().chain(cover) {
-                demand.record_rules(&derives_selector(&on), manifest);
+            // Every key a rule deriving what is read may be filed under, so
+            // a rule installed later under any of them wakes the read.
+            let under = input.derived_under();
+            for on in &under.keys {
+                demand.record_rules(&derives_selector(on), manifest);
+            }
+            if let Some(entries) = &under.entries {
+                demand.record_rules(&entries_selector(entries), manifest);
             }
         }
         Ok(derived)
@@ -3650,48 +3646,6 @@ pub(crate) fn leaves(layers: &[Staged], rule: &Entity) -> bool {
         .any(|layer| layer.retracts(&source_attr(), rule) || layer.retracts(&derives_attr(), rule))
 }
 
-/// The name of the `derives` key a rule concluding into `the` is filed
-/// under: a relation's own name, a keyed collection's `domain/_symbol` or
-/// `domain/_position`.
-fn derives_name(the: &The) -> Option<Cow<'_, str>> {
-    match the {
-        The::Relation(relation) => Some(Cow::Borrowed(relation.as_str())),
-        The::Collection { .. } => collection_name(&Reach::of(the)).map(Cow::Owned),
-    }
-}
-
-/// The relations `rules` read that may reach a rule
-/// ([`ProgramAnalysis::reads_derived`]) and `written` (what they derive
-/// themselves) does not hold, each once; whether some rule reads one
-/// `written` holds; and whether some rule reads a keyed collection.
-fn asked_relations(rules: &[DeductiveRule], written: &HashSet<&str>) -> (Vec<String>, bool, bool) {
-    let asked: Cell<Vec<String>> = Cell::new(Vec::new());
-    let reads_written = Cell::new(false);
-    let reads_collection = Cell::new(false);
-    let ask = |name: &str| {
-        if written.contains(name) {
-            reads_written.set(true);
-        } else {
-            let mut names = asked.take();
-            if !names.iter().any(|known| known == name) {
-                names.push(name.to_string());
-            }
-            asked.set(names);
-        }
-        false
-    };
-    for rule in rules {
-        ProgramAnalysis::reads_derived(rule, &ask, &|the: &The| match the {
-            The::Relation(named) => ask(named.as_str()),
-            The::Collection { .. } => {
-                reads_collection.set(true);
-                false
-            }
-        });
-    }
-    (asked.take(), reads_written.get(), reads_collection.get())
-}
-
 /// The name of the `derives` key of the keyed collection `reach` is in:
 /// `domain/_symbol` or `domain/_position`.
 fn collection_name(reach: &Reach) -> Option<String> {
@@ -3706,7 +3660,8 @@ impl QueryEnv<'_> {
     ///
     /// - A relation: a rule filed under its own key, or under the key of
     ///   the keyed collection it is an entry of.
-    /// - A domain half: a rule filed under the collection's key.
+    /// - A domain half: a rule filed under the collection's key, or under
+    ///   the key of a relation that is an entry of it.
     ///
     /// Asks [`derives_key`](Self::derives_key) of those keys alone, so
     /// what it fetches does not grow with the rules held. Two keys are
@@ -3721,9 +3676,14 @@ impl QueryEnv<'_> {
     pub(crate) async fn derives(&self, reach: &Reach) -> Result<bool, EvaluationError> {
         let cover = collection_name(reach);
         let Reach::Relation(relation) = reach else {
-            return match cover {
-                Some(name) => self.derives_key(&name).await,
-                None => Ok(false),
+            let Some(cover) = cover else {
+                return Ok(false);
+            };
+            let entries = self.derived_entries(reach);
+            return match join(self.derives_key(&cover), entries).await {
+                (Ok(true), _) => Ok(true),
+                (_, Ok(entries)) if !entries.is_empty() => Ok(true),
+                (cover, entries) => Ok(cover? || !entries?.is_empty()),
             };
         };
         let Some(cover) = cover else {
@@ -3738,6 +3698,121 @@ impl QueryEnv<'_> {
             (Ok(true), _) | (_, Ok(true)) => Ok(true),
             (own, cover) => Ok(own? || cover?),
         }
+    }
+
+    /// The keys of the relations that are entries of the keyed collection
+    /// `reach` is, of those some rule on these layers is filed under, in
+    /// order: found by the range of the `derives` index they lie in, one
+    /// range read of each line, so it grows with the rules concerning this
+    /// collection and not with the rules held. None for a relation.
+    ///
+    /// Kept as [`derives_key`](Self::derives_key) keeps its answers. The
+    /// built-in rules' relations are not among them: they are the engine's
+    /// own, and no collection of a user's.
+    async fn derived_entries(&self, reach: &Reach) -> Result<Arc<[Entity]>, EvaluationError> {
+        let Some(entries) = reach.derived_under().entries else {
+            return Ok(Arc::default());
+        };
+        if let Some(derived) = self.given_derivations() {
+            let among = derived.iter().filter_map(|name| {
+                let on = format!("on:{name}").parse::<Entity>().ok()?;
+                (entries.0 <= on && on < entries.1).then_some(on)
+            });
+            return Ok(among.collect::<BTreeSet<_>>().into_iter().collect());
+        }
+        let selector = entries_selector(&entries);
+        self.read_rules(&selector, &self.format().await?.manifest);
+        let key = self.rule_key();
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        if let Some(listed) = cache
+            .as_ref()
+            .and_then(|cache| cache.entries(&key, &entries.0))
+        {
+            return Ok(listed);
+        }
+        let named = |facts: Vec<Fact>| {
+            facts.into_iter().filter_map(|fact| match fact.is {
+                Value::Entity(on) => Some(on),
+                _ => None,
+            })
+        };
+        let mut listed: BTreeSet<Entity> = BTreeSet::new();
+        for overlay in self.overlays() {
+            listed.extend(named(overlay.scan(&selector)));
+        }
+        for layer in self.rule_layers() {
+            listed.extend(named(layer.scan(&selector)));
+        }
+        let rows = of_each(&self.sources, |line, source| {
+            let selector = selector.clone();
+            async move {
+                let facts = self.select_tree(source, selector).await;
+                let facts = facts
+                    .map_err(|error| EvaluationError::Store(format!("derives index: {error:?}")))?;
+                Ok::<_, EvaluationError>(
+                    facts
+                        .into_iter()
+                        .filter(|fact| self.stands(line, &fact.of))
+                        .collect::<Vec<_>>(),
+                )
+            }
+        })
+        .await;
+        for facts in rows {
+            listed.extend(named(facts?));
+        }
+        let listed: Arc<[Entity]> = listed.into_iter().collect();
+        if let Some(cache) = cache {
+            cache.record_entries(key, entries.0, listed.clone());
+        }
+        Ok(listed)
+    }
+
+    /// The keys to ask for the rules deriving what `the` names, under that
+    /// name or its other one: every read of a relation's or a collection's
+    /// rules asks for these and no other.
+    ///
+    /// Those known by the name alone are given at once, for the caller to
+    /// ask for together. A collection's entries have keys of their own,
+    /// which the range they lie in lists first
+    /// ([`derived_entries`](Self::derived_entries)): the leaves it reads
+    /// are those the keys are then found in.
+    async fn rule_keys(&self, the: &The) -> Result<Vec<Entity>, EvaluationError> {
+        let reach = Reach::of(the);
+        let mut keys = reach.derived_under().keys;
+        keys.extend(self.derived_entries(&reach).await?.iter().cloned());
+        Ok(keys)
+    }
+
+    /// The rules deriving what `the` names, by the key each was found
+    /// under, every key asked for at once: a rule filed under two of them
+    /// comes with each.
+    async fn rules_deriving(
+        &self,
+        the: &The,
+        skipped: &mut Vec<Entry>,
+    ) -> Result<Vec<(Entity, DeductiveRule, Installed)>, EvaluationError> {
+        let keys = self.rule_keys(the).await?;
+        let resolved = join_all(keys.iter().map(|on| async move {
+            let mut skipped = Vec::new();
+            let rules = self.resolve_rules(Index::Deriving, on, &mut skipped).await;
+            rules.map(|rules| (rules, skipped))
+        }))
+        .await;
+        let mut deriving = Vec::new();
+        for (on, found) in keys.iter().zip(resolved) {
+            let (rules, aside) = found?;
+            skipped.extend(aside);
+            deriving.extend(
+                rules
+                    .into_iter()
+                    .map(|(rule, installed)| (on.clone(), rule, installed)),
+            );
+        }
+        Ok(deriving)
     }
 
     /// Read what the lookups of `own` and `cover` have in common, before
@@ -3899,26 +3974,22 @@ impl QueryEnv<'_> {
         Ok(false)
     }
 
-    /// What `ask` returns once every key it asks about is answered by
-    /// [`derives_key`](Self::derives_key). `ask` is handed the question
+    /// What `ask` returns once every relation and collection it asks about
+    /// is answered by [`derives`](Self::derives). `ask` is handed the question
     /// and may ask it any number of times; it runs again whenever it
     /// asked about a key not looked up yet, so only the keys it asks
     /// about are read. It must have no effect but what it returns.
     async fn asking_derives<T>(
         &self,
-        ask: impl Fn(&dyn Fn(&str) -> bool) -> T,
+        ask: impl Fn(&dyn Fn(&The) -> bool) -> T,
     ) -> Result<T, EvaluationError> {
-        // A verdict given what rules derive knows every answer.
-        if let Some(derived) = self.given_derivations() {
-            return Ok(ask(&|name: &str| derived.contains(name)));
-        }
-        let mut known: HashMap<String, bool> = HashMap::new();
+        let mut known: HashMap<The, bool> = HashMap::new();
         loop {
             let (answer, unknown) = {
-                let unknown = RefCell::new(BTreeSet::new());
-                let answer = ask(&|name: &str| {
-                    known.get(name).copied().unwrap_or_else(|| {
-                        unknown.borrow_mut().insert(name.to_string());
+                let unknown = RefCell::new(HashSet::new());
+                let answer = ask(&|the: &The| {
+                    known.get(the).copied().unwrap_or_else(|| {
+                        unknown.borrow_mut().insert(the.clone());
                         false
                     })
                 });
@@ -3928,9 +3999,9 @@ impl QueryEnv<'_> {
                 return Ok(answer);
             }
             known.extend(
-                try_join_all(unknown.into_iter().map(|name| async move {
-                    let derived = self.derives_key(&name).await?;
-                    Ok::<_, EvaluationError>((name, derived))
+                try_join_all(unknown.into_iter().map(|the| async move {
+                    let derived = self.derives(&Reach::of(&the)).await?;
+                    Ok::<_, EvaluationError>((the, derived))
                 }))
                 .await?,
             );
@@ -5143,11 +5214,21 @@ impl<'a> QueryEnv<'a> {
             if derived_relation(&on).is_some_and(|name| builtin_derived().contains(name)) {
                 continue;
             }
-            if self
-                .gather_rules(Index::Deriving, &on, &mut Vec::new())
-                .await?
-                .is_empty()
-            {
+            // A rule concluding entries of the collection the relation is an
+            // entry of derives it too, unless of another key alone.
+            let the = need.parse::<Relation>().ok().map(The::from);
+            let Some(the) = the else {
+                return Ok(Some(need.clone()));
+            };
+            let mut met = false;
+            for at in self.rule_keys(&the).await? {
+                let mut skipped = Vec::new();
+                let rules = self.gather_rules(Index::Deriving, &at, &mut skipped);
+                for (rule, _) in rules.await? {
+                    met |= at == on || !self.head_for(&rule, &at, &the)?.is_empty();
+                }
+            }
+            if !met {
                 return Ok(Some(need.clone()));
             }
         }
@@ -5224,6 +5305,7 @@ impl<'a> QueryEnv<'a> {
         &self,
         rule: &DeductiveRule,
         on: &Entity,
+        the: &The,
     ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
         let cache = self
             .sources
@@ -5231,13 +5313,13 @@ impl<'a> QueryEnv<'a> {
             .map(|source| source.as_view().rule_cache());
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
-            && let Some(heads) = cache.head(identity, on)
+            && let Some(heads) = cache.head(identity, on, the)
         {
             return Ok(heads);
         }
-        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        let heads: Arc<[DeductiveRule]> = head_onto(rule, on, the)?.into();
         if let (Some(cache), Some(identity)) = (cache, identity) {
-            cache.record_head(identity, on.clone(), heads.clone());
+            cache.record_head(identity, on.clone(), the.clone(), heads.clone());
         }
         Ok(heads)
     }
@@ -5284,8 +5366,8 @@ impl<'a> QueryEnv<'a> {
             // attribute, that rule re-headed onto the concept is its
             // whole answer and needs no election.
             let mut sole: Option<Option<DeductiveRule>> = None;
-            let mut note = |head: &DeductiveRule| {
-                sole = Some(match (sole.take(), head.origin()) {
+            let mut note = |head: &DeductiveRule, other: bool| {
+                sole = Some(match (sole.take(), head.origin().filter(|_| !other)) {
                     // Ruled out once, ruled out for good: a later head
                     // split from a source never reinstates it.
                     (Some(None), _) | (_, None) => None,
@@ -5294,17 +5376,14 @@ impl<'a> QueryEnv<'a> {
                     (Some(Some(_)), Some(_)) => None,
                 });
             };
-            // The rules deriving the relation the field reads, found by
-            // the `derives` index, whatever cardinality this read
-            // declares over the relation: the key is the relation's
-            // `on:` entity. Of their heads, those the read's type reads
-            // are installed ([`DeductiveRule::concludes_for`]): two rules
-            // concluding the relation under two types answer two
+            // The rules deriving what the field reads, under either name of
+            // it, found by the `derives` index, whatever cardinality this
+            // read declares over it. Of their heads, those the read's type
+            // reads are installed ([`DeductiveRule::concludes_for`]): two
+            // rules concluding the relation under two types answer two
             // attributes, and a read declaring no type reads both.
-            let single = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
-                field.descriptor().clone().plain(),
-            ));
-            let on = derives_keys(&single).into_iter().next();
+            let the = field.the();
+            let on = Reach::of(the).on_entity();
             let builtins = on.as_ref().map(builtin_deriving).unwrap_or_default();
             // A built-in head is found and narrowed by its type as any
             // other is.
@@ -5321,16 +5400,20 @@ impl<'a> QueryEnv<'a> {
                     bundle.install(head.clone());
                 }
             }
-            if let Some(on) = on {
+            {
                 // A rule reading a keyed collection some rule concludes
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 // Only the keys the body's own reads name are asked.
-                let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                for (rule, installed) in rules {
+                let rules = self.rules_deriving(the, skipped).await?;
+                for (at, rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
-                    let heads = match self.head_for(&rule, &on) {
+                    // A rule filed under the other name covers no concept:
+                    // the rows of its body are of every entry, or of one the
+                    // collection may hold beside others.
+                    let other = on.as_ref() != Some(&at);
+                    let heads = match self.head_for(&rule, &at, the) {
                         Ok(heads) => heads,
                         Err(_) if self.verdict_on().is_some() => continue,
                         Err(error) => return Err(error),
@@ -5349,12 +5432,8 @@ impl<'a> QueryEnv<'a> {
                         }
                         let read = match reads {
                             true => {
-                                self.asking_derives(|derives| {
-                                    head.reading_collections(&|the: &The| {
-                                        derives_name(the).is_some_and(|name| derives(&name))
-                                    })
-                                })
-                                .await?
+                                self.asking_derives(|derives| head.reading_collections(derives))
+                                    .await?
                             }
                             false => Ok(None),
                         };
@@ -5368,7 +5447,7 @@ impl<'a> QueryEnv<'a> {
                             every.install_head(head.clone(), installed.clone(), &rule);
                         }
                         if admitted {
-                            note(&head);
+                            note(&head, other);
                             bundle.install_head(head, installed.clone(), &rule);
                         }
                     }
@@ -5425,13 +5504,18 @@ impl<'a> QueryEnv<'a> {
                 .cloned()
                 .collect();
             let from_builtin = !rules.is_empty();
+            // Whether a rule derives the field under its other name, which
+            // makes no covering rule.
+            let mut other = false;
+            let the = field.the();
+            let own = Reach::of(the).on_entity();
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
-            for on in keys {
-                let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+            {
+                let resolved = self.rules_deriving(the, skipped).await?;
                 rules.reserve(resolved.len());
-                for (rule, _) in resolved {
+                for (on, rule, _) in resolved {
                     // The rule's own conclusion answers first, which
                     // re-heads nothing; its heads, where it writes the
                     // relation otherwise than it concludes it.
@@ -5440,9 +5524,9 @@ impl<'a> QueryEnv<'a> {
                             head.the() == field.the() && reads_concluded(kind, head.content_type())
                         })
                     };
-                    let read = kind.is_none()
+                    let read = (kind.is_none() && own.as_ref() == Some(&on))
                         || concludes()
-                        || match self.head_for(&rule, &on) {
+                        || match self.head_for(&rule, &on, the) {
                             Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
                             Err(_) if self.verdict_on().is_some() => false,
                             Err(error) => return Err(error),
@@ -5450,6 +5534,7 @@ impl<'a> QueryEnv<'a> {
                     #[cfg(test)]
                     let read = read || self.untyped();
                     if read {
+                        other |= own.as_ref() != Some(&on);
                         rules.push(rule);
                     }
                 }
@@ -5460,7 +5545,7 @@ impl<'a> QueryEnv<'a> {
             if !rules.is_empty() {
                 let candidate = match (&sole, field.the().attribute()) {
                     (Some(None), _) | (_, None) => None,
-                    _ if from_builtin => None,
+                    _ if from_builtin || other => None,
                     (current, Some(attribute)) => {
                         let mut found: Option<(DeductiveRule, Vec<dialog_corpus::Relation>)> =
                             current.clone().flatten();
@@ -5581,57 +5666,15 @@ impl<'a> QueryEnv<'a> {
         rules: &[DeductiveRule],
         waiting: &[DeductiveRule],
     ) -> Result<Vec<ConceptDescriptor>, EvaluationError> {
-        // What the commit's own rules derive.
-        let mut written: HashSet<&str> = HashSet::with_capacity(rules.len());
-        // The domains they conclude entries of a keyed collection in.
-        let mut domains: HashSet<&str> = HashSet::new();
-        for rule in rules {
-            for (_, field) in rule.conclusion().with().iter() {
-                match field.the() {
-                    The::Relation(relation) => {
-                        written.insert(relation.as_str());
-                    }
-                    The::Collection { domain, .. } => {
-                        domains.insert(domain.as_str());
-                    }
-                }
-            }
-        }
-        let collects = !domains.is_empty();
-        // The relations the rules read that they do not derive, and
-        // whether some rule reads a keyed collection.
-        let (asked, reads_written, reads_collection) = asked_relations(rules, &written);
-        // Only the keys the rules' own reads and conclusions name are asked,
-        // each once however many rules name it.
+        // The keys the commit's own rules are filed under.
+        let concluded: BTreeSet<Entity> = rules.iter().flat_map(derives_entities).collect();
+        let written = |the: &The| {
+            let under = Reach::of(the).derived_under();
+            !under.among(&concluded).is_empty()
+        };
+        // Only what the rules' own reads and conclusions name is asked, each
+        // once however many rules name it.
         self.asking_derives(|derives| {
-            let derived_here: HashSet<&str> = asked
-                .iter()
-                .map(String::as_str)
-                .filter(|name| {
-                    // A relation `domain/key` is the entry under `key` of a
-                    // keyed collection some rule concludes entries of, too.
-                    let own = derives(name);
-                    own || name
-                        .split_once('/')
-                        .is_some_and(|(domain, _)| domains.contains(domain))
-                        || name
-                            .parse()
-                            .ok()
-                            .and_then(|relation| collection_name(&Reach::Relation(relation)))
-                            .is_some_and(|cover| derives(&cover))
-                })
-                .collect();
-            // The relations the rules conclude that rules beneath derive
-            // already: a cycle of those may run through them.
-            let concluded_here: HashSet<&str> = written
-                .iter()
-                .copied()
-                .filter(|name| derives(name))
-                .collect();
-            let derives_collection = |the: &The| {
-                matches!(the, The::Collection { .. })
-                    && derives_name(the).is_some_and(|name| derives(&name))
-            };
             // What a rule waiting for a relation one of these derives
             // concludes: it may be in force once they are written.
             let mut seen: HashSet<Entity> = HashSet::new();
@@ -5645,7 +5688,6 @@ impl<'a> QueryEnv<'a> {
                 }
             };
             if !waiting.is_empty() {
-                let concluded: HashSet<Entity> = rules.iter().flat_map(derives_entities).collect();
                 let met = |need: &String| {
                     need.parse::<CorpusRelation>()
                         .ok()
@@ -5657,38 +5699,13 @@ impl<'a> QueryEnv<'a> {
                     .filter(|rule| rule.needs().iter().any(met))
                     .for_each(&mut root);
             }
-            // No rule reads what a rule derives, nor concludes into it: none
-            // is on a cycle, nor on a cycle's relation.
-            if derived_here.is_empty()
-                && concluded_here.is_empty()
-                && !reads_written
-                && !reads_collection
-                && !(collects
-                    && rules.iter().any(|rule| {
-                        rule.conclusion()
-                            .with()
-                            .iter()
-                            .any(|(_, field)| derives_collection(field.the()))
-                    }))
-            {
-                return roots;
-            }
-            let relation = |name: &str| written.contains(name) || derived_here.contains(name);
-            let derived = |the: &The| match the {
-                The::Relation(named) => relation(named.as_str()),
-                The::Collection { .. } => collects || derives_collection(the),
-            };
-            let concluded = |the: &The| match the {
-                The::Relation(named) => concluded_here.contains(named.as_str()),
-                The::Collection { .. } => derives_collection(the),
-            };
+            // A rule that reads nothing a rule derives, and concludes nothing
+            // one here derives, is on no cycle, nor on a cycle's relation.
+            let derived = |the: &The| written(the) || derives(the);
             for rule in rules {
-                if !ProgramAnalysis::reads_derived(rule, &relation, &derived)
-                    && !rule
-                        .conclusion()
-                        .with()
-                        .iter()
-                        .any(|(_, field)| concluded(field.the()))
+                let mut concludes = rule.conclusion().with().iter();
+                if !ProgramAnalysis::reads_derived(rule, &derived)
+                    && !concludes.any(|(_, field)| derives(field.the()))
                 {
                     continue;
                 }
@@ -6327,17 +6344,16 @@ impl<'a> QueryEnv<'a> {
                 .any(ProgramAnalysis::reads_relations)
             {
                 for rule in bundle.installed() {
-                    queue.extend(ProgramAnalysis::reads(rule, &|_| false, &|_| false, &known));
+                    queue.extend(ProgramAnalysis::reads(rule, &|_| false, &known));
                 }
                 return Ok(());
             }
             let read = env
                 .asking_derives(|derives| {
-                    let derived = |the: &The| derives_name(the).is_some_and(|name| derives(&name));
                     bundle
                         .installed()
                         .iter()
-                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &derived, &known))
+                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &known))
                         .collect::<Vec<_>>()
                 })
                 .await?;
