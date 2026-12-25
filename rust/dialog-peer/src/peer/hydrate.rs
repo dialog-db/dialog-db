@@ -68,6 +68,7 @@ where
         let digest = request.digest.clone();
         let site = request.address.clone();
         let priority = request.priority;
+        self.speculation().fetch();
         // Hydration is content-addressed, so every joiner's answer is
         // identical regardless of whose route runs; errors are shared
         // as their rendering and never cached, so retry semantics are

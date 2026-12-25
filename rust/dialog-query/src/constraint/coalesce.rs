@@ -279,9 +279,10 @@ impl Coalesce {
                     // Mirror Equality: a pre-bound `is` acts as a
                     // filter.
                     match base.lookup(&is) {
-                        // `is` already carries the same value: yield
-                        // unchanged (bind would be a no-op anyway).
-                        Ok(Binding::Present(existing)) if existing == value => {
+                        // `is` already carries the same value, or the same
+                        // number held as another type, which a read binding
+                        // `is` after this would take: yield unchanged.
+                        Ok(Binding::Present(existing)) if existing.same_number(&value) => {
                             yield base;
                         }
                         // `is` already carries a different value, or

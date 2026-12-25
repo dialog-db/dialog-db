@@ -722,12 +722,11 @@ impl Cell {
                             .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
                     )
                     .map(|index| (pool[index].value.clone(), pool[index].claim));
-                // The read returns a claim the written value already reads
-                // as, through the lens of its type (see `Value::reads_as`):
-                // the write changes nothing, as writing the integer 4 over
-                // a held 4.3 does, since an integer reader observes 4. An
-                // overlay row or a derived candidate of the value is not a
-                // claim, and the write lands beside it.
+                // The read returns a claim of the written value's number,
+                // in whatever type: the write changes nothing, as writing
+                // the integer 4 over a held 4.0 does; over a held 4.3 it
+                // writes (#1145). An overlay row or a derived candidate of
+                // the value is not a claim, and the write lands beside it.
                 if let Some((elected, true)) = &elected
                     && elected.reads_as(value)
                 {

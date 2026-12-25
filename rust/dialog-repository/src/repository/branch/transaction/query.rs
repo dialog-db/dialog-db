@@ -378,7 +378,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 // Mid-transaction queries drive the ambient preload queue
                 // like any other evaluation (see `crate::repository::fetch`).
                 let queue = Provider::<dialog_corpus::Speculation>::execute(env, ()).await;
-                let driven = crate::repository::fetch::Driven::new(results, sources, env, queue);
+                let driven = crate::repository::fetch::Driven::new(results, sources, env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
