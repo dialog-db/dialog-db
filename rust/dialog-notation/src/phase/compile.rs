@@ -893,7 +893,13 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
                     )));
                 };
-                let mut terms = BTreeMap::from([("is".to_string(), right.clone())]);
+                let mut terms = match super::written_type(right) {
+                    Some((word, given)) => BTreeMap::from([
+                        ("is".to_string(), given.clone()),
+                        ("as".to_string(), Syntax::Reference(word.to_string())),
+                    ]),
+                    None => BTreeMap::from([("is".to_string(), right.clone())]),
+                };
                 for (key, part) in entries {
                     match member(key) {
                         Some(cell @ ("source" | "fallback")) => {
