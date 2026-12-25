@@ -522,6 +522,10 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
         .expect("the revision projection rule compiles")
 }
 
+/// The keys of the entries some rule is filed under, by the first key an
+/// entry of their collection can have.
+type EntryKeys = HashMap<Entity, Arc<[Entity]>>;
+
 /// Per-branch caches for durable rule discovery + hydration.
 ///
 /// Held on a [`Branch`](crate::Branch), shared (`Arc`) so the work one
@@ -757,7 +761,7 @@ struct RuleCacheInner {
     /// The keys of the entries of a keyed collection some rule is filed
     /// under, by the first key an entry of it can have, kept as `derives`
     /// is.
-    entries: Vec<(RuleKey, HashMap<Entity, Arc<[Entity]>>)>,
+    entries: Vec<(RuleKey, EntryKeys)>,
     /// The rules of a line or a layer by the names they lead from and to,
     /// each graph under the rule facts it is a function of, the latest
     /// last: at most [`GRAPHS`] of the line and as many of layers.

@@ -7,6 +7,7 @@
 //! `unless` is the one meaning it has.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use super::*;
 
@@ -26,7 +27,7 @@ enum Named {
 
 impl Named {
     /// The facts of `facts` it reads: the key bound, and the value.
-    fn of<'f>(self, facts: &'f Facts) -> impl Iterator<Item = (Option<&'f str>, &'f str)> {
+    fn of(self, facts: &Facts) -> impl Iterator<Item = (Option<&str>, &str)> {
         facts.iter().filter_map(move |(the, is)| {
             let (domain, name) = the.split_once('/').expect("a relation");
             let read = match self {
@@ -256,7 +257,7 @@ pub(super) async fn quarantined<S: PeerSpace>(
 pub(super) async fn answer_alike<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
-    seeds: std::ops::Range<u64>,
+    seeds: Range<u64>,
 ) -> Result<()> {
     let v = || variable("v");
     let mut reads: Vec<(String, Named, Json)> = Vec::new();

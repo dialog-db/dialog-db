@@ -205,6 +205,7 @@ async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<
             assert_eq!(
                 answers(&mut notebook, "(select (?t :todo/meta* {?k ?v}))").await?,
                 [
+                    r#"(todo:x :todo/meta* {"done" "y"})"#,
                     r#"(todo:x :todo/meta* {"title" "b"})"#,
                     r#"(todo:y :todo/meta* {"seen" "x"})"#,
                     r#"(todo:y :todo/meta* {"title" "c"})"#,
@@ -402,8 +403,8 @@ const TAG_RULES: [&str; 5] = [
 ];
 
 /// A recursion of the rules of a plain relation that is also an entry's
-/// name of a collection some rule concludes entries of runs through no
-/// rule of the collection: starting from the entry read, the collection
+/// name of a collection some rule concludes entries of takes in the entry
+/// the collection's rule concludes under that name: starting from the entry read, the collection
 /// read, the plain relation's read, `done`, or `hot`, every end agrees
 /// that nothing is set aside and answers in full.
 #[dialog_common::test]
@@ -421,9 +422,12 @@ async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end(
             "(select (?t :todo/meta* {?k ?v}))",
             &[
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
+                r#"(todo:x :todo/meta* {"done" "y"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
+                r#"(todo:y :todo/meta* {"hot" "y"})"#,
                 r#"(todo:y :todo/meta* {"seen" "x"})"#,
                 r#"(todo:y :todo/meta* {"tag" "seen"})"#,
+                r#"(todo:y :todo/meta* {"tag" "urgent"})"#,
                 r#"(todo:y :todo/meta* {"title" "c"})"#,
             ],
         ),
@@ -432,6 +436,7 @@ async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end(
             "(select (?t :todo/tag* ?v))",
             &[
                 r#"(todo:p :todo/tag* "urgent")"#,
+                r#"(todo:y :todo/tag* "seen")"#,
                 r#"(todo:y :todo/tag* "urgent")"#,
             ],
         ),
@@ -460,14 +465,14 @@ async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end(
 }
 
 /// A plain relation `todo/tag` whose rule reads the collection
-/// `todo/meta*` whole closes no cycle with a collection rule concluding
-/// the entry under `"tag"`, because reading the collection runs only the
-/// collection's own rules and never `todo/tag`'s: starting from the entry
-/// read, the collection read, `todo/tag`, or `done`, every end agrees
-/// that nothing is set aside and answers in full.
+/// `todo/meta*` whole reads what it concludes, as `todo/tag` is the entry
+/// under `"tag"`. It only adds facts, so the recursion reaches its
+/// fixpoint: starting from the entry read, the collection read,
+/// `todo/tag`, or `done`, every end agrees that nothing is set aside and
+/// answers in full, the same under both names.
 #[dialog_common::test]
-async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any_end() -> Result<()>
-{
+async fn an_entry_relation_reading_the_collection_whole_reaches_its_fixpoint_from_any_end()
+-> Result<()> {
     const RULES: [&str; 4] = [
         DONE_BY_TITLE,
         SEEN,
@@ -486,9 +491,13 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
         (
             "(select (?t :todo/meta* {?k ?v}))",
             &[
+                r#"(todo:p :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
+                r#"(todo:x :todo/meta* {"done" "y"})"#,
+                r#"(todo:x :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
                 r#"(todo:y :todo/meta* {"seen" "x"})"#,
+                r#"(todo:y :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:y :todo/meta* {"tag" "seen"})"#,
                 r#"(todo:y :todo/meta* {"title" "c"})"#,
             ],
@@ -500,6 +509,7 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
                 r#"(todo:p :todo/tag* "urgent")"#,
                 r#"(todo:x :todo/tag* "from-meta")"#,
                 r#"(todo:y :todo/tag* "from-meta")"#,
+                r#"(todo:y :todo/tag* "seen")"#,
             ],
         ),
     ];
@@ -540,16 +550,25 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
     ];
     let ends: [(&str, &[&str]); 3] = [
         // The second rule (concluding {"tag" "derived"}) is newest, so it
-        // is set aside and never runs: only the stored facts answer.
+        // is set aside and never runs: what is stored and what the first
+        // concludes answer, the same under both names.
         (
             r#"(select (?t :todo/meta* {"tag" ?v}))"#,
-            &[r#"(todo:p :todo/meta* {"tag" "urgent"})"#],
+            &[
+                r#"(todo:p :todo/meta* {"tag" "from-meta"})"#,
+                r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
+                r#"(todo:x :todo/meta* {"tag" "from-meta"})"#,
+                r#"(todo:y :todo/meta* {"tag" "from-meta"})"#,
+            ],
         ),
         (
             "(select (?t :todo/meta* {?k ?v}))",
             &[
+                r#"(todo:p :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:p :todo/meta* {"tag" "urgent"})"#,
+                r#"(todo:x :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:x :todo/meta* {"title" "b"})"#,
+                r#"(todo:y :todo/meta* {"tag" "from-meta"})"#,
                 r#"(todo:y :todo/meta* {"title" "c"})"#,
             ],
         ),
@@ -598,8 +617,7 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
 /// A plain relation `todo/tag` whose rule reads the entry under its own
 /// name, `"tag"`, and a collection rule concluding that entry under a
 /// negation of `todo/tag`, close a negation cycle: the entry under
-/// `"tag"` is `todo/tag`. A read of `todo/tag` runs its own rules alone,
-/// but the cycle is caught all the same, from every end and in every
+/// `"tag"` is `todo/tag`. The cycle is caught from every end and in every
 /// install order: the ends agree on the rules set aside, each read leaves
 /// out only those, and none of them runs.
 ///
@@ -640,9 +658,14 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
                     "(select (?t :todo/tag* ?v))" => {
                         assert_eq!(rows, tags, "{order:?}: {select}, {first} read first");
                     }
+                    // The entry is the relation: it answers what that does.
                     _ if select.contains(r#""tag""#) => assert_eq!(
                         rows,
-                        [r#"(todo:p :todo/meta* {"tag" "urgent"})"#],
+                        tags.iter()
+                            .map(|tag| tag
+                                .replace(":todo/tag* ", ":todo/meta* {\"tag\" ")
+                                .replace(')', "})"))
+                            .collect::<Vec<_>>(),
                         "{order:?}: {select}, {first} read first"
                     ),
                     _ => {}
@@ -679,15 +702,14 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
     Ok(())
 }
 
-/// Known limit for milestone 1.1: a collection with a real entry-level
-/// cycle (the entry under `"a"` concluded from itself) is analysed whole,
-/// so a rule reading the entry under `"b"` and a rule concluding the
-/// entry under `"c"` under a negation of what the first concludes are
-/// still taken for a cycle. The concluder is set aside and reported in
-/// `dialog.rule/quarantined`, the same whichever read comes first, while
-/// the recursion on `"a"` still reaches its fixpoint.
+/// A collection with a cycle through one entry (the entry under `"a"`
+/// concluded from itself) is still told apart by its entries: a rule
+/// reading the entry under `"b"` and a rule concluding the entry under
+/// `"c"` under a negation of what the first concludes close no cycle.
+/// Nothing is set aside, whichever read comes first, every read answers in
+/// full, and the recursion on `"a"` reaches its fixpoint.
 #[dialog_common::test]
-async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Result<()> {
+async fn a_collection_on_a_cycle_sets_aside_no_rule_on_other_keys() -> Result<()> {
     const ENTRIES: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
@@ -707,8 +729,10 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
             "(select (?t :todo/done ?v))",
             &[r#"(todo:x :todo/done "y")"#],
         ),
-        // The concluder set aside, nothing is under "c".
-        (r#"(select (?l :list/item* {"c" ?t}))"#, &[]),
+        (
+            r#"(select (?l :list/item* {"c" ?t}))"#,
+            &[r#"(list:todos :list/item* {"c" todo:y})"#],
+        ),
         (
             r#"(select (?l :list/item* {"a" ?t}))"#,
             &[
@@ -722,37 +746,29 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
                 r#"(list:todos :list/item* {"a" todo:x})"#,
                 r#"(list:todos :list/item* {"a" todo:z})"#,
                 r#"(list:todos :list/item* {"b" todo:x})"#,
+                r#"(list:todos :list/item* {"c" todo:y})"#,
             ],
         ),
     ];
-    let mut set_aside: Option<String> = None;
     for (first, _) in ends {
         let mut notebook = installed(ENTRIES, &[RECURSION, READ_B, CONCLUDE_C]).await?;
-        let mut left = Vec::new();
         let reads = ends
             .iter()
             .copied()
             .filter(|(select, _)| *select == first)
             .chain(ends);
         for (select, expected) in reads {
-            let (rows, left_out) = read(&mut notebook, select).await?;
-            assert_eq!(rows, expected, "{select}, {first} read first");
-            anyhow::ensure!(!left_out.is_empty(), "{select} reports the rule set aside");
-            left.extend(left_out);
-        }
-        let quarantined = quarantined(&mut notebook).await?;
-        let [quarantined] = <[String; 1]>::try_from(quarantined)
-            .map_err(|rows| anyhow::anyhow!("one rule is set aside: {rows:?}"))?;
-        for rule in left {
-            assert!(
-                quarantined.contains(&rule.to_string()),
-                "a read leaves out the quarantined rule alone, not {rule}: {quarantined}"
+            assert_eq!(
+                answers(&mut notebook, select).await?,
+                expected,
+                "{select}, {first} read first"
             );
         }
-        match &set_aside {
-            Some(known) => assert_eq!(*known, quarantined, "the same rule from {first}"),
-            None => set_aside = Some(quarantined),
-        }
+        assert_eq!(
+            quarantined(&mut notebook).await?,
+            Vec::<String>::new(),
+            "{first} read first"
+        );
     }
     Ok(())
 }
