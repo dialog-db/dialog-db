@@ -482,6 +482,10 @@ const SCREEN_LOOKAHEAD: usize = 16;
 /// screened changes are emitted in the records' own order (a record's
 /// append precedes the removes it causes, and records keep their stream
 /// order), which is what the integrate that follows relies on.
+///
+/// A place among those screened is as large as the largest future it can
+/// hold, and most records cover nothing. Those that do have their scan
+/// boxed, so that the others do not each allocate the room for one.
 pub fn screen_history<'a, Backend, C>(
     changes: C,
     local: Corpus,
@@ -496,13 +500,22 @@ where
         + 'a,
     C: Differential<Key, State<Datum>> + 'a,
 {
+    use futures_util::future::{Either, ready};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
     changes
-        .map(move |change| {
-            let local = local.clone();
-            let storage = storage.clone();
-            async move { screen_record(change?, &local, &storage).await }
+        .map(move |change| match change {
+            Ok(Change::Add(entry)) if covers(&entry) => {
+                let local = local.clone();
+                let storage = storage.clone();
+                Either::Right(Box::pin(async move {
+                    screen_record(entry, &local, &storage).await
+                }))
+            }
+            // A history key vanishing from the upstream would mean history
+            // was rewritten; the guarded remove makes it a no-op unless our
+            // copy matches theirs byte for byte.
+            change => Either::Left(ready(change.map(Screened::plain))),
         })
         .buffered(SCREEN_LOOKAHEAD)
         .map_ok({
@@ -512,12 +525,21 @@ where
         .try_flatten()
 }
 
-/// One record's screening: the record itself, followed by the guarded
-/// removes (and surviving-claim re-adds) for every claim it covers that is
-/// still live in `local`. Self-contained, so [`screen_history`] can run
-/// several at once.
+/// Whether `entry` is a record that covers claims: one of the history
+/// region whose supersedes set is non-empty (a retraction's cause and a
+/// replace's superseded priors both land there, see `Record::into_entry`).
+/// A genesis retraction covers nothing and needs no scan.
+fn covers(entry: &Entry<Key, State<Datum>>) -> bool {
+    matches!(&entry.value, State::Added(datum)
+        if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
+            && !datum.supersedes.is_empty())
+}
+
+/// The screening of a record that [`covers`] claims: the record itself, with
+/// what it covers that is still live in `local`. Self-contained, so
+/// [`screen_history`] can run several at once.
 async fn screen_record<Backend>(
-    change: Change<Key, State<Datum>>,
+    entry: Entry<Key, State<Datum>>,
     local: &Corpus,
     storage: &Backend,
 ) -> Result<Screened, DialogSearchTreeError>
@@ -528,27 +550,11 @@ where
         + Clone
         + dialog_common::ConditionalSync,
 {
-    let entry = match change {
-        Change::Add(entry) => entry,
-        // A history key vanishing from the upstream would mean history
-        // was rewritten; the guarded remove makes it a no-op unless our
-        // copy matches theirs byte for byte.
-        remove @ Change::Remove(_) => return Ok(Screened::plain(remove)),
-    };
-
-    // A record covers claims iff its supersedes set is non-empty (a
-    // retraction's cause and a replace's superseded priors both land
-    // there — see `Record::into_entry`). A genesis retraction covers
-    // nothing and needs no scan. The slot a record covers is named by
-    // its KEY (entity and attribute live there now).
+    // The slot a record covers is named by its KEY (entity and attribute
+    // live there now).
     let record = match &entry.value {
-        State::Added(datum)
-            if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
-                && !datum.supersedes.is_empty() =>
-        {
-            Some(datum)
-        }
-        _ => None,
+        State::Added(datum) => Some(datum),
+        State::Removed => None,
     };
 
     // R3: the record covers claims — retire any still live locally in
