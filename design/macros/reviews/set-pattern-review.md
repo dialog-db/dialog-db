@@ -1,23 +1,18 @@
 # Review: a rule told by its entity, and the set pattern
 
 2026-12-25. An independent review of `feat/syntax-rule-told-by-entity` at
-`509e9b20` (base `a7bad9f5`, the merge base with
-`feat/notation-integration`) and `feat/set-pattern-partition` at
-`30bc2079`, twelve commits on it. Checked against the guide for 0.6
-(`docs/guide-0.6`), the brief (`001-brief.md`), the record of decisions
-(`design-clauses.md`) and specification 003.
+`509e9b20` (base `a7bad9f5`) and `feat/set-pattern-partition` at
+`30bc2079`, against the guide for 0.6, the brief (`001-brief.md`), the
+record of decisions (`design-clauses.md`) and specification 003. Each
+finding says **ran** (a scratch probe, not committed, its input given) or
+**read** (from the code only).
 
-Each finding says **ran** (I ran it, the probe is described) or **read**
-(from the code only). The probes were scratch tests, not committed; the
-inputs are given so that each can be written again in a few lines.
-
-Depth, said plainly: the second branch was read whole on the engine side
+Depth: the second branch was read whole on the engine side
 (`pattern/set.rs`, `constraint/partition.rs`) and on the notation side
 (`pattern/parts.rs`, the matcher's `among`, the lowering's set case). Of
-the first branch I read its six own commits' effect on what is listed
-below and its write-up; I did not review the 900 changed lines of
-`syntax_rules/engine.rs` (`421991b9`) line by line, nor the earlier
-commits of the stack under it.
+the first branch I read its write-up and what its six own commits touch
+of the points below. I did not review the 900 changed lines of
+`syntax_rules/engine.rs` (`421991b9`) line by line, nor the stack under it.
 
 ## 1. Findings, most severe first
 
@@ -28,23 +23,21 @@ commits of the stack under it.
 entries of both". The search for that part does not leave out the two
 parts themselves. For `{:a ?x ...}` and `{:a ?y ...}` the map of both is
 `{:a _ ...}`, which is what each of the two is, so the pair is accepted.
-Their keys in `SetPattern::order` are then equal, `min_by` keeps the
-first written, and the first written run takes every member.
+Their keys in `SetPattern::order` are then equal, and the run written
+first takes every member.
 
-- Engine, over a pool of 186 patterns: `SetPattern::new([run(P), run(Q)])`
-  and `[run(Q), run(P)]` were both accepted with different part order for
-  10 pairs, all of this kind (`{k1: ?x, ..._}` / `{k1: ?y, ..._}`, and
-  with a second key).
+- Engine, 186 patterns: `SetPattern::new([run(P), run(Q)])` and
+  `[run(Q), run(P)]` were both accepted with different part order for 10
+  pairs, all of this kind (`{k1: ?x, ..._}` / `{k1: ?y, ..._}`).
 - Notation, an ordinary rule over
   `(order:1 :order/effects #{{:a 1 :b 2} {:a 3}})`:
   `#{... {:a ?a ...} ... {:a ?b ...}}` gives `{:first [3 1] :second []}`;
   with the two runs exchanged, `{:first [] :second [3 1]}`.
 
-This breaks three decisions at once: two parts of equal specificity are
-refused; the result does not depend on written order; one pattern is one
-entity in every order (the stored order, and so the reference, differs).
-A rule about syntax does not reach it, since `parts.rs` wraps each part
-and `overlap` then never applies (see F7).
+This breaks three decisions: two parts of equal specificity are refused;
+the result does not depend on written order; one pattern is one entity in
+every order (the stored order, and so the reference, differs). A rule
+about syntax does not reach it (see F7).
 
 ### F2. The two ways of evaluating disagree on the order of what a run took, and the inversion follows the order a set was written in (ran)
 
@@ -66,9 +59,8 @@ So the inversion is not "exactly what the engine alone gives" (brief,
 part 4), and under it one set, written two ways, compiles to two
 expansions. `a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts`
 (`tests/syntax_rule_told.rs:413`) does not see it: its form lists the two
-`assert`s already in the order the value keeps. The third probe is not
-new with this branch (a run of a variable had it on the base); the first
-two are, since a run of a pattern into a list is what this branch adds.
+`assert`s already in the order the value keeps. The third probe is as on
+the base; the first two are what this branch adds.
 
 ### F3. The order a set keeps its members in is part of what a rule means (ran)
 
@@ -88,9 +80,8 @@ because "We either make such destructure deterministic across replicas or
 we don't allow such pattern", and the record then says "no order of a set
 is part of what a set pattern means". The order here is by the bytes of
 the members' values: the same on every replica of one release, not pinned
-across releases. The changelog entry of this branch says both "No order of
-the set … is part of what it means" and "in the set's own order", four
-bullets apart. Question C2 below.
+across releases. The changelog of this branch says both "No order of the
+set … is part of what it means" and "in the set's own order". See C2.
 
 ### F4. Which entity a rule has depends on the `Debug` text of a value (read)
 
@@ -105,10 +96,9 @@ its partitions in. Renaming a variant of `Value`, or changing how a
 composite prints for debugging, moves the entity of every rule that holds
 a set pattern, and two releases name one rule twice.
 
-What would mend it: the order among parts no member can fit both of has
-no meaning, so the reference can be taken over the parts as a set (their
-references sorted by their own bytes), and the matching order derived when
-the pattern is made.
+What would mend it: the order among parts no member can fit both of means
+nothing, so take the reference over the parts as a set (their references
+sorted by their own bytes) and derive the matching order when made.
 
 ### F5. A rule that concludes a set drops a row without a word where two members are the same, and cannot conclude `#{?a ?b}` (ran)
 
@@ -120,10 +110,9 @@ again by its own pattern, and no value is built where that fails.
   `(order:8 :order/x #{"other" "pinned"})`. The same rule concluding the
   list `["pinned" ?t]` gives both rows. An author expects `#{"pinned"}`.
 - `(deduce (?o :order/x #{?a ?b}) …)` is refused as "two parts alike",
-  though nothing is parted by a conclusion. The message writes the names
-  as `??a` and `??b`.
+  though a conclusion parts nothing. The message writes `??a` and `??b`.
 
-Reading a conclusion as a pattern is the cause of both. Question C7.
+Reading a conclusion as a pattern is the cause of both. See C7.
 
 ### F6. A variable written twice inside a run is gathered twice by the notation's matcher (ran)
 
@@ -150,22 +139,18 @@ works (the member `{:a 1 :b 2}` went to the third part).
 
 `#{["assert" ?a] ... ["retract" ?a]}`: the part binds `?a` to a value,
 the run to a list, so no set fits. A rule about syntax is refused for it
-with a clear message ("a variable is one thing wherever it stands"); an
-ordinary rule is accepted and answers nothing. `Pattern::set` accepts it
-too (engine probe). Accepted and never runs: refuse it where the pattern
-is made. Two runs that share a variable are accepted both ways and fit
-only where the two lists are equal, which is the same slip less loudly.
+("a variable is one thing wherever it stands"); an ordinary rule, and
+`Pattern::set`, accept it and it answers nothing. Refuse it where the
+pattern is made. Two runs that share a variable are accepted both ways
+and fit only where the two lists are equal.
 
 ### F9. The two ways accept different rules (ran)
 
-Beside call 21: `(assert {:the ?t})` beside `(assert ?x)` as parts
-(inversion expands, engine alone refuses the rule); a run's variable
-written where one form stands (inversion fills it, engine alone refuses);
-`[?a ... ?r]` inside a run (engine alone expands, inversion refuses the
-rule); `{:effect #{... (assert ?a)} ... ?keys}` (inversion expands,
-engine alone refuses "not yet supported"). Each is a rule whose meaning
-today depends on the switch. The brief allows the inversion only as what
-gives exactly what the engine gives.
+Beside call 21: `(assert {:the ?t})` beside `(assert ?x)` as parts, a
+run's variable written where one form stands, and
+`{:effect #{... (assert ?a)} ... ?keys}` (the inversion expands each, the
+engine alone refuses the rule); `[?a ... ?r]` inside a run (the other way
+round). Each is a rule whose meaning today depends on the switch.
 
 ### F10. Tests that do not assert what they are named for
 
@@ -182,46 +167,36 @@ gives exactly what the engine gives.
   `what_the_engine_could_not_say_is_said`. I did not rerun them. A branch
   with known red tests cannot be told from one with new ones.
 - `it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_…` is sound
-  (written as a peer's bytes, on both providers, unrelated reads and a
-  later commit checked). Its name says "parts nothing"; what it stores is
-  two parts alike.
+  (a peer's bytes, both providers, unrelated reads and a later commit
+  checked), though what it stores is two parts alike, not "nothing".
 
 ### F11. Three rules, one entity: a constant `deduced` on a pattern read (read, the builder's own finding)
 
 `engine-gaps.md`, "Found, and left", on the first branch: rules alike but
 for `deduced` left out, `true` or `false` on a read whose value is a
-pattern have one entity and three bodies. It was left as the maintainer's
-call. It is a defect of identity that two replicas can disagree by, and
-it should not ride along unlisted.
+pattern have one entity and three bodies. Left as the maintainer's call;
+it is a defect of identity two replicas can disagree by.
 
 ### F12. Cases kept for a spelling nobody has, and old spellings in the tests
 
 - `compile.rs` keeps `EACH` only to refuse `[... (each PATTERN)]` with a
-  hint (call 16). No release had it; it also takes `each` away as the
-  word of an author's own form after `...`. Remove.
+  hint (call 16). No release had it. Remove.
 - The tests and fixtures of both branches write rules about syntax as the
-  short `(deduce HEAD premise…)` with `:name`. "Remove short deduce" and
-  `@name` are decided (12-24). The rules under test are spelled in what
-  is going away.
-- The changelog's compatibility bullet argues from "the format is not
-  raised" (see section 3).
+  short `(deduce HEAD premise…)` with `:name`; "Remove short deduce" and
+  `@name` are decided (12-24).
 
 ### F13. Smaller things (read)
 
 - `SetPattern::map_terms` (`set.rs:748`) keeps parts "as they stand" when
-  they no longer make a pattern. I found no caller that replaces a
-  variable by anything but a variable, so it should not happen; a pattern
-  that skipped its own check should not be made silently if it does.
-- The order of parts is memoised per thread and looked up by hashing
-  every member of the pattern at every match (`parts.rs:61-107`). It is
-  correct. It is work at every match that a compiled rule would hold once.
-- A name as "a fact beside a definition" is not built on either branch:
-  the driver keeps names in memory for its messages. Nothing wrong, but
-  the first branch's title claims only the half that is built.
+  they no longer make a pattern. No caller I found replaces a variable by
+  anything but a variable; if one ever does, a pattern is made unchecked.
+- The order of parts is memoised per thread and found by hashing every
+  member of the pattern at every match (`parts.rs:61-107`): correct, and
+  work a compiled rule would hold once.
+- A name as "a fact beside a definition" is not built on either branch;
+  the driver keeps names in memory for its messages.
 
 ## 2. What depends on `:by`, and on "format stays 6"
-
-Listed for the session that removes them; nothing here was changed.
 
 `:by` (decided against, 12-25: a separate relation,
 `:syntax/origin*`):
@@ -244,8 +219,8 @@ Listed for the session that removes them; nothing here was changed.
   How a conflict names its two rules rests on it.
 - Two changelog sections of the first branch, and `engine-gaps.md`, "The
   engine feature: a read asks `by`".
-- Not to be confused with it: `:by` of `collection/partition`, the
-  pattern, and `by` of `math/quotient`. They stay.
+- They stay: `:by` of `collection/partition` (the pattern) and `by` of
+  `math/quotient`.
 
 "The body format stays 6" (call 7, overtaken: the stored body in 0.6 is
 the canonical value in the primitive forms):
@@ -256,13 +231,12 @@ the canonical value in the primitive forms):
   (`constraint/partition.rs:40-69`), with their tests
   (`it_writes_its_parts_under_set_and_runs`,
   `it_is_written_with_its_pattern_under_by`).
-- The reference's own keys, `set:` and `runs` (`rule/reference.rs`).
-- The stored key `each` for `... PATTERN`.
-- The changelog's migration bullet, and `engine-gaps.md` call 7.
-- The peer test, which edits a format 6 body by hand.
-- The canonical spelling of a set pattern in the primitive forms is not
-  written anywhere: the guide's grammar has `record`, `list` and `tuple`
-  with `... term`, and no set of patterns and no `... PATTERN`.
+- The reference's keys `set:` and `runs` (`rule/reference.rs`), and the
+  stored key `each` for `... PATTERN`.
+- The changelog's migration bullet, `engine-gaps.md` call 7, and the peer
+  test, which edits a format 6 body by hand.
+- Nothing says how a set pattern is spelled in the primitive forms: the
+  guide's grammar has no set of patterns and no `... PATTERN`.
 
 ## 3. The builder's 25 calls
 
@@ -305,7 +279,7 @@ Built: `({:of ?effects :by ["assert" _]} collection/partition {:match ?kept :res
 over a list as well as a set. Outcomes: keep `collection/partition` with
 `:of` (beside `collection/member`, which takes `:of`), or your
 `set/partition` with `:source`, sets only. Recommendation: keep the
-built name and `:of`; one word for both collections is less to learn.
+built name and `:of`.
 
 **C2. What a run of a pattern binds.** `#{... (assert ?a) ... (?op ?x)}`
 over `#{(retract 2) (assert 3) (assert 1)}`. Built: `?a` is the list
@@ -351,23 +325,22 @@ Built: the conclusion is read as a set pattern, so `#{?a ?b}` is refused
 and `?t = "pinned"` concludes nothing, silently (F5). Other outcome: in a
 conclusion `#{…}` is the set of what its members are, `#{"pinned"}`
 there, and no part is checked against another. Recommendation: the other
-outcome; nothing is parted where a set is built.
+outcome.
 
 **C8. `...` before a map in a tuple.** `[... {:sku ?skus}]` is now the
 pattern each item matches; `[... {?key ROW}]` and `[... #{ROW}]` stay the
 view's spread of rows, so a list of sets has no spelling. Outcomes: keep
 the split by what the map looks like, or give the view's spread a mark of
-its own. Recommendation: a mark of its own; one spelling meaning two
-things by the shape of what follows is the kind of rule nobody remembers.
+its own. Recommendation: a mark of its own; one spelling that means two
+things by the shape of what follows is hard to remember.
 
 ## 4. The inversion's slowdown
 
-Measured here, one machine, the test profile, `SLICE_COUNTS=1000`,
+One machine, the test profile, `SLICE_COUNTS=1000`,
 `it_reports_what_the_port_costs` and `…_slice_costs`, medians of three,
 milliseconds a thousand forms. "Skip" is this branch with one scratch
 change: a match all of whose ways bound the run `?facts` to no member is
-not kept. Base and branch were each built once; the skip runs and the
-branch runs alternated twice in one binary.
+not kept. The skip and the plain runs alternated twice in one binary.
 
 | | base `509e9b20` | branch | branch, skip |
 |---|---|---|---|
@@ -380,7 +353,6 @@ branch runs alternated twice in one binary.
 | slice, queries | 76.0 | 101.7-110.0 | 99.5-100.7 |
 
 The slowdown is confirmed: 35% on the port, about 27% on the slice.
-
 The stated cause is confirmed in part and refuted as the whole. A run
 that holds no member does make each rule fit every `app/do`, and leaving
 those matches out takes back all of the storing stage and about 31 of
@@ -390,9 +362,9 @@ nothing on the slice, whose forms hold the members their rules ask for.
 
 The rest is in matches that do hold members. Before, the pattern named
 one member and the inversion kept one small fact for each way. Now it
-keeps the run as one list value and the lowered rule takes the list
-apart again by `collection/member` in the engine, for every form. That is
-my reading of the two stages that did not move; I did not isolate it.
+keeps the run as one list value and the rule takes the list apart again
+by `collection/member` in the engine. That is my reading of the two
+stages that did not move; I did not isolate it.
 
 What would recover it:
 
@@ -409,12 +381,10 @@ What would recover it:
 
 One cargo command at a time, `CARGO_INCREMENTAL=0`.
 
-- `cargo test -p dialog-query --lib zz_review`: three scratch tests in
-  `pattern/`. Over 186 patterns and 181 values: for every pair,
-  `specificity` one way is the other way turned (0 failures); no pair
-  called `Apart` had a value of the pool that fits both (0 of 21,204);
-  the order of two runs given both ways (F1); a variable shared by a part
-  and a run; the order of a run's list.
+- `cargo test -p dialog-query --lib zz_review`: three scratch tests. Over
+  186 patterns and 181 values: `specificity` one way is the other way
+  turned for every pair; no pair called `Apart` had a value that fits
+  both (0 of 21,204); two runs given both ways (F1); F3 and F8.
 - `cargo test -p dialog-notation --test syntax_rule_told --test set_pattern zz_review`,
   twice: 26 rules about syntax each under both ways, and 10 ordinary
   rules through `check` and `apply` (F1, F2, F3, F5 to F9, C3, C5).
@@ -422,11 +392,8 @@ One cargo command at a time, `CARGO_INCREMENTAL=0`.
   with `SLICE_COUNTS=1000`: five times on the branch (three plain, two
   with the skip), once on `509e9b20`.
 
-Not run: the suites of either branch as a whole (`dialog-query`,
-`dialog-notation`, `dialog-repository`); the two tests the builder
-reports failing; `SYNTAX_EVAL=engine` over `syntax_rules_engine`;
+Not run: the suites of either branch as a whole; the two tests the
+builder reports failing; `SYNTAX_EVAL=engine` over `syntax_rules_engine`;
 `match_bound`; `syntax_differential`; clippy; any wasm target; the perf
-and replication gates. The numbers of section 4 are from one build each
-on a shared machine. F4, F11, F12 and F13 are from reading.
-
-The probes were removed; the working tree of the branches is untouched.
+and replication gates. Section 4 is one build each on a shared machine.
+The probes were removed and the branches under review are untouched.
