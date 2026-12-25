@@ -21,6 +21,10 @@ repository = [
 # A renderer's input, with no repository: a view's checked template
 # tree, and where each chain of a view stands in it (`view::places`).
 markup = []
+# A measuring spike's hook (`design/macros/core-form-spike.md`): writes
+# every primitive form compiled to rules to the file
+# `DIALOG_PRIMITIVE_CORPUS` names.
+spike-corpus = ["dialog-query/spike-corpus"]
 # What the tests look into: a view's layers and parts and the counts
 # of what a driver evaluated. Not part of the crate's surface.
 inspect = ["markup"]

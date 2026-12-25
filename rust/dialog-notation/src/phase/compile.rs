@@ -120,6 +120,8 @@ pub(crate) fn compile_with(
     dialog_owned(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    #[cfg(all(feature = "spike-corpus", not(target_arch = "wasm32")))]
+    super::harvest::record(definition, &steps);
     Ok(Compiled {
         steps,
         name,

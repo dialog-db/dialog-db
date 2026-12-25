@@ -17,7 +17,14 @@
 //! Native only: the corpus is read from files, and bytes and identities
 //! do not differ in the browser. No test here covers the browser: they
 //! measure a design, not what the crates do.
-#![cfg(not(target_arch = "wasm32"))]
+//!
+//! `core_form_spike/primitive.rs` holds the notation's own corpus: the
+//! primitive forms its tests compiled to rules, harvested by the
+//! notation's `spike-corpus` feature
+//! (`DIALOG_PRIMITIVE_CORPUS=… cargo test -p dialog-notation --features
+//! spike-corpus`), under which this file is empty, so that a harvest
+//! does not record the forms these tests compile.
+#![cfg(all(not(target_arch = "wasm32"), not(feature = "spike-corpus")))]
 
 #[path = "core_form_spike/bundle.rs"]
 mod bundle;
@@ -29,6 +36,8 @@ mod label;
 mod number;
 #[path = "core_form_spike/pairs.rs"]
 mod pairs;
+#[path = "core_form_spike/primitive.rs"]
+mod primitive;
 #[path = "core_form_spike/read.rs"]
 mod read;
 #[path = "core_form_spike/scan.rs"]

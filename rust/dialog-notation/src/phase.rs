@@ -60,6 +60,8 @@ pub(crate) mod ask;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+#[cfg(all(feature = "spike-corpus", not(target_arch = "wasm32")))]
+pub(crate) mod harvest;
 pub(crate) mod subject;
 pub(crate) mod view;
 
