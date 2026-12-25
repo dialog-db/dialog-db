@@ -28,7 +28,9 @@ async fn refused(texts: &[&str], relation: &str) -> Result<()> {
         book.submit(text).await?;
     }
     let answers = book.submit(HELD).await?.0;
-    let refused = match book.submit(last).await {
+    // Not `submit`: a commit that refuses a rule, for whatever reason, names
+    // it by its identity, which the author did not write.
+    let refused = match book.submitted(last).await {
         Ok(answer) => panic!("{last} is refused: {answer:?}"),
         Err(refused) => format!("{refused:#}"),
     };
