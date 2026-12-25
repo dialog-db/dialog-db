@@ -37,8 +37,7 @@ LINK = re.compile(r"\b(?:fixes|closes|resolves|refs|part of)\s+#(\d+)", re.I)
 # What a merged pull request finished, not what it only mentions or is part of.
 CLOSES = re.compile(r"\b(?:fixes|closes|resolves)\s+#(\d+)", re.I)
 REF = re.compile(r"#(\d+)")
-# Where the rules can be read until #1205 brings them to `main`.
-RULES = f"https://github.com/{REPO}/blob/claude/ecstatic-hypatia-gcfigx"
+RULES = f"https://github.com/{REPO}/blob/main"
 # Files the macro work owns; see "Boundaries" in `.claude/rules/workstream.md`.
 MACROS = re.compile(r"^rust/dialog-notation/src/(phase/expand(\.rs|/)|phase/prelude\.clj|(phase/)?pattern\.rs)")
 LANDED = 25
@@ -404,7 +403,7 @@ def render(milestones, tasks, delivered, untracked, loose, head, work, last):
         "",
         "Everything needed to pick up work is on GitHub; no session has to be asked.",
         "",
-        f"1. Read [the rules]({RULES}/.claude/rules/workstream.md): how to take a task, what a review asks, how a pull request lands, what only the maintainer decides. They and the script that writes this page are on the branch of #1205 until it is on `main`.",
+        f"1. Read [the rules]({RULES}/.claude/rules/workstream.md): how to take a task, what a review asks, how a pull request lands, what only the maintainer decides.",
         "2. What to work on: #1346 lists what blocks 0.6. Take a task from it that is queued below and has no owner who is working on it, or go on with a branch that is there already.",
         "3. Where work stands: the task issue. Its Next step says what comes next, its Pull request field or its newest comment names the branch, and unfinished work is pushed as `wip/<issue>-…`.",
         "4. What is decided: #1351 lists what the maintainer decided, what waits for them, and what was taken meanwhile. Do not settle an open one.",

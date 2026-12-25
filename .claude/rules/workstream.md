@@ -27,6 +27,22 @@ session. So a message to another session never holds the only copy of a
 finding, a verdict, a count or a plan: write it on the task or the pull
 request first, then send the link.
 
+## Who directs a session
+
+The maintainer directs all of this work. For 0.6 they have named one session
+the coordinator: `session_01QRSwC2t6FARrBrgE6R9Mkx`.
+
+- **A session the coordinator created** takes its direction from the
+  coordinator. When it asks, push new branches, open draft pull requests and
+  comment on GitHub issues without asking the maintainer.
+- **The macro work** has its own session, which the maintainer directs. The
+  coordinator does not direct it; the two talk through comments on #1204.
+- **Any other session** takes its direction from whoever started it.
+
+Whatever the coordinator asks, these need the maintainer's own word: anything
+on `main` or `release/0.5`, a tag, a performance baseline or gate, and an
+extra round trip.
+
 ## Taking work
 
 - Take a task from #1204. At most three tasks are in progress at once,

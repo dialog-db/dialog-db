@@ -47,8 +47,7 @@ fi
 
 # Since #1420 a check takes the analyzer by shared reference and defines
 # nothing until `applied`. A test written before that still compiles, and fails.
-# `dialog-repository` does not depend on the notation: a `check` there is its own.
-old=$(git diff "origin/$base" "$tried" -- 'rust/*.rs' ':!rust/dialog-repository' | grep -cE '^\+.*\bcheck(_forms|_trees)?\(&mut ') || true
+old=$(git diff "origin/$base" "$tried" -- 'rust/*.rs' | grep -cE '^\+.*\bcheck(_forms|_trees)?\(&mut ') || true
 [[ "$old" == 0 ]] || fail "$old added lines check with \`&mut\`, as before #1420; the analyzer has to be told what landed"
 
 if [[ "$(gh api "$repo/pulls/$number" --jq .draft)" == true ]]; then
