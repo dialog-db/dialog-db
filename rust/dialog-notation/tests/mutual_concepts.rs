@@ -56,23 +56,27 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, arrival: &str) -> Result
 }
 
 /// Submit the definitions as they arrive, and the fact they answer from.
+/// Answers the documents that say what the names mean.
 async fn arrive<E: Writer>(
     notebook: &mut Notebook<E>,
     order: [usize; 3],
     split: &[usize],
     names: &str,
-) -> Result<()> {
-    notebook.submit(CLAIMS).await?;
+) -> Result<Vec<String>> {
+    let mut documents = vec![CLAIMS.to_string()];
     if !names.is_empty() {
-        notebook.submit(names).await?;
+        documents.push(names.to_string());
     }
     let mut definitions = order.iter().map(|at| DEFINITIONS[*at]);
     for length in split {
         let document: Vec<&str> = definitions.by_ref().take(*length).collect();
-        notebook.submit(&document.join("\n")).await?;
+        documents.push(document.join("\n"));
+    }
+    for document in &documents {
+        notebook.submit(document).await?;
     }
     notebook.submit("(assert (x:1 :c/k :a))").await?;
-    Ok(())
+    Ok(documents)
 }
 
 #[dialog_common::test]
@@ -82,7 +86,7 @@ async fn it_answers_concepts_that_read_each_other_however_they_arrive() -> Resul
         for (split, names) in [(SPLITS[0], "")].into_iter().chain(split) {
             let arrival = format!("{order:?} in {split:?}, claimed {}", !names.is_empty());
             let (mut one, mut other) = Notebook::open_two().await?;
-            arrive(&mut one, order, split, names).await?;
+            let documents = arrive(&mut one, order, split, names).await?;
             answers(&mut one, &arrival).await?;
 
             // On a replica that pulled them.
@@ -96,8 +100,8 @@ async fn it_answers_concepts_that_read_each_other_however_they_arrive() -> Resul
                 .pull(dialog_repository::Download::MinimalRanges)
                 .perform(&other.operator)
                 .await?;
-            other.submit(CLAIMS).await?;
-            other.submit(NAMES).await?;
+            let documents: Vec<&str> = documents.iter().map(String::as_str).collect();
+            other.reopen(&documents)?;
             answers(&mut other, &format!("{arrival}, pulled")).await?;
         }
     }
