@@ -1,0 +1,394 @@
+//! What the first page of a keyed list costs a replica that holds none of
+//! the database: the round trips it waits for one after another and the
+//! blocks it asks for, however the rule that reads the page is written.
+//!
+//! Native only: the trips are counted on the paused clock of the simulated
+//! remote, which the browser has none of.
+#![cfg(not(target_arch = "wasm32"))]
+
+use anyhow::{Context as _, Result, ensure};
+use dialog_capability::Provider;
+use dialog_common::helpers::entropy;
+use dialog_corpus::{
+    Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Update as _, Value,
+};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::{Analyzer, answer, apply, check};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_peer::{Peer, Session};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::{Did, Principal as _};
+
+/// The entries of each log, over every layer.
+const ENTRIES: usize = 6_000;
+
+/// The logs. One page is of each, so a rule of any page reads as many
+/// windows.
+const LOGS: usize = 2;
+
+/// The entries of a window.
+const WINDOW: usize = 50;
+
+const CLAIMS: &str = "
+(claim (:l/log {text entity}) :eg.l.log)
+(claim (:l/name text) :eg.l/name)
+(claim (:p/log entity) :eg.p/log)
+(claim (:p/from text) :eg.p/from)
+(claim (:p/to text) :eg.p/to)
+(claim (:p/at natural) :eg.p/at)
+(claim (:m/text text) :eg.m/text)
+";
+
+/// A window of a log written out, and by the same bounds held as facts and
+/// computed from one: the name of the relation, and the rule's premises.
+const WINDOWS: [(&str, &[&str]); 7] = [
+    ("named", &["(log:0 :l/log {?k ?m})", FROM, TO, TEXT]),
+    (
+        "by-name",
+        &["(?c :l/name \"log 0\")", ENTRY, FROM, TO, TEXT],
+    ),
+    ("by-page", &["(page:0 :p/log ?c)", ENTRY, FROM, TO, TEXT]),
+    ("any-page", &["(?p :p/log ?c)", ENTRY, FROM, TO, TEXT]),
+    ("any-log", &[ENTRY, FROM, TO, TEXT]),
+    (
+        "held",
+        &[
+            "(?p :p/log ?c)",
+            "(?p :p/from ?a)",
+            "(?p :p/to ?b)",
+            ENTRY,
+            "(?k >= ?a)",
+            "(?k < ?b)",
+            TEXT,
+        ],
+    ),
+    (
+        "computed",
+        &[
+            "(?p :p/log ?c)",
+            "(?p :p/at ?n)",
+            "({:of ?n :with 1000000} math/sum ?i)",
+            "({:of ?n :with 1000050} math/sum ?j)",
+            "({:value ?i} text/from ?s)",
+            "({:value ?j} text/from ?t)",
+            "({:first \"n\" :second ?s} text/concatenate ?a)",
+            "({:first \"n\" :second ?t} text/concatenate ?b)",
+            ENTRY,
+            "(?k >= ?a)",
+            "(?k < ?b)",
+            TEXT,
+        ],
+    ),
+];
+const ENTRY: &str = "(?c :l/log {?k ?m})";
+const FROM: &str = "(?k >= \"n1003000\")";
+const TO: &str = "(?k < \"n1003050\")";
+const TEXT: &str = "(?m :m/text ?x)";
+
+type Operator = Peer<VolatileSpace, Session>;
+
+struct Site {
+    address: SiteAddress,
+    vault: Did,
+    repository: Repository<dialog_credentials::SignerCredential>,
+    operator: Operator,
+}
+
+fn layer(at: usize) -> Result<Entity> {
+    Ok(match at {
+        0 => "memory:".parse()?,
+        at => format!("memory:layer-{at}").parse()?,
+    })
+}
+
+/// The rule of the window `at`, its premises as listed or from the last.
+fn rule(at: usize, reversed: bool) -> String {
+    let (name, premises) = WINDOWS[at];
+    let mut premises = premises.to_vec();
+    if reversed {
+        premises.reverse();
+    }
+    format!(
+        "(concept (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
+        if reversed { "-reversed" } else { "" },
+        premises.join(" ")
+    )
+}
+
+fn rules() -> String {
+    (0..WINDOWS.len())
+        .flat_map(|at| [rule(at, false), rule(at, true)])
+        .collect()
+}
+
+/// The entries of the logs that the layer `at` of `layers` holds: every
+/// `layers`th, so each layer holds a part of every window.
+fn entries(changes: &mut Changes, at: usize, layers: usize) -> Result<()> {
+    for log in 0..LOGS {
+        for entry in (at..ENTRIES).step_by(layers) {
+            let member: Entity = format!("m:{log}-{entry}").parse()?;
+            changes.associate_in(
+                layer(at)?,
+                format!("eg.l.log/n{}", 1_000_000 + entry).parse()?,
+                format!("log:{log}").parse()?,
+                Value::Entity(member.clone()),
+                Cardinality::One,
+            );
+            changes.associate_in(
+                layer(at)?,
+                "eg.m/text".parse()?,
+                member,
+                Value::String(format!("{entry:0>100}")),
+                Cardinality::One,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A served repository of `layers` layers, which hold the logs between them.
+async fn site(layers: usize) -> Result<Site> {
+    let seed = Seed::new(1_380 + layers as u64);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("key-range-trips"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("key-range-trips"));
+    let files = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&files)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let vault = seed.signer("vault").await?.did();
+    let origin = contact(vault.clone());
+    origin
+        .clone()
+        .add_address(address.clone())
+        .name("origin")
+        .perform(&operator)
+        .await?;
+    let remote = origin
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&operator)
+        .await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+
+    let mut author = Analyzer::new()?;
+    let mut document = CLAIMS.to_string() + &rules();
+    for log in 0..LOGS {
+        document.push_str(&format!(
+            "(assert (log:{log} :l/name \"log {log}\"))
+             (assert (page:{log} :p/log log:{log} :p/at 3000
+                      :p/from \"n1003000\" :p/to \"n1003050\"))\n"
+        ));
+    }
+    let checked = check(&author, &document);
+    assert_eq!(checked.refusals().next(), None);
+    apply(&mut author, &upstream, &checked, &operator).await?;
+    let mut own = Changes::new();
+    for at in 1..layers {
+        LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
+    }
+    entries(&mut own, 0, layers)?;
+    upstream
+        .transact(async |transaction| {
+            Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
+        })
+        .perform(&operator)
+        .await?;
+    upstream.refresh(&operator).await?;
+    let stack = upstream.stack().perform(&operator).await?;
+    if layers > 1 {
+        let mut changes = Changes::new();
+        for at in 1..layers {
+            entries(&mut changes, at, layers)?;
+        }
+        stack.assert(changes).perform(&operator).await?;
+    }
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    Ok(Site {
+        address,
+        vault,
+        repository,
+        operator,
+    })
+}
+
+/// What a read costs: the round trips it waits for one after another, the
+/// requests and the blocks they are for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cost {
+    trips: u64,
+    requests: u64,
+    blocks: u64,
+}
+
+/// What the window `at` costs a replica that pulled the head of `site` and
+/// opened its stack, and what the same read then costs.
+async fn cost(
+    site: &Site,
+    layers: usize,
+    at: usize,
+    reversed: bool,
+    ahead: bool,
+) -> Result<[Cost; 2]> {
+    let joiner = Seed::new(9_380);
+    let _entropy: entropy::Seeded = joiner.entropy();
+    let (session, peer) = joiner.session_with_peer().await;
+    if !ahead {
+        let queue = Provider::<Speculation>::execute(&session, ()).await;
+        queue.set_budget(FetchBudget::ZERO);
+    }
+    peer.access()
+        .save(
+            site.repository
+                .access()
+                .claim(&site.repository)
+                .delegate(peer.did())
+                .perform(&site.operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    let replica = peer
+        .space(joiner.name("replica"))
+        .open()
+        .perform(&session)
+        .await?;
+    let origin = contact(site.vault.clone());
+    origin
+        .clone()
+        .add_address(site.address.clone())
+        .name("origin")
+        .perform(&session)
+        .await?;
+    let remote = origin
+        .connect()
+        .repository(site.repository.did())
+        .open()
+        .perform(&session)
+        .await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = remote.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?
+        .context("the replica adopts the head")?;
+    let stack = branch.stack().perform(&session).await?;
+    ensure!(stack.layers().len() >= layers, "{:?}", stack.layers());
+
+    let mut analyzer = Analyzer::new()?;
+    let told = check(&analyzer, &(CLAIMS.to_string() + &rules()));
+    analyzer.applied(&told);
+    let (name, _) = WINDOWS[at];
+    let checked = check(
+        &analyzer,
+        &format!(
+            "(select (?m :q/{name}{}* ?v :in _))",
+            if reversed { "-reversed" } else { "" }
+        ),
+    );
+    assert_eq!(checked.refusals().next(), None);
+    let mut costs = Vec::new();
+    for _ in 0..2 {
+        simulation::lockstep(true);
+        simulation::reset_tally();
+        let (chain, tally, gets) = (
+            simulation::longest_chain(),
+            simulation::tally(),
+            simulation::get_ledger(),
+        );
+        let answers = answer(&stack, &checked, &session).await;
+        costs.push(Cost {
+            trips: simulation::longest_chain() - chain,
+            requests: simulation::tally().since(&tally).total().0,
+            blocks: simulation::get_ledger().since(&gets).unique_blocks(),
+        });
+        simulation::lockstep(false);
+        let answered = answers.forms.into_iter().next().context("one form")?;
+        let rows = answered
+            .answered
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let windows = match name {
+            "any-page" | "any-log" | "held" | "computed" => LOGS,
+            _ => 1,
+        };
+        ensure!(
+            rows.len() == windows * WINDOW,
+            "{name}: {} answers, not {windows} windows",
+            rows.len()
+        );
+    }
+    Ok([costs[0], costs[1]])
+}
+
+/// The most round trips and requests a cold read of the window `name` over
+/// `layers` layers takes, whichever order its premises are written in.
+///
+/// Read whole, the lists took up to 79 round trips and 146 requests of one
+/// layer, and a window with a page's bounds took what it takes here.
+fn most(name: &str, layers: usize) -> (u64, u64) {
+    match (name, layers) {
+        ("named" | "by-page", 1) => (4, 5),
+        ("named" | "by-page", _) => (4, 11),
+        ("by-name", 1) => (6, 7),
+        ("by-name", _) => (6, 17),
+        (_, 1) => (7, 8),
+        _ => (7, 20),
+    }
+}
+
+/// A cold replica reads a window with no more round trips than its rule
+/// chains reads, none of them for the rest of the list, however the bounds
+/// are written, whatever names the list and in either order.
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
+    let mut over = Vec::new();
+    for layers in [1, 3] {
+        let site = site(layers).await?;
+        for (at, (name, _)) in WINDOWS.iter().enumerate() {
+            let (trips, requests) = most(name, layers);
+            for reversed in [false, true] {
+                for ahead in [false, true] {
+                    let [cold, warm] = cost(&site, layers, at, reversed, ahead)
+                        .await
+                        .with_context(|| format!("{name} of {layers}"))?;
+                    let case = format!(
+                        "{layers} layers, {name}, reversed {reversed}, ahead {ahead}: {cold:?}, then {warm:?}"
+                    );
+                    if cold.trips > trips || cold.requests > requests || warm.trips > 0 {
+                        over.push(format!("{case}, at most {trips} and {requests}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}

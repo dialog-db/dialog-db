@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window over a keyed list reads the entries of the window, however it is written
+
+[#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
+
+`(?c :l/log {?k ?m})` read the whole list where a bound of `?k` was written
+out, `(?k >= "n05000")`: only a bound that a variable holds reached the scan.
+Where a bound was computed from a fact by a chain of formulas, or another
+premise named the list, what was read followed the order the premises were
+written in. A window of 50 over a list of 600, its bounds written out, read
+650 rows, and 5,400 where nothing said which of three lists.
+
+What this changes for you:
+
+- A bound written out narrows the read as one that a variable holds does, from
+  either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
+  reads 100 rows, and 450.
+- The order of the premises no longer decides what such a rule reads. The
+  premises that lead to a bound of the key, and those that name the list, are
+  read before the list.
+- On a replica that holds none of the database, no window measured waits more
+  round trips than before, of one layer or three. The first page of two lists of
+  6,000 took up to 79 round trips and 146 requests, and takes 6 and 7.
+- The answers are the same. A bound that can be no key gives no range on its
+  side, and the comparison still filters each row.
+
+Why: the spelling of a query must not decide what it costs, and a written bound
+is how the first page of every list is asked for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).

@@ -156,6 +156,11 @@ impl Needs {
         }
     }
 
+    /// The variables the premise reads or binds.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.iter().filter_map(|(_, term)| term.name())
+    }
+
     /// The premise's [`feasible`](Premise::feasible).
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
         let (binds, requires) = categorize(
