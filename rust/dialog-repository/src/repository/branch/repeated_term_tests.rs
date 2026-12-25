@@ -153,6 +153,42 @@ fn pairs() -> Vec<(&'static str, Json, &'static str)> {
 /// The rules reading a pair as `cardinality`, each by a name: alone,
 /// beside another premise in each order, and under `unless`.
 fn rules(cardinality: &str) -> Result<Vec<(String, DeductiveRule)>> {
+    written(cardinality)
+        .into_iter()
+        .map(|(name, rule)| {
+            let rule = compile(rule).with_context(|| format!("{name}, {cardinality}"))?;
+            Ok((name, rule))
+        })
+        .collect()
+}
+
+/// [`rules`], every premise that says no layer reading in the one layer
+/// `?where`.
+fn rules_in_each_layer(cardinality: &str) -> Result<Vec<(String, DeductiveRule)>> {
+    // A concept takes the variable of its field's layer as a parameter.
+    let placed = |premise: &mut Json| match premise["assert"].get("with").is_some() {
+        true => {
+            premise["assert"]["with"]["value"]["in"] = var("where");
+            premise["where"]["where"] = var("where");
+        }
+        false if premise["where"].get("in").is_none() => premise["where"]["in"] = var("where"),
+        false => {}
+    };
+    written(cardinality)
+        .into_iter()
+        .map(|(name, mut rule)| {
+            for part in ["when", "unless"] {
+                let premises = rule[part].as_array_mut().expect("a list of premises");
+                premises.iter_mut().for_each(placed);
+            }
+            let rule = compile(rule).with_context(|| format!("{name}, {cardinality}"))?;
+            Ok((name, rule))
+        })
+        .collect()
+}
+
+/// [`rules`] as written.
+fn written(cardinality: &str) -> Vec<(String, Json)> {
     let mut reads: Vec<(&str, Json, &str)> = pairs()
         .into_iter()
         .map(|(name, terms, is)| (name, read(cardinality, &terms), is))
@@ -186,12 +222,6 @@ fn rules(cardinality: &str) -> Result<Vec<(String, DeductiveRule)>> {
         rules.push((format!("{name}, unless"), concluding("n", when, vec![read])));
     }
     rules
-        .into_iter()
-        .map(|(name, rule)| {
-            let rule = compile(rule).with_context(|| format!("{name}, {cardinality}"))?;
-            Ok((name, rule))
-        })
-        .collect()
 }
 
 fn stated(the: &str, of: &str, is: Value) -> Result<AttributeStatement> {
@@ -460,10 +490,12 @@ async fn subscribed_scenario<S: PeerSpace>(
 }
 
 /// [`facts`] on the primary and others on the session, a subject naming
-/// another value there among them, read in each layer.
+/// another value there among them, each rule matching in one layer at a
+/// time. What it concludes is in no layer: a read in one finds none.
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let mut failed = Vec::new();
-    for ((name, one), (_, many)) in rules("one")?.into_iter().zip(rules("many")?) {
+    let (one, many) = (rules_in_each_layer("one")?, rules_in_each_layer("many")?);
+    for ((name, one), (_, many)) in one.into_iter().zip(many) {
         let mut read = Vec::new();
         for rule in [many, one] {
             let branch = holding(session, peer, Some(rule)).await?;
@@ -496,6 +528,16 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                 terms.insert(name.to_string(), Term::<Any>::var(name));
             }
             let premise = Premise::Assert(Proposition::Concept(ConceptQuery { predicate, terms }));
+            let placed = stack
+                .query()
+                .select(PremiseQuery::new(vec![premise], names)?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            assert!(placed.is_empty(), "{name}, in a layer: {placed:?}");
+
+            let names = ["this", "value"];
+            let premise = Premise::Assert(Proposition::Concept(asking("z/u")?));
             let rows = stack
                 .query()
                 .select(PremiseQuery::new(vec![premise], names)?)

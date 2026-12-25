@@ -10,6 +10,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::Error;
 use dialog_notation::apply::Writer;
+use dialog_notation::view::shape::ShapeError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -285,6 +286,7 @@ async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
         ("(select (?t :c/wide* {:v ?v} :in :session))", ":session"),
         ("(select (?t :c/wide* {:v ?v} :in ?l))", "?l"),
         ("(select (?t :v/card {:html ?h} :in :session))", ":session"),
+        ("(select (?t :v/card {:html ?h} :in :channel))", ":channel"),
         (
             "(concept (?t :c/beside* {:v ?v}) (?t :c/wide* {:v ?v} :in :session))",
             ":session",
@@ -300,7 +302,11 @@ async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::InNoLayer(_, at))) if at == layer),
+            match &refused {
+                Err(Ok(Error::InNoLayer(_, at))) => at == layer,
+                Err(Ok(Error::Shape(ShapeError::InNoLayer { layer: at, .. }))) => at == layer,
+                _ => false,
+            },
             "{read}: {refused:?}"
         );
         let held = answers(&mut notebook, "(select (t:9 :n/name ?v :in _))").await?;

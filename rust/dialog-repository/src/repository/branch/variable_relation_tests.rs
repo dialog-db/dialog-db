@@ -430,11 +430,11 @@ async fn subscribed_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// What `rule` concludes on two layers, each row with the layer it lies
-/// in, sorted. The primary holds [`seeded`]'s facts and the session holds
+/// What `rule` concludes over two layers, sorted. It is in no layer: a read
+/// in one finds none. The primary holds [`seeded`]'s facts and the session holds
 /// `x/n`, `x/s` and `x/which` of `id:a` as the primary does, `x/s` of it
 /// once more with another value, and `x/s` of `id:b`.
-async fn in_each_layer<S: PeerSpace>(
+async fn over_two_layers<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     rule: DeductiveRule,
@@ -478,94 +478,101 @@ async fn in_each_layer<S: PeerSpace>(
         terms.insert(name.to_string(), Term::<Any>::var(name));
     }
     let read = Premise::Assert(Proposition::Concept(ConceptQuery { predicate, terms }));
-    let rows = stack
+    let placed = stack
         .query()
         .select(PremiseQuery::new(vec![read], ["this", "value", "where"])?)
         .perform(session)
         .try_vec()
         .await?;
+    assert!(placed.is_empty(), "in a layer: {placed:?}");
+    let read = Premise::Assert(Proposition::Concept(asking("z/u")?));
+    let rows = stack
+        .query()
+        .select(PremiseQuery::new(vec![read], ["this", "value"])?)
+        .perform(session)
+        .try_vec()
+        .await?;
     let mut listed: Vec<String> = rows
         .iter()
-        .map(|row| {
-            format!(
-                "{:?} {:?} {:?}",
-                row.get("this"),
-                row.get("value"),
-                row.get("where")
-            )
-        })
+        .map(|row| format!("{:?} {:?}", row.get("this"), row.get("value")))
         .collect();
     listed.sort();
     Ok(listed)
 }
 
-/// `premise`, a read of [`field`] or [`anything`], reading every layer, as
-/// a member written `:in _`.
-fn across_layers(mut premise: Json) -> Json {
-    let every = json!({ "?": {} });
+/// `premise`, a read of [`field`] or [`anything`], in `layer`.
+fn placed(mut premise: Json, layer: &Json) -> Json {
     match premise["assert"].get("with").is_some() {
-        true => premise["assert"]["with"]["value"]["in"] = every,
-        false => premise["where"]["in"] = every,
+        true => {
+            premise["assert"]["with"]["value"]["in"] = layer.clone();
+            // The variable of a field's layer is a parameter of its concept.
+            if *layer == var("where") {
+                premise["where"]["where"] = layer.clone();
+            }
+        }
+        false => premise["where"]["in"] = layer.clone(),
     }
     premise
 }
 
-/// Read in each layer, a rule whose relation a premise names answers the
-/// rows the rule with that relation written out does, each once in each
-/// layer it lies in, in every order of the premises. Of premises that each
-/// read every layer, several answer once for each layer (`:in _`, #1139),
-/// and the one under the variable relation has nothing to look up by until
-/// another has run.
+/// Whichever layer its premises read, a rule whose relation a premise names
+/// answers the rows the rule with that relation written out does, in every
+/// order of the premises: across the layers, in one a constant names, and
+/// in one layer at a time.
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let n = || field("x/n", "integer:", "n");
     let which = || field("x/which", "symbol:", "r");
     let written = || json!({ "symbol:": "x/s" });
     let mut failed = Vec::new();
-    for (name, beside, across) in [
-        ("one other", vec![which()], false),
-        ("two others", vec![which(), n()], false),
-        ("one other, across", vec![which()], true),
-        ("two others, across", vec![which(), n()], true),
+    for layer in [
+        json!({ "?": {} }),
+        json!({ "entity:": "memory:" }),
+        json!({ "entity:": "session:" }),
+        var("where"),
     ] {
-        let with = |the: Json| -> Vec<Json> {
-            let mut premises = beside.clone();
-            premises.push(anything(the, "many", json!({})));
-            match across {
-                true => premises.into_iter().map(across_layers).collect(),
-                false => premises,
-            }
-        };
-        let rule = compile(concluding(with(written())))?;
-        let expected = in_each_layer(session, peer, rule).await?;
-        assert!(expected.len() > 2, "{name}: {expected:?}");
-        for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
-            let rows = in_each_layer(session, peer, compile(concluding(when))?).await;
-            if !matches!(&rows, Ok(rows) if *rows == expected) {
-                failed.push(format!("{name}, order {at}: {rows:?}, not {expected:?}"));
+        for (name, beside) in [
+            ("one other", vec![which()]),
+            ("two others", vec![which(), n()]),
+        ] {
+            let with = |the: Json| -> Vec<Json> {
+                let mut premises = beside.clone();
+                premises.push(anything(the, "many", json!({})));
+                premises
+                    .into_iter()
+                    .map(|premise| placed(premise, &layer))
+                    .collect()
+            };
+            let rule = compile(concluding(with(written())))?;
+            let expected = over_two_layers(session, peer, rule).await?;
+            assert!(!expected.is_empty(), "{name}, {layer}");
+            for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
+                let rows = over_two_layers(session, peer, compile(concluding(when))?).await;
+                if !matches!(&rows, Ok(rows) if *rows == expected) {
+                    failed.push(format!(
+                        "{name}, {layer}, order {at}: {rows:?}, not {expected:?}"
+                    ));
+                }
             }
         }
-    }
-    // Under a relation nothing names, beside one other read, it answers
-    // what it does under each relation the entity has.
-    for across in [false, true] {
+        // Under a relation nothing names, beside one other read, it answers
+        // what it does under each relation the entity has.
         let with = |the: Json| -> Vec<Json> {
-            let premises = vec![n(), anything(the, "many", json!({}))];
-            match across {
-                true => premises.into_iter().map(across_layers).collect(),
-                false => premises,
-            }
+            [n(), anything(the, "many", json!({}))]
+                .into_iter()
+                .map(|premise| placed(premise, &layer))
+                .collect()
         };
         let mut expected = Vec::new();
         for the in ["x/n", "x/s", "x/which"] {
             let rule = compile(concluding(with(json!({ "symbol:": the }))))?;
-            expected.extend(in_each_layer(session, peer, rule).await?);
+            expected.extend(over_two_layers(session, peer, rule).await?);
         }
         expected.sort();
         for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
-            let rows = in_each_layer(session, peer, compile(concluding(when))?).await;
+            let rows = over_two_layers(session, peer, compile(concluding(when))?).await;
             if !matches!(&rows, Ok(rows) if *rows == expected) {
                 failed.push(format!(
-                    "any, across {across}, order {at}: {rows:?}, not {expected:?}"
+                    "any, {layer}, order {at}: {rows:?}, not {expected:?}"
                 ));
             }
         }

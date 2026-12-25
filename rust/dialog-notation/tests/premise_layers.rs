@@ -531,6 +531,71 @@ mod support {
     pub mod filesystem;
 }
 
+/// A record of `members` members, each read `:in _` and written alike into
+/// every layer, answers once and builds rows in proportion to its members:
+/// asked anew, kept current as each layer comes to hold it, and in a commit
+/// whose effect reads it. A row for each choice of layers would be `2^32`.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_records_several_layers_hold() -> Result<()> {
+    let records = ["n:1", "n:2", "n:3"];
+    let layers = [":memory", "memory:a", "memory:b"];
+    for (star, optional) in [("", false), ("*", false), ("", true), ("*", true)] {
+        for members in [16, 32] {
+            let said = format!("{members} members {star:?}, optional {optional}");
+            let (mut text, mut fields, mut body) = (String::new(), String::new(), String::new());
+            for at in 0..members {
+                text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
+                fields += &format!(" :f{at} ?x{at}");
+                body += &match optional && at > 0 {
+                    true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
+                    false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
+                };
+            }
+            text += &format!(
+                "(concept (?t :k/card* {{{fields}}}){body})\n(claim (:n/seen* natural) :app.n/seen)\n\
+                 (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
+            );
+            let select = "(select (?t :k/card* {:f0 ?x}))";
+            let mut replica = Replica::open(&text).await?;
+            let mut kept = replica.keep(select)?;
+            kept.poll(&replica.operator).await?;
+            let mut held = Vec::new();
+            for layer in layers {
+                let mut written = String::new();
+                for record in records {
+                    for at in 0..members {
+                        written +=
+                            &format!("(assert ({record} :n/m{at}{star} {at} :in {layer}))\n");
+                    }
+                }
+                let before = rows_built();
+                replica.write(&written).await?;
+                let built = rows_built() - before;
+                assert!(built <= 100 * members, "a commit built {built}: {said}");
+                let before = rows_built();
+                if let Some(rows) = kept.poll(&replica.operator).await? {
+                    held = rows.iter().map(ToString::to_string).collect();
+                    held.sort();
+                }
+                let built = rows_built() - before;
+                assert!(built <= 100 * members, "a poll built {built}: {said}");
+                assert_eq!(held.len(), records.len(), "kept: {said}");
+            }
+            let before = rows_built();
+            let rows = replica.rows(select).await?;
+            let built = rows_built() - before;
+            assert_eq!(rows, held, "{said}");
+            assert!(
+                (members..=50 * members).contains(&built),
+                "{built} built: {said}"
+            );
+            let seen = replica.rows("(select (?t :n/seen* ?x))").await?;
+            assert_eq!(seen.len(), records.len(), "{said}: {seen:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A definition of `members` relations of many values, each read with a
 /// blank in `within`, beside one value that it answers.
 fn blanks(members: usize, within: &str) -> String {
