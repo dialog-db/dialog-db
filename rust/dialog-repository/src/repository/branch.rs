@@ -189,6 +189,8 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod laid_refusal_tests;
 #[cfg(test)]
+mod last_across_layers_tests;
+#[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
 mod log_tests;
@@ -309,6 +311,8 @@ mod unparsed_key_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod variable_relation_tests;
+#[cfg(test)]
+mod waiting_key_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
