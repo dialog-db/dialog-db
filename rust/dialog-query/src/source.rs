@@ -179,6 +179,8 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        /// Whether what it reads is held locally, as it says it is.
+        at_hand: bool,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -208,7 +210,14 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                at_hand: true,
             }
+        }
+
+        /// This env, saying that nothing it reads is held locally.
+        pub fn holding_nothing(mut self) -> Self {
+            self.at_hand = false;
+            self
         }
 
         /// How many facts the selects made through this env have streamed
@@ -319,12 +328,28 @@ pub(crate) mod test {
         }
     }
 
+    /// A test environment has no remote: all it reads is at hand, unless it
+    /// is told to say otherwise.
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
+        async fn execute(&self, _: Selector<Constrained>) -> bool {
+            self.at_hand
+        }
+    }
+
     // Preload hints have no listener in the test env: refuse them so
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::Preload> for TestEnv<'_> {
         async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
             false
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Lookahead> for TestEnv<'_> {
+        async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+            dialog_corpus::Outlook::default()
         }
     }
 

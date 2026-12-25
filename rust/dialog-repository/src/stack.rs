@@ -964,6 +964,9 @@ mod variable_layer_tests;
 mod layer_rows_tests;
 
 #[cfg(test)]
+mod layer_number_tests;
+
+#[cfg(test)]
 mod later_links_tests;
 
 #[cfg(test)]
@@ -7078,7 +7081,7 @@ mod tests {
         // Every block of the pointed tree is in the second replica's own
         // store: an export that must find each one locally, and fails on
         // the first it lacks, reads the whole tree.
-        let local = crate::Snapshot::new(replica.subject(), pointed).export();
+        let local = crate::Snapshot::new(replica.subject(), pointed)?.export();
         let items = local.perform(&operator);
         futures_util::pin_mut!(items);
         let mut blocks = 0;
