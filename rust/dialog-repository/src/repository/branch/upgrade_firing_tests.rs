@@ -926,3 +926,114 @@ async fn it_fires_no_rule_on_what_a_moved_one_derives_on_a_filesystem_branch() -
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     derived_scenario(&session, &peer).await
 }
+
+/// The replica 0.5.0 itself wrote (`transaction/fixtures/README.md`), opened
+/// under `root`: its branch, and a session of its own peer.
+///
+/// Native only: it is a directory of the native filesystem provider. In the
+/// browser a peer is kept in IndexedDB and OPFS, which no fixture is of.
+#[cfg(not(target_arch = "wasm32"))]
+async fn written_by_the_release_before(
+    root: &std::path::Path,
+) -> Result<(
+    Branch,
+    Peer<dialog_storage::provider::storage::NativeSpace, Session>,
+)> {
+    use crate::RepositoryExt as _;
+    use dialog_capability::Subject;
+    use dialog_effects::storage::{Directory, Location};
+    use dialog_peer::helpers::{test_grant, test_state, test_system};
+    use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+    use dialog_varsig::Principal as _;
+    use ruzstd::decoding::StreamingDecoder;
+    use std::collections::BTreeMap;
+    use std::{fs, io};
+
+    let packed = include_bytes!("transaction/fixtures/v0.5.0-replica.json.zst");
+    let mut unpacked = Vec::new();
+    io::copy(&mut StreamingDecoder::new(&packed[..])?, &mut unpacked)?;
+    let files: BTreeMap<String, String> = serde_json::from_slice(&unpacked)?;
+    for (path, held) in files {
+        let bytes: Vec<u8> = (0..held.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&held[at..at + 2], 16))
+            .collect::<Result<_, _>>()?;
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a directory"))?;
+        fs::write(path, bytes)?;
+    }
+    let base = Directory::At(root.to_string_lossy().into_owned());
+    let credential = dialog_peer::OpenCredential::open("peer")
+        .at(base.clone())
+        .perform(&CredentialStore::<NativeSpace>::default())
+        .await?;
+    let peer = Peer::new(credential.clone())
+        .at(Location::new(base.clone(), "peer"))
+        .with(Storage::<NativeSpace>::default().owned_by(test_system().await.did()))
+        .space(test_state(&credential.did()))
+        .grant(test_grant().await)
+        .base(base)
+        .await?;
+    let session = peer
+        .session(b"test")
+        .space(peer.state())
+        .allow(Subject::any())
+        .await?;
+    let repo = peer.space("replica").open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    Ok((branch, session))
+}
+
+/// A replica 0.5.0 wrote is upgraded: what a person wrote after its rules
+/// fired stands, and a name written on this release fires each rule once,
+/// written before the upgrade or after it.
+///
+/// Native only, as the replica is. The web runs of the scenarios above pin
+/// the same on a rule stored in an earlier release's form.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Result<()> {
+    for before in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (branch, session) = written_by_the_release_before(root.path()).await?;
+        let named = dialog_query::the!("user/name")
+            .of("user:dan".parse::<Entity>()?)
+            .is("Dan".to_string());
+        if before {
+            let write = branch.transaction().assert(named.clone());
+            write.commit().publish().perform(&session).await?;
+            branch.refresh(&session).await?;
+        }
+        let upgraded = branch.upgrade_rules().perform(&session).await?;
+        assert_eq!(upgraded.reinstalled.len(), 5, "{upgraded:?}");
+        branch.refresh(&session).await?;
+        if !before {
+            commits(&branch, &session, "upgraded").await?;
+            assert_eq!(
+                values(&branch, &session, "out/echo", "user:ann").await?,
+                vec![text("Mine")],
+                "what reads a moved deductive rule"
+            );
+            let write = branch.transaction().assert(named);
+            write.commit().publish().perform(&session).await?;
+            branch.refresh(&session).await?;
+        }
+        commits(&branch, &session, "after").await?;
+        // A name that comes fires `echoes`, which reads a derived relation,
+        // for every name, on 0.5.0 as here.
+        for (the, ann) in [
+            ("out/label", "Edited"),
+            ("out/later", "Kept"),
+            ("out/echo", "Ann"),
+        ] {
+            for (of, is) in [("user:ann", ann), ("user:bob", "Bob"), ("user:dan", "Dan")] {
+                assert_eq!(
+                    values(&branch, &session, the, of).await?,
+                    vec![text(is)],
+                    "{the} of {of}, a name written before the upgrade: {before}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

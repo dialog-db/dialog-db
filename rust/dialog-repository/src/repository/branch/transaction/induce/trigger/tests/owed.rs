@@ -851,3 +851,54 @@ on_both_providers! {
         it_owes_an_undeclared_name_nothing_on_a_volatile_replica,
         it_owes_an_undeclared_name_nothing_on_a_filesystem_replica;
 }
+
+/// An effect a durable layer holds, which no commit here has run, then comes
+/// in the primary too: it is new there, and fires over what holds.
+async fn held_in_a_layer_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let rule = effect(None, None)?;
+    let mut rows = Changes::new();
+    rule.clone().assert(&mut rows);
+    let layer = minted(&repo, operator, rows).await?;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    declare(&branch, operator).await?;
+    for (the, is) in [("doc/title", "a"), ("cmd/done", "yes")] {
+        branch
+            .transaction()
+            .integrate(write(PRIMARY, the, "doc:1", is)?)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+    }
+    point(&branch, operator, &layer).await?;
+    assert_eq!(fired(&branch, operator).await?, Vec::<String>::new());
+    let mut rows = Changes::new();
+    rule.assert(&mut rows);
+    arrive(&branch, operator, rows).await?;
+    branch.refresh(operator).await?;
+    stacked!(branch, operator, note("doc:0")?);
+    assert_eq!(fired(&branch, operator).await?, [row("doc:1", "a")]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_an_effect_only_a_layer_held_on_a_volatile_replica() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    held_in_a_layer_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_an_effect_only_a_layer_held_on_a_volatile_replica` pins the
+/// same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_effect_only_a_layer_held_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    held_in_a_layer_scenario(&operator, &peer).await
+}
