@@ -1114,6 +1114,30 @@ them, and what a commit is accepted with has to be read afterwards.
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
 
+### A quotient by zero is no number, and a quotient leaves what it divides as it is
+
+[#1729](https://github.com/dialog-db/dialog-db/pull/1729), for [#1690](https://github.com/dialog-db/dialog-db/issues/1690) and [#1719](https://github.com/dialog-db/dialog-db/issues/1719).
+
+A division by zero has one answer: none. A `0` written out had none already,
+and so had a whole zero read from a fact. A zero bound by `=` and a float zero
+read from a fact gave an infinity.
+
+What this changes for you:
+
+- `(?k = 0) ({:of ?x :by ?k} math/quotient ?r)` answers nothing, as
+  `({:of ?x :by 0} math/quotient ?r)` does. It answered `inf`.
+- A `float` field that holds `0.0` or `-0.0` divides nothing. It gave `inf` or
+  `-inf`. `Quotient` built in Rust does the same, and `Number::divide` gives
+  `None` for a float zero.
+- A variable that only a quotient or an `=` types is no longer read as a float
+  in the rest of the rule: a stored `3` that is divided stays `3`.
+- A quotient of a variable that nothing gives a number type is refused at the
+  check, over a relation no claim declares as over one declared `any`. Say the
+  type where it is read, `(natural ?n)`.
+
+Why: an infinity is in no number type but `number`, so a rule that divides
+should not make one, and one zero should not have two answers.
+
 ### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
 
 [#1431](https://github.com/dialog-db/dialog-db/issues/1431).
