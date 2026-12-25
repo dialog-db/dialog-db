@@ -166,13 +166,13 @@ pub async fn check_on<E: Reader>(
         .collect();
     let mut said = Vec::new();
     let mut own: Vec<(usize, SyntaxRule)> = Vec::new();
-    if !about.is_empty() {
-        if let Err(error) = rules_of(&theirs, &from) {
-            let at = faulty(&theirs, &from, &about, &error);
-            let path = vec![Segment::Item(at)];
-            let said = Diagnostic::refused(Some(trees[at].clone()), path, error);
-            return Ok(refused(analyzer, vec![said], written));
-        }
+    if !about.is_empty()
+        && let Err(error) = rules_of(&theirs, &from)
+    {
+        let at = faulty(&theirs, &from, &about, &error);
+        let path = vec![Segment::Item(at)];
+        let said = Diagnostic::refused(Some(trees[at].clone()), path, error);
+        return Ok(refused(analyzer, vec![said], written));
     }
     for at in &about {
         match stored(&trees[*at], &claims) {
