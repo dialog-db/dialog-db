@@ -2361,10 +2361,11 @@ fn shape_as(
             // set: its members each once, in an order of its own. A set
             // of constants is the value it is. A set that holds a
             // pattern parts a set: a member written alone holds exactly
-            // one member, `... PATTERN` every member that fits it, and a
-            // member is in one part only, the most specific it fits.
-            // Two parts that can hold one member with neither the more
-            // specific are refused here, where the rule is written.
+            // one member, `... PATTERN` every member that fits it, and
+            // the more specific part takes a member that fits two. Two
+            // records that each name a key the other does not both hold
+            // a member with the keys of both. Two parts written alike
+            // are refused here, where the rule is written.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 // The empty set, `#{}`, has no member.
                 let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {

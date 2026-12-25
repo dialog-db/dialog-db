@@ -8,18 +8,21 @@
 //! A part says which members it holds, and nothing says how they are
 //! found. A part written alone holds exactly one member; a run, a part
 //! written after `...`, holds every member that fits it, however many.
-//! A member is in one part only: of the parts it fits, the more
-//! specific ([`Pattern::specificity`]). A member that fits no part
-//! means the set does not match, so a set pattern is the set of what
-//! its parts hold, as a list pattern is the list of its items; a run of
-//! a variable or of a blank, the least specific there is, lets every
+//! Of the parts it fits, a member is in the more specific
+//! ([`Pattern::specificity`]), and in both of two that each say more
+//! than the other under some key of a map
+//! ([`Specificity::Crossed`]): of `...{ email: ?e }` and
+//! `...{ phone: ?n }`, a member with both keys is in each. A more
+//! specific part takes a member from every part it is above, so
+//! `...{ email: ?e, phone: ?n }` beside the two takes that member from
+//! both. A member that fits no part means the set does not match; a run
+//! of a variable or of a blank, the least specific there is, lets every
 //! other member through.
 //!
 //! Neither the order the parts are written in nor the order a set
 //! keeps its members in is part of what a set pattern means. So two
-//! parts that can hold one member, with neither the more specific, are
-//! refused where the pattern is made ([`SetPatternError`]): which of the
-//! two a member went to would be an order. The parts are kept in an
+//! parts written alike, which hold the same members, are refused where
+//! the pattern is made ([`SetPatternError`]). The parts are kept in an
 //! order of the pattern's own, the same however they were written and
 //! whatever its variables are called, so one pattern is one spelling.
 //!
@@ -58,8 +61,14 @@ use dialog_corpus::{CompositeDraft, CompositeKind, CompositePart};
 pub struct SetPattern {
     /// The parts, a more specific part before a less specific one it
     /// shares a member with, and otherwise by how each is written with
-    /// its variables unnamed: a member goes to the first part it fits.
+    /// its variables unnamed.
     parts: Vec<SetPart>,
+    /// The parts, by their places, that can hold one member with neither
+    /// the more specific ([`Specificity::Crossed`]), the earlier of the
+    /// two first. A member that fits both is in both. It follows from
+    /// the parts, and is kept so that a set is parted without comparing
+    /// them again.
+    crossed: Vec<(usize, usize)>,
     /// Whether this is the set of what its parts are
     /// ([`SetPattern::of`]), which is built and parts nothing.
     built: bool,
@@ -113,8 +122,9 @@ impl fmt::Display for SetPart {
     }
 }
 
-/// Why a set pattern cannot be made: two of its parts can hold one
-/// member, and nothing says which of them does.
+/// Why a set pattern cannot be made: a part written alone is no member
+/// written out, or two of its parts hold the same members, or how they
+/// are written does not tell.
 ///
 /// Each is refused where the pattern is made, which is where its author
 /// can act: a rule that holds it is never accepted and then found to
@@ -136,7 +146,9 @@ pub enum SetPatternError {
         part: Box<str>,
     },
     /// Two parts written alone, or two runs, fit the same members and
-    /// neither is the more specific.
+    /// neither is the more specific: they are written alike. Where a
+    /// member may be in one part only ([`SetPattern::order`]), also two
+    /// that each say more than the other under some key of a map.
     #[error(
         "a set pattern says `{first}` and `{second}`, which can hold the same member, and \
          neither is the more specific: nothing says which of the two a member that fits both \
@@ -227,6 +239,15 @@ pub enum Why {
 }
 
 impl Unordered {
+    /// The refusal of the two, each as the engine writes the part of
+    /// `parts` it is.
+    fn among(&self, parts: &[SetPart]) -> SetPatternError {
+        self.said_of(
+            parts[self.first].to_string(),
+            parts[self.second].to_string(),
+        )
+    }
+
     /// The refusal of the two parts, each as it is written: `first`
     /// and `second` are what the parts at [`Self::first`] and
     /// [`Self::second`] are written as.
@@ -254,10 +275,13 @@ pub enum Specificity {
     More,
     /// The other is.
     Less,
-    /// One value can fit both, and neither is the more specific: they
-    /// are written alike, or each says more than the other somewhere
-    /// that has no left to decide by (the keys of a map).
+    /// The two are written alike, whatever their variables are called:
+    /// what fits one fits the other.
     Level,
+    /// One value may fit both, and each says more than the other
+    /// somewhere that has no left to decide by, the keys of a map: `{
+    /// email: ?e }` and `{ phone: ?n }`, which each take other entries.
+    Crossed,
     /// No value fits both.
     Apart,
     /// How they are written does not tell.
@@ -306,11 +330,15 @@ fn again<'a>(term: &'a Term<Any>, met: &mut Met<'a>) -> bool {
 /// that tells them apart, or a part that cannot be told.
 struct Walk {
     unknown: bool,
+    crossed: bool,
 }
 
 impl Walk {
     fn new() -> Self {
-        Self { unknown: false }
+        Self {
+            unknown: false,
+            crossed: false,
+        }
     }
 
     /// Take what the next parts, from the left, say. `Some` where that
@@ -323,6 +351,11 @@ impl Walk {
             // After a part that cannot be told, only parts that are
             // apart say anything of the whole.
             Specificity::More | Specificity::Less | Specificity::Level => None,
+            // A later part may still decide: only the maps have no left.
+            Specificity::Crossed => {
+                self.crossed = true;
+                None
+            }
             Specificity::Unknown => {
                 self.unknown = true;
                 None
@@ -331,11 +364,12 @@ impl Walk {
     }
 
     /// What the walk says where no part decided: `level` where every
-    /// part was told.
+    /// part was told and none was crossed.
     fn end(&self, level: Specificity) -> Specificity {
-        match self.unknown {
-            true => Specificity::Unknown,
-            false => level,
+        match (self.unknown, self.crossed) {
+            (true, _) => Specificity::Unknown,
+            (false, true) => Specificity::Crossed,
+            (false, false) => level,
         }
     }
 }
@@ -355,7 +389,7 @@ impl Pattern {
     /// - A map has no left. One map pattern is more specific than
     ///   another where it says at least as much under every key and
     ///   more under one; two that each say more than the other
-    ///   somewhere are [`Specificity::Level`].
+    ///   somewhere are [`Specificity::Crossed`].
     /// - Two patterns no value fits both of, `["assert", ?a]` and
     ///   `["retract", ?a]`, are [`Specificity::Apart`]. Once a part
     ///   from the left has decided, the parts after it are not read, so
@@ -592,6 +626,7 @@ fn maps<'a>(
                         Specificity::More => more = true,
                         Specificity::Less => less = true,
                         Specificity::Unknown => unknown = true,
+                        Specificity::Crossed => (more, less) = (true, true),
                         Specificity::Level => {}
                     },
                 }
@@ -638,14 +673,16 @@ fn maps<'a>(
         (true, _, _) => Specificity::Unknown,
         (false, true, false) => Specificity::More,
         (false, false, true) => Specificity::Less,
-        (false, _, _) => Specificity::Level,
+        (false, true, true) => Specificity::Crossed,
+        (false, false, false) => Specificity::Level,
     }
 }
 
 impl SetPattern {
-    /// The pattern of a set parted into `parts`. Refuses two parts that
-    /// can hold one member with neither the more specific
-    /// ([`SetPatternError`]).
+    /// The pattern of a set parted into `parts`. Refuses two parts
+    /// written alike ([`SetPatternError`]). Two that each say more than
+    /// the other under some key of a map are accepted, and a member that
+    /// fits both is in both.
     ///
     /// The parts are kept in an order of the pattern's own, so the
     /// pattern is the same in whatever order they are given.
@@ -660,19 +697,15 @@ impl SetPattern {
                 part: part.to_string().into(),
             });
         }
-        let ordered = Self::order(&parts).map_err(|unordered| {
-            let (first, second) = (
-                parts[unordered.first].to_string(),
-                parts[unordered.second].to_string(),
-            );
-            unordered.said_of(first, second)
-        })?;
+        let (ordered, crossed) =
+            Self::arrange(&parts, true).map_err(|unordered| unordered.among(&parts))?;
         let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
         Ok(Self {
             parts: ordered
                 .into_iter()
                 .filter_map(|at| slots[at].take())
                 .collect(),
+            crossed,
             built: false,
         })
     }
@@ -694,7 +727,11 @@ impl SetPattern {
         let mut parts: Vec<SetPart> = parts.into_iter().collect();
         parts.sort_by_cached_key(|part| (key(&part.pattern, Names::Named), part.run));
         parts.dedup();
-        Self { parts, built: true }
+        Self {
+            parts,
+            crossed: Vec::new(),
+            built: true,
+        }
     }
 
     /// Whether this is the set of what its parts are
@@ -708,25 +745,48 @@ impl SetPattern {
     /// fits. Two parts that can hold one member with neither the more
     /// specific have no order ([`Unordered`]).
     ///
-    /// This is what [`SetPattern::new`] is made by, for a caller that
-    /// keeps what its parts are written as beside the patterns.
+    /// This is stricter than [`SetPattern::new`], for a caller that puts
+    /// each member in one part: a rule about syntax, whose records are
+    /// closed. Two parts that `new` puts one member in both of have no
+    /// order here, unless a part of its own takes the members that fit
+    /// both.
     pub fn order(parts: &[SetPart]) -> Result<Vec<usize>, Unordered> {
+        Self::arrange(parts, false).map(|(ordered, _)| ordered)
+    }
+
+    /// The order of `parts`, and which of them, by their places in that
+    /// order, are [`Specificity::Crossed`]. Two that are, and that no
+    /// part of its own tells apart, are refused where a member may not
+    /// be in both (`shared` is false).
+    fn arrange(
+        parts: &[SetPart],
+        shared: bool,
+    ) -> Result<(Vec<usize>, Vec<(usize, usize)>), Unordered> {
         let count = parts.len();
+        let mut crossed: Vec<(usize, usize)> = Vec::new();
         // `above[this][other]`: `this` takes a member before `other`.
         let mut above = vec![vec![false; count]; count];
         for this in 0..count {
             for other in this + 1..count {
                 let (first, second) = (&parts[this], &parts[other]);
-                match first.pattern.specificity(&second.pattern) {
+                let told = first.pattern.specificity(&second.pattern);
+                if told == Specificity::Crossed {
+                    crossed.push((this, other));
+                }
+                match told {
                     Specificity::More => above[this][other] = true,
                     Specificity::Less => above[other][this] = true,
                     Specificity::Apart => {}
+                    // A member that fits both is in both. Only a run is
+                    // crossed with another: a part written alone is a
+                    // constant.
+                    Specificity::Crossed if shared => {}
                     // Two maps that each take other entries hold one
                     // member where it has the entries of both. A part
                     // written for exactly those members, another part
                     // than the two and more specific than each, takes
                     // them, so no member is left that fits the two.
-                    Specificity::Level => {
+                    Specificity::Level | Specificity::Crossed => {
                         let both = overlap(&first.pattern, &second.pattern);
                         let told = both.as_ref().is_some_and(|both| {
                             parts.iter().enumerate().any(|(at, part)| {
@@ -805,11 +865,21 @@ impl SetPattern {
             left.retain(|part| *part != next);
             ordered.push(next);
         }
-        Ok(ordered)
+        let mut places = vec![0; count];
+        for (place, at) in ordered.iter().enumerate() {
+            places[*at] = place;
+        }
+        let mut crossed: Vec<(usize, usize)> = crossed
+            .into_iter()
+            .map(|(this, other)| (places[this], places[other]))
+            .map(|(this, other)| (this.min(other), this.max(other)))
+            .collect();
+        crossed.sort_unstable();
+        Ok((ordered, crossed))
     }
 
-    /// The parts, in the pattern's own order: a member is in the first
-    /// of them it fits.
+    /// The parts, in the pattern's own order: a more specific part
+    /// before a less specific one it shares a member with.
     pub fn parts(&self) -> &[SetPart] {
         &self.parts
     }
@@ -875,14 +945,20 @@ impl SetPattern {
         // variable by something else may, so the parts are put in order
         // again; parts that no longer make a pattern are kept as they
         // stand.
-        SetPattern::new(parts.clone()).unwrap_or(SetPattern {
+        SetPattern::new(parts.clone()).unwrap_or_else(|_| SetPattern {
             parts,
+            crossed: self.crossed.clone(),
             built: false,
         })
     }
 
     /// The members each part holds of `members`, by part: each member
-    /// in the first part it fits. `None` where a member fits no part.
+    /// in every part it fits that no other part it fits is more specific
+    /// than. `None` where a member fits no part.
+    ///
+    /// Of two parts one member fits, the earlier is the more specific
+    /// unless the two are crossed, so a part that is crossed with none
+    /// ends the search.
     fn parted(
         &self,
         members: impl Iterator<Item = Value>,
@@ -890,17 +966,30 @@ impl SetPattern {
         let fits: Vec<Pattern> = self.parts.iter().map(|part| loose(&part.pattern)).collect();
         let mut held: Vec<Vec<Value>> = self.parts.iter().map(|_| Vec::new()).collect();
         for member in members {
-            let mut place = None;
+            // The parts the member fits, and of them those that hold it.
+            let (mut fitted, mut holding) = (Vec::new(), Vec::new());
             for (at, fit) in fits.iter().enumerate() {
-                if fit.take_apart(&member, &mut Match::new())? {
-                    place = Some(at);
+                if !fit.take_apart(&member, &mut Match::new())? {
+                    continue;
+                }
+                if fitted
+                    .iter()
+                    .all(|before| self.crossed.contains(&(*before, at)))
+                {
+                    holding.push(at);
+                }
+                fitted.push(at);
+                if !self.crossed.iter().any(|(before, _)| *before == at) {
                     break;
                 }
             }
-            match place {
-                Some(at) => held[at].push(member),
-                None => return Ok(None),
+            let Some(last) = holding.pop() else {
+                return Ok(None);
+            };
+            for at in holding {
+                held[at].push(member.clone());
             }
+            held[last].push(member);
         }
         Ok(Some(held))
     }
