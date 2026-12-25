@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a fallback is judged only in the rows it is given in
+
+Pull request pending, for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
+
+A fallback read of a value of `any`, `({:source ?s :fallback ?d} coalesce ?t)`
+with `?t` written where the claim takes a text, was judged in every row or in
+none. Read alone, one of another type took away the row whose source was
+there. Taken out by a pattern or by an equality, it was concluded, or stored,
+as it was. What the `coalesce` gives is judged now: a row with its source is
+given it, whatever the fallback, and a row with none and a fallback of another
+type is no match.
+
+What this changes for you:
+
+- A row that was missing is given, and one that held a value its claim does not
+  take is gone. A number is read as the claim's type, as one read alone is.
+- `Coalesce` reads what it gives through the kind of its `is`, where that has
+  one. A value of another kind failed the read with
+  `EvaluationError::KindMismatch`, and is no match now.
+
+Why: the maintainer's ruling of 2026-12-14 narrows `any` to the type it is sent
+to, and what is sent is what the `coalesce` gives.
+
+#### Compatibility and migration
+
+- A rule whose fallback comes out of a value of `any` and goes where a type is
+  claimed has another identity: its `coalesce` names the type of what it gives.
+  Every other rule is the one it was. v0.5.0 has no notation, so only a replica
+  written with a build between releases can hold one. There the stored rule
+  stands beside the one written again, and answers as it did, until it is
+  retracted.
+- Nothing is rewritten. An older build reads the new rule, and a row whose
+  value does not fit fails the read there.
+
 ### Breaking: what an equality takes out of a record is held to the claim it is written into
 
 [#1654](https://github.com/dialog-db/dialog-db/pull/1654), for [#1641](https://github.com/dialog-db/dialog-db/issues/1641).

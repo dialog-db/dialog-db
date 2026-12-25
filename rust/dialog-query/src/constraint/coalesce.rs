@@ -62,6 +62,12 @@ const COALESCE_COST: usize = 1;
 ///   the constraint orders after the premise resolving its source.
 /// - If `fallback` itself is an unbound variable, the row is
 ///   filtered out (we can't bind without a concrete value).
+/// - If `is` has a kind, the value is read through it, as an attribute
+///   query reads a value into a typed term ([`Kind::view`]): a natural
+///   given as a float is that float, and a row given a value the kind
+///   does not admit is filtered out. What is judged is what the row
+///   gives, so a `fallback` of another kind takes no row away whose
+///   `source` is `Present`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coalesce {
     /// The optional input term, typically a variable bound by an
@@ -235,6 +241,7 @@ impl Coalesce {
         let source = self.source;
         let fallback = self.fallback;
         let is = self.is;
+        let kind = is.kind();
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
@@ -270,7 +277,13 @@ impl Coalesce {
                     },
                 };
 
-                if let Some(value) = chosen {
+                // As the output's kind reads it, or no match.
+                let given = match &kind {
+                    Some(kind) => chosen.and_then(|value| kind.view(value)),
+                    None => chosen,
+                };
+
+                if let Some(value) = given {
                     // Reconcile against any existing binding of `is`
                     // rather than binding unconditionally. An
                     // unconditional `bind` would error (and the `?`
@@ -279,9 +292,13 @@ impl Coalesce {
                     // Mirror Equality: a pre-bound `is` acts as a
                     // filter.
                     match base.lookup(&is) {
-                        // `is` already carries the same value: yield
-                        // unchanged (bind would be a no-op anyway).
-                        Ok(Binding::Present(existing)) if existing == value => {
+                        // `is` already carries the same value, as its
+                        // kind reads both: yield unchanged.
+                        Ok(Binding::Present(existing))
+                            if existing == value
+                                || kind.as_ref().and_then(|kind| kind.view(existing.clone()))
+                                    .is_some_and(|existing| existing == value) =>
+                        {
                             yield base;
                         }
                         // `is` already carries a different value, or
@@ -341,6 +358,52 @@ mod tests {
             Value::from("hello".to_string()),
             "output should bind to source's value"
         );
+        Ok(())
+    }
+
+    /// A typed output reads what it is given through its kind, as a scan
+    /// does, and a value the kind does not admit is no match: the row is
+    /// filtered, and the read goes on. A fallback of another kind takes no
+    /// row away whose source is there.
+    #[dialog_common::test]
+    async fn it_judges_what_it_gives_by_the_outputs_kind() -> Result<(), EvaluationError> {
+        let text = || Value::from("here".to_string());
+        let natural = || Value::UnsignedInt(3);
+        let string = Term::<Any>::from(Term::<String>::var("out"));
+        let float = Term::<Any>::from(Term::<f64>::var("out"));
+        for (is, source, fallback, given) in [
+            (&string, Some(text()), natural(), Some(text())),
+            (&string, None, natural(), None),
+            (&string, None, text(), Some(text())),
+            (&string, Some(natural()), text(), None),
+            (&float, None, natural(), Some(Value::Float(3.0))),
+            (&float, None, text(), None),
+        ] {
+            let coalesce = Coalesce::new(Term::var("source"), Term::var("fallback"), (*is).clone());
+            let mut row = Match::new();
+            match source {
+                Some(value) => row.bind(&Term::var("source"), value)?,
+                None => row.bind_absent(&Term::var("source"))?,
+            };
+            row.bind(&Term::var("fallback"), fallback)?;
+            let rows: Vec<Match> = coalesce
+                .clone()
+                .evaluate(row.clone().seed())
+                .try_collect()
+                .await?;
+            let found = match rows.first() {
+                Some(row) => Some(row.lookup(&Term::var("out"))?.content()?),
+                None => None,
+            };
+            assert_eq!(found, given, "{coalesce}");
+
+            // The same where the output is bound to that value before.
+            if let Some(value) = given {
+                row.bind(&Term::var("out"), value)?;
+                let rows: Vec<Match> = coalesce.evaluate(row.seed()).try_collect().await?;
+                assert_eq!(rows.len(), 1);
+            }
+        }
         Ok(())
     }
 
