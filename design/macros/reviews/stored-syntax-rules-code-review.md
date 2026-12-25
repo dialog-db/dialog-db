@@ -94,3 +94,51 @@ an operator with no domain, an unknown relation of syntax or a subject that
 is no form are refused where they are stored. Two replicas at one revision
 order rules by what the revision holds, so they set aside the same ones. By
 reading.
+
+## Documents on a branch, at `8d02e5d1f`
+
+C2 and C3 are fixed. Ran again: 80 other rules take 0.16 s without a clash
+and 0.32 s with one, where it was 0.66 s and 5.1 s, and the reason names the
+other rule.
+
+Ran `probes/documents-on-a-branch.rs` for `check_on` and `apply`. Not run:
+the branch's own tests, whole suites, wasm, and the trips of `check_on`.
+
+**D1. One stored rule can remove or refuse every view of a space.** Ran.
+`stored` takes a rule for the operator `view/html`, which is the notation's
+own word. A peer stores
+
+```clj
+(deduce {:when   #{(?f :syntax/form `(view/html ?head ... ?x))}
+         :assert #{(?f :syntax/expansion* `(claim (:n/x any) :demo.n/x))}})
+```
+
+and `table.clj` with `table-views.clj` compiles to 72 steps and not 78: all
+six views are gone, with no diagnostic. A rule that concludes
+`:syntax/error*` for the same operator refuses the document whole. This is
+data from a peer changing a document that has nothing to do with it. An
+operator with no domain is refused as "Dialog-DB's own"; `view/` has to be
+too, where a rule is stored and where one is read from a branch. A document
+with a view would then look nothing up for it either.
+
+**D2. A document that defines a rule already in force is refused.** Ran.
+`main` stores A, another branch stores B, which closes a cycle with A, and
+the two are merged. A form is expanded by A, and warned that B takes no
+part. Checking A's own document again refuses A for the cycle. `lay` puts a
+rule of the text among the read ones without when it was installed, so it
+counts as the newest though the branch holds it as the older. Documents are
+applied again as a matter of course, and one rule from a peer is enough to
+stop this one. A rule the branch holds has to keep its place. From reading,
+the commit does the same, since `refuse_joint` uses `lay`.
+
+Smaller: an ordinary document that names one of the driver's own relations,
+`:syntax-form/value`, is refused by both checks and with different words.
+Harmless.
+
+No fault found: 37 documents, the fixtures and small ones with mistakes and
+comments, compiled by `check` and by `check_on`, on an empty branch and on
+one with rules for other words. The two `core-form` fixtures hold rules the
+driver does not read and fail `check_on` with an error, where `check` takes them. Of the rest, all
+but the one above come to the same steps, diagnostics and places. A word
+inside a quoted value starts no expansion. A document's rule beside a peer's
+for one form gives both results and the warning that names both.
