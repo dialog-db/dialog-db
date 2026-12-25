@@ -1533,6 +1533,9 @@ pub struct Relations {
     /// a database gave leave open, with those claims as a document writes
     /// them: no claim is found by it while the document is read.
     contested: BTreeMap<String, Vec<String>>,
+    /// Of a name a concept was found for by its rules, the retraction of
+    /// each of those rules ([`defined_by`](Self::defined_by)).
+    definitions: BTreeMap<String, Vec<String>>,
 }
 
 /// `name` with neither the star of a claim of many values nor the `!` of
@@ -2242,7 +2245,21 @@ impl Relations {
     /// ([`supply`](Self::supply)).
     pub(crate) fn contested(&self, name: &str) -> Option<Error> {
         let lines = self.contested.get(bare(name))?;
-        Some(Error::Contested(format!(":{name}"), lines.clone()))
+        Some(self.contest(name, lines.clone()))
+    }
+
+    /// `name` left open by the claims `lines`: retracting the rules of a
+    /// concept among them ends it too.
+    fn contest(&self, name: &str, lines: Vec<String>) -> Error {
+        let rules = self.definitions.get(bare(name)).cloned();
+        Error::Contested(format!(":{name}"), lines, rules.unwrap_or_default())
+    }
+
+    /// The concept `name`, a short name with no star, is defined by the
+    /// rules `retractions` take back.
+    #[cfg(feature = "repository")]
+    pub(crate) fn defined_by(&mut self, name: &str, retractions: Vec<String>) {
+        self.definitions.insert(name.to_string(), retractions);
     }
 
     /// The claims of the short name `name`, every signature: none where
@@ -2370,10 +2387,7 @@ impl Relations {
                 if several.iter().any(|claim| self.supplied.contains(claim))
                     && !told_apart(several, value) =>
             {
-                Err((
-                    None,
-                    Error::Contested(format!(":{name}"), listed(several, &Claim::line)),
-                ))
+                Err((None, self.contest(name, listed(several, &Claim::line))))
             }
             (several, _) => {
                 // A type written is the claim's of exactly that type:

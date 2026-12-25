@@ -404,7 +404,7 @@ impl Error {
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
-            Error::Contested(name, claims) => Error::Contested(name, claims),
+            Error::Contested(name, claims, rules) => Error::Contested(name, claims, rules),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
@@ -833,6 +833,17 @@ fn few(all: &[String], between: &str) -> String {
     }
 }
 
+/// How a name is given back by a concept defined under it.
+fn retracted(rules: &[String]) -> String {
+    match rules {
+        [] => String::new(),
+        rules => format!(
+            "; or take back the concept defined under the name, {}",
+            few(rules, " and ")
+        ),
+    }
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -1222,12 +1233,15 @@ pub enum Error {
     /// relations, one relation is claimed both one value a subject and
     /// many, or the use fits two claims, `(text ?x)` one of `text` and one
     /// of `any`. The name as written, and those claims, each as the document
-    /// would write it to say which it means.
+    /// would write it to say which it means. Last, where one of them is a
+    /// concept found by its rules, the retractions that take the concept
+    /// back, which ends it too.
     #[error(
         "{0} is claimed in more than one way, and nothing here tells which is meant: write the \
-         claim it means in this document, one of {claims}", claims = few(.1, " or ")
+         claim it means in this document, one of {claims}{retracted}",
+        claims = few(.1, " or "), retracted = retracted(.2)
     )]
-    Contested(String, Vec<String>),
+    Contested(String, Vec<String>, Vec<String>),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.
