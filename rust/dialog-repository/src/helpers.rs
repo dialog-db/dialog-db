@@ -773,7 +773,13 @@ impl<P> Counting<P> {
                 }
                 let output = self.inner.execute(input).await;
                 drop(fetch);
-                while matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
+                // A fetch its reader has begun and does not poll, waiting for
+                // another, is never answered: it holds the round up no longer
+                // than any other takes to be.
+                for _ in 0..GATHER * 16 {
+                    if !matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
+                        break;
+                    }
                     yield_once().await;
                 }
                 output

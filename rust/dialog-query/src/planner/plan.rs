@@ -26,8 +26,9 @@ use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
+use futures::channel::oneshot;
 use futures_util::TryStreamExt;
-use futures_util::future::try_join_all;
+use futures_util::future::{Either, select, try_join_all};
 use futures_util::stream;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -468,6 +469,11 @@ const BULK_NEGATION: usize = 16;
 /// beside the candidates and probing them is the cheaper join.
 const BULK_NEGATION_READ_FACTOR: usize = 16;
 
+/// Rows a bulk read of one relation of a negated concept may take per
+/// candidate while the candidates are already probed: what it reads for
+/// nothing at most, where the probes finish first.
+const BULK_NEGATION_READ_BESIDE: usize = 128;
+
 fn negate<'a, Env, M: Selection + 'a>(
     inner: Plan,
     selection: M,
@@ -510,18 +516,18 @@ where
                 })
                 .collect();
             let asked = relations.into_iter().map(|relation| {
-                let seeds: Vec<Result<Match, EvaluationError>> = candidates
+                let seeds = candidates
                     .iter()
-                    .map(|candidate| Ok((**candidate).clone().within(candidate.clone())))
+                    .map(|candidate| (**candidate).clone().within(candidate.clone()))
                     .collect();
-                // Boxed, as the rows of the inner plan are below.
-                let passing: Pin<Box<dyn Selection + 'a>> = Box::pin(
-                    relation.evaluate_within(stream::iter(seeds), env, descent.clone()),
-                );
-                callers(passing)
+                negate_beside(relation, seeds, env, descent.clone())
             });
-            let passed: HashSet<usize> =
-                try_join_all(asked).await?.into_iter().flatten().collect();
+            let mut passed: HashSet<usize> = HashSet::new();
+            for mut candidate in try_join_all(asked).await?.into_iter().flatten() {
+                if let Some(caller) = candidate.take_caller() {
+                    passed.insert(Arc::as_ptr(&caller) as usize);
+                }
+            }
             for candidate in candidates {
                 if passed.contains(&(Arc::as_ptr(&candidate) as usize)) {
                     yield Arc::try_unwrap(candidate).unwrap_or_else(|shared| (*shared).clone());
@@ -530,7 +536,7 @@ where
             return;
         }
         let bulk = if candidates.len() >= BULK_NEGATION {
-            negate_in_bulk(&inner, &candidates, env, &descent).await?
+            negate_in_bulk(&inner, &candidates, env, &descent, None).await?
         } else {
             None
         };
@@ -541,44 +547,93 @@ where
             return;
         }
 
-        // A negated premise gives its variables no type, so a candidate
-        // may hold a number where the premise reads by an entity. Reading
-        // by it would fail. It names nothing, so nothing matches it: the
-        // candidate passes without being read. (The bulk read above binds
-        // nothing, so it reads by no candidate's value.)
-        let checks = inner.slot_checks();
-        let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
-        let kept = callers.clone();
-        // Box both streams: `Plan::Negate` calls back into
-        // `Plan::evaluate`, so the inner stream's type would otherwise
-        // be infinitely self-referential. Erasing them to trait objects
-        // breaks the recursion.
-        let seeds: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
-                candidate.share();
-                let readable = checks.iter().all(|check| check.admits(&candidate));
-                let seed = readable.then(|| candidate.clone());
-                let caller = Arc::new(candidate);
-                kept.lock().expect("negation lock").push(caller.clone());
-                Some(Ok(seed?.within(caller)))
-            })));
-        let output: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(inner.evaluate_within(seeds, env, descent));
-        tokio::pin!(output);
-        let mut matched: HashSet<usize> = HashSet::new();
-        while let Some(result) = output.try_next().await? {
-            let mut result = result;
-            if let Some(caller) = result.take_caller() {
-                matched.insert(Arc::as_ptr(&caller) as usize);
-            }
+        for candidate in negate_each(inner, candidates, env, descent).await? {
+            yield candidate;
         }
-        let callers = mem::take(&mut *callers.lock().expect("negation lock"));
-        for caller in callers {
-            if matched.contains(&(Arc::as_ptr(&caller) as usize)) {
-                continue;
-            }
-            yield Arc::try_unwrap(caller).unwrap_or_else(|shared| (*shared).clone());
+    }
+}
+
+/// The candidates that pass `inner`'s negation, each asked on its own
+/// behalf, all of them at once.
+async fn negate_each<'a, Env>(
+    inner: Plan,
+    candidates: Vec<Match>,
+    env: &'a Env,
+    descent: Descent<'a>,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    // A negated premise gives its variables no type, so a candidate
+    // may hold a number where the premise reads by an entity. Reading
+    // by it would fail. It names nothing, so nothing matches it: the
+    // candidate passes without being read. (The bulk read above binds
+    // nothing, so it reads by no candidate's value.)
+    let checks = inner.slot_checks();
+    let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept = callers.clone();
+    // Box both streams: `Plan::Negate` calls back into
+    // `Plan::evaluate`, so the inner stream's type would otherwise
+    // be infinitely self-referential. Erasing them to trait objects
+    // breaks the recursion.
+    let seeds: Pin<Box<dyn Selection + 'a>> = Box::pin(stream::iter(
+        candidates.into_iter().filter_map(move |mut candidate| {
+            candidate.share();
+            let readable = checks.iter().all(|check| check.admits(&candidate));
+            let seed = readable.then(|| candidate.clone());
+            let caller = Arc::new(candidate);
+            kept.lock().expect("negation lock").push(caller.clone());
+            Some(Ok(seed?.within(caller)))
+        }),
+    ));
+    let output: Pin<Box<dyn Selection + 'a>> = Box::pin(inner.evaluate_within(seeds, env, descent));
+    tokio::pin!(output);
+    let mut matched: HashSet<usize> = HashSet::new();
+    while let Some(result) = output.try_next().await? {
+        let mut result = result;
+        if let Some(caller) = result.take_caller() {
+            matched.insert(Arc::as_ptr(&caller) as usize);
         }
+    }
+    let callers = mem::take(&mut *callers.lock().expect("negation lock"));
+    Ok(callers
+        .into_iter()
+        .filter(|caller| !matched.contains(&(Arc::as_ptr(caller) as usize)))
+        .map(|caller| Arc::try_unwrap(caller).unwrap_or_else(|shared| (*shared).clone()))
+        .collect())
+}
+
+/// The candidates that pass `inner`'s negation, one relation of several
+/// asked at once. Where a relation alone would be given up as large and the
+/// candidates probed, they are, and the read goes on beside them for
+/// [`BULK_NEGATION_READ_BESIDE`]: whichever ends first answers. So it takes
+/// no longer than the negation of the relation alone, and a relation that
+/// is not much larger costs a few reads in place of one for each candidate.
+async fn negate_beside<'a, Env>(
+    inner: Plan,
+    candidates: Vec<Match>,
+    env: &'a Env,
+    descent: Descent<'a>,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    if candidates.len() < BULK_NEGATION {
+        return negate_each(inner, candidates, env, descent).await;
+    }
+    let (large, probe) = oneshot::channel();
+    let each = async {
+        // Dropped where the relation cannot be read at once.
+        let _ = probe.await;
+        negate_each(inner.clone(), candidates.clone(), env, descent.clone()).await
+    };
+    let whole = negate_in_bulk(&inner, &candidates, env, &descent, Some(large));
+    match select(Box::pin(whole), Box::pin(each)).await {
+        Either::Left((passing, each)) => match passing? {
+            Some(passing) => Ok(passing),
+            None => each.await,
+        },
+        Either::Right((passing, _)) => passing,
     }
 }
 
@@ -601,22 +656,9 @@ fn relations(inner: &Plan, candidates: &[Match]) -> Option<Vec<Plan>> {
             ranges: None,
             ..header.clone()
         };
-        Plan::Negate(header.clone(), Box::new(Plan::Concept(header, relation)))
+        Plan::Concept(header, relation)
     };
     Some(relations.into_iter().map(step).collect())
-}
-
-/// The caller of each row `rows` yields, by its address.
-async fn callers<'a>(
-    mut rows: Pin<Box<dyn Selection + 'a>>,
-) -> Result<Vec<usize>, EvaluationError> {
-    let mut callers = Vec::new();
-    while let Some(mut row) = rows.try_next().await? {
-        if let Some(caller) = row.take_caller() {
-            callers.push(Arc::as_ptr(&caller) as usize);
-        }
-    }
-    Ok(callers)
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
@@ -630,6 +672,7 @@ async fn negate_in_bulk<'a, Env>(
     candidates: &[Match],
     env: &'a Env,
     descent: &Descent<'a>,
+    mut large: Option<oneshot::Sender<()>>,
 ) -> Result<Option<Vec<Match>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -688,12 +731,21 @@ where
         plan.evaluate_within(Match::new().seed(), env, descent.clone());
     tokio::pin!(output);
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
+    let beside = match large {
+        Some(_) => candidates.len().saturating_mul(BULK_NEGATION_READ_BESIDE),
+        None => limit,
+    };
     let mut read = 0usize;
     let mut present: HashSet<Vec<u8>> = HashSet::new();
     while let Some(row) = output.try_next().await? {
         read += 1;
-        if read > limit {
+        if read > beside {
             return Ok(None);
+        }
+        if read > limit
+            && let Some(large) = large.take()
+        {
+            let _ = large.send(());
         }
         if let Some(found) = key(&row) {
             present.insert(found);
