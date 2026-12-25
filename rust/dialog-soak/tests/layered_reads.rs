@@ -452,6 +452,10 @@ const OTHERS: [Others; 4] = [
     (8, 60, [(4, 18), (3, 37)]),
 ];
 
+/// The rules nothing reaches that each of eight layers is given more of: 400
+/// over them all.
+const MORE: usize = 50;
+
 /// The round trips of a cold read do not follow how many layers the stack
 /// has, and it asks for no more than it did when it asked them in turn.
 #[tokio::test(start_paused = true)]
@@ -485,6 +489,19 @@ async fn it_reads_its_layers_together() -> Result<()> {
             if cost.trips > trips || cost.requests > requests {
                 over.push(format!("{case}, at most {trips} and {requests}"));
             }
+        }
+    }
+    // What is asked ahead follows the layers and the rules the read reaches,
+    // and not the rules held: 400 more that nothing reaches cost no round trip
+    // and no request.
+    let (layers, others, most) = OTHERS[3];
+    let site = site(layers, others + MORE).await?;
+    for (ahead, (trips, requests)) in [false, true].into_iter().zip(most) {
+        let cost = cost(&site, layers, Read::Derived, ahead).await?;
+        let case = format!("400 rules more, ahead {ahead}: {cost:?}");
+        println!("{case}");
+        if (cost.trips, cost.requests) != (trips, requests) {
+            over.push(format!("{case}, exactly {trips} and {requests}"));
         }
     }
     assert!(over.is_empty(), "{over:#?}");
