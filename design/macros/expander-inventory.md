@@ -353,12 +353,43 @@ the process to fill.
   the document. The look for shapes hands on what it compiled. Reading a
   rule went from 8.9 M to 7.5, and storing one from 38 M to 33.
 
-**The growing chain within a first check** is as it was: five steps read 15
-rules where there are five, 132 M of the first check's 204. Read once each
-they would be about 35 M, by what a rule of the 20 words takes (6.3 M).
-
 What a later check of 20 words still spends: 27 M finding the rules on the
 branch, 26 M checking what the forms come to, 5 M expanding.
+
+### A chain, read once
+
+`syntax_rules/ahead.rs`, on `1bbe349e9`. A template says which operators it
+can write, so before any rule is read those are looked up, and those their
+templates write, and the whole set is read once. The same documents, 100 rules
+stored, in instructions:
+
+| Document | First check, by steps | First check, read once | Each after it, before | Now |
+|---|---|---|---|---|
+| a chain of 5 words | 203 M | 77 M | 28 M | 24 M |
+| 20 words, no chain | 238 M | 238 M | 63 M | 63 M |
+| one word, whose other shape writes 5 words never reached | 46 M | 81 M | 19 M | 26 M |
+
+By the clock the chain's first check is 17 ms, from 43 to 64.
+
+- **It costs where a template writes what no form comes to**: about 7 M a
+  rule in the first check, and 1.4 M in each later one, which looks them up
+  and copies what it found. A step of a chain costs about 30 M more read by
+  steps, so it loses where a document leaves unreached more than four rules for
+  each step it takes.
+- **An unreached rule may change nothing.** What the rules an author's
+  relation joins say is found with them, so no other rule is lowered
+  differently. Two things could differ, and where either can the answer is
+  not used and the rules are read by steps: a rule that reads what others
+  conclude of a form, which any rule may change, and a rule the driver
+  refuses, which may put another out. With every rule reached neither
+  matters, and the answer stands.
+- **A lookup that fails** may be of a word no form comes to, so it fails no
+  check: the rules are read by steps, and only a lookup those need is an
+  error.
+- More than 256 rules are read by steps, since no set of more is held.
+
+The other way was to read by steps and keep each step's set, which costs the
+chain its first check. That is what it was.
 
 ### A caution
 

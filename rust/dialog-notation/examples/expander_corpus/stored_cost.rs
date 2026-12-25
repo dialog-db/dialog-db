@@ -12,7 +12,8 @@
 //!
 //! The document is `none`, no stored word; a number, as many words, one form
 //! each; `chain`, one form whose expansion takes five rules one after
-//! another; or `sets`, documents of 20 other words each, to tell what the
+//! another; `spare`, one form that comes to a fact, by a word another rule of
+//! which writes five that the document never comes to; or `sets`, documents of 20 other words each, to tell what the
 //! rules held take. `step_first` is the first check and `step_check` those
 //! after it.
 
@@ -55,7 +56,14 @@ fn rules(count: usize) -> String {
         };
         taken(format!("app/chain{at}"), made)
     });
-    words.chain(chain).collect()
+    // A word with a second shape, which comes to words no document here uses.
+    let spare = "(deduce {:when #{(?f :syntax/form `(app/spare ?who {:a ?what}))}
+           :assert #{(?f :syntax/expansion* `(app/w1 ?who (app/w2 (app/w3 (app/w4 (app/w5 ?what))))))}})\n";
+    let spare = [
+        taken("app/spare".into(), "(assert (?who :app/r0 ?what))".into()),
+        spare.into(),
+    ];
+    words.chain(chain).chain(spare).collect()
 }
 
 /// One form of each word of `words`.
@@ -108,6 +116,7 @@ pub fn run(count: usize, kind: &str) -> Result<()> {
     let documents: Vec<String> = match kind {
         "none" => vec![claims() + "(assert (person:0 :app/r0 \"hello\"))"; 3],
         "chain" => vec![claims() + "(app/chain0 person:0 \"hello\")"; 3],
+        "spare" => vec![claims() + "(app/spare person:0 \"hello\")"; 3],
         "sets" => (0..count / WORDS)
             .map(|set| uses(set * WORDS..(set + 1) * WORDS))
             .collect(),

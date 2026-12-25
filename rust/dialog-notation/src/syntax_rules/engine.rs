@@ -2628,6 +2628,13 @@ impl Rules {
             .expect("a site is a part of its form")
             .clone();
         named_apart(&mut made, || walk.tag(written, &place, count))?;
+        // A select is compiled as it is written, a fact of several relations
+        // whole, and no set stands in one for its facts.
+        if walk.forms[within].applies() == Some("select")
+            && let Some(fact) = phase::read::one_fact(&made)
+        {
+            made = fact;
+        }
         through.push(rule);
         walk.through.push(rule);
         if made == node || seen.contains(&made) {

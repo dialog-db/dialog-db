@@ -108,8 +108,8 @@ names is known when the rule is stored, and it stands in the value.
     nothing said. No rule is looked up for such an operator either. Not taken:
     reserving `view/` alone, since reserving another later would set aside rules
     that worked.
-11. **What cannot be read is set aside, a newer version too. [mine, his to
-    decide]** Every other rule keeps working, and the operator's rules that this
+11. **What cannot be read is set aside, a newer version too.
+    [his, 2026-12-25 20:39Z]** Every other rule keeps working, and the operator's rules that this
     release can read still apply. `SyntaxRules::unread` says which rules an
     operator leads to that were set aside, so a compile can warn. The cost: two
     releases can compile one form two ways. The alternative is to refuse the
@@ -268,4 +268,3 @@ A form that several rules refuse has a code only where all say the same one.
   so a warning tells a stored one by the relation it concludes and its entity.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
-- **What a newer version does** (call 11) is the maintainer's to decide.

@@ -42,6 +42,7 @@ use dialog_query::definition::{Definition, Member, Pick, Premise, The};
 
 use dialog_repository::SyntaxRules;
 
+use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
@@ -203,7 +204,24 @@ pub(super) struct Evaluated {
 }
 
 /// [`expand_stored`], with the rules that made what the forms come to.
+///
+/// The rules of every word the forms can come to are read once, where that is
+/// known to give what [`by_steps`] does ([`ahead`]).
 pub(super) async fn evaluate<E: Reader>(
+    forms: &[Syntax],
+    rules: &mut SyntaxRules,
+    approvals: &Approvals<'_>,
+    env: &E,
+) -> Result<Evaluated, Error> {
+    match ahead::evaluated(forms, rules, approvals, env).await? {
+        Some(evaluated) => Ok(evaluated),
+        None => by_steps(forms, rules, approvals, env).await,
+    }
+}
+
+/// [`evaluate`], the rules of a word read once a form is known to come to one
+/// that applies it, and all of them read again beside them.
+pub(super) async fn by_steps<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
     approvals: &Approvals<'_>,

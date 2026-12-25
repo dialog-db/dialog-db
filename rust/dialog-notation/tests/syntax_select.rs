@@ -7,7 +7,7 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Checked, Error, Severity, Step, apply, syntax_rules};
+use dialog_notation::{Analyzer, Checked, Error, Segment, Severity, Step, apply, syntax_rules};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
 #[cfg(target_arch = "wasm32")]
@@ -390,5 +390,99 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     let mut titles = TITLES[..3].to_vec();
     titles.sort();
     assert_eq!(rows, titles);
+    Ok(())
+}
+
+/// A form that expands to one fact of several relations answers in a select
+/// as the fact does: held, reported, under `unless`, and as one of two
+/// expansions.
+#[dialog_common::test]
+async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
+    let rules = "(deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax/form `(app/both ?t)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/title ?x :todo/done true))
+                   (?f :syntax/form `(app/listed ?t ?x)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax/form `(app/either ?t)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/exact 5))
+                   (?f :syntax/form `(app/either ?t)))";
+    for (form, fact) in [
+        (
+            "(select (?t :todo/title ?x) (app/both ?t))",
+            "(select (?t :todo/title ?x) (?t :todo/done true :todo/dropped true))",
+        ),
+        (
+            "(select (?t :todo/title ?x) (unless (app/both ?t)))",
+            "(select (?t :todo/title ?x) (unless (?t :todo/done true :todo/dropped true)))",
+        ),
+        (
+            "(select (app/listed ?t ?x))",
+            "(select (?t :todo/title ?x :todo/done true))",
+        ),
+    ] {
+        let (formed, warned) = asked(&format!("{rules}{form}")).await?;
+        let (written, _) = asked(fact).await?;
+        assert!(written.iter().any(|rows| !rows.is_empty()), "{fact}");
+        assert_eq!(warned, 0, "{form}");
+        assert_eq!(formed, written, "{form}");
+    }
+    let (answers, warned) = asked(&format!(
+        "{rules}(select (?t :todo/title ?x) (app/either ?t))"
+    ))
+    .await?;
+    // t:3 is done and dropped, and t:2 has the size.
+    let rows = vec![TITLES[1].to_string(), TITLES[2].to_string()];
+    assert_eq!(answers, [rows]);
+    assert_eq!(warned, 1);
+    Ok(())
+}
+
+/// A form that reads what a macro of an earlier document declares, or reads
+/// by one, stands beside a refusal it is judged again for: the macro's use
+/// writes neither name.
+#[dialog_common::test]
+async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let earlier = "(claim (:c/base natural) :xyz.c/base)
+         (deduce {:when #{(?f :syntax/form `(app/mk ?a))}
+                  :assert #{(?f :syntax/expansion* `(claim (:k/made natural) :xyz.k/made))
+                            (?f :syntax/expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
+         (concept (?f :syntax/expansion* `(concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
+                  (?f :syntax/form `(app/rd ?a ?b)))";
+    let earlier = syntax_rules::check(&analyzer, &branch, earlier, &operator).await?;
+    assert_eq!(earlier.refusals().next(), None);
+    apply(&mut analyzer, &branch, &earlier, &operator).await?;
+    for (declares, reader) in [
+        (
+            "(app/mk :k/other)",
+            "(concept (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
+        ),
+        (
+            "(app/mk :k/other)",
+            "(select (?x :c/two ?v) (?x :k/made ?v))",
+        ),
+        (
+            "(claim (:k/told natural) :xyz.k/told)",
+            "(app/rd :c/reader :c/two)",
+        ),
+    ] {
+        let text = format!(
+            "{declares}
+             (concept (?x :c/two ?v) (?x :c/nowhere ?v))
+             (concept (?x :c/two ?v) (?x :c/base ?v))
+             {reader}"
+        );
+        let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refused.as_slice(), [refusal]
+                if refusal.path[..1] == [Segment::Item(1)]
+                    && refusal.message.starts_with(":c/nowhere ")),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }

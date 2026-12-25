@@ -189,6 +189,41 @@ fn operator(shape: &Shape) -> Option<String> {
     }
 }
 
+/// Each operator that a list in `shape` opens with, at any depth.
+fn made(shape: &Shape, operators: &mut BTreeSet<String>) {
+    operators.extend(operator(shape));
+    match shape {
+        Shape::Term(Term::Constant(value)) => made_in(value, operators),
+        Shape::Term(_) => {}
+        Shape::Record { entries, .. } => {
+            for (_, part) in entries {
+                made(part, operators);
+            }
+        }
+        Shape::Tuple(Items { first, .. }) | Shape::List(Items { first, .. }) => {
+            first.iter().for_each(|part| made(part, operators));
+        }
+        Shape::Optional(part) | Shape::Spread(part) => made(part, operators),
+        Shape::Set(parts) => parts.iter().for_each(|part| made(part, operators)),
+    }
+}
+
+/// [`made`], of the parts of a constant.
+fn made_in(value: &Value, operators: &mut BTreeSet<String>) {
+    let Value::Composite(held) = value else {
+        return;
+    };
+    let parts: Vec<Value> = match held.is_map() {
+        true => (held.entries())
+            .flat_map(|(key, value)| [key.clone(), value])
+            .collect(),
+        false => held.items().collect(),
+    };
+    for part in parts {
+        made(&Shape::Term(Term::Constant(part)), operators);
+    }
+}
+
 /// The relation `the` names; for an entry of a keyed collection its domain
 /// stands for each of them, which no rule about syntax reads.
 fn relation(the: &The) -> Option<&Relation> {
@@ -312,6 +347,22 @@ impl SyntaxRule {
     /// The operators of the forms it reads that must be there.
     pub fn operators(&self) -> &BTreeSet<String> {
         &self.operators
+    }
+
+    /// The operators, Dialog's own left out, that the templates of what it
+    /// concludes write. A form can come to one of another operator all the
+    /// same: a part it was written with, or an operator a variable holds.
+    pub fn makes(&self) -> BTreeSet<String> {
+        let mut operators = BTreeSet::new();
+        if let Definition::Deduce(Deduce { assert, .. }) = self.definition() {
+            for Write { is, .. } in assert {
+                if let Written::Each(shape) = is {
+                    made(shape, &mut operators);
+                }
+            }
+        }
+        operators.retain(|operator| !is_dialog_operator(operator));
+        operators
     }
 
     /// The relations of its author's it concludes.

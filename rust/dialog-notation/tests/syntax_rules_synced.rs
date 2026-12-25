@@ -23,7 +23,7 @@ use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
 use dialog_remote_fs::FsAddress;
-use dialog_repository::helpers::{Counting, Order};
+use dialog_repository::helpers::{Counting, Failing, Order};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
     helpers,
@@ -542,6 +542,61 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
         assert!(matches!(applied, Err(ApplyError::Refused(_))));
         assert_eq!(branch.revision(), before);
     }
+    Ok(())
+}
+
+/// A rule may write a word that a document never comes to. Where the rules of
+/// that word cannot be fetched, the document is checked without them, and says
+/// what it says where they can.
+#[dialog_common::test]
+async fn it_needs_no_rule_that_no_form_comes_to() -> Result<()> {
+    let origin = Origin::new().await?;
+    let greet = |word: &str| GREET.replace("app/greet ", &format!("{word} "));
+    // Another shape of `app/greet`, that comes to a word at the other end of
+    // the index.
+    let map = GREET
+        .replace("(app/greet ?who ?what)", "(app/greet ?who {:a ?what})")
+        .replace(
+            "(assert (?who :app/greeting ?what))",
+            "(zz/last ?who ?what)",
+        );
+    let mut every = vec![
+        stored(&tree(GREET)?, &[])?,
+        stored(&tree(&map)?, &[])?,
+        stored(&tree(&greet("zz/last"))?, &[])?,
+    ];
+    for at in 0..300 {
+        every.push(stored(&tree(&greet(&format!("app/w{at}")))?, &[])?);
+    }
+    let mut facts = Changes::new();
+    for rule in every {
+        rule.assert(&mut facts);
+    }
+    helpers::arrive(&origin.branch, &origin.writer, facts).await?;
+
+    let text = format!("{NAMES}\n{}", FORMS[0]);
+    let said = |checked: &Checked| format!("{:?} {:?}", checked.diagnostics(), checked.steps());
+    let (reader, branch) = origin.replica().await?;
+    let whole = Failing::new(reader);
+    let checked = check(&Analyzer::new()?, &branch, &text, &whole).await?;
+    assert!(checked.diagnostics().is_empty());
+    let expected = said(&checked);
+
+    let mut without = 0;
+    for node in whole.asked() {
+        let (reader, branch) = origin.replica().await?;
+        let failing = Failing::new(reader);
+        failing.fail(node);
+        match check(&Analyzer::new()?, &branch, &text, &failing).await {
+            Ok(checked) if failing.failed() > 0 => {
+                assert_eq!(said(&checked), expected);
+                without += 1;
+            }
+            Ok(checked) => assert_eq!(said(&checked), expected),
+            Err(error) => assert!(matches!(error, Error::Read(_)), "{error}"),
+        }
+    }
+    assert!(without > 0, "every block that was read was needed");
     Ok(())
 }
 
