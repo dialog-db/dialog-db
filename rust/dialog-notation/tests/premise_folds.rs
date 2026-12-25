@@ -10,7 +10,8 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 

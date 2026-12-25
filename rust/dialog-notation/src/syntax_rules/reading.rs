@@ -148,7 +148,7 @@ mod tests {
     use dialog_storage::provider::storage::VolatileSpace;
 
     use super::super::stored::{attributes, defined, stored};
-    use super::super::{check_on, lower};
+    use super::super::{check, lower};
     use super::*;
     use crate::{Analyzer, Syntax, apply, phase};
 
@@ -204,7 +204,7 @@ mod tests {
 
     async fn run(branch: &Branch, text: &str, env: &Env) -> Result<()> {
         let mut analyzer = Analyzer::new()?;
-        let checked = check_on(&analyzer, branch, text, env).await?;
+        let checked = check(&analyzer, branch, text, env).await?;
         apply(&mut analyzer, branch, &checked, env).await?;
         Ok(())
     }
@@ -224,7 +224,7 @@ mod tests {
     /// Everything a check says of `text`: what it warns and refuses, what it
     /// compiles to and which rule concluded what.
     async fn said(branch: &Branch, text: &str, env: &Env) -> Result<[String; 3]> {
-        let checked = check_on(&Analyzer::new()?, branch, text, env).await?;
+        let checked = check(&Analyzer::new()?, branch, text, env).await?;
         Ok([
             format!("{:#?}", checked.diagnostics()),
             format!("{:#?}", checked.steps()),

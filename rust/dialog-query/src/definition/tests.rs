@@ -300,6 +300,7 @@ fn it_holds_every_value_as_a_constant() {
             Shape::Tuple(items(vec![constant(), variable("1")])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
+                each: None,
                 rest: None,
             },
             Shape::Optional(Box::new(constant())),
@@ -386,9 +387,10 @@ fn it_says_where_the_type_of_a_part_goes() {
     }
 }
 
-/// What the grammar is to have is refused as newer, and not as malformed.
+/// What a pattern may be written with and a stored rule cannot say is refused
+/// as that, and not as malformed.
 #[dialog_common::test]
-fn it_says_that_a_part_is_newer() {
+fn it_says_that_a_part_cannot_be_said() {
     for (is, has) in [
         ("[?1 ... ?2 ?3]", "items after the rest"),
         ("[?1 ... _ 3]", "items after the rest"),
@@ -399,7 +401,7 @@ fn it_says_that_a_part_is_newer() {
     ] {
         let refused = Definition::read(&reading(is));
         assert!(
-            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
             "{is}: {refused:?}"
         );
     }
@@ -498,7 +500,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
     for (is, part) in [
         ("(f 1)", Part::Shape),
         ("()", Part::Shape),
-        ("(count ?1)", Part::Shape),
+        ("(count 1)", Part::Fold),
         ("#{1}", Part::Shape),
         ("(quote)", Part::Shape),
         ("(unquote ?1)", Part::Shape),
@@ -520,7 +522,6 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
-        ("`#{1}", Part::Shape),
         ("`(1 ?)", Part::Term),
     ] {
         expected(reading(is), part);
@@ -659,6 +660,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         let entry = |name: &str| (Value::String("a".into()), variable(name));
         fact.is = Shape::Record {
             entries: vec![entry("1"), entry("2")],
+            each: None,
             rest: None,
         }
     });
@@ -667,6 +669,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         with(&|fact, _| {
             fact.is = Shape::Record {
                 entries: vec![(symbol("..."), variable("1"))],
+                each: None,
                 rest: None,
             }
         }),

@@ -39,9 +39,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Value;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{Rule, Rules};
 use dialog_notation::store::Read as _;
-use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, apply, check, read};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, apply, read};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::AttributeDescriptor;

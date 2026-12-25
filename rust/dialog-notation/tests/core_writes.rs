@@ -8,7 +8,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Segment, Step};
 
 #[path = "support/session.rs"]
 mod session;

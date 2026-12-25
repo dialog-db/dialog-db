@@ -5,7 +5,8 @@
 //! checked.
 
 use anyhow::{Result, bail};
-use dialog_notation::{Analyzer, CollectedError, Error, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, CollectedError, Error, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::SetPatternError;
 

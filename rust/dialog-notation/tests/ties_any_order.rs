@@ -12,7 +12,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, bail};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -906,9 +907,9 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
                 let premises = [body[a], body[b], body[c]].join(" ");
                 let text = form.replace("BODY", &premises);
                 let mut analyzer = dialog_notation::Analyzer::new()?;
-                let claimed = dialog_notation::check(&analyzer, claims);
+                let claimed = dialog_notation::compiler::check(&analyzer, claims);
                 analyzer.applied(&claimed);
-                let checked = dialog_notation::check(&analyzer, &text);
+                let checked = dialog_notation::compiler::check(&analyzer, &text);
                 let refused = checked.refusals().next().map(|said| said.refusal.clone());
                 match refused {
                     Some(Some(Error::Refused(why))) => said.insert(why),

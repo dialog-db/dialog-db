@@ -30,8 +30,10 @@
 //! [`check`](check()) reads a document and says everything wrong with
 //! it, each [`Diagnostic`] with where it is; a document with a refusal
 //! in it is refused whole ([`check_forms`] refuses form by form).
-//! With the `repository` feature, [`apply`](apply()) runs what `check`
-//! gave on a branch:
+//! It takes the branch the document is for, since what a form means may be
+//! said by a rule about syntax that the branch stores; a caller with no
+//! branch says so ([`StoredRules::None`]). [`apply`](apply()) runs what
+//! `check` gave on the branch. All of them take the `repository` feature:
 //!
 //! ```
 //! # use dialog_notation::{Analyzer, apply, check};
@@ -44,6 +46,7 @@
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
 //!     &analyzer,
+//!     &branch,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -52,7 +55,9 @@
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
 //!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
-//! );
+//!     &operator,
+//! )
+//! .await?;
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! // From here on, documents may use what this one defines.
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
@@ -175,7 +180,7 @@
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
 //! # let mut analyzer = Analyzer::new()?;
-//! # let checked = check(&analyzer, document);
+//! # let checked = check(&analyzer, &branch, document, &operator).await?;
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
@@ -203,6 +208,8 @@
 mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
+// Without the repository nothing in the crate checks a document.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
 mod compile;
 mod data;
@@ -234,7 +241,7 @@ pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
     apply, stage,
 };
-pub use check::{Checked, check, check_forms, check_trees};
+pub use check::Checked;
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
@@ -244,6 +251,8 @@ pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
 pub use syntax::{Parameters, Said, Syntax};
+#[cfg(feature = "repository")]
+pub use syntax_rules::{StoredRules, check, check_forms, check_trees};
 pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
@@ -263,6 +272,15 @@ pub use written::{Comment, Note, Path, Point, Segment, Slot, Span, Written};
 #[cfg(feature = "inspect")]
 pub fn name_sites_with(length: usize) {
     compile::SITE_LENGTH.with(|held| held.set(length));
+}
+
+/// For tests only: the compiler under [`check`](check()), with no branch and
+/// nothing to wait for. It is what is left of a document once the rules about
+/// syntax are done with it, and it still reads those a text defines by the
+/// expander they replace. Only with the `inspect` feature.
+#[cfg(feature = "inspect")]
+pub mod compiler {
+    pub use crate::check::{check, check_forms, check_trees};
 }
 
 /// For tests only: laying a rule on the overlay on this thread fails at
