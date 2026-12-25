@@ -361,6 +361,7 @@ fn word(error: &Error) -> &str {
         Error::Subjectless(_) => "subjectless",
         Error::Refused(_) => "refused",
         Error::SetPattern(..) => "set-pattern",
+        Error::Collected(_) => "collected-variable",
         Error::Unplaced(_) => "unplaced",
         Error::Sent(_) => "sent",
         Error::UnknownLayer(..) => "unknown-layer",

@@ -500,6 +500,75 @@ impl Pattern {
         }
     }
 
+    /// Every leaf of this pattern beside its place: what tells one place
+    /// of the pattern from another, whatever its variables are called.
+    ///
+    /// A leaf's place is its number among the leaves ([`Self::terms`]),
+    /// but inside the set of what its parts are ([`SetPattern::of`]).
+    /// Such a set keeps its parts by how each is written, names among it,
+    /// so another naming puts `#{?a ?b}` in another order. Its parts are
+    /// told apart by what they are with no variable named, and those that
+    /// are then alike share their places.
+    pub(crate) fn places(&self) -> Vec<(String, &Term<Any>)> {
+        let mut placed = Vec::new();
+        self.place("", &mut 0, &mut placed);
+        placed
+    }
+
+    fn place<'a>(
+        &'a self,
+        within: &str,
+        next: &mut usize,
+        placed: &mut Vec<(String, &'a Term<Any>)>,
+    ) {
+        fn leaf<'a>(
+            term: &'a Term<Any>,
+            within: &str,
+            next: &mut usize,
+            placed: &mut Vec<(String, &'a Term<Any>)>,
+        ) {
+            placed.push((format!("{within}{next}"), term));
+            *next += 1;
+        }
+        match self {
+            Pattern::Term(term) => leaf(term, within, next, placed),
+            Pattern::Map(map) => {
+                for (_, pattern) in &map.entries {
+                    pattern.place(within, next, placed);
+                }
+                if let Some(rest) = map.rest() {
+                    leaf(rest, within, next, placed);
+                }
+            }
+            Pattern::List(list) => {
+                for pattern in &list.items {
+                    pattern.place(within, next, placed);
+                }
+                match (list.each(), list.run()) {
+                    (Some(each), _) => each.place(within, next, placed),
+                    (None, Some(run)) => leaf(run, within, next, placed),
+                    (None, None) => {}
+                }
+                for pattern in list.after() {
+                    pattern.place(within, next, placed);
+                }
+            }
+            Pattern::Set(set) if set.is_built() => {
+                let at = *next;
+                *next += 1;
+                for (kind, part) in set.kinds() {
+                    part.pattern()
+                        .place(&format!("{within}{at}/{kind}."), &mut 0, placed);
+                }
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    part.pattern().place(within, next, placed);
+                }
+            }
+        }
+    }
+
     /// The names of the variables inside this pattern, each once, in
     /// the order they are first written in.
     pub fn variables(&self) -> Vec<&str> {
@@ -603,12 +672,10 @@ impl Pattern {
     }
 
     /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// that may be absent, named or not: a member the map may not hold.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
         }
     }
@@ -988,6 +1055,9 @@ impl Pattern {
                         ([value], _) => value,
                         // An optional member the map does not hold is
                         // absent: bound so, or already bound so.
+                        // One that names nothing, a variable the rule
+                        // reads nowhere else, binds nothing.
+                        ([], Some(term)) if term.is_blank() => continue,
                         ([], Some(term)) => {
                             match row.lookup(term) {
                                 Ok(Binding::Absent) => {}

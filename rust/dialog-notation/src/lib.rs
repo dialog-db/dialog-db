@@ -239,6 +239,7 @@ pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, L
 pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
+pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
 pub use syntax::{Parameters, Said, Syntax};
@@ -328,6 +329,8 @@ impl Error {
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::SetPattern(a, why) => Error::SetPattern(say(&a), why),
+            // The parts are shown as written.
+            Error::Collected(why) => Error::Collected(why),
             // The code is the author's, as written.
             Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -942,6 +945,12 @@ pub enum Error {
     /// ([`dialog_query::SetPatternError`]).
     #[error("{0}: {1}")]
     SetPattern(String, dialog_query::SetPatternError),
+    /// A rule uses a variable of `... PATTERN`, which holds what it took
+    /// of each member, for something other than writing it back under
+    /// `...` in what the rule concludes ([`CollectedError`]). It is
+    /// refused where the rule is written.
+    #[error("{0}")]
+    Collected(CollectedError),
     /// A rule about syntax refused a form with the code its author chose,
     /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
     /// colon, `svg/unknown-element`, and what was said. A caller matches

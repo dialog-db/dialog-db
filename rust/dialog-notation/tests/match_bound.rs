@@ -32,13 +32,13 @@ use dialog_query::SetPatternError;
 /// How many keys a costly rule looks for that no form here has.
 const ABSENT: usize = 2_000;
 
-/// `count` entries of a map pattern, each a key no form here has under a
-/// blank. A key a map leaves out matches a blank, once it has been
+/// `count` entries of a map pattern, each a key no form here has, marked
+/// as one it may leave out. Such a key is found missing once it has been
 /// compared with every key the map has, so a pattern of these against a
 /// map of `n` entries burns `count` times `n` comparisons.
 fn absent(count: usize) -> String {
     (0..count)
-        .map(|at| format!(":p{at} _"))
+        .map(|at| format!(":p{at} (option _)"))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -99,8 +99,9 @@ fn set_rule(word: &str, pattern: &str) -> String {
 
 /// A set pattern whose parts were tried every way against a set's
 /// members, four million ways for six variables against twelve members,
-/// is refused where its rule is defined: its parts do not say which of
-/// them holds a member. No use of it is matched at all, so none is
+/// is refused where its rule is defined: a part that takes a member by a
+/// variable is written after `...`, and two such parts do not say which
+/// of them holds a member. No use of it is matched at all, so none is
 /// refused as `Endless`: each is a form no rule expands.
 #[dialog_common::test]
 fn it_refuses_where_it_is_defined_a_set_pattern_that_was_tried_every_way() -> Result<()> {
@@ -109,6 +110,7 @@ fn it_refuses_where_it_is_defined_a_set_pattern_that_was_tried_every_way() -> Re
         "?a ?b",
         "[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r",
         "?a ?b ?c ?d \"zz-never\"",
+        "... ?a ... ?b \"zz-never\"",
     ] {
         let refused = refusals(&format!(
             "{}\n(app/tried #{{1 2 3 4 5 6 7 8 9 10 11 12}})",
@@ -118,7 +120,11 @@ fn it_refuses_where_it_is_defined_a_set_pattern_that_was_tried_every_way() -> Re
             matches!(
                 refused.as_slice(),
                 [
-                    Error::SetPattern(_, SetPatternError::EqualSpecificity { .. }),
+                    Error::SetPattern(
+                        _,
+                        SetPatternError::VariablePart { .. }
+                            | SetPatternError::EqualSpecificity { .. }
+                    ),
                     Error::Unknown(_)
                 ]
             ),
@@ -172,7 +178,7 @@ fn it_parts_a_set_of_large_members_in_one_pass() -> Result<()> {
         .join(" ");
     let refused = refusals(&format!(
         "{}\n(app/large #{{{members}}})",
-        set_rule("app/large", "... [?at ?list] (:never ?g)")
+        set_rule("app/large", "... [?at ?list] (:never 1)")
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Unknown(_)]),
@@ -186,17 +192,14 @@ fn it_parts_a_set_of_large_members_in_one_pass() -> Result<()> {
 }
 
 /// What a match walks is paid for, not only the members it asks: a
-/// member pattern of 2,000 variables asked of 3,000 members it does not
-/// fit is refused as `Endless` once its work is spent; it does not run on
+/// member pattern of 2,000 parts under a key that may be left out, asked
+/// of 3,000 members that leave it out and do not fit is refused as `Endless` once its work is spent; it does not run on
 /// (it ran for 6 seconds when only tries were counted).
 #[dialog_common::test]
 fn it_refuses_a_match_whose_pattern_costs_past_its_work() -> Result<()> {
-    let fields = (1..=2000)
-        .map(|n| format!("?v{n}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let fields = vec!["_"; 2000].join(" ");
     let wide = format!(
-        r#"(deduce {{:when   #{{(?form :syntax/form `(app/wide #{{?a {{:k [{fields}]}}}}))}}
+        r#"(deduce {{:when   #{{(?form :syntax/form `(app/wide #{{... ?a ... {{:k (option [{fields}])}}}}))}}
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/wide true)))}}
          :name   :app/wide}})"#
     );
@@ -224,11 +227,11 @@ fn it_refuses_a_match_whose_pattern_costs_past_its_work() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() -> Result<()> {
     let keys = (0..1500)
-        .map(|n| format!(":k{n} _"))
+        .map(|n| format!(":k{n} (option _)"))
         .collect::<Vec<_>>()
         .join(" ");
     let rule = format!(
-        r#"(deduce {{:when   #{{(?form :syntax/form `(app/a #{{... ?a {{{keys}}}}}))}}
+        r#"(deduce {{:when   #{{(?form :syntax/form `(app/a #{{... ?a ... {{{keys}}}}}))}}
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/a true)))}}
          :name   :app/a}})"#
     );
@@ -354,16 +357,16 @@ fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
 }
 
 /// A set pattern costs the same whichever of its parts is written first,
-/// so a document may use it a thousand times either way: `#{[:id ?i] ...
-/// ?r}` and `#{... ?r [:id ?i]}` against sixty-one members. Tried in the
+/// so a document may use it a thousand times either way: `#{... [:id ?i]
+/// ... ?r}` and `#{... ?r ... [:id ?i]}` against sixty-one members. Tried in the
 /// order written, the member named last was found after every way to
 /// take the others, sixty times as much work a use.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_set_pattern_whichever_part_is_written_first() -> Result<()> {
-    for pattern in ["[:id ?i] ... ?r", "... ?r [:id ?i]"] {
+    for pattern in ["... [:id ?i] ... ?r", "... ?r ... [:id ?i]"] {
         let rule = format!(
             "(deduce {{:when #{{(?form :syntax/form `(app/rec ?e #{{{pattern}}}))}} \
-             :assert #{{(?form :syntax/expansion* `(assert (?e :g/id ?i)))}} :name :rec}})"
+             :assert #{{(?form :syntax/expansion* `(assert (?e :g/id #{{... ?i}})))}} :name :rec}})"
         );
         let fields = (0..60)
             .map(|at| format!("[:f{at} {at}]"))
@@ -373,7 +376,7 @@ fn it_takes_many_uses_of_a_set_pattern_whichever_part_is_written_first() -> Resu
             .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
             .collect::<Vec<_>>()
             .join("\n");
-        let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
+        let refused = refusals(&format!("(claim (:g/id any) :xyz.g/id)\n{rule}\n{uses}"))?;
         assert!(
             refused.is_empty(),
             "{pattern}: {:?}",
@@ -427,7 +430,7 @@ fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_budget() -> Resu
         .join(" ");
     let refused = refusals(&format!(
         "{}\n(app/t #{{{members}}})",
-        set_rule("app/t", &format!("... ?a [{blanks}]"))
+        set_rule("app/t", &format!("... ?a ... [{blanks}]"))
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]

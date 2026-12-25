@@ -121,6 +121,20 @@ impl fmt::Display for SetPart {
 /// part a set one way on one replica and another way on another.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SetPatternError {
+    /// A part written without `...` holds a variable or a blank. Such a
+    /// part is one member written out, a constant: which member of a
+    /// set a variable there would be is nothing a set says, and a set
+    /// pattern gives one row.
+    #[error(
+        "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
+         written without `...` is one member written out. Write `... {part}` to take every \
+         member that fits, or `... ?rest` and a premise `(?rest collection/member ?member)` \
+         to have a row for each member"
+    )]
+    VariablePart {
+        /// The part, as it is written.
+        part: Box<str>,
+    },
     /// Two parts written alone, or two runs, fit the same members and
     /// neither is the more specific.
     #[error(
@@ -168,24 +182,6 @@ pub enum SetPatternError {
         first: String,
         /// The other.
         second: String,
-    },
-    /// A part written alone and a run name one variable. The part binds
-    /// it to what it took of its one member and the run to the list of
-    /// what it took of each of its members, so the two say different
-    /// things of one name.
-    #[error(
-        "a set pattern names `?{name}` in `{part}`, which holds one member, and in `{run}`, \
-         which holds every member that fits: `?{name}` would be what the one member holds \
-         and the list of what each of the others holds at once. Give the two different \
-         names, and say how they compare by a premise"
-    )]
-    SharedVariable {
-        /// The variable both name.
-        name: Box<str>,
-        /// The part written alone.
-        part: Box<str>,
-        /// The run.
-        run: Box<str>,
     },
 }
 
@@ -655,6 +651,15 @@ impl SetPattern {
     /// pattern is the same in whatever order they are given.
     pub fn new(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
         let parts: Vec<SetPart> = parts.into_iter().collect();
+        // A part written without `...` is a member written out.
+        if let Some(part) = parts
+            .iter()
+            .find(|part| !part.run && !part.pattern.is_constant())
+        {
+            return Err(SetPatternError::VariablePart {
+                part: part.to_string().into(),
+            });
+        }
         let ordered = Self::order(&parts).map_err(|unordered| {
             let (first, second) = (
                 parts[unordered.first].to_string(),
@@ -662,25 +667,6 @@ impl SetPattern {
             );
             unordered.said_of(first, second)
         })?;
-        // A part written alone binds a variable to what it took of its
-        // one member, a run to the list of what it took of each.
-        for part in parts.iter().filter(|part| !part.run) {
-            for run in parts.iter().filter(|part| part.run) {
-                let named = run.pattern.variables();
-                if let Some(name) = part
-                    .pattern
-                    .variables()
-                    .into_iter()
-                    .find(|name| named.contains(name))
-                {
-                    return Err(SetPatternError::SharedVariable {
-                        name: name.to_string().into(),
-                        part: part.to_string().into(),
-                        run: run.to_string().into(),
-                    });
-                }
-            }
-        }
         let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
         Ok(Self {
             parts: ordered
@@ -826,6 +812,32 @@ impl SetPattern {
     /// of them it fits.
     pub fn parts(&self) -> &[SetPart] {
         &self.parts
+    }
+
+    /// The parts, each with the number of its kind: what it is with no
+    /// variable named. Two parts that differ only in what their variables
+    /// are called are of one kind, and the numbers are the same under
+    /// every naming.
+    pub(super) fn kinds(&self) -> Vec<(usize, &SetPart)> {
+        let unnamed = |part: &SetPart| {
+            let holed = part.pattern.map_terms(&|term| match term.name() {
+                Some(_) if term.is_optional() => {
+                    Term::typed_var("", Kind::from(Primitive::ALL).optional())
+                }
+                Some(_) => Term::var(""),
+                None => term.clone(),
+            });
+            (key(&holed, Names::Named), part.run)
+        };
+        let kinds: Vec<(Vec<u8>, bool)> = self.parts.iter().map(unnamed).collect();
+        let mut distinct = kinds.clone();
+        distinct.sort();
+        distinct.dedup();
+        kinds
+            .iter()
+            .zip(&self.parts)
+            .map(|(kind, part)| (distinct.partition_point(|other| other < kind), part))
+            .collect()
     }
 
     /// The parts written alone, each holding one member, in the

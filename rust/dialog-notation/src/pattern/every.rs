@@ -61,7 +61,7 @@ mod tests {
                     .iter()
                     .map(|name| match way.get(*name) {
                         Some(Binding::One(tree)) => tree.to_string(),
-                        Some(Binding::Many(trees)) => format!(
+                        Some(Binding::Many(trees) | Binding::Set(trees)) => format!(
                             "[{}]",
                             trees
                                 .iter()
@@ -70,7 +70,7 @@ mod tests {
                                 .join(" ")
                         ),
                         Some(Binding::Row(rows)) => format!("{} rows", rows.len()),
-                        None => "-".to_string(),
+                        Some(Binding::Nothing) | None => "-".to_string(),
                     })
                     .collect()
             })
@@ -120,7 +120,7 @@ mod tests {
             ("(app/a 1 2 3)", "(app/a ?x)"),
             ("(app/a {:k 1 :j 2})", "(app/a {:k ?k ... ?others})"),
             ("(app/a #{1 2 3})", "(app/a #{... ?all})"),
-            ("(app/a #{1})", "(app/a #{?one})"),
+            ("(app/a #{1})", "(app/a #{... ?one})"),
             ("(app/a (item 1) (item 2))", "(app/a ... (item ?x))"),
             (
                 "(app/a #{(assert 1) (retract 2) (assert 3)})",
@@ -172,64 +172,48 @@ mod tests {
         assert!(in_every_order(&loose, &["... (assert ?a)", "... (?op ?x)"], &["a"]).is_empty());
     }
 
-    /// A part written alone holds exactly one member: `#{?m}` is a set
-    /// of one, `#{}` the empty set, and a part that fits two members
-    /// of a set does not match it.
+    /// A part written alone is one member written out: `#{1}` is the
+    /// set of that one, `#{}` the empty set, and a part without `...`
+    /// that holds a variable is refused and matches nothing.
     #[dialog_common::test]
-    fn a_part_written_alone_holds_exactly_one_member() {
+    fn a_part_written_alone_is_one_member_written_out() {
         let ways = |form: &str, pattern: &str, names: &[&str]| {
             found(form, pattern, names).expect("no giving up")
         };
         assert_eq!(ways("(app/a #{})", "(app/a #{})", &[]).len(), 1);
         assert_eq!(ways("(app/a #{1})", "(app/a #{})", &[]).len(), 0);
-        assert_eq!(ways("(app/a #{})", "(app/a #{?m})", &["m"]).len(), 0);
-        assert_eq!(ways("(app/a #{1})", "(app/a #{?m})", &["m"]), [["1"]]);
-        assert_eq!(ways("(app/a #{1 2})", "(app/a #{?m})", &["m"]).len(), 0);
+        assert_eq!(ways("(app/a #{1})", "(app/a #{1})", &[]).len(), 1);
+        assert_eq!(ways("(app/a #{})", "(app/a #{1})", &[]).len(), 0);
+        assert_eq!(ways("(app/a #{1 2})", "(app/a #{1})", &[]).len(), 0);
+        assert_eq!(ways("(app/a #{1})", "(app/a #{?m})", &["m"]).len(), 0);
 
+        assert!(in_every_order(&["(item 1)"], &["(item ?a)"], &["a"]).is_empty());
         assert_eq!(
-            in_every_order(&["(item 1)"], &["(item ?a)"], &["a"]),
-            [["1"]]
+            in_every_order(&["(item 1)"], &["... (item ?a)"], &["a"]),
+            [["[1]"]]
         );
-        assert!(in_every_order(&["(item 1)", "(item 2)"], &["(item ?a)"], &["a"]).is_empty());
-        assert_eq!(
-            in_every_order(
-                &["(item 1)", "(other 2)"],
-                &["(item ?a)", "(other ?b)"],
-                &["a", "b"]
-            ),
-            [["1", "2"]]
-        );
-        assert!(
-            in_every_order(
-                &["(item 1)", "(other 2)", "(other 3)"],
-                &["(item ?a)", "(other ?b)"],
-                &["a", "b"]
-            )
-            .is_empty()
-        );
-        // Beside a run of everything else the part still holds one:
-        // a set of two asserts has no one assert.
+        // The member written out is there, and the run beside it holds
+        // every other.
         assert_eq!(
             in_every_order(
                 &["(assert 1)", "(retract 2)"],
-                &["(assert ?fact)", "... ?others"],
-                &["fact", "others"]
+                &["(assert 1)", "... ?others"],
+                &["others"]
             ),
-            [["1", "[(retract 2)]"]]
+            [["[(retract 2)]"]]
         );
         assert!(
             in_every_order(
-                &["(assert 1)", "(retract 2)", "(assert 3)"],
-                &["(assert ?fact)", "... ?others"],
-                &["fact"]
+                &["(retract 2)", "(assert 3)"],
+                &["(assert 1)", "... ?others"],
+                &["others"]
             )
             .is_empty()
         );
     }
 
-    /// What is bound already is compared after the set is parted, and
-    /// one variable is one value: it never moves a member to another
-    /// part.
+    /// What is bound already is compared after the set is parted: it
+    /// never moves a member to another part.
     #[dialog_common::test]
     fn what_is_bound_moves_no_member() {
         let ways = |form: &str, pattern: &str, names: &[&str]| {
@@ -238,26 +222,19 @@ mod tests {
         assert_eq!(
             ways(
                 "(app/a 1 #{(item 1) (other 2)})",
-                "(app/a ?a #{(item ?a) (other ?b)})",
-                &["a", "b"]
-            ),
-            [["1", "2"]]
-        );
-        assert!(
-            ways(
-                "(app/a 2 #{(item 1) (other 2)})",
-                "(app/a ?a #{(item ?a) (other ?b)})",
-                &["a"]
+                "(app/a ?a #{... (item ?a) ... (other ?b)})",
+                &["b"]
             )
-            .is_empty()
+            .len(),
+            0
         );
-        assert!(
+        assert_eq!(
             ways(
                 "(app/a #{(item 1) (other 2)})",
-                "(app/a #{(item ?a) (other ?a)})",
-                &["a"]
-            )
-            .is_empty()
+                "(app/a #{... (item ?a) ... (other ?b)})",
+                &["a", "b"]
+            ),
+            [["[1]", "[2]"]]
         );
     }
 

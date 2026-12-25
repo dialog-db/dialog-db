@@ -12,10 +12,11 @@ use super::*;
 use crate::corpus::{Composite, Entity};
 use crate::query::Application as _;
 use crate::rule::reference;
+use crate::rule::write::Write;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::the;
-use crate::{ConceptDescriptor, DeductiveRule, Parameters};
+use crate::{AttributeDescriptor, ConceptDescriptor, DeductiveRule, Parameters};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use std::iter::once;
@@ -266,7 +267,7 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
         ),
         // Two sets of patterns are not told.
         (
-            Pattern::set([SetPart::one(var("a"))]).expect("a pattern"),
+            Pattern::set([SetPart::run(tagged("item", &[var("a")]))]).expect("a pattern"),
             Pattern::set([SetPart::run(var("b"))]).expect("a pattern"),
             Unknown,
         ),
@@ -291,32 +292,51 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     let made = |parts: &[SetPart]| -> Vec<Result<SetPattern, SetPatternError>> {
         orders(parts).into_iter().map(SetPattern::new).collect()
     };
-    // `#{?first ... ?rest}`: a set has no first member.
+    // `#{?first ... ?rest}`: a part written without `...` is a member
+    // written out, and holds no variable and no blank.
     for refused in made(&[SetPart::one(var("first")), SetPart::run(var("rest"))]) {
         let error = refused.expect_err("refused");
         assert!(
-            matches!(&error, SetPatternError::PartAndRun { part, run }
-                if part == "?first" && run == "...?rest"),
+            matches!(&error, SetPatternError::VariablePart { part } if &**part == "?first"),
             "{error:?}"
         );
         // The message says what to write instead.
         let said = error.to_string();
-        assert!(said.contains("a set has no first member"), "{said}");
-        assert!(said.contains("premise"), "{said}");
+        assert!(said.contains("`... ?first`"), "{said}");
+        assert!(said.contains("collection/member"), "{said}");
     }
+    for open in [
+        vec![SetPart::one(var("m"))],
+        vec![SetPart::one(blank())],
+        vec![
+            SetPart::one(tagged("item", &[var("a")])),
+            SetPart::run(blank()),
+        ],
+        vec![
+            SetPart::one(tagged("item", &[var("a")])),
+            SetPart::run(tagged("item", &[var("b")])),
+        ],
+        vec![SetPart::one(var("a")), SetPart::one(var("b"))],
+        vec![
+            SetPart::one(tagged("assert", &[var("a")])),
+            SetPart::one(tagged("retract", &[var("a")])),
+        ],
+    ] {
+        for refused in made(&open) {
+            assert!(
+                matches!(refused, Err(SetPatternError::VariablePart { .. })),
+                "{open:?}"
+            );
+        }
+    }
+    // A member written out beside a run of the same.
     for refused in made(&[
-        SetPart::one(tagged("item", &[var("a")])),
-        SetPart::run(tagged("item", &[var("b")])),
+        SetPart::one(constant(text("pinned"))),
+        SetPart::run(constant(text("pinned"))),
     ]) {
         assert!(matches!(refused, Err(SetPatternError::PartAndRun { .. })));
     }
-    // Two parts written alone, and two runs.
-    for refused in made(&[SetPart::one(var("a")), SetPart::one(var("b"))]) {
-        assert!(matches!(
-            refused,
-            Err(SetPatternError::EqualSpecificity { .. })
-        ));
-    }
+    // Two runs alike.
     for refused in made(&[SetPart::run(var("a")), SetPart::run(blank())]) {
         assert!(matches!(
             refused,
@@ -325,8 +345,8 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     }
     // Two maps that overlap, of which neither holds the other.
     for refused in made(&[
-        SetPart::one(open_map(&[("a", var("a"))])),
-        SetPart::one(open_map(&[("b", var("b"))])),
+        SetPart::run(open_map(&[("a", var("a"))])),
+        SetPart::run(open_map(&[("b", var("b"))])),
     ]) {
         assert!(matches!(
             refused,
@@ -336,7 +356,7 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     // Two sets of patterns: how they are written does not tell.
     let inner = |part: SetPart| Pattern::set([part]).expect("a pattern");
     for refused in made(&[
-        SetPart::one(inner(SetPart::one(var("a")))),
+        SetPart::run(inner(SetPart::run(tagged("item", &[var("a")])))),
         SetPart::run(inner(SetPart::run(var("b")))),
     ]) {
         assert!(matches!(refused, Err(SetPatternError::CannotTell { .. })));
@@ -356,8 +376,8 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
 
     // No member fits both: accepted.
     for accepted in made(&[
-        SetPart::one(tagged("assert", &[var("a")])),
-        SetPart::one(tagged("retract", &[var("a")])),
+        SetPart::run(tagged("assert", &[var("a")])),
+        SetPart::run(tagged("retract", &[var("b")])),
     ]) {
         accepted.expect("accepted");
     }
@@ -395,14 +415,14 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     }
     // One more specific than the other: accepted.
     for accepted in made(&[
-        SetPart::one(tagged("item", &[var("a")])),
+        SetPart::run(tagged("item", &[var("a")])),
         SetPart::run(var("others")),
     ]) {
         accepted.expect("accepted");
     }
     for accepted in made(&[
-        SetPart::one(var("other")),
-        SetPart::run(tagged("item", &[])),
+        SetPart::run(var("other")),
+        SetPart::one(tagged("item", &[])),
     ]) {
         accepted.expect("accepted");
     }
@@ -485,12 +505,11 @@ fn it_takes_the_map_of_both_inside_lists_written_alike() {
     }
 }
 
-/// A variable in a part written alone is what the part took of its one
-/// member, and in a run the list of what the run took of each: one name
-/// cannot be both, so the pattern is refused where it is made and not
-/// accepted to match nothing.
+/// A part written without `...` holds no variable, so none is shared
+/// by such a part and a run: the part is refused for the variable it
+/// holds before the two are compared.
 #[test]
-fn it_refuses_a_variable_shared_by_a_part_and_a_run() {
+fn it_refuses_a_variable_in_a_part_written_alone_before_one_shared_with_a_run() {
     let shared = [
         SetPart::one(tagged("assert", &[var("a")])),
         SetPart::run(tagged("retract", &[var("a")])),
@@ -498,25 +517,10 @@ fn it_refuses_a_variable_shared_by_a_part_and_a_run() {
     for parts in orders(&shared) {
         let error = SetPattern::new(parts).expect_err("refused");
         assert!(
-            matches!(&error, SetPatternError::SharedVariable { name, part, run }
-                if &**name == "a" && part.contains("assert") && run.starts_with("...")),
+            matches!(&error, SetPatternError::VariablePart { part } if part.contains("assert")),
             "{error:?}"
         );
     }
-    // Also where the run is a variable alone, which holds a set.
-    assert!(matches!(
-        SetPattern::new([
-            SetPart::one(tagged("assert", &[var("rest")])),
-            SetPart::run(var("rest")),
-        ]),
-        Err(SetPatternError::SharedVariable { .. })
-    ));
-    // Two parts written alone may share one: each binds a value.
-    SetPattern::new([
-        SetPart::one(tagged("assert", &[var("a")])),
-        SetPart::one(tagged("retract", &[var("a")])),
-    ])
-    .expect("accepted");
 }
 
 /// The order of parts that have no order between them is by bytes that
@@ -624,7 +628,7 @@ fn it_builds_the_set_of_what_its_members_are() {
     // two.
     assert!(matches!(
         Pattern::set([SetPart::one(var("a")), SetPart::one(var("b"))]),
-        Err(SetPatternError::EqualSpecificity { .. })
+        Err(SetPatternError::VariablePart { .. })
     ));
     let pair = Pattern::set_of([SetPart::one(var("a")), SetPart::one(var("b"))]);
     assert_eq!(
@@ -679,7 +683,11 @@ fn it_builds_the_set_of_what_its_members_are() {
     let read: Parameters = serde_ipld_dagcbor::from_slice(&bytes).expect("and read back");
     assert_eq!(read, terms);
     // It is another thing than the pattern of the same parts.
-    let parting = Pattern::set(tags).expect("a pattern");
+    let parting = Pattern::set([
+        SetPart::one(constant(text("pinned"))),
+        SetPart::run(var("t")),
+    ])
+    .expect("a pattern");
     assert_ne!(
         Pattern::set_of(effects()),
         Pattern::set(effects()).expect("a pattern")
@@ -688,7 +696,7 @@ fn it_builds_the_set_of_what_its_members_are() {
         reference::pattern(&parting),
         reference::pattern(&Pattern::set_of([
             SetPart::one(constant(text("pinned"))),
-            SetPart::one(var("t")),
+            SetPart::run(var("t")),
         ]))
     );
 }
@@ -837,65 +845,46 @@ fn it_puts_each_member_in_the_most_specific_part_it_fits() {
 }
 
 /// A set pattern is the set of what its parts hold: a member that fits
-/// no part means no match, a part written alone holds exactly one
-/// member, and `#{}` is the empty set alone.
+/// no part means no match, a part written without `...` is one member
+/// written out, and `#{}` is the empty set alone. It gives one row.
 #[dialog_common::test]
-fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
+fn it_stays_closed_and_holds_the_members_written_out() {
     let a = effect("item", &[text("a")]);
     let b = effect("item", &[text("b")]);
     let other = effect("other", &[text("o")]);
+    let pinned = text("pinned");
 
     let empty = Pattern::set([]).expect("a pattern");
     assert!(unify(&empty, &set(&[])).is_some());
     assert!(unify(&empty, &set(from_ref(&a))).is_none());
 
-    // `#{?m}` is a set of one.
-    let one = Pattern::set([SetPart::one(var("m"))]).expect("a pattern");
-    assert!(unify(&one, &set(&[])).is_none());
-    assert_eq!(
-        unify(&one, &set(from_ref(&a)))
-            .expect("matches")
-            .value_of("m"),
-        Some(&a)
-    );
-    assert!(unify(&one, &set(&[a.clone(), b.clone()])).is_none());
-
-    // `#{["item", ?a]}`.
-    let item = Pattern::set([SetPart::one(tagged("item", &[var("a")]))]).expect("a pattern");
-    assert_eq!(
-        unify(&item, &set(from_ref(&a)))
-            .expect("matches")
-            .value_of("a"),
-        Some(&text("a"))
-    );
-    assert!(unify(&item, &set(&[])).is_none());
-    assert!(unify(&item, &set(from_ref(&other))).is_none());
-    assert!(unify(&item, &set(&[a.clone(), other.clone()])).is_none());
-    assert!(unify(&item, &set(&[a.clone(), b.clone()])).is_none());
-
-    // `#{["item", ?a], ["other", ?b]}`, in both orders.
+    // `#{"pinned" ...["item" ?a]}`: the member written out has to be
+    // there, and every other member is an item.
     for parts in orders(&[
-        SetPart::one(tagged("item", &[var("a")])),
-        SetPart::one(tagged("other", &[var("b")])),
+        SetPart::one(constant(pinned.clone())),
+        SetPart::run(tagged("item", &[var("a")])),
     ]) {
         let both = Pattern::set(parts).expect("a pattern");
-        let row = unify(&both, &set(&[other.clone(), a.clone()])).expect("matches");
-        assert_eq!(row.value_of("a"), Some(&text("a")));
-        assert_eq!(row.value_of("b"), Some(&text("o")));
-        assert!(unify(&both, &set(from_ref(&a))).is_none());
-        assert!(unify(&both, &set(&[a.clone(), b.clone(), other.clone()])).is_none());
-        assert!(unify(&both, &set(&[a.clone(), other.clone(), text("more")])).is_none());
+        let row = unify(&both, &set(&[b.clone(), pinned.clone(), a.clone()])).expect("matches");
+        assert_eq!(row.value_of("a"), Some(&list(&[text("a"), text("b")])));
+        assert_eq!(
+            unify(&both, &set(from_ref(&pinned)))
+                .expect("matches")
+                .value_of("a"),
+            Some(&list(&[]))
+        );
+        assert!(unify(&both, &set(&[a.clone(), b.clone()])).is_none());
+        assert!(unify(&both, &set(&[pinned.clone(), other.clone()])).is_none());
     }
 
     // Open with a run of a blank, or of a variable: the others are let
-    // through. The item is still exactly one.
+    // through.
     for run in [blank(), var("others")] {
-        let open = Pattern::set([SetPart::one(tagged("item", &[var("a")])), SetPart::run(run)])
+        let open = Pattern::set([SetPart::run(tagged("item", &[var("a")])), SetPart::run(run)])
             .expect("a pattern");
         assert!(unify(&open, &set(&[a.clone(), other.clone(), text("more")])).is_some());
-        assert!(unify(&open, &set(from_ref(&a))).is_some());
-        assert!(unify(&open, &set(from_ref(&other))).is_none());
-        assert!(unify(&open, &set(&[a.clone(), b.clone()])).is_none());
+        assert!(unify(&open, &set(from_ref(&other))).is_some());
+        assert!(unify(&open, &set(&[])).is_some());
     }
 
     // A run alone takes every set whose members all fit it.
@@ -914,7 +903,7 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
 #[dialog_common::test]
 fn it_parts_a_set_the_same_whatever_a_row_binds() {
     let pattern = Pattern::set([
-        SetPart::one(tagged("item", &[var("a")])),
+        SetPart::run(tagged("item", &[var("a")])),
         SetPart::run(var("others")),
     ])
     .expect("a pattern");
@@ -924,25 +913,14 @@ fn it_parts_a_set_the_same_whatever_a_row_binds() {
         row.bind(&Term::<Any>::var(name), value).expect("binds");
         row
     };
-    let mut same = bound("a", text("a"));
+    let mut same = bound("a", list(&[text("a")]));
     assert!(pattern.unify(&source, &mut same).expect("matches or not"));
-    let mut other = bound("a", text("b"));
+    let mut other = bound("a", list(&[text("b")]));
     assert!(!pattern.unify(&source, &mut other).expect("matches or not"));
     let mut others = bound("others", set(&[text("loose")]));
     assert!(pattern.unify(&source, &mut others).expect("matches or not"));
     let mut fewer = bound("others", set(&[]));
     assert!(!pattern.unify(&source, &mut fewer).expect("matches or not"));
-
-    // One variable in two parts is one value: the same in both.
-    let twice = Pattern::set([
-        SetPart::one(tagged("item", &[var("a")])),
-        SetPart::one(tagged("other", &[var("a")])),
-    ])
-    .expect("a pattern");
-    let agree = set(&[effect("item", &[text("a")]), effect("other", &[text("a")])]);
-    let differ = set(&[effect("item", &[text("a")]), effect("other", &[text("b")])]);
-    assert!(unify(&twice, &agree).is_some());
-    assert!(unify(&twice, &differ).is_none());
 }
 
 /// Built, a set pattern is the set of what its parts are under a row,
@@ -977,37 +955,41 @@ fn it_builds_the_set_it_takes_apart() {
         row
     };
     let item = Pattern::set([
-        SetPart::one(tagged("item", &[var("a")])),
+        SetPart::run(tagged("item", &[var("a")])),
         SetPart::run(var("others")),
     ])
     .expect("a pattern");
+    let one = list(&[text("a")]);
     assert_eq!(
-        item.build(&bound(&[("a", text("a")), ("others", set(&[text("x")]))])),
+        item.build(&bound(&[("a", one.clone()), ("others", set(&[text("x")]))])),
         Some(set(&[effect("item", &[text("a")]), text("x")]))
     );
-    // The others hold a second item: taken apart, the part written
-    // alone would hold two.
+    // The others hold a second item: taken apart, the run of items
+    // would hold two.
     assert_eq!(
         item.build(&bound(&[
-            ("a", text("a")),
+            ("a", one.clone()),
             ("others", set(&[effect("item", &[text("b")])]))
         ])),
         None
     );
     // A run of a variable holds a set, and no list.
     assert_eq!(
-        item.build(&bound(&[("a", text("a")), ("others", list(&[text("x")]))])),
+        item.build(&bound(&[
+            ("a", one.clone()),
+            ("others", list(&[text("x")]))
+        ])),
         None
     );
     // A variable with no value.
-    assert_eq!(item.build(&bound(&[("a", text("a"))])), None);
+    assert_eq!(item.build(&bound(&[("a", one)])), None);
     // A run that names no variable is no number of members.
     let unsized_run = Pattern::set([SetPart::run(blank())]).expect("a pattern");
     assert_eq!(unsized_run.build(&Match::new()), None);
 }
 
-/// A set pattern is written under `match` as its parts: the ones
-/// written alone under `set`, the runs under `runs`, both in the
+/// A set pattern is written under `match` as its parts: the members
+/// written out under `set`, the runs under `runs`, both in the
 /// pattern's own order. It reads back as it was written, and what no
 /// set pattern can be made of is refused where it is read.
 #[dialog_common::test]
@@ -1035,17 +1017,6 @@ fn it_writes_its_parts_under_set_and_runs() {
     let read: Parameters = serde_ipld_dagcbor::from_slice(&bytes).expect("and read back");
     assert_eq!(read, terms);
 
-    // With no run, nothing is written under `runs`.
-    let mut closed = Parameters::new();
-    closed.set(
-        "effects".into(),
-        Pattern::set([SetPart::one(var("m"))]).expect("a pattern"),
-    );
-    assert_eq!(
-        serde_json::to_value(&closed).expect("written"),
-        serde_json::json!({ "effects": { "match": { "set": [{ "?": { "name": "m" } }] } } })
-    );
-
     // Parts written in another order read as the one pattern.
     let reordered = serde_json::json!({
         "effects": { "match": {
@@ -1071,14 +1042,16 @@ fn it_writes_its_parts_under_set_and_runs() {
         "set": [{ "?": { "name": "first" } }],
         "runs": [{ "?": { "name": "rest" } }],
     }));
-    assert!(
-        first_and_rest.contains("a set has no first member"),
-        "{first_and_rest}"
-    );
+    assert!(first_and_rest.contains("without `...`"), "{first_and_rest}");
     let level = refused(serde_json::json!({
         "set": [{ "?": { "name": "a" } }, { "?": { "name": "b" } }],
     }));
-    assert!(level.contains("neither is the more specific"), "{level}");
+    assert!(level.contains("without `...`"), "{level}");
+    let alike = refused(serde_json::json!({
+        "set": [],
+        "runs": [{ "?": { "name": "a" } }, { "?": { "name": "b" } }],
+    }));
+    assert!(alike.contains("neither is the more specific"), "{alike}");
     let no_runs = refused(serde_json::json!({ "set": [], "runs": [] }));
     assert!(no_runs.contains("at least one pattern"), "{no_runs}");
     let beside = refused(serde_json::json!({ "set": [], "tuple": [] }));
@@ -1092,15 +1065,16 @@ fn it_writes_its_parts_under_set_and_runs() {
 fn summary() -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": {
-            "asserted": { "the": "change/asserted", "as": "composite:tuple", "cardinality": "many" },
-            "kinds": { "the": "change/kinds", "as": "composite:tuple", "cardinality": "many" },
+            "asserted": { "the": "change/asserted", "as": "composite:list", "cardinality": "many" },
+            "kinds": { "the": "change/kinds", "as": "composite:list", "cardinality": "many" },
         }
     }))
     .expect("a concept")
 }
 
-/// `summary(this, asserted, kinds) :- effects(this, #{...["assert",
-/// asserted], ...[kinds, _x]})`, the parts of its pattern in `order`.
+/// `summary(this, #{...asserted}, #{...kinds}) :- effects(this,
+/// #{...["assert", asserted], ...[kinds, _x], ...others})`, the parts of
+/// its pattern in `order`.
 fn summary_rule(order: &[usize]) -> DeductiveRule {
     let parts = [
         SetPart::run(tagged("assert", &[var("asserted")])),
@@ -1108,8 +1082,19 @@ fn summary_rule(order: &[usize]) -> DeductiveRule {
         SetPart::run(var("others")),
     ];
     let effects = Pattern::set(order.iter().map(|at| parts[*at].clone())).expect("a pattern");
-    DeductiveRule::new(
-        summary(),
+    let concluding = |field: &str| {
+        let attribute: AttributeDescriptor = serde_json::from_value(serde_json::json!({
+            "the": format!("change/{field}"), "as": "composite:list", "cardinality": "many"
+        }))
+        .expect("an attribute");
+        Write::new(
+            attribute,
+            Term::<Any>::var("this"),
+            Pattern::set_of([SetPart::run(var(field))]),
+        )
+    };
+    DeductiveRule::deduce(
+        vec![concluding("asserted"), concluding("kinds")],
         vec![read("change/effects", "composite:list", effects)],
     )
     .expect("compiles")
@@ -1198,8 +1183,8 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
     .map(|member| item(member, 1))
     .collect();
     let expected = vec![
-        (entity("id:both"), list(&asserted), list(&[text("retract")])),
-        (entity("id:none"), list(&[]), list(&[])),
+        (entity("id:both"), set(&asserted), set(&[text("retract")])),
+        (entity("id:none"), set(&[]), set(&[])),
     ];
 
     for order in orders(&[0, 1, 2]) {
@@ -1212,4 +1197,80 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
         assert_eq!(summaries(&source).await?, expected, "{order:?}");
     }
     Ok(())
+}
+
+/// A rule that builds a set of its variables is one rule whatever they
+/// are called, and its stored body reads back as the rule it is stored
+/// under: the names give the set's parts an order, and the identity does
+/// not see it.
+#[dialog_common::test]
+fn it_gives_a_rule_that_builds_a_set_one_identity_under_every_naming() {
+    let one = |name: &str| SetPart::one(var(name));
+    let run = |name: &str| SetPart::run(var(name));
+    let built = |parts: Vec<SetPart>| Pattern::set_of(parts);
+    type Head<'a> = &'a dyn Fn(&str, &str) -> Pattern;
+    let heads: [Head<'_>; 9] = [
+        &|x, y| built(vec![one(x), one(y)]),
+        &|x, y| built(vec![run(x), run(y)]),
+        &|x, y| built(vec![run(x), one(y)]),
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::tuple([var(x)])),
+                SetPart::one(Pattern::tuple([var(y)])),
+            ])
+        },
+        &|x, y| Pattern::tuple([built(vec![run(x), run(y)]), var(x)]),
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::tuple([var(x), built(vec![one(x), one(y)])])),
+                SetPart::one(Pattern::tuple([var(y), var(y)])),
+            ])
+        },
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::tuple([var(x), var(y)])),
+                SetPart::one(Pattern::tuple([var(y), var(y)])),
+                one(x),
+            ])
+        },
+        &|x, y| {
+            built(vec![
+                SetPart::one(Pattern::tuple([var(x), var(y)])),
+                SetPart::one(Pattern::tuple([var(y), var(x)])),
+            ])
+        },
+        &|x, y| built(vec![SetPart::one(built(vec![one(x), one(y)])), one(y)]),
+    ];
+    // `?x` and `?y` read alike, so that only the head tells them apart,
+    // and read apart.
+    for relations in [
+        ["order/first", "order/second"],
+        ["order/first", "order/first"],
+    ] {
+        for (at, head) in heads.iter().enumerate() {
+            let rules: Vec<DeductiveRule> = [("a", "b"), ("b", "a"), ("p", "zz"), ("zz", "p")]
+                .into_iter()
+                .map(|(x, y)| {
+                    let attribute: AttributeDescriptor = serde_json::from_value(
+                        serde_json::json!({ "the": "order/both", "cardinality": "many" }),
+                    )
+                    .expect("an attribute");
+                    DeductiveRule::deduce(
+                        vec![Write::new(attribute, Term::<Any>::var("this"), head(x, y))],
+                        vec![
+                            read(relations[0], "composite:list", var(x)),
+                            read(relations[1], "composite:list", var(y)),
+                        ],
+                    )
+                    .expect("compiles")
+                })
+                .collect();
+            for rule in &rules {
+                assert_eq!(rule.this(), rules[0].this(), "head {at} of {relations:?}");
+                assert_eq!(rule.encode(), rules[0].encode(), "head {at}");
+            }
+            let stored = DeductiveRule::decode(&rules[0].encode()).expect("reads back");
+            assert_eq!(stored.this(), rules[0].this(), "head {at} read back");
+        }
+    }
 }

@@ -320,6 +320,8 @@ mod syntax_origin;
 mod syntax_rule_told;
 #[path = "syntax_rules_engine.rs"]
 mod syntax_rules_engine;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
 mod syntax_value_cost;
 #[path = "tied_constants.rs"]

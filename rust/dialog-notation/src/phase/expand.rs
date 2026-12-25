@@ -892,6 +892,25 @@ impl Rule {
                 ));
             }
         }
+        // What a part written `... PATTERN` collects is written back
+        // under `...` in what the rule concludes, and read nowhere else.
+        if let Err(error) = crate::pattern::collected::check(
+            crate::pattern::collected::Over::Syntax,
+            core.when.iter().map(|member| &member.form),
+            core.unless.iter().map(|member| &member.form),
+            core.assert
+                .iter()
+                .chain(&core.retract)
+                .map(|member| &member.form),
+        ) {
+            return Err((
+                core.when
+                    .first()
+                    .map(|member| member.at.clone())
+                    .unwrap_or_default(),
+                Error::Collected(error),
+            ));
+        }
         let Some(pattern) = pattern else {
             return Err((
                 Path::new(),
@@ -1118,8 +1137,9 @@ impl Rule {
         // variable took whole.
         for name in &self.holding {
             let some = match bindings.get(name) {
-                Some(Binding::Many(taken)) => !taken.is_empty(),
+                Some(Binding::Many(taken) | Binding::Set(taken)) => !taken.is_empty(),
                 Some(Binding::Row(row)) => !row.is_empty(),
+                Some(Binding::Nothing) => false,
                 Some(Binding::One(taken)) => match &**taken {
                     Syntax::Tuple(items) => !items.is_empty(),
                     set @ Syntax::Map(entries) => {
@@ -1259,6 +1279,9 @@ pub struct Rules {
     /// ([`Rules::id`]), worked out once a check, and again after the
     /// rules change.
     id: crate::pattern::Interned,
+    /// Whether what these expand is what rules about syntax are lowered
+    /// to, which the driver writes ([`Rules::for_lowered`]).
+    lowered: bool,
 }
 
 /// One word's definition: its clauses, in the order written.
@@ -2050,7 +2073,19 @@ impl Rules {
             words: taken_as_prelude(rules),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
+            lowered: false,
         }
+    }
+
+    /// These rules, for a document of the rules the driver of rules
+    /// about syntax lowers them to: they read how a form is kept, by
+    /// lists the driver wrote, and may read what a list's part collected
+    /// in another premise. What a set's part collected the engine
+    /// refuses there all the same.
+    pub(crate) fn for_lowered(mut self) -> Rules {
+        self.lowered = true;
+        self.id = crate::pattern::Interned::default();
+        self
     }
 
     /// These rules, and the built-in macro `expander` for the forms of its
@@ -2960,6 +2995,9 @@ impl Rules {
     fn id(&self) -> u32 {
         self.id.get(|| {
             let mut key = String::new();
+            if self.lowered {
+                key.push_str("lowered\u{0}");
+            }
             for definition in self.words.values().filter(|kept| !kept.prelude) {
                 for rule in &definition.clauses {
                     key.push_str(&format!("{rule:?}\u{0}"));
@@ -3135,6 +3173,25 @@ impl Rules {
             };
             locate(&mut core, form, &read);
             place_made(&mut core, &placed);
+            // What a part written `... PATTERN` collects is written
+            // back under `...` in what the rule concludes, and read
+            // nowhere else: refused here, where the rule is written.
+            // The rules a rule about syntax is lowered to are the driver's,
+            // over how a form is kept, and read the lists it keeps: what
+            // its author wrote is checked before it is lowered.
+            if !self.lowered
+                && let Err(error) = crate::pattern::collected::check(
+                    crate::pattern::collected::Over::Data,
+                    core.when.iter().map(|member| &member.form),
+                    core.unless.iter().map(|member| &member.form),
+                    core.assert
+                        .iter()
+                        .chain(&core.retract)
+                        .map(|member| &member.form),
+                )
+            {
+                return Err((Path::new(), Error::Collected(error)));
+            }
             for member in &core.when {
                 if let Some(refused) = unheld_handler(&member.form) {
                     return Err((member.written(&[]), refused));

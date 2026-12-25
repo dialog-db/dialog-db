@@ -2388,9 +2388,9 @@ fn shape_as(
                 }
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
                     return Err(Error::Unsupported(format!(
-                        "{node}: a member that may be missing is read by its type, \
-                         `(option (text ?x))`, which the claim of the record gives, and \
-                         one of `any` is not read yet"
+                        "{node}: a member that may be missing is one variable, `(option ?x)`, \
+                         or one read by its type, `(option (text ?x))`; a pattern for a member \
+                         that may be missing is not kept by a stored rule"
                     )));
                 };
                 let Variable::Variable {

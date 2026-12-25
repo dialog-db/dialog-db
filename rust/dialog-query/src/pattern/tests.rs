@@ -2847,6 +2847,27 @@ fn it_takes_apart_a_record_missing_an_optional_member() {
     );
 }
 
+/// An optional member that names nothing, as a rule's variable read
+/// nowhere else is kept, may be left out as a named one may: the record
+/// without it is taken apart, and so is the record with it.
+#[dialog_common::test]
+fn it_takes_apart_a_record_missing_an_optional_member_that_names_nothing() {
+    let unnamed = Term::<Any>::Variable {
+        name: None,
+        descriptor: Any(Some(
+            crate::type_system::Type::from(crate::type_system::Primitive::ALL).optional(),
+        )),
+    };
+    let pattern = Pattern::Map(shape(&[
+        ("label", var("label")),
+        ("tag", Pattern::Term(unnamed)),
+    ]));
+    let row = unify(&pattern, &map(&[("label", text("M1"))])).expect("matches");
+    assert_eq!(row.value_of("label"), Some(&text("M1")));
+    assert!(unify(&pattern, &map(&[("label", text("L2")), ("tag", text("z"))])).is_some());
+    assert!(unify(&pattern, &map(&[("tag", text("z"))])).is_none());
+}
+
 /// Two rows that differ only in an optional member being absent or
 /// present build two records, each its own value: neither is the other,
 /// and each is taken apart back into its own row.

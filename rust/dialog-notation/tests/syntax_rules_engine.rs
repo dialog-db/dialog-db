@@ -52,14 +52,16 @@ const DO_CLAIMS: &str = r#"
 /// it retracts, and the one `induce` that pulls them.
 const DO_RULES: [&str; 3] = [
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
 ];
@@ -864,6 +866,13 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
   (?f :syntax/form `(app/p ?x ... ?x)))"#,
             "a variable is one thing wherever it stands",
         ),
+        // A pattern no form fits: one variable the rest of a list and
+        // the rest of a set, which are never the same.
+        (
+            r#"(deduce (?f :syntax/expansion* `(out [... ?r]))
+  (?f :syntax/form `(app/t [... ?r] #{... ?r})))"#,
+            "a variable is one thing wherever it stands",
+        ),
         // A pattern after `...` among the entries of a struct, which the
         // matcher never looks at.
         (
@@ -891,7 +900,7 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
 /// What the lowering refused while the engine's own patterns had to say
 /// a pattern, each with a form and what the rule makes of it now that
 /// the notation's matcher reads the pattern.
-const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
+const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
     (
         "a part after `... rest`, and a template for each part",
         r#"(deduce (?f :syntax/expansion* `(out [... (assert ?fact)] [... ?key] [... ?value] [... ?premise])) :name :r
@@ -908,24 +917,24 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
     ),
     (
         "a set's rest read elsewhere",
-        r#"(deduce (?f :syntax/expansion* `(out ?fact [... ?effect])) :name :r
-  (?f :syntax/form `(app/c #{(assert ?fact) ... ?effect})))"#,
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?fact} [... ?effect])) :name :r
+  (?f :syntax/form `(app/c #{... (assert ?fact) ... ?effect})))"#,
         "(app/c #{(assert 1) (retract 2)})",
-        &["(out 1 [(retract 2)])"],
+        &["(out #{1} [(retract 2)])"],
     ),
     (
-        "several named members of one set",
-        r#"(deduce (?f :syntax/expansion* `(out ?a ?b)) :name :r
-  (?f :syntax/form `(app/d #{(assert ?a) (retract ?b) ... ?others})))"#,
+        "several kinds of member of one set",
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?a} #{... ?b})) :name :r
+  (?f :syntax/form `(app/d #{... (assert ?a) ... (retract ?b) ... ?others})))"#,
         "(app/d #{(retract 2) (assert 1) (keep 3)})",
-        &["(out 1 2)"],
+        &["(out #{1} #{2})"],
     ),
     (
-        "a set of several members with a variable among them and no `...`",
-        r#"(deduce (?f :syntax/claim* `(claim (?a ?b))) :name :r
-  (?f :syntax/form `(app/o #{(left ?a) ?b})))"#,
-        "(app/o #{2 (left 1)})",
-        &["(claim (1 2))"],
+        "a set of a member written out and a kind of member, and no others",
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?a})) :name :r
+  (?f :syntax/form `(app/o #{... (left ?a) :kept})))"#,
+        "(app/o #{(left 1) :kept (left 2)})",
+        &["(out #{1 2})"],
     ),
     (
         "a variable map key",
@@ -937,14 +946,14 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
     (
         "an all-rest key nested inside the form",
         r#"(deduce (?f :syntax/expansion* `(out [... ?w])) :name :r
-  (?f :syntax/form `(app/k (inner {:when #{... ?w} ... _}))))"#,
+  (?f :syntax/form `(app/k (inner {:when (option #{... ?w}) ... _}))))"#,
         "(app/k (inner {:other 1}))",
         &["(out [])"],
     ),
     (
         "more than 3 optional keys",
         r#"(deduce (?f :syntax/expansion* `(out [... ?a] [... ?b] [... ?c] [... ?d])) :name :r
-  (?f :syntax/form `(app/l {:a #{... ?a} :b #{... ?b} :c #{... ?c} :d #{... ?d}})))"#,
+  (?f :syntax/form `(app/l {:a (option #{... ?a}) :b (option #{... ?b}) :c (option #{... ?c}) :d (option #{... ?d})})))"#,
         "(app/l {:a #{1}})",
         &["(out [1] [] [] [])"],
     ),
@@ -972,19 +981,12 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
         &[],
     ),
     (
-        "one variable taking the parts not named in two places of different kinds",
-        r#"(deduce (?f :syntax/expansion* `(out [... ?r])) :name :r
-  (?f :syntax/form `(app/t [... ?r] #{... ?r})))"#,
-        "(app/t [1 2] #{1 2})",
-        &["(out [1 2])"],
-    ),
-    (
         "a key left out whose members a premise reads",
         r#"(deduce (?f :syntax/expansion* `(out ?premises)) :name :r
-  (?f :syntax/form `(app/s {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/s {:when (option #{... ?premises}) ... ?keys}))
   (?premises = ?premises))"#,
         "(app/s {:name :n})",
-        &["(out [])"],
+        &["(out #{})"],
     ),
 ];
 
@@ -1016,10 +1018,10 @@ async fn what_the_engine_could_not_say_is_said() -> Result<()> {
 
 /// A set pattern whose parts do not say which of them holds a member
 /// is refused where the rule is read, by the engine's own reason, and
-/// no form is asked of it: five members named alike, which matched one
-/// set of twelve in 95040 ways while a set pattern meant every way of
-/// choosing its members; two parts that say the same of a member; a first member beside the rest, which a set
-/// has none of; and two open maps one member can fit.
+/// no form is asked of it: a part of variables written without `...`,
+/// alone, beside others alike and beside the rest, which reads as a
+/// first member a set has none of; two runs that say the same of a
+/// member; and two open maps one member can fit.
 #[dialog_common::test]
 async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_read() -> Result<()> {
     use dialog_notation::syntax_rules::{Eval, lower_by};
@@ -1031,8 +1033,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
     };
     for eval in [Eval::Inverted, Eval::Engine] {
         for pattern in [
-            "#{?a ?b ?c ?d ?e}",
-            "#{(a ?a) (a ?b) (z ?z)}",
+            "#{... (a ?a) ... (a ?b) ... (z ?z)}",
             "#{... {:a 1 ... _} ... {:b 2 ... _}}",
         ] {
             let refused = lower_by(&tree(&rule(pattern))?, eval);
@@ -1052,16 +1053,26 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
                 ))
             ));
         }
-        for pattern in ["#{?first ... ?rest}", "#{... ?rest ?first}"] {
+        for pattern in [
+            "#{?a}",
+            "#{?a ?b ?c ?d ?e}",
+            "#{(a ?a) (z 1)}",
+            "#{(a _) ...}",
+            "#{?first ... ?rest}",
+            "#{... ?rest ?first}",
+        ] {
             let refused = lower_by(&tree(&rule(pattern))?, eval);
-            let Err(Error::SetPattern(_, why @ SetPatternError::PartAndRun { .. })) = &refused
+            let Err(Error::SetPattern(written, why @ SetPatternError::VariablePart { .. })) =
+                &refused
             else {
                 bail!("{pattern} by {eval:?}: {refused:?}");
             };
+            assert!(written.contains("app/w"), "{written}");
             // It says what to write instead.
             let said = why.to_string();
             assert!(
-                said.contains("a set has no first member") && said.contains("premise"),
+                said.contains("to take every member that fits")
+                    && said.contains("collection/member"),
                 "{said}"
             );
         }
@@ -1076,14 +1087,14 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
 /// that holds a member no part takes is left alone.
 #[dialog_common::test]
 async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
-    let rule = r#"(deduce (?f :syntax/expansion* `(out ?z [... ?a])) :name :app/v
-  (?f :syntax/form `(app/v #{... (a ?a) (z ?z)})))"#;
+    let rule = r#"(deduce (?f :syntax/expansion* `(out #{... ?a})) :name :app/v
+  (?f :syntax/form `(app/v #{... (a ?a) :z})))"#;
     let members: Vec<String> = (10..50).map(|at| format!("(a {at})")).collect();
-    let many = format!("(app/v #{{{} (z 9)}})", members.join(" "));
+    let many = format!("(app/v #{{{} :z}})", members.join(" "));
     let none = format!("(app/v #{{{}}})", members.join(" "));
     let mut expanded = expanded(
         rule,
-        &[&many, &none, "(app/v #{(z 9)})", "(app/v #{(z 9) (b 1)})"],
+        &[&many, &none, "(app/v #{:z})", "(app/v #{:z (b 1)})"],
     )
     .await?;
     let (many, none, alone, other) = (
@@ -1095,10 +1106,10 @@ async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
     let taken: Vec<String> = (10..50).map(|at| at.to_string()).collect();
     assert_eq!(
         many?.forms,
-        [tree(&format!("(out 9 [{}])", taken.join(" ")))?]
+        [tree(&format!("(out #{{{}}})", taken.join(" ")))?]
     );
     assert!(matches!(none, Err(Error::Unknown(_))), "{none:?}");
-    assert_eq!(alone?.forms, [tree("(out 9 [])")?]);
+    assert_eq!(alone?.forms, [tree("(out #{})")?]);
     assert!(matches!(other, Err(Error::Unknown(_))), "{other:?}");
     Ok(())
 }
@@ -1678,14 +1689,17 @@ const CORE_CLAIMS: &str = r#"
 const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
-  (?f :syntax/form `(app/do {:effect #{... (derive ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
     r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-asserts
   (?f :app.do/assert* ?fact))"#,
@@ -1697,13 +1711,13 @@ const CORE_RULES: [&str; 14] = [
     // both stands for the two.
     r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
     r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   :name :app.do/deduce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
   (?f :app.do/derive* (distinct ?derives)))"#,
     // The effect each fact of a form over `do` stands for.
@@ -1870,20 +1884,23 @@ const PORT_DO: [(&str, &str); 11] = [
     (
         "app.do/assert",
         r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
         r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
         r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
-  (?f :syntax/form `(app/do {:effect #{... (derive ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
@@ -1922,7 +1939,7 @@ const PORT_DO: [(&str, &str); 11] = [
         "app.do/induce",
         r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/writes* true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
@@ -1931,7 +1948,7 @@ const PORT_DO: [(&str, &str); 11] = [
         "app.do/deduce",
         r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   :name :app.do/deduce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/derives* true)
   (?f :app.do/derive* (distinct ?derives)))"#,
     ),
@@ -3023,11 +3040,12 @@ fn two_words(reversed: bool) -> String {
         let named = word.replace('/', ".");
         format!(
             r#"(deduce (?f :pair/assert* ?fact) :name :{named}/assert
-  (?f :syntax/form `({word} {{:effect #{{... (assert ?facts) ...}} ... ?keys}}))
-  (?facts collection/member ?fact))
+  (?f :syntax/form `({word} {{:effect #{{... ?effects}} ... ?keys}}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))
 (deduce (?f :syntax/induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}}))
   :name :{named}/induce
-  (?f :syntax/form `({word} {{:when #{{... ?premises}} ... ?keys}}))
+  (?f :syntax/form `({word} {{:when (option #{{... ?premises}}) ... ?keys}}))
   (?f :pair/assert* (distinct ?asserts)))"#
         )
     };
