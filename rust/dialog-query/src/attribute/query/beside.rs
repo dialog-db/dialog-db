@@ -28,8 +28,42 @@ pub(super) enum Answered<'a, M> {
     /// With the read that set out: every row of it, from the first.
     Read(Rows<'a>),
     /// With another read, of the rows the first would have read by, from the
-    /// first.
-    Another(Rows<'a>),
+    /// first, and with the read that set out where it still waits for its
+    /// first row: what it asked for is read by the other one too, so it is to
+    /// be driven on beside that one ([`Beside`]).
+    Another(Rows<'a>, Option<Rows<'a>>),
+}
+
+/// The rows of one read, and beside them another that set out before, driven
+/// until it gives its first row. That row is dropped, and the read with it.
+///
+/// Dropped at once, the read would let go of the block it waits for, and the
+/// one that takes its place would ask for that block again, a round trip
+/// later.
+pub(super) struct Beside<'a> {
+    rows: Rows<'a>,
+    under_way: Option<Rows<'a>>,
+}
+
+impl<'a> Beside<'a> {
+    pub(super) fn new(rows: Rows<'a>, under_way: Option<Rows<'a>>) -> Self {
+        Self { rows, under_way }
+    }
+}
+
+impl Stream for Beside<'_> {
+    type Item = Row;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Row>> {
+        let next = self.rows.as_mut().poll_next(context);
+        if next.is_pending()
+            && let Some(read) = &mut self.under_way
+            && read.as_mut().poll_next(context).is_ready()
+        {
+            self.under_way = None;
+        }
+        next
+    }
 }
 
 /// Answer `question`, and while it is pending read the first row of `read`,
@@ -57,14 +91,19 @@ where
     let taken = Arc::new(Mutex::new(Taken {
         rest: Box::pin(selection.fuse()),
         rows: Some(Vec::new()),
+        replaced: false,
     }));
-    let mut rows = read(Box::pin(Taking(taken.clone())));
+    let mut rows = read(Box::pin(Taking {
+        taken: taken.clone(),
+        set_out: true,
+    }));
     let (derived, first) = match select(question, rows.next()).await {
         Either::Left((derived, _)) => (derived?, None),
         Either::Right((first, question)) => (question.await?, Some(first)),
     };
     let mut held = taken.lock().unwrap_or_else(PoisonError::into_inner);
     let given = held.rows.take().unwrap_or_default();
+    held.replaced = derived;
     if !derived {
         drop(held);
         return Ok(Answered::Read(match first {
@@ -76,10 +115,14 @@ where
     }
     drop(held);
     // What the read took is given again, and then the rest.
-    drop(rows);
-    Ok(Answered::Another(Box::pin(
-        stream::iter(given).chain(Taking(taken)),
-    )))
+    let rest = Taking {
+        taken,
+        set_out: false,
+    };
+    Ok(Answered::Another(
+        Box::pin(stream::iter(given).chain(rest)),
+        first.is_none().then_some(rows),
+    ))
 }
 
 /// A selection a read takes rows of while its question is pending.
@@ -89,16 +132,26 @@ struct Taken<'a> {
     rest: Rows<'a>,
     /// The rows taken, until the question is answered.
     rows: Option<Vec<Row>>,
+    /// Whether another read has taken the first one's place.
+    replaced: bool,
 }
 
-/// The rows of a [`Taken`] selection.
-struct Taking<'a>(Arc<Mutex<Taken<'a>>>);
+/// The rows of a [`Taken`] selection, as the read that set out takes them or
+/// as the one in its place does. Once there is one in its place, the first
+/// takes no more.
+struct Taking<'a> {
+    taken: Arc<Mutex<Taken<'a>>>,
+    set_out: bool,
+}
 
 impl Stream for Taking<'_> {
     type Item = Row;
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Row>> {
-        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.set_out && taken.replaced {
+            return Poll::Ready(None);
+        }
         let next = taken.rest.as_mut().poll_next(context);
         if let (Poll::Ready(Some(row)), Some(rows)) = (&next, &mut taken.rows) {
             rows.push(row.clone());
@@ -172,7 +225,7 @@ mod tests {
                     })
                     .await;
                 match (derived, answered?) {
-                    (true, Answered::Another(rows)) | (false, Answered::Read(rows)) => {
+                    (true, Answered::Another(rows, _)) | (false, Answered::Read(rows)) => {
                         assert_eq!(length(rows).await?, count)
                     }
                     _ => panic!("the answer decides the read"),
@@ -201,7 +254,8 @@ mod tests {
         let selection = stream::iter([Err(failed())]).inspect(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
         });
-        let Answered::Another(mut rows) = beside(pending(Ok(true)), selection, |rows| rows).await?
+        let Answered::Another(mut rows, _) =
+            beside(pending(Ok(true)), selection, |rows| rows).await?
         else {
             panic!("a derived relation is read another way");
         };
@@ -222,12 +276,46 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             async { None::<(Row, ())> }
         });
-        let Answered::Another(rows) = beside(pending(Ok(true)), selection, |rows| rows).await?
+        let Answered::Another(rows, _) = beside(pending(Ok(true)), selection, |rows| rows).await?
         else {
             panic!("a derived relation is read another way");
         };
         assert_eq!(ended.load(Ordering::SeqCst), 1, "met beside the question");
         assert_eq!(length(rows).await?, 0);
+        Ok(())
+    }
+
+    /// A read whose place another takes is driven on until its first row, or
+    /// its end, and takes no row of the selection meanwhile: what it waited
+    /// for is not let go of.
+    #[dialog_common::test]
+    async fn it_drives_the_read_on_that_another_takes_the_place_of() -> Result<()> {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let (arrive, block) = oneshot::channel::<()>();
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let counted = arrived.clone();
+        let answered = beside(pending(Ok(true)), rows(3, &taken), |mut rows| {
+            Box::pin(stream::once(async move {
+                rows.next().await;
+                block.await.expect("the block arrives");
+                counted.fetch_add(1, Ordering::SeqCst);
+                assert!(rows.next().await.is_none(), "the other read has the rest");
+                Ok(Match::new())
+            }))
+        })
+        .await?;
+        let Answered::Another(rows, Some(under_way)) = answered else {
+            panic!("a derived relation is read another way, beside the first");
+        };
+        assert_eq!(taken.load(Ordering::SeqCst), 1);
+        let waiting = rows.then(|row| async {
+            yield_now().await;
+            row
+        });
+        let read = Beside::new(Box::pin(waiting), Some(under_way));
+        arrive.send(()).expect("the first read still waits for it");
+        assert_eq!(length(Box::pin(read)).await?, 3);
+        assert_eq!(arrived.load(Ordering::SeqCst), 1);
         Ok(())
     }
 

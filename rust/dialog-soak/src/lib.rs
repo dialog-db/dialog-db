@@ -61,6 +61,8 @@ pub use sweep::{SweepConfig, sweep};
 mod rule_lookup_tests;
 
 #[cfg(test)]
+mod derived_reads_tests;
+#[cfg(test)]
 mod joined_reads_tests;
 #[cfg(test)]
 mod stack_rounds_tests;
