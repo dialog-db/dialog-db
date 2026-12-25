@@ -521,7 +521,11 @@ async fn a_claim_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let checked = check_on(&analyzer, &stack, title, desk.operator).await?;
     let (transaction, _) =
         dialog_notation::stage(stack.transaction(), &analyzer, &checked, desk.operator).await?;
-    transaction.commit().perform(desk.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(desk.operator)
+        .await?;
     let titles = check_on(&analyzer, stack.primary(), TITLES, desk.operator).await?;
     no_refusal(&titles);
     // And in a branch's session overlay.

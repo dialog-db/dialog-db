@@ -208,8 +208,8 @@ const AHEAD: usize = 64;
 
 /// Read what applying `trees` reads whatever `wanted` comes to, so that it
 /// is there once the names are: one entry of each index a write looks its
-/// rules up in, and one fact of each entity the document writes. Nothing is
-/// read of a document that wants no name.
+/// rules up in, and one fact of each entity the document writes or asks
+/// about. Nothing is read of a document that wants no name.
 ///
 /// What it answers is not used, a failure neither: whatever needs the same
 /// blocks reads them again, and says what is wrong with them.
@@ -241,7 +241,7 @@ async fn ahead<S: Read<E>, E: Reader>(
     let claims = join_all(claims.map(|query| async move {
         let _ = store.read(query, &[], env).await;
     }));
-    join(warm([on], written(trees), store, env), claims).await;
+    join(warm([on], subjects(trees), store, env), claims).await;
 }
 
 /// Every fact of `of`.
@@ -356,12 +356,13 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     held.into_iter().flatten().collect()
 }
 
-/// The entities `trees` write facts about by their own name, each once.
-fn written(trees: &[Syntax]) -> BTreeSet<Entity> {
+/// The entities `trees` write or ask for facts of by their own name, each
+/// once.
+fn subjects(trees: &[Syntax]) -> BTreeSet<Entity> {
     let mut found = BTreeSet::new();
     let mut open: Vec<&Syntax> = trees
         .iter()
-        .filter(|tree| matches!(tree.applies(), Some("assert" | "retract")))
+        .filter(|tree| matches!(tree.applies(), Some("assert" | "retract" | "select")))
         .collect();
     while let Some(part) = open.pop() {
         if let Syntax::Application(operator, operand) = part {

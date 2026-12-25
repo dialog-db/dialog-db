@@ -96,6 +96,18 @@ fn documents() -> Vec<(&'static str, String)> {
             names().map(|at| claim(at) + &uses(at)).collect(),
         ),
         ("one name", uses(7)),
+        ("one name read", reads(7)),
+        (
+            "one name written",
+            "(assert (new:7 :k7/v \"new\"))".to_string(),
+        ),
+        ("one name read of all", "(select (?t :k7/v ?x))".to_string()),
+        (
+            "one name read of all, 16 times",
+            names()
+                .map(|at| format!("(select (?t :k{at}/v ?x))"))
+                .collect(),
+        ),
         ("16 names", names().map(uses).collect()),
         (
             "rule and effect",
