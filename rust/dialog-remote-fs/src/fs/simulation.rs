@@ -379,8 +379,13 @@ static CHAIN: std::sync::Mutex<Chain> = std::sync::Mutex::new(Chain {
 /// (see [`Chain`]). The difference between two readings is the chain a
 /// phase between them added, exact when every request before the first
 /// reading had completed by then.
+///
+/// Ends the round: what is asked after a reading counts to the phase it
+/// begins, though the instant be the same.
 pub fn longest_chain() -> u64 {
-    Chain::read().longest
+    let mut chain = Chain::read();
+    chain.round = None;
+    chain.longest
 }
 
 /// Yields to the executor exactly once, so requests issued by work polled
@@ -1161,26 +1166,29 @@ mod tests {
     }
 
     /// A request one phase has counted and the next gives up, in the one
-    /// instant, stays with the first: the next is not a trip short, and one
-    /// that asks for nothing counts nothing.
+    /// instant, stays with the first: the next is not a trip short, whether it
+    /// asks in that instant or later, and one that asks for nothing counts
+    /// nothing.
     #[tokio::test(start_paused = true)]
     async fn it_takes_nothing_back_from_the_phase_after() {
         let _serial = serial().await;
         configure(None);
-        for asks in [0, 2] {
+        for (asks, after) in [(0, 0), (1, 0), (2, 0), (2, 1)] {
             lockstep(true);
             let mut earlier = Box::pin(request(Traffic::ArchiveGet));
             assert!(futures_util::poll!(earlier.as_mut()).is_pending());
             let (before, chain) = (tally(), longest_chain());
             drop(earlier);
+            if after > 0 {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+            }
             for _ in 0..asks {
-                tokio::time::sleep(Duration::from_millis(1)).await;
                 request(Traffic::ArchiveGet).await;
             }
             let requests = tally().since(&before).count(Traffic::ArchiveGet);
             let trips = longest_chain().checked_sub(chain);
             lockstep(false);
-            assert_eq!((trips, requests), (Some(asks), asks));
+            assert_eq!((trips, requests), (Some(asks), asks), "after {after} ms");
         }
     }
 
