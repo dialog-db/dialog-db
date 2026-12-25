@@ -85,6 +85,18 @@ impl Disjunction {
         }
     }
 
+    /// This disjunction with the value of its first alternative's scan, the
+    /// one of the stored facts, read as it is stored. See
+    /// [`Conjunction::reading_stored`].
+    pub(crate) fn reading_stored(&self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.reading_stored()),
+            Self::Duet(first, second) => Self::Duet(first.reading_stored(), second.clone()),
+            Self::Or(rest, last) => Self::Or(Box::new(rest.reading_stored()), last.clone()),
+        }
+    }
+
     /// Evaluate all alternatives, merging their result streams.
     ///
     /// Returns `Pin<Box<...>>` because Disjunction is recursive — Or holds a

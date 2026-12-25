@@ -146,9 +146,16 @@ impl Cardinality {
     /// revision wrote), the greater hash of the value
     /// ([`Value::tiebreak`]). This is the order a cardinality-one read
     /// elects by, and what an aggregator falls back to among equals.
+    /// Two standings that differ in their layer alone stand equal.
     pub fn newer(candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
-        candidate.1 > incumbent.1
-            || (candidate.1 == incumbent.1 && value_beats(candidate.0, incumbent.0))
+        // By the order, never by `==`, which tells two standings of one
+        // version read from two layers apart: neither would be the newer,
+        // and the first to arrive would win.
+        match candidate.1.cmp(&incumbent.1) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => value_beats(candidate.0, incumbent.0),
+        }
     }
 
     /// The claim a write under this cardinality succeeds among
@@ -1733,6 +1740,27 @@ mod tests {
         ));
     }
 
+    /// The layer a claim was read from is no part of the election: two
+    /// claims of one version read from two layers tie, and the hash of
+    /// the value decides, whichever comes first.
+    #[dialog_common::test]
+    fn the_layer_a_claim_was_read_from_decides_no_tie() {
+        use super::{Cardinality, Edition, Standing, Value};
+        let layer: crate::Entity = "session:".parse().expect("a layer");
+        let version = Some((Edition::new(3), [1; 32]));
+        let primary = Standing::new(version);
+        let session = Standing::new(version).within(Some(&layer));
+        let texts: Vec<Value> = ["a", "b"].map(|text| Value::String(text.into())).into();
+        let winner = usize::from(texts[1].tiebreak() > texts[0].tiebreak());
+        for standings in [[&primary, &session], [&session, &primary]] {
+            for order in [[0, 1], [1, 0]] {
+                let claims = order.map(|at: usize| (&texts[at], Some(standings[at])));
+                let elected = Cardinality::One.elect(claims).map(|index| order[index]);
+                assert_eq!(elected, Some(winner));
+            }
+        }
+    }
+
     /// Between claims that stand equal, `last` elects by the hash of the
     /// value, not by the value: of two values whose hashes order them the
     /// other way round from their own order, the one with the greater
@@ -1741,7 +1769,7 @@ mod tests {
     /// type wins, whichever is folded first; of the two zeros, `0.0`.
     #[dialog_common::test]
     fn an_equal_standing_ties_by_the_hash_of_the_value() {
-        use super::{Cardinality, Edition, Standing, Value};
+        use super::{Cardinality, Edition, Entity, LayerId, Standing, Value};
         let standing = Standing::new(Some((Edition::new(3), [1; 32])));
         let texts: Vec<Value> = (b'a'..=b'z')
             .map(|letter| Value::String(char::from(letter).to_string()))
@@ -1763,6 +1791,23 @@ mod tests {
         assert_eq!(Cardinality::One.elect(claims), Some(1));
         let claims = [(lesser, Some(&standing)), (greater, Some(&standing))];
         assert_eq!(Cardinality::One.elect(claims), Some(0));
+
+        // The layer a claim was read from is no part of its standing: a
+        // stored claim, which knows it, ties with a conclusion, which may not.
+        let layered = Standing {
+            layer: Some(LayerId::of(&Entity::new().expect("an entity"))),
+            ..standing.clone()
+        };
+        for (one, other) in [(&standing, &layered), (&layered, &standing)] {
+            assert!(Cardinality::newer(
+                (lesser, Some(one)),
+                (greater, Some(other))
+            ));
+            assert!(!Cardinality::newer(
+                (greater, Some(one)),
+                (lesser, Some(other))
+            ));
+        }
 
         let (natural, float) = (Value::UnsignedInt(3), Value::Float(3.0));
         assert_eq!(natural.tiebreak(), float.tiebreak());

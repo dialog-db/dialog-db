@@ -26,8 +26,8 @@ const GREET: &str = r#"
 
 /// The refusals a check of `text` gives, each the error it is.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())

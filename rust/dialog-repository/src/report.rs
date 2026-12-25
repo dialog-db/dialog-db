@@ -1,4 +1,4 @@
-//! What a query left out, as it runs.
+//! What a query left out, as it runs, and what a commit could not check.
 //!
 //! A rule a branch holds that did not compile here works as if it were
 //! not there: a query whose derivation reaches it answers without it.
@@ -17,6 +17,10 @@
 //!
 //! Only rules a query's derivation reaches are reported: a rule a
 //! branch holds that no concept of the query reads is not.
+//!
+//! A commit reports into a [`Report`] its author hands it
+//! ([`Transaction::reporting`](crate::Transaction::reporting)), and
+//! nothing is kept for one that was handed none.
 
 use std::mem::take;
 use std::pin::Pin;
@@ -26,13 +30,14 @@ use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
+use dialog_query::source::Unplaced;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
 use crate::RuleError;
 use crate::rules::RuleRead;
 
-/// One thing a query left out.
+/// One thing a query left out, or a commit could not check.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -49,6 +54,10 @@ pub enum Entry {
         /// otherwise as stored.
         reason: RuleError,
     },
+    /// Deductions left out of a read asking for their layer, because each
+    /// cites facts of layers with no order between them and so lies in no
+    /// one layer. The rest of what their rule deduces took part.
+    Unplaced(Unplaced),
     /// The names the author of a rule left out wrote could not be read,
     /// so the [`RuleSkipped`](Self::RuleSkipped) reported just before
     /// names its variable as stored. The query's rows are what they would
@@ -58,6 +67,16 @@ pub enum Entry {
         rule: Entity,
         /// Why the read failed.
         error: String,
+    },
+    /// The commit landed without the whole check on whether its rules put
+    /// a relation on a cycle typing it twice
+    /// ([`RuleError::TypedRecursion`]): a rule they may recur through is
+    /// not held here and could not be fetched, as when the replica is
+    /// offline. If they do, the reads set a rule of the cycle aside and
+    /// report it once the rules are held.
+    RecursionUnchecked {
+        /// The rules the commit wrote, sorted by identity.
+        rules: Vec<Entity>,
     },
 }
 

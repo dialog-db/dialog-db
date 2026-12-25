@@ -2,14 +2,14 @@
 //! beyond each probe's seed: a number written out where a `float32`
 //! stands, wherever it is written and however it is read; a number
 //! written out reaching a formula through any variable; a concept's
-//! clauses kept for later documents once its rule is retracted; and one
-//! variable tied to one number written two ways.
+//! relation once its rule is retracted; and one variable tied to one
+//! number written two ways.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check, check_forms};
+use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -31,10 +31,10 @@ const CLAIMS: &str = r#"
 (claim (:app/f32 {:n float32}) :xyz.app/f32)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -44,10 +44,10 @@ fn refusals(document: &str) -> Vec<Error> {
 /// The identities of the rules `document` installs, checked after
 /// [`CLAIMS`].
 fn identities(document: &str) -> Vec<String> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     assert!(
         checked.refusals().next().is_none(),
         "{document}: {:?}",
@@ -441,112 +441,13 @@ async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Res
 const PAIR: &str =
     "(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
 
-/// The read [`PAIR`]'s clauses refuse.
+/// The read [`PAIR`]'s clause answers nothing for.
 const CIRCLE: &str = "(select (?p :x/pair {:a ?h :b ?h}))";
 
-/// The rules `checked` installs.
-fn installed(checked: &dialog_notation::Checked) -> Vec<String> {
-    checked
-        .steps()
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn refused(analyzer: &mut Analyzer, document: &str) -> Vec<Error> {
-    check(analyzer, document)
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect()
-}
-
-/// Finding 3's class: a clause two concepts keep stays while either's
-/// rule stands, and goes once both are retracted; a concept whose rule
-/// is retracted document by document (`check_forms`) forgets its clause
-/// as a whole document does; and a concept defined again after its
-/// retraction refuses the read again.
-#[dialog_common::test]
-fn it_keeps_a_concepts_clause_while_a_rule_of_it_stands() -> Result<()> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    assert!(refused(&mut analyzer, CLAIMS).is_empty());
-    let first = check(&mut analyzer, PAIR);
-    assert!(first.refusals().next().is_none());
-    // The same clause, of a concept of another body.
-    let second = check(
-        &mut analyzer,
-        "(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?p :src/n ?n) (?a = [:w ?b]) \
-         (?b = ?t))",
-    );
-    assert!(second.refusals().next().is_none());
-    let (first, second) = (installed(&first), installed(&second));
-    assert!(
-        matches!((first.as_slice(), second.as_slice()), ([a], [b]) if a != b),
-        "{first:?} {second:?}"
-    );
-    assert!(
-        matches!(
-            refused(&mut analyzer.clone(), CIRCLE).as_slice(),
-            [Error::Circular(..)]
-        ),
-        "both stand"
-    );
-    assert!(refused(&mut analyzer, &format!("(retract {})", first[0])).is_empty());
-    assert!(
-        matches!(
-            refused(&mut analyzer.clone(), CIRCLE).as_slice(),
-            [Error::Circular(..)]
-        ),
-        "the second stands"
-    );
-    assert!(refused(&mut analyzer, &format!("(retract {})", second[0])).is_empty());
-    let after = refused(&mut analyzer.clone(), CIRCLE);
-    assert!(after.is_empty(), "both retracted: {after:?}");
-    // Defined again, its clause refuses the read again.
-    assert!(refused(&mut analyzer, PAIR).is_empty());
-    assert!(
-        matches!(
-            refused(&mut analyzer.clone(), CIRCLE).as_slice(),
-            [Error::Circular(..)]
-        ),
-        "defined again"
-    );
-
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    assert!(
-        check_forms(&mut analyzer, CLAIMS)
-            .refusals()
-            .next()
-            .is_none()
-    );
-    let defined = check_forms(&mut analyzer, PAIR);
-    assert!(defined.refusals().next().is_none());
-    let rules = installed(&defined);
-    assert_eq!(rules.len(), 1, "{rules:?}");
-    let forms = |analyzer: &mut Analyzer, document: &str| -> Vec<Error> {
-        check_forms(analyzer, document)
-            .refusals()
-            .filter_map(|said| said.refusal.clone())
-            .collect()
-    };
-    assert!(
-        matches!(
-            forms(&mut analyzer.clone(), CIRCLE).as_slice(),
-            [Error::Circular(..)]
-        ),
-        "form by form"
-    );
-    assert!(forms(&mut analyzer, &format!("(retract {})", rules[0])).is_empty());
-    let after = forms(&mut analyzer, CIRCLE);
-    assert!(after.is_empty(), "retracted form by form: {after:?}");
-    Ok(())
-}
-
-/// Finding 3 through a branch: a concept's rule retracted by a document
-/// submitted to a notebook no longer refuses a read of the concept, and
-/// the read answers what the facts hold.
+/// A concept's rule retracted by a document submitted to a notebook
+/// leaves its relation a plain claim's: a fact written into it is
+/// accepted, and the read [`CIRCLE`], accepted while the rule stood and
+/// after, answers what the facts hold.
 #[dialog_common::test]
 async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
@@ -554,11 +455,8 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let rules = identities(PAIR);
     assert_eq!(rules.len(), 1, "{rules:?}");
-    let refused = notebook.submit(CIRCLE).await.expect_err("refused");
-    assert!(
-        matches!(refused.downcast_ref::<Error>(), Some(Error::Circular(..))),
-        "{refused:#}"
-    );
+    let (rows, _) = notebook.submit(CIRCLE).await?;
+    assert!(rows.is_empty(), "{rows:?}");
     notebook.submit(&format!("(retract {})", rules[0])).await?;
     notebook
         .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")

@@ -32,8 +32,8 @@ const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
 /// The todo list as written: the notation accepts every form of it
 /// (`tests/relations.rs`).
 fn accepted() -> Result<String> {
-    let mut analyzer = analyzer()?;
-    let checked = dialog_notation::check_forms(&mut analyzer, TODO);
+    let analyzer = analyzer()?;
+    let checked = dialog_notation::check_forms(&analyzer, TODO);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -302,9 +302,9 @@ fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
                   (view/html (?todo :todo/sheet ?view)
                     (?todo :todo/title ?title)
                     (?view = [:button {:onclick (:todo/finish {:todo ?todo})} ?title]))"#;
-    let mut analyzer = analyzer()?;
+    let analyzer = analyzer()?;
     let text = format!("{}\n{page}", accepted()?);
-    let checked = check(&mut analyzer, &text);
+    let checked = check(&analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
     let at = dialog_notation::phase::read(&accepted()?)?.len() + 1;
     assert!(
@@ -398,9 +398,9 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
         ["(list:home :list/remaining {:count 2})"]
     );
-    let mut analyzer = analyzer()?;
+    let analyzer = analyzer()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!(
             r#"{}
                (claim (:list/bare {{:html any}}) {{:the :app.list/bare}})

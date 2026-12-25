@@ -74,8 +74,8 @@ const RETAG_KEYS: &str = r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?
 /// each `induce` and `deduce` of the items, every fact written
 /// `(layer claim/one {:the … :of … :is …})`.
 fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",

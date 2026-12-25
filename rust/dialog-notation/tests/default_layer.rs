@@ -318,7 +318,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
                (assert (todo:9 :todo/note "beside"))"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         assert!(
@@ -400,7 +400,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
           (?item :grocery/name ?name :grocery/done ?done))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{CLAIMS}
                  (induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
@@ -538,7 +538,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
           (?t :todo/tag* (count ?n))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
     assert!(
@@ -588,7 +588,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
                {read}"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(session::renderers()),
+            &Analyzer::new()?.with_policies(session::renderers()),
             &document,
         );
         assert!(
@@ -681,29 +681,27 @@ async fn it_reads_a_pinned_concept_in_a_named_layer_and_in_a_free_one() -> Resul
     Ok(())
 }
 
-/// A member written `:in _` in a definition is stored as one naming no
-/// layer, and so is read in the layer the definition is read in (#1139,
-/// kept for v0.6): read naming no layer, the primary, it no longer elects
-/// across every layer; read `:in _`, it does.
+/// A member written `:in _` in a definition reads every layer whatever
+/// layer the definition is read in (#1139): read naming no layer, the
+/// primary, it elects across every layer as read `:in _` it does.
 #[dialog_common::test]
-async fn it_reads_a_member_written_in_any_layer_in_the_definitions_layer() -> Result<()> {
+async fn it_reads_a_member_written_in_every_layer_whatever_the_definitions_layer() -> Result<()> {
     let any = "(concept (?t :todo/any {:title ?x}) (?t :todo/title ?x :in _))";
-    assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any {{:title ?x}}))")).await?,
-        [r#"(todo:1 :todo/any {:title "memory"})"#]
-    );
-    let mut elected = answered(&format!(
-        "{any} (select (?t :todo/any {{:title ?x}} :in _))"
-    ))
-    .await?;
-    elected.sort();
-    assert_eq!(
-        elected,
-        [
-            r#"(todo:1 :todo/any {:title "session"})"#,
-            r#"(todo:2 :todo/any {:title "only-session"})"#
-        ]
-    );
+    for layer in ["", " :in _"] {
+        let mut elected = answered(&format!(
+            "{any} (select (?t :todo/any {{:title ?x}}{layer}))"
+        ))
+        .await?;
+        elected.sort();
+        assert_eq!(
+            elected,
+            [
+                r#"(todo:1 :todo/any {:title "session"})"#,
+                r#"(todo:2 :todo/any {:title "only-session"})"#
+            ],
+            "read{layer}"
+        );
+    }
     Ok(())
 }
 

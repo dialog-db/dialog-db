@@ -28,8 +28,8 @@ const APART: &str = r#"
 
 /// The shape of the view the select at the end of `text` asks.
 fn shaped(text: &str) -> Result<Shaped> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     let refused: Vec<String> = checked
         .refusals()
         .map(|diagnostic| diagnostic.message.clone())
