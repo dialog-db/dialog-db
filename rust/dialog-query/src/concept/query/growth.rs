@@ -46,6 +46,8 @@ use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, Value};
 use core::mem;
+#[cfg(any(test, feature = "set-limits"))]
+use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -114,7 +116,7 @@ impl Limits {
 
 #[cfg(any(test, feature = "set-limits"))]
 thread_local! {
-    static SET: std::cell::Cell<Option<Limits>> = const { std::cell::Cell::new(None) };
+    static SET: Cell<Option<Limits>> = const { Cell::new(None) };
 }
 
 /// Puts the limits back that [`Limits::set`] replaced once it is dropped.
