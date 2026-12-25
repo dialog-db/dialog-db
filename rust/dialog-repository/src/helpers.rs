@@ -13,11 +13,9 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
-#[cfg(target_arch = "wasm32")]
 use std::time::Duration;
 
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
-#[cfg(target_arch = "wasm32")]
 use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -329,6 +327,9 @@ pub struct Counting<P> {
     /// Whether hints of what to fetch ahead are taken by nobody
     /// ([`Counting::on_demand`]).
     on_demand: bool,
+    /// How many block reads were asked for, where some are answered late
+    /// ([`Counting::late`]).
+    late: Option<Arc<AtomicU64>>,
     loads: Loads<P>,
 }
 
@@ -672,6 +673,7 @@ impl<P: CountedLoads> Counting<P> {
             fetched: Arc::new(Mutex::new(Vec::new())),
             rounds: Arc::new(Mutex::new(Rounds::default())),
             on_demand: false,
+            late: None,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -751,6 +753,13 @@ impl<P> Counting<P> {
     /// read, the same on every run.
     pub fn on_demand(mut self) -> Self {
         self.on_demand = true;
+        self
+    }
+
+    /// Answer every other block read, local or remote, a little late, as a
+    /// busy store does.
+    pub fn late(mut self) -> Self {
+        self.late = Some(Arc::default());
         self
     }
 
@@ -929,6 +938,11 @@ impl<P> Counting<P> {
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
         let running = self.gate.begin(fetched).await;
+        if let Some(asked) = &self.late
+            && asked.fetch_add(1, Ordering::Relaxed) % 2 == 0
+        {
+            sleep(Duration::from_millis(1)).await;
+        }
         let requested = &input as &dyn Any;
         let read = requested
             .downcast_ref::<Capability<Get>>()
