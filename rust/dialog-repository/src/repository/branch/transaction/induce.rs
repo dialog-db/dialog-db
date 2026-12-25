@@ -2220,6 +2220,22 @@ async fn foresee<Env: RuleEnv>(
     let view = QueryEnv::over(layered, Ephemeral::default(), env)
         .with_layers(once(written).chain(shares).collect())
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
+    // A premise is read once the rules concluding it are known, which may take
+    // a block of the rule index. What is stored of the entity that woke the
+    // rule is asked for beside that. Where the trigger is derived, no row says
+    // which that is: it is taken to be one the rows are about.
+    let cells = firing.iter().flat_map(|(_, _, trigger)| {
+        let seeds = match trigger.derived(&derived) {
+            true => rows.clone(),
+            false => trigger.rows(&stimulus),
+        };
+        let woken: BTreeSet<Entity> = seeds.into_iter().map(|row| row.of).collect();
+        trigger.beside().into_iter().flat_map(move |the| {
+            let cells: Vec<_> = woken.iter().map(|of| (the.clone(), of.clone())).collect();
+            cells
+        })
+    });
+    let mut stored = cells_ahead(&view, cells.collect()).fuse();
     let fired = firing.iter().map(async |(entity, rule, trigger)| {
         // Each entity's rows apart, so none waits for another's.
         let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();
@@ -2258,7 +2274,7 @@ async fn foresee<Env: RuleEnv>(
         together(emitted).await?;
         Ok(())
     });
-    together(fired).await?;
+    beside(Box::pin(together(fired)), &mut stored).await?;
     Ok(())
 }
 
