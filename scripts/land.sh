@@ -18,6 +18,7 @@ number=$1 head=$2 message=$3
 fail() { echo "not landed: $*" >&2; exit 1; }
 
 [[ -s "$message" ]] || fail "$message is empty"
+[[ "$(grep -c "" "$message")" -le 3 ]] || fail "$message has more than three lines (the title is added here)"
 [[ "$(gh api "$repo/pulls/$number" --jq .head.sha)" == "$head" ]] || fail "the head has moved"
 [[ "$(gh api "$repo/pulls/$number" --jq .base.ref)" == "$base" ]] || fail "it does not go into $base"
 
