@@ -473,6 +473,40 @@ async fn it_asks_for_the_rules_told_and_no_other() -> Result<()> {
     Ok(())
 }
 
+/// What an effect is called is asked beside whether its rule stands: the two
+/// reads of each of the effects are in flight at once, so no host waits a
+/// round more for the names.
+#[dialog_common::test]
+async fn it_asks_for_the_names_of_effects_beside_their_rules() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let claims = "(claim (:task/end {:item entity}) :app.task/end)
+(claim (:task/name text) :app.task/name) (claim (:task/done boolean) :app.task/done)";
+    let effects: Vec<String> = (0..100)
+        .map(|at| {
+            format!(
+                "(effect (?c :task/end! {{:item ?t}}) @name :app.e/e{at} (?t :task/name \"{at}\")
+                 (assert (?t :task/done true)))"
+            )
+        })
+        .collect();
+    land(&branch, &[&[claims, &effects.join("\n")]], &env).await?;
+    for told in [1, 10, 100] {
+        HeldCaches::of(&env).release(&repo.did());
+        let branch = repo.branch("main").load().perform(&env).await?;
+        let counting = Counting::new(env.clone());
+        let text = effects[..told].join("\n");
+        let mut analyzer = Analyzer::new()?;
+        for document in landed(&mut analyzer, &branch, &[claims, &text], &counting).await? {
+            taken(document)?;
+        }
+        let together = counting.peak_block_reads_in_flight();
+        assert_eq!(together, 2 * told, "{told} told");
+    }
+    Ok(())
+}
+
 /// One document reads a relation as stored and another keeps it as a view.
 /// The view stands, so no rule of a peer takes a page from a host that opens
 /// the branch again; the rule, which reads what is not stored, is set aside,

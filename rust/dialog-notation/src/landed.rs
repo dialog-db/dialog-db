@@ -9,7 +9,7 @@ use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::source_attr;
 use dialog_query::{Relation, Term, the};
 use dialog_repository::Branch;
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 
 use crate::analyze::{Analyzer, Landing};
 use crate::check::{Checked, check_landed};
@@ -71,8 +71,9 @@ const ANEW: usize = 4;
 /// what is said of it, `@key value`, which are facts too.
 ///
 /// Of the branch it asks whether it holds the rules the documents come to,
-/// all together, and what the effects among them are called, which a revoke
-/// finds them by: a text says a name that may be taken since. Where forms are
+/// and beside that what the effects among them are called, which a revoke
+/// finds them by: a text says a name that may be taken since. All is asked
+/// for together. Where forms are
 /// not in force as first read, it asks the first, in one round more, of the
 /// rules that each comes to when read by the other claims of the names it
 /// writes, at most 64 ways a document, whether or not one reads what another
@@ -116,22 +117,22 @@ pub async fn landed<E: Reader>(
 ) -> Result<Vec<Checked>, EvaluationError> {
     let mut aside = vec![Aside::new(); texts.len()];
     let mut held: BTreeMap<Entity, bool> = BTreeMap::new();
+    let mut names = Vec::new();
     let mut anew = vec![0; texts.len()];
     let before = analyzer.clone();
     let mut readings = Readings::new(&before, texts);
     let mut from = None;
     loop {
         let settled = settle(&mut readings, &mut aside, &absent(&held), from.take());
-        let kept = settled.documents.iter();
-        let kept = kept.flat_map(|document| document.landing.kept());
-        let kept = kept.map(|(_, rule)| rule.clone());
-        ask(branch, kept, &mut held, env).await?;
+        ask(branch, settled.documents.iter(), &mut held, &mut names, env).await?;
         // Each form that is not in force as it was read may be meant
         // otherwise, and what reads one waits on it. So all are read at once,
         // by what the others come to in some reading, and the branch is
         // asked in one round for the rules of every reading.
         let ways = readings.others(&settled, &anew, &held);
-        ask(branch, rules_of(&ways), &mut held, env).await?;
+        let read = ways.iter().flat_map(|(_, ways)| ways);
+        let read = read.map(|(_, read)| read);
+        ask(branch, read, &mut held, &mut names, env).await?;
         let mut again = false;
         let mut tied = Vec::new();
         for (at, ways) in ways {
@@ -168,10 +169,7 @@ pub async fn landed<E: Reader>(
                 let from = Some(settled.landings.clone());
                 let tried = settle(&mut readings, &mut aside, &absent(&held), from);
                 readings.hidden[at] = before;
-                let kept = tried.documents.iter();
-                let kept = kept.flat_map(|document| document.landing.kept());
-                let kept = kept.map(|(_, rule)| rule.clone());
-                ask(branch, kept, &mut held, env).await?;
+                ask(branch, tried.documents.iter(), &mut held, &mut names, env).await?;
                 accounted.push(readings.accounted(&tried.documents, &held));
             }
             let most = accounted.iter().position(|one| {
@@ -199,9 +197,10 @@ pub async fn landed<E: Reader>(
             let effects = settled.documents.iter();
             let effects = effects.flat_map(|document| document.landing.effects());
             let effects = effects.filter(|rule| held.get(*rule) == Some(&true));
-            let names = called(branch, effects.cloned().collect(), env).await?;
+            let effects: BTreeSet<Entity> = effects.cloned().collect();
             *analyzer = settled.analyzer;
-            names.into_iter().for_each(|said| analyzer.call(said));
+            let names = names.into_iter().filter(|said| effects.contains(&said.of));
+            names.for_each(|said| analyzer.call(said));
             let mut documents = settled.documents;
             for (document, forms) in documents.iter_mut().zip(&readings.says) {
                 let silent = |said: &Diagnostic| {
@@ -218,13 +217,6 @@ pub async fn landed<E: Reader>(
 /// Documents, each with the ways to read it otherwise.
 type Ways = Vec<(usize, Vec<(Hidden, Checked)>)>;
 
-/// The rules the documents of `ways` come to, read in any of them.
-fn rules_of(ways: &Ways) -> impl Iterator<Item = Entity> {
-    let read = ways.iter().flat_map(|(_, ways)| ways);
-    read.flat_map(|(_, read)| read.landing.kept())
-        .map(|(_, rule)| rule.clone())
-}
-
 /// The rules of `held` the branch does not hold.
 fn absent(held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
     held.iter()
@@ -233,15 +225,27 @@ fn absent(held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// Ask `branch` whether it holds each of `rules` that `held` does not say.
-async fn ask<E: Reader>(
+/// Ask `branch` whether it holds each rule `documents` come to that `held`
+/// does not say, and beside that, so in no round more, what those that are
+/// effects are called.
+async fn ask<'a, E: Reader>(
     branch: &Branch,
-    rules: impl Iterator<Item = Entity>,
+    documents: impl Iterator<Item = &'a Checked>,
     held: &mut BTreeMap<Entity, bool>,
+    names: &mut Vec<Meta>,
     env: &E,
 ) -> Result<(), EvaluationError> {
-    let unasked: BTreeSet<Entity> = rules.filter(|rule| !held.contains_key(rule)).collect();
-    held.extend(holding(branch, unasked, env).await?);
+    let (mut rules, mut effects) = (BTreeSet::new(), BTreeSet::new());
+    for document in documents {
+        let kept = document.landing.kept().map(|(_, rule)| rule);
+        rules.extend(kept.filter(|rule| !held.contains_key(*rule)).cloned());
+        effects.extend(document.landing.effects().cloned());
+    }
+    effects.retain(|effect| rules.contains(effect));
+    let asked = try_join(holding(branch, rules, env), called(branch, effects, env));
+    let (rules, called) = asked.await?;
+    held.extend(rules);
+    names.extend(called);
     Ok(())
 }
 
