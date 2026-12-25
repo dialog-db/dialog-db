@@ -25,12 +25,14 @@
 //! result is the deterministic, history-independent canonical tree, byte for
 //! byte identical to a sequential build of the same fact set.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
-use futures_util::Stream;
 use futures_util::future::try_join_all;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{Stream, StreamExt};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -870,6 +872,75 @@ where
         )
     }
 
+    /// Reads the stored nodes that looking up `ranges` will need, together:
+    /// one round trip for each level of the tree, however many ranges there
+    /// are. Both ends of a range are in it; a range of one key is the look-up
+    /// of that key.
+    ///
+    /// Each node is read once, however many ranges go through it, and no node
+    /// is read that the look-ups would not read themselves. A range takes
+    /// part in at most [`RANGE_NODES`] reads, so what this reads at once is
+    /// bounded by the number of ranges and not by what they hold; the scan of
+    /// a wider one reads the rest. This is advisory,
+    /// as [`integrate`](TransientTree::integrate)'s opening of paths is: the
+    /// reads are the environment's ordinary node reads, so an environment that
+    /// keeps nodes has them when the look-ups follow, and a node that is
+    /// missing or fails to load is left to the look-up that needs it.
+    pub async fn open_ahead<Env>(&self, ranges: &[(Key, Key)], storage: &Env)
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut ahead = Ahead {
+            asked: vec![0; ranges.len()],
+            ..Ahead::default()
+        };
+        for (at, range) in ranges.iter().enumerate() {
+            match &self.root {
+                HitchhikerRoot::Empty => return,
+                HitchhikerRoot::Unloaded(hash) => ahead.stop(at, hash),
+                HitchhikerRoot::Loaded(node) => ahead.follow(at, range, node),
+            }
+        }
+
+        let reading = &self.reading;
+        let mut reads = FuturesUnordered::new();
+        loop {
+            reads.extend(ahead.queue.drain(..).map(|hash| async move {
+                let node = reading.read(&hash).perform(storage).await.ok().flatten();
+                (hash, node)
+            }));
+            let Some((hash, node)) = reads.next().await else {
+                break;
+            };
+            let waiting = ahead.stopped.remove(&hash).unwrap_or_default();
+            let node: Option<PersistentNode<Key, Value>> = node;
+            let Some(node) = node else {
+                continue;
+            };
+            let NodeBody::Index(index) = node.body() else {
+                continue;
+            };
+            for at in waiting {
+                let (start, end) = &ranges[at];
+                let Ok(first) = index.route(start.as_ref()) else {
+                    continue;
+                };
+                let last = if start == end {
+                    first
+                } else {
+                    index.route(end.as_ref()).unwrap_or(first)
+                };
+                for child in first..=last {
+                    if let Ok(hash) = index.hash_at(child) {
+                        ahead.stop(at, hash);
+                    }
+                }
+            }
+        }
+    }
+
     /// Streams `range` over this tree's stored entries, ignoring every buffer.
     ///
     /// The spine is streamed as a half-loaded tree (persistent subtrees by
@@ -1509,6 +1580,83 @@ fn collect_stored_plan<Key, Value, R>(
     }
 }
 
+/// How many nodes [`HitchhikerTree::open_ahead`] reads for one range: the
+/// path to its first key, and what a cell of a few values more than a leaf
+/// holds spreads over.
+const RANGE_NODES: usize = 16;
+
+/// The stored nodes that some ranges still have to go through, as
+/// [`HitchhikerTree::open_ahead`] reads them.
+#[derive(Default)]
+struct Ahead {
+    /// The ranges, by position, that wait for each node.
+    stopped: HashMap<Blake3Hash, Vec<usize>>,
+    /// The nodes not yet asked for, in the order the ranges came to them.
+    queue: Vec<Blake3Hash>,
+    /// How many nodes each range has waited for, by position.
+    asked: Vec<usize>,
+}
+
+impl Ahead {
+    /// Range `at` waits for the node `hash` names, which is queued if nobody
+    /// waits for it yet.
+    fn stop(&mut self, at: usize, hash: &Blake3Hash) {
+        if self.asked[at] == RANGE_NODES {
+            return;
+        }
+        self.asked[at] += 1;
+        let waiting = self.stopped.entry(hash.clone()).or_default();
+        if waiting.is_empty() {
+            self.queue.push(hash.clone());
+        }
+        waiting.push(at);
+    }
+
+    /// Follows range `at` through the nodes held in memory, down to the
+    /// stored ones. A key with a buffered write on the way ends there, as its
+    /// look-up does.
+    fn follow<Key, Value>(
+        &mut self,
+        at: usize,
+        range: &(Key, Key),
+        node: &TransientNode<Key, Value>,
+    ) where
+        Key: self::Key,
+        Value: self::Value + Clone,
+        Value::Archived: for<'a> CheckBytes<
+                Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+            > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    {
+        let TransientNode::Index(index) = node else {
+            return;
+        };
+        let (start, end) = range;
+        let point = start == end;
+        let Ok(first) = child_index::<Key, Value>(&index.children, start.as_ref()) else {
+            return;
+        };
+        if point
+            && !matches!(
+                index.novelty.resolve::<Key>(first, start.as_ref()),
+                Ok(None)
+            )
+        {
+            return;
+        }
+        let last = if point {
+            first
+        } else {
+            child_index::<Key, Value>(&index.children, end.as_ref()).unwrap_or(first)
+        };
+        for child in &index.children[first..=last] {
+            match child {
+                Node::Persistent(link) => self.stop(at, &link.node),
+                Node::Transient(child) => self.follow(at, range, child),
+            }
+        }
+    }
+}
+
 /// Index of the child whose subtree covers `key`: separators are lower bounds,
 /// so it is the LAST child whose separator is at or below the key, and a key
 /// sorting below every separator clamps to the leftmost child.
@@ -1672,11 +1820,12 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::{Blocks, ObservingBlocks};
+    use crate::helpers::{Blocks, Holding, ObservingBlocks};
     use anyhow::Result;
     use dialog_common::Blake3Hash;
+    use futures_util::TryStreamExt as _;
 
-    use super::{FlushPolicy, FlushTrigger, HitchhikerTree};
+    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES};
     use crate::helpers::{
         DistributionSimulator, SpecKey, TestStorage as SpecStorage, encode_key, test_storage,
     };
@@ -1813,6 +1962,118 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// Opening ranges ahead reads each node their look-ups need once, a whole
+    /// level of them at a time, and leaves the look-ups nothing to read. It
+    /// reads nothing else: not the path of a key whose write is buffered.
+    #[dialog_common::test]
+    async fn it_opens_ranges_ahead_a_level_at_a_time() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 2_000,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        let mut ranges: Vec<([u8; 4], [u8; 4])> = Vec::new();
+        for at in 0..40u32 {
+            let start = at * 200;
+            // Points, and ranges of several leaves.
+            let end = if at % 2 == 0 { start } else { start + 130 };
+            ranges.push((start.to_be_bytes(), end.to_be_bytes()));
+        }
+        // The same path again, for which nothing more is read.
+        ranges.push(ranges[0]);
+
+        for loaded in [false, true] {
+            let mut read = Vec::new();
+            for ahead in [false, true] {
+                let storage = Holding::new(&blocks);
+                let mut live = HitchhikerTree::open(&tree);
+                if loaded {
+                    live = live
+                        .insert_deferred(400u32.to_be_bytes(), vec![2; 4], &storage)
+                        .await?;
+                }
+                blocks.reset();
+                if ahead {
+                    live.open_ahead(&ranges, &storage).await;
+                    assert!(blocks.peak_reads_in_flight() >= 39, "leaves go together");
+                }
+                let opened = blocks.read_log().len();
+                let mut found = Vec::new();
+                for (start, end) in &ranges {
+                    found.push(look_up(&live, *start, *end, &storage).await?);
+                }
+                let mut log = blocks.read_log();
+                if ahead {
+                    assert_eq!(log.len(), opened, "the look-ups read nothing more");
+                }
+                log.sort();
+                read.push((log, found));
+            }
+            assert_eq!(read[0], read[1], "the same nodes, each once");
+        }
+        Ok(())
+    }
+
+    /// A range over the whole tree does not read the whole tree ahead.
+    #[dialog_common::test]
+    async fn it_opens_a_bounded_part_of_a_wide_range() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..2000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        let storage = Holding::new(&blocks);
+        let live = HitchhikerTree::open(&tree);
+        let all = (0u32.to_be_bytes(), u32::MAX.to_be_bytes());
+        blocks.reset();
+        live.open_ahead(&[all], &storage).await;
+        assert_eq!(blocks.read_log().len(), RANGE_NODES);
+        let found = look_up(&live, all.0, all.1, &storage).await?;
+        assert_eq!(found.len(), 2000);
+        assert!(blocks.read_log().len() > 4 * RANGE_NODES);
+        Ok(())
+    }
+
+    /// What `live` holds from `start` to `end`: read as a point where they
+    /// are one key, and scanned where they are not.
+    async fn look_up(
+        live: &HitchhikerTree<[u8; 4], Vec<u8>>,
+        start: [u8; 4],
+        end: [u8; 4],
+        storage: &Holding<'_, ObservingBlocks>,
+    ) -> Result<Vec<Vec<u8>>> {
+        if start == end {
+            return Ok(live.get(&start, storage).await?.into_iter().collect());
+        }
+        let found: Vec<_> = live
+            .stream_range(start..=end, storage)
+            .try_collect()
+            .await?;
+        Ok(found.into_iter().map(|entry| entry.value).collect())
     }
 
     /// An overflow cascade that distributes buffered ops to a SUBSET of a
@@ -3351,6 +3612,23 @@ mod tests {
             vec![NoveltyOp::Assert(vec![1])],
             "an assert below the root, with nothing newer above it, is offered"
         );
+        Ok(())
+    }
+
+    /// [`PersistentTree::root_buffered`] names what waits at the root alone,
+    /// and `None` where the root is not held.
+    #[dialog_common::test]
+    async fn it_names_what_waits_in_the_root() -> Result<()> {
+        let (tree, base, mut storage) = buffered_at_two_levels(NoveltyOp::Retract).await?;
+        let mut delta = Delta::zero();
+        let root = tree.persist(&mut delta)?;
+        spec_flush(&mut delta, &mut storage).await?;
+        let tree = SpecTree::at(crate::helpers::test_subject(), root);
+        let waits = tree.root_buffered(&storage).await?;
+        assert_eq!(waits, Some(vec![probe().to_vec()]), "the root's alone");
+        assert_eq!(tree.root_buffered(&test_storage()).await?, None, "not held");
+        let waits = base.root_buffered(&storage).await?;
+        assert_eq!(waits, Some(Vec::new()), "nothing waits");
         Ok(())
     }
 

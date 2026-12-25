@@ -424,8 +424,12 @@ pub enum TypeError {
     },
 
     /// A concept's field is named `this`, the name its entity has in
-    /// every query and rule: the field and the entity would be one.
-    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    /// every query and rule, or `<field>/key`, the name the key of its
+    /// collection field `<field>` has: the two would be one.
+    #[error(
+        "A concept field cannot be named \"{field}\": that is the name of the entity, or of a \
+         collection field's key"
+    )]
     ReservedField {
         /// The field.
         field: String,
@@ -1104,7 +1108,8 @@ pub enum EvaluationError {
     /// caller (`query().with(rule)`), is no rule the store reads: one
     /// concluding into a channel, say, since a deduced fact is in no
     /// layer. A rule a peer synced is set aside and reported; one the
-    /// caller lays is refused here, where the caller can act.
+    /// caller lays is refused, where the caller can act: at the first
+    /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]
     RefusedRule {
         /// The rule's entity.

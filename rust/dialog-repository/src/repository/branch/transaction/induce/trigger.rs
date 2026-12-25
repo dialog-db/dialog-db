@@ -36,6 +36,7 @@ use std::sync::Arc;
 use dialog_corpus::{Change, Changes, Entity, Fact, Instruction, Relation, Update as _, Value};
 use dialog_query::rule::statement::Reach;
 use dialog_query::selection::Standing;
+use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Planner, Premise, Proposition, Term,
 };
@@ -254,6 +255,22 @@ struct Read {
     is: Term<Any>,
     /// The layer the premise reads; blank for every one.
     layer: Term<Any>,
+    /// The types the premise reads a stored value through, one after the
+    /// other: the field's, and the variable's own. None for a constant, which
+    /// is met by the number stored.
+    through: Vec<Kind>,
+}
+
+/// The types a read of the field of type `field` into `is` reads a stored
+/// value through, in the order it does.
+fn through(rule: &InductiveRule, field: Option<Kind>, is: &Term<Any>) -> Vec<Kind> {
+    if is.is_constant() {
+        return Vec::new();
+    }
+    let inferred = is
+        .name()
+        .and_then(|name| rule.analysis().type_of(name).cloned());
+    field.into_iter().chain(is.kind()).chain(inferred).collect()
 }
 
 /// A row of the trigger: its entity, its value, and its layer where the
@@ -267,6 +284,18 @@ impl Read {
             Term::Constant(Value::Entity(read)) => read == layer,
             _ => true,
         }
+    }
+
+    /// Whether the premise reads the stored `value` as `is`: one number,
+    /// whatever type holds either, once read through the premise's types.
+    fn reads_as(&self, value: &Value, is: &Value) -> bool {
+        if !value.data_type().is_number() || self.through.is_empty() {
+            return value.reads_as(is);
+        }
+        self.through
+            .iter()
+            .try_fold(value.clone(), |value, kind| kind.view(value))
+            .is_some_and(|read| read.same_number(is))
     }
 
     /// The row of the trigger `matched` holds; `None` where an optional
@@ -315,6 +344,7 @@ impl Trigger {
                         at,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
+                        through: through(rule, None, query.is()),
                         layer: Term::<Any>::from(query.layer()),
                     });
                 }
@@ -324,6 +354,7 @@ impl Trigger {
                         at,
                         of: Term::<Any>::from(query.of()),
                         is: query.is().clone(),
+                        through: through(rule, None, query.is()),
                         layer: Term::<Any>::from(query.query().layer()),
                     });
                 }
@@ -335,7 +366,9 @@ impl Trigger {
                         .filter(|(_, field)| Reach::of(field.descriptor().the()).covers(&relation))
                         .map(|(name, field)| {
                             let layer = field.descriptor().layer().map(Term::<Any>::from);
-                            (name.to_string(), layer.unwrap_or_else(Term::blank))
+                            let declared = field.descriptor().content_type().map(Kind::from);
+                            let layer = layer.unwrap_or_else(Term::blank);
+                            (name.to_string(), layer, declared)
                         })
                         .collect();
                     let mut name = |operand: &str, variable: String| {
@@ -351,11 +384,12 @@ impl Trigger {
                         term
                     };
                     let of = name("this", of);
-                    for (field, layer) in fields {
+                    for (field, layer, declared) in fields {
                         let is = name(&field, format!("{is}/{field}"));
                         reads.push(Read {
                             at,
                             of: of.clone(),
+                            through: through(rule, declared, &is),
                             is,
                             layer,
                         });
@@ -464,14 +498,31 @@ pub(super) async fn fire_triggered<'a>(
 ) -> Result<(), CommitError> {
     #[cfg(test)]
     super::oracle::fired_in_full();
+    let matches = triggered_matches(rule, trigger, stimulus, view, before, emits.aside).await?;
+    if matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// The matches [`fire_triggered`] writes the heads of. Why the firing was set
+/// aside joins `aside`, and it finds none.
+pub(super) async fn triggered_matches<'a>(
+    rule: &InductiveRule,
+    trigger: &Trigger,
+    stimulus: &Stimulus,
+    view: &QueryEnv<'a>,
+    before: Option<&QueryEnv<'a>>,
+    aside: &mut Vec<String>,
+) -> Result<Vec<Match>, CommitError> {
     let plan =
         match Planner::with_types(trigger.premises.clone(), Arc::clone(&rule.analysis().types))
             .plan(&Environment::new())
         {
             Ok(plan) => plan,
             Err(error) => {
-                emits.aside.push(planning(rule, "its firing", error));
-                return Ok(());
+                aside.push(planning(rule, "its firing", error));
+                return Ok(Vec::new());
             }
         };
     let matches = view.setting_aside(|| {
@@ -489,21 +540,19 @@ pub(super) async fn fire_triggered<'a>(
     let mut matches = match matches {
         Ok(matches) => matches,
         Err(error) => {
-            emits
-                .aside
-                .push(evaluation(rule, "its firing in full", error)?);
-            return Ok(());
+            aside.push(evaluation(rule, "its firing in full", error)?);
+            return Ok(Vec::new());
         }
     };
     let held = match held {
         Ok(held) => held,
         Err(unread) => {
             let what = "its trigger's rows before the round";
-            emits.aside.push(match unread {
+            aside.push(match unread {
                 Unread::Planning(error) => planning(rule, what, error),
                 Unread::Evaluation(error) => evaluation(rule, what, error)?,
             });
-            return Ok(());
+            return Ok(Vec::new());
         }
     };
     let mut asserted: HashMap<&Entity, Vec<(&Entity, &Value)>> = HashMap::new();
@@ -520,7 +569,7 @@ pub(super) async fn fire_triggered<'a>(
             .into_iter()
             .flatten()
             .any(|(written, value)| {
-                value.reads_as(is)
+                trigger.reads[at].reads_as(value, is)
                     && layer.as_ref().is_none_or(
                         |layer| matches!(layer, Value::Entity(read) if read == *written),
                     )
@@ -534,10 +583,7 @@ pub(super) async fn fire_triggered<'a>(
             .enumerate()
             .any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
     });
-    if matches.is_empty() {
-        return Ok(());
-    }
-    emit_matches(rule, transient_head, matches, view, emits).await
+    Ok(matches)
 }
 
 #[cfg(test)]

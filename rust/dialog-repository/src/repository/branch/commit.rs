@@ -334,7 +334,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    super::resolve_readable(&branch.revision, env).await?;
+                    branch.catch_up(env).await?;
                 }
                 done => return done,
             }
@@ -390,7 +390,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                super::resolve_readable(&branch.revision, env).await?;
+                branch.catch_up(env).await?;
             }
         }
 
@@ -469,6 +469,7 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
+        branch.save_dropped::<_, CommitError>(env).await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -501,22 +502,7 @@ where
         // buffered write on a replica that may by then be offline, or
         // without the grant the records retracted.
         if !inducible.load(Ordering::Relaxed) {
-            let watermark = branch.induction_cell();
-            watermark.resolve().perform(env).await?;
-            if let (Some(standing), Some(built_on)) = (watermark.content(), built_on)
-                && standing == built_on
-            {
-                // The head is already published, so this commit stands
-                // whatever happens here. A watermark another writer moved
-                // in the meantime is left where it is: the lag is caught up
-                // by the next inducing instant, as above. Its
-                // `VersionMismatch` must not reach the caller, which takes
-                // it for a lost head and applies the commit again.
-                match watermark.publish(revision.clone()).perform(env).await {
-                    Ok(()) | Err(PublishError::VersionMismatch { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            Box::pin(carry_watermark(branch, built_on, &revision, env)).await?;
         }
 
         Ok(revision)
@@ -606,6 +592,41 @@ where
         }
 
         Ok(revision)
+    }
+}
+
+/// Move the induction watermark of `branch` from `built_on`, where it stands
+/// there, to `revision`, a commit no rule had to run over, and what the
+/// rules owe the durable layers with it: that is owed still.
+async fn carry_watermark<Env>(
+    branch: &Branch,
+    built_on: Option<Revision>,
+    revision: &Revision,
+    env: &Env,
+) -> Result<(), CommitError>
+where
+    Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
+{
+    let watermark = branch.induction_cell();
+    let mark = branch.owed().beside(watermark, env).await?;
+    let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
+        return Ok(());
+    };
+    if standing != built_on {
+        return Ok(());
+    }
+    branch
+        .owed()
+        .record(Some(standing.edition), revision, owed, env)
+        .await?;
+    // The head is already published, so this commit stands whatever happens
+    // here. A watermark another writer moved in the meantime is left where
+    // it is: the lag is caught up by the next inducing instant. Its
+    // `VersionMismatch` must not reach the caller, which takes it for a lost
+    // head and applies the commit again.
+    match watermark.publish(revision.clone()).perform(env).await {
+        Ok(()) | Err(PublishError::VersionMismatch { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -974,11 +995,13 @@ where
         // learn the two entries a takeover changes (see `successor`).
         let Successor {
             count,
+            carried,
             region,
             context,
         } = successor(
             base_revision,
             version,
+            source.dropped(),
             &source.contexts(),
             &subject,
             &store,
@@ -1037,7 +1060,12 @@ where
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
         let batch = batch.record(&store, self.entries).await?;
-        let batch = batch.record(&store, entries).await?;
+        let mut batch = batch.record(&store, entries).await?;
+        for record in carried {
+            let entries = record.entries(batch.manifest())?;
+            // Boxed, since every commit holds room for it and few carry one.
+            batch = Box::pin(batch.record(&store, entries)).await?;
+        }
 
         // ONE seal covers the data writes and the record entries, into the
         // batch delta (flushing buffers to the leaves first when the caller

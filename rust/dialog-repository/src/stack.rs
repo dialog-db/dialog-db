@@ -942,7 +942,10 @@ mod write_pair_tests;
 mod convergence_tests;
 
 #[cfg(test)]
-mod merge_history_tests;
+pub(crate) mod merge_history_tests;
+
+#[cfg(test)]
+mod merge_order_tests;
 
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
@@ -964,10 +967,16 @@ mod variable_layer_tests;
 mod layer_rows_tests;
 
 #[cfg(test)]
+mod layer_number_tests;
+
+#[cfg(test)]
 mod later_links_tests;
 
 #[cfg(test)]
 mod layout_race_tests;
+
+#[cfg(test)]
+mod late_answers_tests;
 
 #[cfg(test)]
 mod withdrawn_layers_tests;

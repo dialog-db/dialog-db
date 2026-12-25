@@ -25,9 +25,9 @@
 //! facts the entity holds afterwards are compared with the promise, and,
 //! but on the snapshot, `upgrade_rules` then installs each rule a body of
 //! which is left under its identity, and nothing else: the rule this
-//! release gives the entity fires exactly when a body of it is left and
-//! no bytes that are no rule are (the upgrade leaves those, and a rule
-//! beside them does not fire), an entity holding such bytes keeps every
+//! release gives the entity fires exactly when a body of it is left,
+//! beside bytes that are no rule too (the upgrade leaves those, and they
+//! change nothing about the rule, #1525), an entity holding such bytes keeps every
 //! fact but the bodies the upgrade moves away from it, and a second
 //! upgrade finds nothing.
 //!
@@ -645,11 +645,10 @@ async fn run<S: PeerSpace>(
         }
     }
     let branch = repo.branch("main").load().perform(session).await?;
-    // Bytes that are no rule, which the upgrade leaves, keep the rule
-    // beside them from firing.
-    let fires = alike_left && !expected.junk;
-    if rules.alike.rule.fires(&repo, &branch, session).await? != fires {
-        differs.push(format!("upgraded: alike fires is not {fires}"));
+    // Bytes that are no rule, which the upgrade leaves, change nothing
+    // about the rule beside them.
+    if rules.alike.rule.fires(&repo, &branch, session).await? != alike_left {
+        differs.push(format!("upgraded: alike fires is not {alike_left}"));
     }
     let again = branch.upgrade_rules().perform(session).await?;
     if again.revision.is_some() {

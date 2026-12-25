@@ -153,8 +153,9 @@ pub enum ShapeError {
     /// or read `:in _`.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
-         its place, or in a concept's head, and read that concept; read ?{0} of a relation \
+         elect the greatest or the least where ?{0} is read of a relation named with a `*`, \
+         `(max ?{0})` or `(min ?{0})` in its place, or in a concept's head, and read that \
+         concept; read ?{0} of a relation \
          that holds one value a subject; show each as a row of a spread, in markup an \
          element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
@@ -2455,8 +2456,8 @@ fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
 /// inside it; the root's is its subject, and a value it shows that the
 /// subject does not determine is refused ([`ShapeError::Undetermined`]).
 /// Its order is the key of the entry that introduces its rows, left out
-/// of its identity; two such entries are refused
-/// ([`ShapeError::Ordered`]).
+/// of its identity but where the part gathers that key; two such entries
+/// are refused ([`ShapeError::Ordered`]).
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
@@ -2650,12 +2651,18 @@ fn assign(
         // told apart so far does not determine tells rows apart too; the
         // layer of a read `:in ?layer` of a subject told apart comes
         // first, since with it the read holds one value and determines it
-        // (one row a layer, its value set in place).
+        // (one row a layer, its value set in place). A key that is itself
+        // what is gathered, `(distinct ?k)`, tells its rows apart: a member
+        // under two keys has both.
+        let gathers = |name: &String| {
+            parts[at].gather.is_some() && matches!(&parts[at].row, Shape::Hole(of) if of == name)
+        };
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed;
         let mut pending = ranged;
         loop {
-            pending.retain(|name| !known.contains(name) && !keyed.contains(name));
+            pending
+                .retain(|name| !known.contains(name) && (!keyed.contains(name) || gathers(name)));
             let layers = free_layers(&parts[at].premises, &known);
             let next = pending
                 .iter()

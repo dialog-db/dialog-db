@@ -23,12 +23,19 @@
 //! all it concludes and reads, as every commit writes them: where a cycle
 //! of rules types a relation twice and runs through what a written rule
 //! concludes, or through what a rule that waited for a relation a written
-//! rule derives concludes, [`may_type_twice`] says so. It draws every read
+//! rule derives concludes, [`may_be_refused`] says so. So it does of a
+//! cycle that makes a value deeper each time round
+//! ([`ProgramAnalysis::deepening`]), as one of its rules builds a map or a
+//! list, and of one a rule asks of what its rows do not keep
+//! ([`RuleNames::asks`]), whether the rule is one of the cycle's or one the
+//! commit puts in force. A rule held already that asks it of a cycle the
+//! commit makes is on no name the commit's rules lead to: it is found by who
+//! reads the cycle (`QueryEnv::asking`). It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
 //! commit asked about withdraws. So `false` clears a commit of making,
-//! joining or changing any cycle typed twice, and `true` says only that
+//! joining or changing any such cycle, and `true` says only that
 //! the program has to be looked at. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
 //!
@@ -52,8 +59,18 @@ use hashbrown::{HashMap, HashSet};
 use super::error::{Hydrated, RuleError, stored};
 use super::{Root, RuleCache, builtin_rules, derives_attr, reads_attr, source_attr};
 
-/// Bodies a rule index lists, each under its rule's entity and judged so.
-pub(crate) type Found = Vec<(Entity, Result<Hydrated, RuleError>)>;
+/// What an entity holding rule bodies is, in one line or layer.
+pub(crate) struct Body {
+    pub(crate) rule: Entity,
+    /// The entity's own rule, whatever stands beside it
+    /// ([`own_body`](super::own_body)), or why there is none.
+    pub(crate) judged: Result<Hydrated, RuleError>,
+    /// Whether the entity holds more than one body.
+    pub(crate) several: bool,
+}
+
+/// What a rule index lists.
+pub(crate) type Found = Vec<Body>;
 
 /// The rule facts a graph is a function of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +228,10 @@ pub(crate) struct RuleGraph {
     /// The bodies held that do not read as a rule here: what they lead
     /// from and to is not known.
     unread: HashSet<Entity>,
+    /// The entities found to hold more than one body. What one is after a
+    /// commit writes or withdraws a body there depends on the others, which
+    /// a graph does not keep.
+    several: HashSet<Entity>,
     /// The names asked about, as of some commit.
     asked: Arc<Asked>,
     /// Those asked about since.
@@ -386,15 +407,13 @@ impl RuleGraph {
         })
     }
 
-    /// The graph of the bodies held, each under its rule's entity and
-    /// judged so.
-    pub(crate) fn of(
-        bodies: impl IntoIterator<Item = (Entity, Result<Hydrated, RuleError>)>,
-    ) -> Self {
+    /// The graph of the bodies held in a layer, which is not carried over a
+    /// commit.
+    pub(crate) fn of(bodies: Found) -> Self {
         let mut shared = Shared::default();
-        Self::default().carried(bodies.into_iter().filter_map(|(rule, judged)| {
-            let edit = RuleEdit::held(judged, &mut shared)?;
-            Some((rule, edit))
+        Self::default().carried(bodies.into_iter().filter_map(|body| {
+            let edit = RuleEdit::held(body.judged, &mut shared)?;
+            Some((body.rule, edit))
         }))
     }
 
@@ -419,6 +438,11 @@ impl RuleGraph {
             || self.unlisted(name, |lists| lists.reads.as_ref())
     }
 
+    /// Whether every rule reading `name` is held, as the line listed none.
+    pub(crate) fn unread_by_any(&self, name: &str) -> bool {
+        self.unlisted(name, |lists| lists.reads.as_ref())
+    }
+
     /// Whether the line's indexes were asked what they list.
     pub(crate) fn is_listed(&self) -> bool {
         self.lists.is_some()
@@ -440,8 +464,8 @@ impl RuleGraph {
     /// `name`.
     pub(crate) fn look(&mut self, name: &Arc<str>, found: Found) {
         self.asking.looked.insert(name.clone());
-        for (rule, judged) in found {
-            self.find(rule, judged, |_| true);
+        for body in found {
+            self.find(body, |_| true);
         }
     }
 
@@ -449,18 +473,21 @@ impl RuleGraph {
     /// `name`, that wait for it.
     pub(crate) fn probe(&mut self, name: &Arc<str>, found: Found) {
         self.asking.probed.insert(name.clone());
-        for (rule, judged) in found {
-            self.find(rule, judged, |names| names.needs().any(|need| need == name));
+        for body in found {
+            self.find(body, |names| names.needs().any(|need| need == name));
         }
     }
 
-    /// Hold `rule`, found as `judged`, where `held` says so of its names.
-    fn find(
-        &mut self,
-        rule: Entity,
-        judged: Result<Hydrated, RuleError>,
-        held: impl Fn(&RuleNames) -> bool,
-    ) {
+    /// Hold the rule `body` is, where `held` says so of its names.
+    fn find(&mut self, body: Body, held: impl Fn(&RuleNames) -> bool) {
+        let Body {
+            rule,
+            judged,
+            several,
+        } = body;
+        if several {
+            self.several.insert(rule.clone());
+        }
         if self.names(&rule).is_some() {
             return;
         }
@@ -491,6 +518,11 @@ impl RuleGraph {
         self.listed_rules(move |names| names.from.get(name))
     }
 
+    /// The rules held that read `name`.
+    pub(crate) fn reading(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
+        self.listed_rules(move |names| names.to.get(name))
+    }
+
     /// The rules held that wait for `name`.
     pub(crate) fn awaiting(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
         self.listed_rules(move |names| names.needing.get(name))
@@ -500,7 +532,8 @@ impl RuleGraph {
     /// of `own`: that graph itself where it is all there is. `None` where it
     /// was not asked about a rule written, as by a commit that is not
     /// judged: what is held under the names it was asked about would not
-    /// lead on to all it does.
+    /// lead on to all it does. `None` too where the commit writes or
+    /// withdraws a body of an entity that holds another.
     pub(crate) fn after(&self, edits: Vec<(Entity, RuleEdit)>, own: &Self) -> Option<Self> {
         // The rules of `own` share most of their names, so those are asked
         // about once each.
@@ -510,16 +543,23 @@ impl RuleGraph {
             RuleEdit::Written(names) => names.every().all(|name| self.looked(name)),
             _ => true,
         };
-        if !edits.iter().all(|(rule, edit)| asked(rule, edit)) {
+        // A batch lists what it does to a rule together.
+        let twice = edits
+            .array_windows()
+            .any(|[(rule, _), (next, _)]| rule == next);
+        let beside = |rule: &Entity, edit: &RuleEdit| {
+            self.several.contains(rule)
+                || self.unread.contains(rule)
+                || matches!(edit, RuleEdit::Written(_)) && self.names(rule).is_some()
+        };
+        let known = |(rule, edit): &(Entity, RuleEdit)| asked(rule, edit) && !beside(rule, edit);
+        if twice || !edits.iter().all(known) {
             return None;
         }
         let none = self.base.rules.is_empty() && self.written.rules.is_empty();
-        if none && self.unread.is_empty() {
-            // A batch lists what it does to a rule together.
-            let mut last = None;
+        if none && self.unread.is_empty() && self.several.is_empty() {
             let written = edits.iter().all(|(rule, edit)| {
-                let again = last.replace(rule) == Some(rule);
-                !again && matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
+                matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
             });
             if written && edits.len() == own.size() {
                 return Some(Self {
@@ -668,6 +708,12 @@ pub(crate) fn builtin() -> &'static RuleGraph {
 struct Program<'g>(Vec<&'g RuleGraph>);
 
 impl<'g> Program<'g> {
+    /// The rules `held`, those built in, and `own`.
+    fn of(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Self {
+        let held = held.iter().map(|graph| &**graph);
+        Self(held.chain([builtin(), own]).collect())
+    }
+
     fn listed(
         &self,
         index: impl Fn(&'g Names) -> Option<&'g Listed> + Copy,
@@ -695,6 +741,15 @@ impl<'g> Program<'g> {
                     .any(|(name, kind)| *given.entry(name).or_insert(kind) != kind)
             })
         })
+    }
+
+    /// Whether `is` holds of a rule concluding one of `names`, which hold
+    /// every rule of a cycle through them alone: that it puts a value in a
+    /// map or a list, as one rule of a cycle that makes one deeper does, or
+    /// asks what the cycle's rows do not keep.
+    fn any_concluding(&self, names: &HashSet<&'g str>, is: impl Fn(&RuleNames) -> bool) -> bool {
+        let mut names = names.iter();
+        names.any(|name| self.listed(|held| held.from.get(*name)).any(&is))
     }
 
     /// Leave the names `name` leads to in `to`, alone.
@@ -745,37 +800,42 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules that types a relation twice, or write a rule into
-/// one: see the module. `true` too where a body held does not read as a
-/// rule here, whose names are not known.
-pub(crate) fn may_type_twice(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
-    match recurring(held, own) {
-        Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names),
-    }
+/// make a cycle of rules that types a relation twice or makes a value
+/// deeper each time round, or write a rule into one: see the module. `true`
+/// too where a body held does not read as a rule here, whose names are not
+/// known.
+///
+/// Beside it, the names on the cycles the commit may make or write a rule
+/// into, and some others: those of which a rule held elsewhere may ask what
+/// the rows of a cycle do not keep.
+pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> (bool, Vec<Arc<str>>) {
+    let program = Program::of(held, own);
+    let coming = coming(&program, own);
+    let asked = asked(&program, &coming);
+    let names = cyclic(&program, coming);
+    let refused = held.iter().any(|graph| !graph.unread.is_empty())
+        || program.types_twice(&names)
+        || program.any_concluding(&names, |rule| rule.builds() || rule.asks())
+        || !cyclic(&program, asked).is_empty();
+    (refused, names.into_iter().map(Arc::from).collect())
 }
 
-/// The cycles of rules a commit may make or write a rule into.
-enum Recurring<'g> {
-    /// Not known: a body held does not read as a rule here.
-    Unknown,
-    /// Those through these names, none where there are none, and some that
-    /// hold them.
-    On(Program<'g>, HashSet<&'g str>),
+/// What each rule that concludes one of the names `coming` reads, of those
+/// that ask of a relation what the rows of a cycle do not keep.
+fn asked<'g>(program: &Program<'g>, coming: &HashSet<&'g str>) -> HashSet<&'g str> {
+    let mut asked = HashSet::new();
+    for name in coming {
+        let rules = program.listed(|names| names.from.get(*name));
+        for rule in rules.filter(|rule| rule.asks()) {
+            asked.extend(rule.reads().map(|name| &**name));
+        }
+    }
+    asked
 }
 
-/// The cycles a commit writing the rules `own` holds beside those `held`
-/// may make, or write a rule into.
-fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g> {
-    if held.iter().any(|graph| !graph.unread.is_empty()) {
-        return Recurring::Unknown;
-    }
-    let program = Program(
-        held.iter()
-            .map(|graph| &**graph)
-            .chain([builtin(), own])
-            .collect(),
-    );
+/// The names the rules `own` conclude, and those concluded by the rules
+/// that may be in force once they are.
+fn coming<'g>(program: &Program<'g>, own: &'g RuleGraph) -> HashSet<&'g str> {
     let mut derived: Vec<&Arc<str>> = own.concluded().collect();
     let mut starts: HashSet<&str> = derived.iter().map(|name| &***name).collect();
     // A rule waiting for what one of these concludes may be in force once
@@ -790,11 +850,17 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
             derived.extend(waiting.concludes());
         }
     }
+    starts
+}
+
+/// The names on the cycles of `program` through one of `starts`, none where
+/// there are none, and some that hold them.
+fn cyclic<'g>(program: &Program<'g>, mut starts: HashSet<&'g str>) -> HashSet<&'g str> {
     // Of the names around, those no other leads to and those that lead to
     // no other are on no cycle, and so on until each left is both.
     starts.retain(|name| program.leads_to(name));
     if starts.is_empty() {
-        return Recurring::On(program, starts);
+        return starts;
     }
     let around = program.around(&starts);
     let mut to: HashMap<&str, Vec<&str>> = HashMap::with_capacity(around.len());
@@ -840,7 +906,7 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
     if !starts.iter().any(|name| left.contains(name)) {
         left.clear();
     }
-    Recurring::On(program, left)
+    left
 }
 
 #[cfg(test)]
@@ -883,10 +949,9 @@ mod tests {
     }
 
     fn may_recur(held: &[Arc<RuleGraph>], rules: &[DeductiveRule]) -> bool {
-        match recurring(held, &RuleGraph::written(rules)) {
-            Recurring::Unknown => true,
-            Recurring::On(_, names) => !names.is_empty(),
-        }
+        let own = RuleGraph::written(rules);
+        let unread = held.iter().any(|graph| !graph.unread.is_empty());
+        unread || !may_be_refused(held, &own).1.is_empty()
     }
 
     fn graph(rules: &[&DeductiveRule]) -> Arc<RuleGraph> {

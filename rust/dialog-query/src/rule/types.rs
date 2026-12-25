@@ -649,7 +649,7 @@ impl TypeEnv {
                 let Some(first) = iter.next() else {
                     continue;
                 };
-                let Some(meet) = iter.try_fold(first, |acc, next| acc.intersect(&next)) else {
+                let Some(meet) = iter.try_fold(first, |acc, next| Self::shared(&acc, &next)) else {
                     continue;
                 };
                 for &v in members {
@@ -675,6 +675,26 @@ impl TypeEnv {
             Self::settle_signed(ctx, signed)?;
         }
         Ok(())
+    }
+
+    /// What two variables set equal are both read as, or `None` where they
+    /// are read apart, each through its own type.
+    ///
+    /// A sized whole number is read from a number of any type, so what it
+    /// shares with a type that holds floats and no whole number is a float
+    /// read as a whole one, of which no value is. The two are read apart, as
+    /// a `natural:` and a `float:` are, which share nothing: the quotient of
+    /// a `natural:8` is the quotient of its number.
+    fn shared(a: &Kind, b: &Kind) -> Option<Kind> {
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        a.intersect(b).filter(|shared| {
+            shared.sized_view().is_none_or(|view| {
+                let held = Primitive::singleton(view.storage());
+                held.intersect(whole).is_none()
+                    || shared.primitive_part().intersect(whole).is_some()
+            })
+        })
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -800,7 +820,7 @@ impl TypeEnv {
     ///   written with no type is any present value, or, as a member of
     ///   a map that is built, whose variable a premise declares
     ///   `optional`, any value or none;
-    /// - a rest is a map and a run is a list, so each is checked against
+    /// - a rest is a map and a run is a tuple or a list, so each is checked against
     ///   its corresponding composite shape.
     fn infer_shape(
         ctx: &mut Context,
@@ -812,6 +832,7 @@ impl TypeEnv {
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
+            Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
             Pattern::List(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
@@ -917,8 +938,7 @@ impl TypeEnv {
     /// on the first value of another kind it yields, where a pattern is
     /// to drop that row.
     fn check_records(ctx: &mut Context, records: &[String]) -> Result<(), InferenceError> {
-        let composite =
-            Primitive::singleton(ValueType::Map).union(Primitive::singleton(ValueType::List));
+        let composite = Primitive::singleton(ValueType::Composite);
         for name in records {
             let var = ctx.var_for_name(name);
             let kind = Self::resolve(ctx, var);

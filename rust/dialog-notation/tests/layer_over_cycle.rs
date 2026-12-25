@@ -81,7 +81,8 @@ async fn refuses_the_last<E: Writer>(
 ) -> Result<()> {
     notebook.submit(&format!("{BASE} {first}")).await?;
     let out = notebook.submit(OUT).await?.0;
-    match notebook.submit(last).await {
+    // Not `submit`: a commit that refuses a rule names it by its identity.
+    match notebook.submitted(last).await {
         Ok(answered) => panic!("{last} after {first} is accepted: {answered:?}"),
         Err(error) => names_the_read(&format!("{error:#}")),
     }
@@ -123,6 +124,36 @@ async fn it_accepts_a_named_layer_of_a_cycle_and_a_pick() -> Result<()> {
             ["(p:1 :out/in* 5)", "(p:2 :out/in* 5)"],
             "{reader}"
         );
+        assert_eq!(notebook.submit(ERRORS).await?.0, Vec::<String>::new());
+    }
+    Ok(())
+}
+
+/// A one-valued relation a thing takes from its parent (#1448) is on a cycle
+/// too: read for its layer it is refused, and it answers as before.
+#[dialog_common::test]
+async fn it_refuses_the_layer_of_a_value_taken_from_a_parent() -> Result<()> {
+    let base = "(claim (:p/lo integer) :app.p/lo) (claim (:p/up entity) :app.p/up)
+        (claim (:k/a integer) :app.k/a) (claim (:k/in* any) :app.k/in)
+        (assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1))
+        (deduce (?p :k/a ?t) (?p :p/lo ?t))";
+    let step = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t))";
+    let reader = "(deduce (?p :k/in* ?l) (?p :k/a _ :in ?l))";
+    let values = "(select (?p :k/a ?v))";
+    for (first, last, rows) in [
+        (step, reader, &["(p:1 :k/a 3)", "(p:2 :k/a 3)"][..]),
+        (reader, step, &["(p:1 :k/a 3)"]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{base} {first}")).await?;
+        match notebook.submitted(last).await {
+            Ok(answered) => panic!("{last} after {first} is accepted: {answered:?}"),
+            Err(error) => {
+                let said = format!("{error:#}");
+                assert!(said.contains("app.k/a") && said.contains("layer"), "{said}");
+            }
+        }
+        assert_eq!(notebook.submit(values).await?.0, rows);
         assert_eq!(notebook.submit(ERRORS).await?.0, Vec::<String>::new());
     }
     Ok(())
@@ -198,7 +229,7 @@ async fn it_refuses_a_member_asking_its_own_cycle_what_no_row_keeps() -> Result<
         let mut notebook = Notebook::open().await?;
         notebook.submit(LINKS).await?;
         match notebook
-            .submit(&format!("(deduce (?x :o/reach* ?v) {body})"))
+            .submitted(&format!("(deduce (?x :o/reach* ?v) {body})"))
             .await
         {
             Ok(_) => wrong.push(format!("{body} is accepted")),
@@ -256,7 +287,7 @@ async fn it_never_fails_a_read_for_whether_a_fact_was_deduced() -> Result<()> {
         .submit(&LINKS.replace("(:o/reach* entity)", "(:o/reach* any)"))
         .await?;
     let saved = notebook
-        .submit(
+        .submitted(
             "(deduce (?x :o/reach* ?d) (?x :d/link* ?y)
                (_ claim/many {:the :app.o/reach :of ?y :is ?v :deduced ?d}))",
         )

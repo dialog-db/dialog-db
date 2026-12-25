@@ -325,6 +325,72 @@ async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
     Ok(())
 }
 
+const INHERITED: &str = "(claim (:n/lo natural) :app.n/lo)
+(claim (:n/up entity) :app.n/up)
+(claim (:h/a natural) :demo.h/a)
+(claim (:rule/error text) :dialog.rule/error)";
+
+const OWN: &str = "(deduce (?a :h/a ?x) (?a :n/lo ?x))";
+
+const PARENTS: &str = "(deduce (?a :h/a ?x) (?a :n/up ?b) (?b :h/a ?x))";
+
+/// A relation of one value that a thing takes from its parent (#1448),
+/// kept live, holds what is read anew as values and parents come and go.
+#[dialog_common::test]
+async fn it_follows_a_value_taken_from_a_parent() -> Result<()> {
+    let read = "(select (?a :h/a ?x))";
+    let mut replica = Replica::open(&format!("{INHERITED}\n{OWN}\n{PARENTS}")).await?;
+    let mut kept = replica.keep(read)?;
+    let mut held = Vec::new();
+    replica.poll(&mut kept, &mut held).await?;
+    for (write, rows) in [
+        ("(assert (n:2 :n/up n:1))", 0),
+        ("(assert (n:3 :n/up n:2))", 0),
+        ("(assert (n:1 :n/lo 3))", 3),
+        ("(assert (n:2 :n/lo 7))", 3),
+        ("(assert (n:1 :n/lo 5))", 3),
+        ("(retract (n:2 :n/lo 7))", 3),
+        ("(assert (n:1 :n/up n:3))", 3),
+        ("(retract (n:2 :n/up n:1))", 1),
+        ("(assert (n:2 :n/up n:3))", 1),
+        ("(retract (n:1 :n/lo 5))", 0),
+    ] {
+        replica.write(write).await?;
+        replica.poll(&mut kept, &mut held).await?;
+        assert_eq!(held, replica.rows(read).await?, "after {write}");
+        assert_eq!(held.len(), rows, "after {write}: {held:?}");
+    }
+    Ok(())
+}
+
+/// Two replicas save one of the two rules each: once each has the other's,
+/// both answer, with nothing set aside, and so does a read kept live.
+#[dialog_common::test]
+async fn it_takes_a_value_from_a_parent_by_a_pulled_rule() -> Result<()> {
+    let read = "(select (?a :h/a ?x))";
+    let facts = "(assert (n:1 :n/lo 3)) (assert (n:2 :n/up n:1)) (assert (n:3 :n/up n:2))";
+    for [ours_saves, theirs_saves] in [[OWN, PARENTS], [PARENTS, OWN]] {
+        let mut ours = Replica::open(&format!("{INHERITED}\n{facts}")).await?;
+        let mut theirs = ours.sibling().await?;
+        ours.write(ours_saves).await?;
+        theirs.write(theirs_saves).await?;
+        let mut kept = ours.keep(read)?;
+        let mut held = Vec::new();
+        ours.poll(&mut kept, &mut held).await?;
+        ours.pull(&theirs).await?;
+        theirs.pull(&ours).await?;
+        ours.poll(&mut kept, &mut held).await?;
+        let rows = ["(n:1 :h/a 3)", "(n:2 :h/a 3)", "(n:3 :h/a 3)"];
+        assert_eq!(held, rows, "kept, ours {ours_saves}");
+        for replica in [&ours, &theirs] {
+            assert_eq!(replica.rows(read).await?, rows, "ours {ours_saves}");
+            let errors = replica.rows("(select (?r :rule/error ?why))").await?;
+            assert!(errors.is_empty(), "ours {ours_saves}: {errors:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A member that is a recursion of its own.
 #[dialog_common::test]
 async fn it_follows_a_member_that_recurs_itself() -> Result<()> {
@@ -342,6 +408,32 @@ async fn it_follows_a_member_that_recurs_itself() -> Result<()> {
 /// in several shapes, read positively, under `unless` and as optional.
 #[dialog_common::test]
 async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> Result<()> {
+    generated(CLAIMS, "n", &["1", "2"]).await
+}
+
+/// The same where the relations are declared of several number types, and the
+/// facts hold numbers those read as others: an integer, a float of the same
+/// value and fractions, written through claims of `any`.
+#[dialog_common::test]
+async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_anew() -> Result<()>
+{
+    let mut claims = format!(
+        "{CLAIMS}
+(claim (:raw/w* any) :app.n/w)
+(claim (:raw/u* any) :app.n/u)
+(claim (:raw/v* any) :app.n/v)"
+    );
+    for name in ["h/i*", "h/r*", "h/one"] {
+        let (natural, integer) = (format!("(:{name} natural)"), format!("(:{name} integer)"));
+        assert!(claims.contains(&natural), "{name}");
+        claims = claims.replace(&natural, &integer);
+    }
+    generated(&claims, "raw", &["1", "1.0", "1.5", "1.25", "2", "-1"]).await
+}
+
+/// Run generated programs over `claims`, whose facts are written through the
+/// numbers' claims under `space` and hold `numbers`.
+async fn generated(claims: &str, space: &str, numbers: &[&str]) -> Result<()> {
     let mut random = Random(0x5eed_1317);
     let mut stale = Vec::new();
     let mut held_rows = 0;
@@ -381,7 +473,7 @@ async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> 
             rules.swap(at, random.below(at + 1));
         }
         rules.dedup();
-        let text = format!("{CLAIMS}\n{}", rules.join("\n"));
+        let text = format!("{claims}\n{}", rules.join("\n"));
         let mut replica = Replica::open(&text).await?;
         let mut kept = replica.keep(READ)?;
         let mut held = Vec::new();
@@ -398,8 +490,9 @@ async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> 
                         format!("(n:{subject} :{edge}* n:{})", 1 + random.below(4))
                     }
                     _ => {
-                        let name = ["n/w", "n/u", "n/v"][random.below(3)];
-                        format!("(n:{subject} :{name}* {})", 1 + random.below(2))
+                        let name = ["w", "u", "v"][random.below(3)];
+                        let number = numbers[random.below(numbers.len())];
+                        format!("(n:{subject} :{space}/{name}* {number})")
                     }
                 };
                 if !facts.contains(&fact) {

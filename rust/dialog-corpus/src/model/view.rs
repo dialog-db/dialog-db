@@ -72,7 +72,7 @@ impl ValueView<'_> {
             ValueView::Decimal(_) => ValueDataType::Decimal,
             ValueView::Record(_) => ValueDataType::Record,
             ValueView::Symbol(_) => ValueDataType::Symbol,
-            ValueView::Composite(_) => ValueDataType::Composite,
+            ValueView::Composite(composite) => composite.kind().data_type(),
         }
     }
 
