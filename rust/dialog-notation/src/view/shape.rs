@@ -2484,8 +2484,9 @@ fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Ve
 /// no read of one value determines ([`determined`]); the root's is its
 /// subject, and a value it shows that the subject does not determine is
 /// refused ([`ShapeError::Undetermined`]). A keyed spread's order is the key
-/// of the entry that introduces its rows, left out of its identity; two
-/// such entries are refused ([`ShapeError::Ordered`]).
+/// of the entry that introduces its rows, left out of its identity but
+/// where the part gathers that key; two such entries are refused
+/// ([`ShapeError::Ordered`]).
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
@@ -2670,10 +2671,16 @@ fn assign(
                 }
             }
         }
+        // A key that is itself what is gathered, `(distinct ?k)`, tells its
+        // rows apart: a member under two keys has both.
+        let gathers = |name: &String| {
+            parts[at].gather.is_some() && matches!(&parts[at].row, Shape::Hole(of) if of == name)
+        };
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed.clone();
         loop {
-            pending.retain(|name| !known.contains(name) && !keyed.contains(name));
+            pending
+                .retain(|name| !known.contains(name) && (!keyed.contains(name) || gathers(name)));
             let layers = free_layers(&line_reads, &known);
             let next = pending
                 .iter()
