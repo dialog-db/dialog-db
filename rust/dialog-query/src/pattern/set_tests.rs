@@ -512,10 +512,10 @@ fn it_tells_a_tuple_from_a_list() {
             SetPart::run(both(vec![map])),
         ]
     };
-    for parts in orders(&within(|items| Pattern::tuple(items))) {
+    for parts in orders(&within(Pattern::tuple)) {
         SetPattern::new(parts).expect("accepted");
     }
-    for parts in orders(&within(|items| Pattern::list(items))) {
+    for parts in orders(&within(Pattern::list)) {
         assert!(matches!(
             SetPattern::new(parts),
             Err(SetPatternError::EqualSpecificity { maps: true, .. })

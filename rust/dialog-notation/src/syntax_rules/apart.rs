@@ -77,7 +77,7 @@ pub(super) fn apart() -> Result<&'static Apart, Error> {
 }
 
 fn compiled() -> Result<Apart, Error> {
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{READ_CLAIMS}{RULES}"));
     if let Some(refusal) = checked.refusals().next() {
         return Err(Error::Refused(format!(

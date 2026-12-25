@@ -296,6 +296,42 @@ async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<
     Ok(())
 }
 
+/// Two rules that give one relation values of two types take part together: a
+/// claim of `any` takes both.
+#[dialog_common::test]
+async fn it_uses_rules_that_conclude_values_of_two_types() -> Result<()> {
+    let claim = tree("(claim (:app.two/a* any) :app.two/a)")?;
+    let given = ["1", "\"one\""].map(|value| {
+        format!(
+            "(deduce {{
+              :when   #{{(?f :syntax/form `(app/two ?who))}}
+              :assert #{{(?f :app.two/a* {value})}}}})"
+        )
+    });
+    let read = "(deduce {
+      :when   #{(?f :syntax/form `(app/two ?who)) (?f :app.two/a* ?value)}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/value ?value)))}})";
+    let mut every = Vec::new();
+    for rule in given.iter().map(String::as_str).chain([read]) {
+        every.push(stored(&tree(rule)?, std::slice::from_ref(&claim))?);
+    }
+    let (reader, branch) = replica(every).await?;
+    let forms = trees(&["(app/two person:1)"])?;
+    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    assert!(compiled.unread.is_empty(), "{:?}", compiled.unread);
+    let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
+    let mut said: Vec<String> = made.forms.iter().map(ToString::to_string).collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "(assert (person:1 :app/value \"one\"))",
+            "(assert (person:1 :app/value 1))",
+        ]
+    );
+    Ok(())
+}
+
 /// The forms the driver is given of a stored rule store as that rule.
 #[dialog_common::test]
 fn it_reads_back_the_rule_it_stored() -> Result<()> {
