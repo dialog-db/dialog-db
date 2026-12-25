@@ -1702,7 +1702,7 @@ fn typed_numbers(tree: &Syntax, found: &mut BTreeSet<String>) {
             {
                 found.insert(name.clone());
             }
-            let terms = operand.terms.iter().map(|(_, term)| term);
+            let terms = operand.terms.values();
             for part in operand.items.iter().chain(terms) {
                 typed_numbers(part, found);
             }

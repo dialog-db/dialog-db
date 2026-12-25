@@ -567,8 +567,8 @@ mod tests {
             Numeric::SignedInt(i128::MIN).divide(Numeric::SignedInt(-1)),
             None
         );
-        // IEEE float is total.
-        assert_eq!(1f64.divide(0.0), Some(f64::INFINITY));
+        assert_eq!(1f64.divide(0.0), None);
+        assert_eq!(1f64.divide(-0.0), None);
     }
 
     /// The dynamic descriptor reports the NUMERIC set as its kind.
