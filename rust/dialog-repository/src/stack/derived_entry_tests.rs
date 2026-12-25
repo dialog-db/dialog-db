@@ -979,7 +979,7 @@ async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
                             .dispatch(command("w"))
                             .commit()
                             .publish();
-                        let (landed, read) = cold.in_rounds(write.perform(&cold)).await;
+                        let (landed, read) = cold.in_waves(write.perform(&cold)).await;
                         landed?;
                         rounds = read.len();
                         let line = Line::Stack(stack.clone());
@@ -1123,7 +1123,7 @@ async fn it_waits_for_no_more_reads_where_a_rule_derives_the_write() -> Result<(
                 .assert(one(the, "w")?)
                 .commit()
                 .publish();
-            let (landed, rounds) = cold.in_rounds(write.perform(&cold)).await;
+            let (landed, rounds) = cold.in_waves(write.perform(&cold)).await;
             landed?;
             anyhow::Ok(rounds)
         };

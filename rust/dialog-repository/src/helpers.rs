@@ -1,3 +1,4 @@
+use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -314,8 +315,28 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
-    rounds: Arc<Mutex<Rounds>>,
+    /// The reads of work driven by [`Counting::in_waves`].
+    waves: Arc<Mutex<Waves>>,
+    /// The bytes `Hydrate` answered with.
+    fetched: Arc<AtomicU64>,
+    /// The rounds `Hydrate` is answered in, where it is
+    /// ([`Counting::in_rounds`]).
+    rounds: Option<Arc<Mutex<Rounds>>>,
+    /// The blocks `Hydrate` fetched, each fetch counted once.
+    blocks: Arc<Mutex<Blocks>>,
+    /// Whether hints of what to fetch ahead are taken by nobody
+    /// ([`Counting::on_demand`]).
+    on_demand: bool,
     loads: Loads<P>,
+}
+
+/// See [`Counting::fetched_blocks`].
+#[derive(Default)]
+struct Blocks {
+    /// The blocks a fetch is out for.
+    open: HashSet<Blake3Hash>,
+    fetched: u64,
+    bytes: u64,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Counting<P> {
@@ -449,15 +470,51 @@ struct InFlight {
     longest_alone: Vec<&'static str>,
 }
 
-/// The block reads of work driven by [`Counting::in_rounds`], held back
-/// until the work can go no further without one.
+/// Fetches answered in rounds: those begun before any of a round is
+/// answered are of it, and are answered once each of them can be.
 #[derive(Debug, Default)]
 struct Rounds {
+    /// The rounds begun.
+    begun: u64,
+    /// The fetches of the last one still to be answered.
+    open: usize,
+}
+
+/// How often a fetch yields before it is made, for work that does not wait
+/// for it to begin its own fetches in the same round.
+const GATHER: usize = 256;
+
+/// One fetch of a round, which waits for it no more when dropped.
+struct InRound(Arc<Mutex<Rounds>>);
+
+impl InRound {
+    fn begin(rounds: Arc<Mutex<Rounds>>) -> (Self, u64) {
+        let mut now = rounds.lock();
+        if now.open == 0 {
+            now.begun += 1;
+        }
+        now.open += 1;
+        let round = now.begun;
+        drop(now);
+        (Self(rounds), round)
+    }
+}
+
+impl Drop for InRound {
+    fn drop(&mut self) {
+        self.0.lock().open -= 1;
+    }
+}
+
+/// The block reads of work driven by [`Counting::in_waves`], held back
+/// until the work can go no further without one.
+#[derive(Debug, Default)]
+struct Waves {
     /// Whether reads are held back.
     held: bool,
-    /// How many reads each round answered.
+    /// How many reads each wave answered.
     answered: Vec<usize>,
-    /// The reads issued since the last round.
+    /// The reads issued since the last wave.
     waiting: Vec<Waker>,
     /// Wakes the driver, for a read issued by a task of its own.
     driver: Option<Waker>,
@@ -502,7 +559,11 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
-            rounds: Arc::new(Mutex::new(Rounds::default())),
+            waves: Arc::default(),
+            fetched: Arc::new(AtomicU64::new(0)),
+            rounds: None,
+            blocks: Arc::default(),
+            on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -556,6 +617,39 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// Answer `Hydrate` in rounds, as a remote does whose answers all take
+    /// as long: a fetch begun while others are out is answered with them,
+    /// and one that had to wait for an answer is of a later round.
+    /// [`round_trips`](Self::round_trips) counts them, whatever the store
+    /// or the machine takes.
+    pub fn in_rounds(mut self) -> Self {
+        self.rounds = Some(Arc::default());
+        self
+    }
+
+    /// The blocks fetched from a remote so far, and their bytes. A block
+    /// asked for while a fetch of it is out is answered by that fetch, as
+    /// an operator answers it ([`Hydrate`](crate::Hydrate)), and counts
+    /// once here; [`count`](Self::count) tallies each request.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let blocks = self.blocks.lock();
+        (blocks.fetched, blocks.bytes)
+    }
+
+    /// Take no hint of what to fetch ahead: what is fetched is what is
+    /// read, the same on every run.
+    pub fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
+    /// The round trips fetches took so far, each waiting for an answer of
+    /// the one before, where they are answered
+    /// [in rounds](Self::in_rounds).
+    pub fn round_trips(&self) -> u64 {
+        self.rounds.as_ref().map_or(0, |rounds| rounds.lock().begun)
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -568,17 +662,18 @@ impl<P> Counting<P> {
     }
 
     /// Runs `work` and answers beside its output how many block reads each
-    /// of its rounds took: the length is the longest chain of reads each
+    /// of its waves took: the length is the longest chain of reads each
     /// issued only after the one before it was answered, the round trips
     /// `work` pays where no block is held.
     ///
     /// Every read waits until `work` can go no further without one, and all
     /// that wait are answered together. So the count follows what depends on
-    /// what, never the time a read or a computation takes.
-    pub async fn in_rounds<F: Future>(&self, work: F) -> (F::Output, Vec<usize>) {
-        *self.rounds.lock() = Rounds {
+    /// what, never the time a read or a computation takes. The rounds of
+    /// [`Counting::in_rounds`] are of what goes to a remote alone.
+    pub async fn in_waves<F: Future>(&self, work: F) -> (F::Output, Vec<usize>) {
+        *self.waves.lock() = Waves {
             held: true,
-            ..Rounds::default()
+            ..Waves::default()
         };
         let mut work = Box::pin(work);
         let output = poll_fn(|context| {
@@ -587,7 +682,7 @@ impl<P> Counting<P> {
                 task: context.waker().clone(),
             });
             let waker = Waker::from(woken.clone());
-            self.rounds.lock().driver = Some(waker.clone());
+            self.waves.lock().driver = Some(waker.clone());
             loop {
                 woken.woken.store(false, Ordering::SeqCst);
                 if let Poll::Ready(output) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
@@ -597,10 +692,10 @@ impl<P> Counting<P> {
                     continue;
                 }
                 let waiting = {
-                    let mut rounds = self.rounds.lock();
-                    let waiting = take(&mut rounds.waiting);
+                    let mut waves = self.waves.lock();
+                    let waiting = take(&mut waves.waiting);
                     if !waiting.is_empty() {
-                        rounds.answered.push(waiting.len());
+                        waves.answered.push(waiting.len());
                     }
                     waiting
                 };
@@ -612,22 +707,22 @@ impl<P> Counting<P> {
             }
         })
         .await;
-        (output, take(&mut *self.rounds.lock()).answered)
+        (output, take(&mut *self.waves.lock()).answered)
     }
 
-    /// Waits for the round that answers a read issued now, where reads are
+    /// Waits for the wave that answers a read issued now, where reads are
     /// held back.
-    async fn round(&self) {
+    async fn wave(&self) {
         let mut issued = None;
         poll_fn(|context| {
-            let mut rounds = self.rounds.lock();
-            if !rounds.held || issued.is_some_and(|round| round < rounds.answered.len()) {
+            let mut waves = self.waves.lock();
+            if !waves.held || issued.is_some_and(|wave| wave < waves.answered.len()) {
                 return Poll::Ready(());
             }
             if issued.is_none() {
-                issued = Some(rounds.answered.len());
-                rounds.waiting.push(context.waker().clone());
-                if let Some(driver) = &rounds.driver {
+                issued = Some(waves.answered.len());
+                waves.waiting.push(context.waker().clone());
+                if let Some(driver) = &waves.driver {
                     driver.wake_by_ref();
                 }
             }
@@ -646,6 +741,17 @@ impl<P> Counting<P> {
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
+        self.fetched.store(0, Ordering::Relaxed);
+        *self.blocks.lock() = Blocks::default();
+        if let Some(rounds) = &self.rounds {
+            rounds.lock().begun = 0;
+        }
+    }
+
+    /// The bytes of the blocks fetched from a remote so far: those each
+    /// `Hydrate` answered with.
+    pub fn fetched_bytes(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// The full tally, keyed by effect type name.
@@ -694,6 +800,8 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
+        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
+            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))
@@ -707,9 +815,16 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
+        let block = (&input as &dyn Any)
+            .downcast_ref::<<crate::Hydrate as Command>::Input>()
+            .map(|request| request.digest.clone());
+        let leads = block
+            .as_ref()
+            .is_some_and(|block| self.blocks.lock().open.insert(block.clone()));
         *self.counts.lock().entry(name).or_insert(0) += 1;
 
         // What costs a round trip, and what does not.
@@ -751,10 +866,42 @@ impl<P> Counting<P> {
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
         if name.contains("archive::Get") {
-            self.round().await;
+            self.wave().await;
         }
-        let output = self.inner.execute(input).await;
+        let rounds = self.rounds.clone();
+        let rounds = rounds.filter(|_| name.contains("hydrate::Hydrate"));
+        let output = match rounds {
+            None => self.inner.execute(input).await,
+            Some(rounds) => {
+                let (fetch, round) = InRound::begin(rounds.clone());
+                for _ in 0..GATHER {
+                    yield_once().await;
+                }
+                let output = self.inner.execute(input).await;
+                drop(fetch);
+                while matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
+                    yield_once().await;
+                }
+                output
+            }
+        };
         gauge.lock().current -= 1;
+        if let Some(block) = block.filter(|_| leads) {
+            self.blocks.lock().open.remove(&block);
+        }
+        // What a `Hydrate` answers with is the block it fetched.
+        if name.contains("hydrate::Hydrate")
+            && let Some(Ok(Some(block))) =
+                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        {
+            self.fetched
+                .fetch_add(block.len() as u64, Ordering::Relaxed);
+            if leads {
+                let mut blocks = self.blocks.lock();
+                blocks.fetched += 1;
+                blocks.bytes += block.len() as u64;
+            }
+        }
 
         output
     }

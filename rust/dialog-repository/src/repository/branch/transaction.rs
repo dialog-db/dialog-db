@@ -39,7 +39,9 @@ pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::stack::registry::Registry;
-use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, Snapshot, Staged};
+use crate::{
+    Branch, CommitError, Ephemeral, PublishError, RemoteSite, Report, Revision, Snapshot, Staged,
+};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
@@ -237,6 +239,26 @@ impl<L: Line> Transaction<L> {
     /// its memory layers instead of landing in the tree.
     pub(crate) fn with_stack(mut self, stack: StackContext) -> Self {
         self.stack = Some(stack);
+        self
+    }
+
+    /// Mark the rules this transaction writes as ones the line holds
+    /// already, in the form an earlier release stored them: its commit is
+    /// not refused for what they amount to together (see
+    /// [`Staged::restates`]).
+    pub(crate) fn restating(mut self) -> Self {
+        self.changes.restate();
+        self
+    }
+
+    /// Report into `report` what the commit could not check. The commit of
+    /// a rule judges it with the rules it may recur through, fetching
+    /// those this replica does not hold. One that cannot be fetched now
+    /// refuses nothing: the commit lands, and `report` holds
+    /// [`Entry::RecursionUnchecked`](crate::Entry::RecursionUnchecked). It
+    /// can be read once the commit returns.
+    pub fn reporting(mut self, report: &Report) -> Self {
+        self.changes.report_into(report.clone());
         self
     }
 

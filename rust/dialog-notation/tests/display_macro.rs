@@ -152,7 +152,7 @@ async fn a_second_display_macro_expands_to_a_concept_beside_view_html() -> Resul
 #[dialog_common::test]
 async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Result<()> {
     let refused = |text: &str| -> Result<(Option<Error>, usize)> {
-        let checked = check(&mut analyzer()?, text);
+        let checked = check(&analyzer()?, text);
         let refusal = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -195,7 +195,7 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
 fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
     for word in ["view/lines", "view/html"] {
         let checked = check(
-            &mut analyzer()?,
+            &analyzer()?,
             &format!(
                 r#"(deduce {{:when #{{(expand ({word} ?x))}} :assert #{{(syntax (app/frob ?x))}} :name :lines}})"#
             ),
@@ -222,7 +222,7 @@ fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
 fn a_document_names_no_rule_by_a_display_macros_word() -> Result<()> {
     for word in ["view/html", "view/lines"] {
         let checked = check(
-            &mut analyzer()?,
+            &analyzer()?,
             &format!(
                 r#"(claim (:app/title text) :demo.app/title)
                    (deduce {{:when #{{(expand (app/frob ?x))}}
@@ -300,7 +300,7 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
 #[dialog_common::test]
 fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
     let checked = check(
-        &mut analyzer()?,
+        &analyzer()?,
         r#"(claim (:app/open {:page entity}) :demo.app/open)
            (claim (:app/title text) :demo.app/title)
            (claim (:app/page {:html any}) :demo.app/page)
@@ -327,7 +327,7 @@ fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
 fn a_plain_view_fails_as_any_undefined_form_does() -> Result<()> {
     let refused = |word: &str| -> Result<(Vec<Error>, usize)> {
         let checked = check(
-            &mut analyzer()?,
+            &analyzer()?,
             &format!(
                 "(claim (:app/title text) :demo.app/title)
                  (claim (:app/page {{:html any}}) :demo.app/page)
@@ -374,7 +374,7 @@ const PAGE_RULE: &str = r#"(deduce {:when   #{(expand (app/page ?p ?t ?m))}
 /// The refusals of `document` checked whole, after [`PAGES`], asserting
 /// nothing of it is kept.
 fn refusals_of(document: &str) -> Result<Vec<(Error, Vec<Segment>)>> {
-    let checked = check(&mut analyzer()?, &format!("{PAGES}\n{document}"));
+    let checked = check(&analyzer()?, &format!("{PAGES}\n{document}"));
     let refusals: Vec<(Error, Vec<Segment>)> = checked
         .refusals()
         .filter_map(|said| Some((said.refusal.clone()?, said.path.clone())))
@@ -799,7 +799,7 @@ async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()
            (assert (app:main :app/title "Home"))
            (view/html (?p :app/page [:h1 {{:onclick (:app/go! {{:page ?p}})}} ?t]) (?p :app/title ?t))"#
     );
-    let checked = check(&mut analyzer()?, &document);
+    let checked = check(&analyzer()?, &document);
     let refusals: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())

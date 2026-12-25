@@ -53,10 +53,10 @@ const NUMBERS: &str = r#"
 
 /// The refusals of `document` checked whole after [`NUMBERS`].
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{NUMBERS}\n{document}"));
+    let checked = check(&analyzer, &format!("{NUMBERS}\n{document}"));
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
