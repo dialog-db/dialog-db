@@ -339,6 +339,16 @@ pub enum Unsayable {
         "it folds with `{0}`, and a rule writes a `count`, a `distinct` or a `list` of a variable"
     )]
     Fold(String),
+    /// The type of a part of a list, where a premise beside it would say
+    /// something else: under `unless`, or in what may be absent.
+    #[error(
+        "it says the type of a part of a list, {0}, and has no room for a premise of it. Conclude \
+         the list and the type as one relation with a rule of its own, and read that"
+    )]
+    TypeInList(String),
+    /// What has no spelling in a list that holds a variable.
+    #[error("{0} is no part of a list")]
+    PartOfList(String),
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
     Needs(String),

@@ -8,6 +8,9 @@
 //!   it binds, and those of the concept a field's value conforms to.
 //! - A type a fact already gives a variable is not said of it again. In Rust
 //!   a variable carries its type wherever it stands.
+//! - The type of a part of a list is a premise beside it, since what stands
+//!   in a list is data. Of a write too: the engine builds what a write holds
+//!   by a premise of the body.
 //!
 //! What a rule says that the grammar does not have is refused, by a
 //! [`BuildError`] that names the premise or the write.
@@ -17,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written,
+    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read, layer};
@@ -43,7 +46,7 @@ type Said<T> = Result<T, Unsayable>;
 
 /// The formula `coalesce` is, which the engine holds as a constraint.
 const COALESCE: &str = "coalesce";
-/// The cell a formula answers in, where it answers in one.
+/// The cell a formula answers in, where it has one of the name.
 const IS: &str = "is";
 
 impl TryFrom<&DeductiveRule> for Definition {
@@ -68,8 +71,8 @@ impl TryFrom<&DeductiveRule> for Definition {
             }
         };
         let mut body = Body::new(premises, writes);
-        let when = body.members(premises)?;
-        let assert = body.writes(&writes.assert, folds, |layer| match layer {
+        let mut when = body.members(premises)?;
+        let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
             Layer::Unsaid => Ok(layer),
             _ => Err(Unsayable::LayeredConclusion),
         })?;
@@ -91,7 +94,7 @@ impl TryFrom<&InductiveRule> for Definition {
             .and_then(|authored| authored.writes.as_deref())
             .unwrap_or(rule.writes());
         let mut body = Body::new(premises, writes);
-        let when = body.members(premises)?;
+        let mut when = body.members(premises)?;
         // A write that names no layer lands where `:memory` does.
         let stored = |layer| {
             Ok(match layer {
@@ -99,8 +102,8 @@ impl TryFrom<&InductiveRule> for Definition {
                 layer => layer,
             })
         };
-        let assert = body.writes(&writes.assert, &[], stored)?;
-        let retract = body.writes(&writes.retract, &[], stored)?;
+        let assert = body.writes(&mut when, &writes.assert, &[], stored)?;
+        let retract = body.writes(&mut when, &writes.retract, &[], stored)?;
         let on = rule
             .label()
             .trigger
@@ -159,6 +162,8 @@ impl Body {
     /// `:when`: each member once, in the order the premises are written.
     fn members(&mut self, premises: &[EnginePremise]) -> Result<Vec<Member>, BuildError> {
         let mut members = Vec::new();
+        // The premise each member is of.
+        let mut of = Vec::new();
         for premise in premises {
             if whole(premise).is_some_and(|(name, _)| self.parted.contains_key(name)) {
                 continue;
@@ -188,6 +193,7 @@ impl Body {
                 }
             };
             members.extend(read);
+            of.resize(members.len(), premise);
         }
         for member in &members {
             if let Member::Holds(Premise::Fact(fact)) = member {
@@ -204,6 +210,23 @@ impl Body {
                 });
             }
         }
+        let mut beside = Vec::new();
+        for room in [true, false] {
+            for (member, premise) in members.iter_mut().zip(&of) {
+                let held = match member {
+                    Member::Unless(_) if room => continue,
+                    Member::Holds(held) | Member::Unless(held) => held,
+                };
+                shapes(held)
+                    .into_iter()
+                    .try_for_each(|shape| self.lift(shape, room, &mut beside))
+                    .map_err(|why| BuildError::Premise {
+                        premise: premise.to_string(),
+                        why,
+                    })?;
+            }
+        }
+        members.extend(self.said_beside(beside));
         let mut once: Vec<Member> = Vec::with_capacity(members.len());
         for mut member in members {
             let (Member::Holds(premise) | Member::Unless(premise)) = &mut member;
@@ -223,6 +246,89 @@ impl Body {
             }
         }
         Ok(once)
+    }
+
+    /// Whether a fact gives the variable of `typed` its type.
+    fn gives(&self, typed: &Term) -> bool {
+        matches!(typed, Term::Variable { name, kind }
+            if kind.is_some() && self.given.get(name.as_str()) == kind.as_ref())
+    }
+
+    /// The premises that say `types`, but of what a fact gives its type.
+    fn said_beside(&self, types: Vec<Term>) -> Vec<Member> {
+        let types = types.into_iter().filter(|typed| !self.gives(typed));
+        types
+            .map(|typed| Member::Holds(Premise::Typed(typed)))
+            .collect()
+    }
+
+    /// Take the types off the parts of each list in `shape`, into `types`,
+    /// each with the variable it is of. A blank gets a name for it. This is
+    /// done twice: with `room` for a premise beside, of all but what may be
+    /// absent, and then with none, of the rest, whose variables have to have
+    /// their types already.
+    fn lift(&mut self, shape: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+        match shape {
+            Shape::Term(_) => Ok(()),
+            Shape::Optional(_) if room => Ok(()),
+            Shape::Optional(held) => self.lift(held, room, types),
+            Shape::Record { entries, .. } => entries
+                .iter_mut()
+                .try_for_each(|(_, held)| self.lift(held, room, types)),
+            Shape::Tuple(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift(held, room, types)),
+            Shape::List(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, types)),
+        }
+    }
+
+    /// [`lift`](Self::lift), of a part of a list.
+    fn lift_part(&mut self, part: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+        match part {
+            Shape::Term(Term::Constant(value)) if word::holds_mark(value) => {
+                Err(Unsayable::PartOfList(shown(value)))
+            }
+            Shape::Term(Term::Constant(_)) => Ok(()),
+            Shape::Term(term) => {
+                let typed = term.clone();
+                let (Term::Variable {
+                    kind: Some(kind), ..
+                }
+                | Term::Blank { kind: Some(kind) }) = &typed
+                else {
+                    return Ok(());
+                };
+                if !room && !self.gives(&typed) && !types.contains(&typed) {
+                    return Err(Unsayable::TypeInList(write::spelled(&typed)));
+                }
+                *term = match untyped_term(typed.clone()) {
+                    Term::Blank { .. } => self.fresh("item"),
+                    term => term,
+                };
+                if room && let Term::Variable { name, .. } = term {
+                    let typed = Term::Variable {
+                        name: name.clone(),
+                        kind: Some(kind.clone()),
+                    };
+                    if !types.contains(&typed) {
+                        types.push(typed);
+                    }
+                }
+                Ok(())
+            }
+            Shape::Optional(_) => Err(Unsayable::PartOfList("what may be absent".into())),
+            Shape::Record { entries, .. } => entries
+                .iter_mut()
+                .try_for_each(|(_, held)| self.lift_part(held, room, types)),
+            Shape::Tuple(items) | Shape::List(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, types)),
+        }
     }
 
     /// Take off each type in `shape` that a fact gives its variable.
@@ -423,8 +529,11 @@ impl Body {
         Ok(())
     }
 
+    /// The writes, each once. The types their lists say of a part are put in
+    /// `when`.
     fn writes(
-        &self,
+        &mut self,
+        when: &mut Vec<Member>,
         writes: &[EngineWrite],
         folds: &[ReduceEntry],
         layered: impl Fn(Layer) -> Said<Layer>,
@@ -434,9 +543,14 @@ impl Body {
             let fold = folds.iter().find(
                 |fold| matches!(&write.is, Pattern::Term(is) if is.name() == Some(&fold.field)),
             );
+            let mut types = Vec::new();
             let write = self
                 .write(write, fold)
-                .and_then(|written| {
+                .and_then(|mut written| {
+                    if let Written::Each(is) = &mut written.is {
+                        self.lift(is, true, &mut types)?;
+                        self.lift(is, false, &mut types)?;
+                    }
                     Ok(Write {
                         layer: layered(written.layer)?,
                         ..written
@@ -446,6 +560,11 @@ impl Body {
                     the: write.the().to_string(),
                     why,
                 })?;
+            for typed in self.said_beside(types) {
+                if !when.contains(&typed) {
+                    when.push(typed);
+                }
+            }
             if !once.contains(&write) {
                 once.push(write);
             }
@@ -575,6 +694,17 @@ fn optional(shape: Shape) -> Shape {
     }
 }
 
+/// The shapes `premise` holds.
+fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
+    match premise {
+        Premise::Fact(fact) => vec![&mut fact.is],
+        Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
+        Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
+        Premise::Typed(_) => Vec::new(),
+    }
+}
+
+/// The terms of `shape` that give a variable its type.
 fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
         Shape::Term(term) => see(term),
@@ -584,12 +714,14 @@ fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
             }
             rest.iter().for_each(see);
         }
-        Shape::Tuple(items) | Shape::List(items) => {
+        Shape::Tuple(items) => {
             for item in &items.first {
                 each_term(item, see);
             }
             items.rest.iter().for_each(see);
         }
+        // A type in a list is said beside it ([`Body::lift`]).
+        Shape::List(_) => {}
         // Absent where there is no value, so it gives its variable no type.
         Shape::Optional(_) => {}
     }
@@ -842,10 +974,12 @@ fn given(mut cells: Vec<(Value, Shape)>) -> Shape {
 }
 
 /// `(input name output)`: a formula of one input takes it bare, and one that
-/// answers in `is` alone gives it bare.
+/// answers in `is` gives it bare. Such a one is given every other cell, those
+/// it can do without too, as the `places` a decimal is rounded to.
 fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Premise>> {
     let mut cells: Vec<_> = schema.iter().collect();
     cells.sort_by_key(|(cell, _)| *cell);
+    let answers_is = schema.contains(IS);
     let mut input = Vec::new();
     let mut output = Vec::new();
     for (cell, field) in cells {
@@ -857,13 +991,20 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             }
             held => shape(held)?,
         };
-        match field.requirement().is_required() {
+        let required = field.requirement().is_required();
+        let is_given = match answers_is {
+            true => cell != IS,
+            false => required,
+        };
+        if is_given && !required && matches!(held, Shape::Term(Term::Blank { .. })) {
+            continue;
+        }
+        match is_given {
             true => &mut input,
             false => &mut output,
         }
         .push((Value::String(cell.clone()), held));
     }
-    let answers_is = matches!(output.as_slice(), [(Value::String(cell), _)] if cell == IS);
     Ok(vec![Premise::Formula(Formula {
         input: match input.len() {
             1 => input.remove(0).1,

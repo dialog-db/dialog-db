@@ -566,6 +566,24 @@ fn it_builds_formulas() {
         "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})
          ({:of ?age :with 1} math/sum ?next)",
     );
+    // How a decimal is rounded is given to the formula too, though it can do
+    // without, and is left out where nothing says it.
+    let quotient = |cells: &str| {
+        let premise = format!(
+            r#"{{"assert": "decimal/quotient",
+                "where": {{"of": 1, "by": 4, "is": {{"?": {{"name": "share"}}}} {cells}}}}}"#
+        );
+        let premise: Proposition = serde_json::from_str(&premise).expect("a premise");
+        Premise::Assert(premise)
+    };
+    beside_form(
+        vec![quotient(r#", "places": 2, "round": "nearest""#)],
+        "({:of 1 :by 4 :places 2 :round \"nearest\"} decimal/quotient ?share)",
+    );
+    beside_form(
+        vec![quotient("")],
+        "({:of 1 :by 4} decimal/quotient ?share)",
+    );
 }
 
 #[dialog_common::test]
@@ -616,6 +634,136 @@ fn it_builds_patterns() {
     beside(
         holding(Pattern::tuple([var("first"), var("second")])),
         "(_ claim/one {:the :demo.probe/payload :of ?e :is [?first ?second]})",
+    );
+}
+
+/// A premise that `demo.probe/payload` of `?this` is `is`.
+fn payload(is: Pattern) -> Premise {
+    let payload = attribute(the!("demo.probe/payload"), Cardinality::One, None);
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), var("this"));
+    terms.set("payload".into(), is);
+    Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: ConceptDescriptor::try_from([("payload", payload)]).expect("a concept"),
+        terms,
+    }))
+}
+
+/// What stands in a list is data, so the type of a part is a premise beside
+/// the list, once, and none where a fact gives the variable that type.
+#[dialog_common::test]
+fn it_builds_the_type_of_a_part_of_a_list_beside_it() {
+    let list = |is: &str| {
+        format!("(_ claim/one {{:the :demo.probe/payload :of ?e :is (quasiquote {is})}})")
+    };
+    let typed = |is: Pattern, is_text: &str, types: &str| {
+        beside_form(vec![payload(is)], &format!("{} {types}", list(is_text)));
+    };
+    typed(
+        Pattern::list([var("first"), var("second")]),
+        "(?first ?second)",
+        "",
+    );
+    typed(
+        Pattern::list([text("first"), var("second")]),
+        "(?first ?second)",
+        "(text ?first)",
+    );
+    typed(
+        Pattern::list([text("first"), text("first"), natural("second")]),
+        "(?first ?first ?second)",
+        "(text ?first) (natural ?second)",
+    );
+    // A blank gets a name, for the premise to say.
+    typed(
+        Pattern::list([Term::<String>::blank().into(), var("second")]),
+        "(?item ?second)",
+        "(text ?item)",
+    );
+    // `?out` is a text by the fact beside.
+    typed(
+        Pattern::list([text("out"), var("second")]),
+        "(?out ?second)",
+        "",
+    );
+    // At any depth, also of a list in a tuple. In a tuple alone it stays.
+    typed(
+        Pattern::list([
+            Pattern::tuple([text("first"), var("second")]),
+            Pattern::list([natural("third")]),
+        ]),
+        "([?first ?second] (?third))",
+        "(text ?first) (natural ?third)",
+    );
+    beside_form(
+        vec![payload(Pattern::tuple([
+            Pattern::from(text("first")),
+            Pattern::list([natural("second")]),
+        ]))],
+        "(_ claim/one {:the :demo.probe/payload :of ?e
+                       :is [(text ?first) (quasiquote (?second))]})
+         (natural ?second)",
+    );
+}
+
+/// The engine builds what a write holds by a premise of the body, so the type
+/// of a part is one of the body too.
+#[dialog_common::test]
+fn it_builds_the_type_of_a_part_of_a_written_list_in_the_body() {
+    let write = Write::new(
+        attribute(the!("demo.probe/pair"), Cardinality::One, None),
+        var("this"),
+        Pattern::list([text("out"), text("age"), var("age")]),
+    );
+    let age = read(the!("demo.probe/age"), "this", var("age"), Cardinality::One);
+    let rule = DeductiveRule::deduce(vec![write], vec![named(), age.into()]).expect("a rule");
+    agree(
+        Definition::try_from(&rule),
+        &[form(&format!(
+            "(deduce {{:when #{{{NAMED} (text ?age)
+                               (_ claim/one {{:the :demo.probe/age :of ?e :is ?age}})}}
+                      :assert #{{(_ claim/one {{:the :demo.probe/pair :of ?e
+                                                :is (quasiquote (?out ?age ?age))}})}}}})"
+        ))],
+    );
+}
+
+/// Under `unless` a premise beside the list has no room, so the type of a part
+/// has to be one its variable has already.
+#[dialog_common::test]
+fn it_refuses_the_type_of_a_part_of_a_list_that_must_not_hold() {
+    // What binds `?first` and `?second` says no type of them.
+    let bound = |name| {
+        let the = the!("demo.probe/part");
+        Premise::from(read(the, "this", var(name), Cardinality::Many))
+    };
+    for (part, found) in [
+        (text("first"), "(text ?first)"),
+        (Term::<String>::blank().into(), "(text _)"),
+    ] {
+        let absent = !payload(Pattern::list([part, var("second")]));
+        let when = vec![named(), bound("first"), bound("second"), absent];
+        assert!(
+            matches!(
+                deduced(out(), when),
+                Err(BuildError::Premise { why: Unsayable::TypeInList(part), .. }) if part == found
+            ),
+            "{found}"
+        );
+    }
+    beside_form(
+        vec![!payload(Pattern::list([text("out")]))],
+        "(unless (_ claim/one {:the :demo.probe/payload :of ?e :is (quasiquote (?out))}))",
+    );
+}
+
+/// `?0` as data reads as a variable in a list that holds one.
+#[dialog_common::test]
+fn it_refuses_a_mark_as_data_in_a_list() {
+    let mark = Term::<Any>::Constant(symbol("?x"));
+    assert_eq!(
+        refused(payload(Pattern::list([mark, var("second")]))),
+        Unsayable::PartOfList("?x".into())
     );
 }
 
