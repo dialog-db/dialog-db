@@ -3790,6 +3790,27 @@ would refuse is refused at the check.
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
 
+### A rule on a cycle reads a concept whatever its fields are called
+
+[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
+
+A read of a concept of several fields answers the rows a stored rule concludes
+of it from itself. A rule is stored without its author's field names, so unless
+they happened to agree with the names asked, those rows were left out.
+
+What this changes for you:
+
+- Such a read answers the rows it left out. The relations of its fields, asked
+  one by one, had them.
+
+Why: a concept is its attributes, not what its fields are called.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
+
 ### A rule that compares a `float` read finds a number that rounds to the bound
 
 [#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
