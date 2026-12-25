@@ -1314,6 +1314,28 @@ The same with `SYNTAX_EVAL=engine`, at `SLICE_COUNTS=100`:
   fact a member carries no written order. Its other findings are not
   addressed here.
 
+### What was run in this piece, and what was not
+
+On the head of this piece, each command alone, `CARGO_INCREMENTAL=0`.
+The whole-crate runs were built with `CARGO_PROFILE_DEV_DEBUG=0
+CARGO_PROFILE_TEST_DEBUG=0`: with debug info the 131 test targets of
+`dialog-notation` do not fit on this machine's disk at once.
+
+| | |
+|---|---|
+| `cargo test -p dialog-notation --no-fail-fast`, lib, doctests and every test target | 1,573 passed, 1 failed, 7 ignored. The failure is `syntax_identity::it_names_and_encodes_every_fixture_form_as_recorded`, which fails on the base |
+| `cargo test -p dialog-query --no-fail-fast` | 1,591 passed, 1 failed, 3 ignored. The failure is `deduced_writes_tests::it_answers_a_fold_asked_again_as_it_did`, which fails some of the time: 2 of 30 runs of the test alone here, 7 of 60 on `30bc2079` |
+| `cargo test -p dialog-repository --lib` | 1,864 passed |
+| `--test syntax_origin` | 8 passed |
+| `--test syntax_differential` | 4 passed |
+| `--test syntax_rule_told`, `--test set_pattern`, `--test syntax_rules_engine` | 8, 4 and 52 passed |
+| `SYNTAX_EVAL=engine … --test syntax_rules_engine --test syntax_origin --test syntax_rule_told` | 67 passed, 1 failed: `what_the_engine_could_not_say_is_said`, as on the base |
+| `cargo clippy -p dialog-query -p dialog-notation -p dialog-repository --all-targets --all-features --no-deps -- -D warnings -A clippy::try_from_instead_of_from_str` | clean |
+| `cargo fmt --all -- --check` | clean |
+
+Not run: the wasm targets, the workspace beyond these three crates, the
+perf and replication gates, and the benchmark by the clock on the head.
+
 ### Calls taken in this piece, to confirm
 
 1. A copy of each rule to learn the rule, and a record by the driver to
