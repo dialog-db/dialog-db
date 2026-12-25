@@ -30,7 +30,6 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
-use crate::pattern::REST;
 use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};

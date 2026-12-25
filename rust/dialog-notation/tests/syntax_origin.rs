@@ -1253,8 +1253,7 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
   (?f :syntax/form `(app/overdue ?t))
   (?f :app/b* ?made))
 (app/overdue todo:1)"#;
-    let checked =
-        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&Analyzer::new()?, text, &operator).await?;
     let said: Vec<&str> = checked
         .diagnostics()
         .iter()

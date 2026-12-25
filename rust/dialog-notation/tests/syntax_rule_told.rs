@@ -589,8 +589,7 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
 (concept (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
 (app/overdue todo:1)"
     );
-    let checked =
-        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&Analyzer::new()?, &text, &operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -632,10 +631,10 @@ async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<(
     let data = "(claim (:todo/form* any) :demo.todo/form)
 (claim (:todo/done any) :demo.todo/done)
 (deduce (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
-    let alone = check(&mut Analyzer::new()?, data);
+    let alone = check(&Analyzer::new()?, data);
     let rule = "(deduce (?f :syntax/warning* \"W\") (?f :syntax/form `(a/b ?t)))";
     let beside = dialog_notation::syntax_rules::check(
-        &mut Analyzer::new()?,
+        &Analyzer::new()?,
         &format!("{data}\n{rule}"),
         &operator,
     )
