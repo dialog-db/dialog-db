@@ -675,7 +675,7 @@ fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations:
                 return;
             };
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &value) {
+            match relations.concept_claim(name, &head.form, &value) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }
@@ -755,7 +755,7 @@ fn declare_concept(
             // concludes has, is its own, and one another definition has is
             // none of a reader's.
             let value = match super::fact_parts(&head.form) {
-                Some((_, _, Syntax::Map(_))) => Type::Record(
+                Some((_, _, value @ Syntax::Map(_))) if !resolve::keyed(&value) => Type::Record(
                     members
                         .into_iter()
                         .map(|(name, mut field)| {
@@ -779,7 +779,7 @@ fn declare_concept(
         }
         None => {
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            if relations.has_concept(name, &value) {
+            if relations.concept_claim(name, &head.form, &value).is_some() {
                 return Ok(None);
             }
             Err(crate::Error::Refused(format!(
@@ -1094,7 +1094,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
+        if agreed_head && tree.applies() == Some("concept") {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1141,11 +1141,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            let closing = match tree.applies() {
-                Some("deduce") => super::closure::closed_deduce,
-                _ => super::closure::closed_definition,
-            };
-            match closing(tree) {
+            match super::closure::closed_definition(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),

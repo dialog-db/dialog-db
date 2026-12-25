@@ -914,7 +914,11 @@ pub enum Error {
     Unknown(String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
+    #[error(
+        "{0} is a relation no claim declares: declare it, `{claim}`, or, where it is a concept that \
+         folds, define it in this document",
+        claim = declaration(.0)
+    )]
     Undeclared(String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name

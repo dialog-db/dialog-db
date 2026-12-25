@@ -327,6 +327,16 @@ fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The set `#{premise…}` of `premises`, as the reader gives one.
+fn set_of(premises: impl IntoIterator<Item = Syntax>) -> Syntax {
+    Syntax::Map(
+        premises
+            .into_iter()
+            .map(|premise| (Syntax::Reference(String::new()), premise))
+            .collect(),
+    )
+}
+
 /// Every variable `tree` names.
 fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
@@ -1102,9 +1112,9 @@ fn lift_head(
     let rule = format!("(deduce {{:when #{{}} :assert #{{(?s :{folded}* ?o)}}}})");
     let mut rule = author(parsed(&rule).map_err(refuse)?);
     if let Syntax::Application(_, operand) = &mut rule
-        && let Some(Syntax::Application(_, when)) = when_mut(operand)
+        && let Some(when) = when_mut(operand)
     {
-        when.items.extend(rest.iter().cloned());
+        *when = set_of(rest.iter().cloned());
     }
     // The select reads the fold into a variable of its own, beside the
     // premises as its author wrote them, so every check a select's
@@ -1274,12 +1284,7 @@ pub(crate) fn lift(
         }
         Premises::When => {
             if let Some(when) = when_mut(&mut operand) {
-                *when = Syntax::Map(
-                    premises
-                        .into_iter()
-                        .map(|premise| (Syntax::Reference(String::new()), premise))
-                        .collect(),
-                );
+                *when = set_of(premises);
             }
         }
     }

@@ -378,6 +378,34 @@ async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()>
     .await
 }
 
+/// A value taken from a parent (#1448), where the parent or its value is
+/// written in another layer too.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> {
+    let rules = "(concept (?x :d/a ?v) (?x :g/a ?v))
+        (concept (?x :d/a ?v) (?x :g/p ?y) (?y :d/a ?v))";
+    let facts = "(assert (e:0 :g/a 4)) (assert (e:1 :g/p e:0)) (assert (e:2 :g/p e:1))";
+    let writes: &[&str] = &[
+        "(assert (e:0 :g/a 5 :in :session))",
+        "(assert (e:1 :g/a 9 :in memory:a))",
+        "(assert (e:0 :g/a 6))",
+        "(assert (e:3 :g/p e:2 :in :session))",
+        "(retract (e:0 :g/a 5 :in :session))",
+        "(retract (e:1 :g/a 9 :in memory:a))",
+        "(retract (e:0 :g/a 6))",
+    ];
+    let mut cases: Vec<Case<'_>> = Vec::new();
+    for select in [
+        "(select (?x :d/a ?v))",
+        "(select (?x :d/a ?v :in :session))",
+        "(select (?x :d/a ?v :in memory:a))",
+        "(select (?x :d/a ?v :in ?at))",
+    ] {
+        cases.push((rules, select, facts, writes));
+    }
+    keeps(&cases).await
+}
+
 /// A rule's new value takes the place of the one another rule says of a
 /// relation read as one value: what read the old one no longer holds, though
 /// no fact it stood on went away.

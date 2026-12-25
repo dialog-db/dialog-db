@@ -69,6 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
+use super::resolve::Role;
 use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
@@ -1237,9 +1238,9 @@ impl Claim {
         }
     }
 
-    /// This claim, a concept's, with `value` as its value: of the same
+    /// This claim, of a concept's relation, with `value` as its value: of the same
     /// attribute, which is its own where the concept is named in full.
-    fn shaped(&self, value: Type) -> Claim {
+    pub(crate) fn shaped(&self, value: Type) -> Claim {
         let mut form = self.form.clone();
         value_mut(&mut form, value.form());
         Claim {
@@ -2151,6 +2152,19 @@ impl Relations {
     #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
+        // Of a concept's relation what the database says goes, as it types
+        // nothing: a claim of it an earlier document wrote is stored, and
+        // this analyzer reads what a new one would.
+        let of = format!("{INFERRED}.{name}");
+        if claims.iter().any(|claim| claim.the == of) {
+            let held = keys.iter().filter_map(|key| self.claims.get(key));
+            let held: Vec<Claim> = held
+                .flatten()
+                .filter(|claim| !claim.concept && claim.the == of)
+                .cloned()
+                .collect();
+            held.iter().for_each(|claim| self.leave(claim));
+        }
         let held = keys.iter().filter_map(|key| self.claims.get(key));
         // A concept is one whatever shape the definitions known here have.
         let one = |claim: &Claim| match claim.concept {
@@ -2262,6 +2276,17 @@ impl Relations {
         self.definitions.insert(name.to_string(), retractions);
     }
 
+    /// `concept`, found by its rules, is read and never written, as one a
+    /// document defines. What its rules read is not known by name.
+    #[cfg(feature = "repository")]
+    pub(crate) fn derives(&mut self, concept: &Claim) {
+        self.derive(&Derivation {
+            attribute: concept.the.clone(),
+            name: concept.name.clone(),
+            reads: Vec::new(),
+        });
+    }
+
     /// The claims of the short name `name`, every signature: none where
     /// they leave it open ([`contested`](Self::contested)).
     pub fn claims(&self, name: &str) -> &[Claim] {
@@ -2329,19 +2354,31 @@ impl Relations {
     /// [`Error::Contested`], unless a type tells the claims apart and only
     /// has to be written.
     ///
-    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// A retraction may be of any claim of the name, whatever types it, by
+    /// the next rule. So it is contested wherever one of several came from
+    /// the database.
+    ///
+    /// A concept is read and never written, so what a use that is no read
+    /// means is a claim of the name where there is one, and the concept,
+    /// which refuses it, only where there is none. A deduction into a
+    /// concept no claim is written for is a definition of it, of whatever
+    /// shape.
+    ///
+    /// A retraction of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
     /// claim said otherwise, or what a peer wrote (data never breaks a
     /// working system).
-    pub fn fitting(
+    pub(crate) fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
-        retracts: bool,
+        role: Role,
     ) -> Result<&Claim, (Option<usize>, Error)> {
+        let retracts = role == Role::Retract;
         let declared = self.claims(name);
+        let claimed = declared.iter().any(|claim| !claim.concept);
         // A claim written for the relation a concept derives into says what
         // the relation holds: the concept is no second meaning of the name.
         let written_for = |concept: &Claim| {
@@ -2353,13 +2390,18 @@ impl Relations {
         };
         let claims: Vec<&Claim> = declared
             .iter()
-            .filter(|claim| !(claim.concept && written_for(claim)))
+            .filter(|claim| {
+                !(claim.concept && (written_for(claim) || (claimed && role != Role::Read)))
+            })
             .collect();
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
         let written = format!("({subject} :{name} {value})");
-        let misfit = |claim: &Claim| claim.value.misfit(value);
+        let misfit = |claim: &Claim| match role {
+            Role::Conclude => claim.written().misfit(value),
+            _ => claim.value.misfit(value),
+        };
         // Claims are held in the order they were told, which is no part of
         // what is said of them: they are listed sorted.
         let listed = |claims: &[&Claim], say: &dyn Fn(&Claim) -> String| {
@@ -2367,6 +2409,10 @@ impl Relations {
             listed.sort();
             listed
         };
+        if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
+        {
+            return Err((None, self.contest(name, listed(&claims, &Claim::line))));
+        }
         let fits: Vec<&Claim> = claims
             .iter()
             .copied()
@@ -2436,7 +2482,7 @@ impl Relations {
     /// - `:the` is the relation the head writes in full,
     ///   `:demo.grocery/item`, held to what any claim's is. A head of a
     ///   short name derives into the claim a document declares for it
-    ///   ([`Relations::has_concept`]), or, where none declares its name,
+    ///   ([`Relations::concept_claim`]), or, where none declares its name,
     ///   into the one it infers ([`Claim::inferred`]).
     /// - The value is the record of the head's members, each typed as
     ///   the body's facts type the variable it holds, `members`, optional
@@ -2472,26 +2518,19 @@ impl Relations {
         Claim::declared(claim).map(|(claim, _)| claim)
     }
 
-    /// Whether a claim of `name` has `value` for its value, of any
-    /// entity: the claim a concept with no `:the` of its own derives
-    /// into.
-    /// A member the claim types `any` holds what the body types it as,
-    /// whatever that is: a count a fold binds, `natural`, where no other
-    /// premise binds its subject, as much as the value a group's fold
-    /// gives, typed `any`.
-    pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.concept_claim(name, value).is_some()
-    }
-
-    /// The claim of `name` a concept whose record is `value` derives into,
-    /// as [`has_concept`](Self::has_concept) finds it: the first declared
-    /// claim whose value fits, or else the only one that does with a value
-    /// the body leaves generic taken as the claim's, as a `deduce` takes it,
-    /// a member that is always there one that may be missing, and a listing
-    /// one of more cases. Where none fits and the name has one claim, it is
-    /// that one: what the concept concludes is checked against it as what
-    /// a `deduce` concludes is.
-    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
+    /// The claim of `name` the concept of `head` derives into, `value` the
+    /// type of what the head concludes: the first declared claim whose value
+    /// fits, or else the only one that does with a value the body leaves
+    /// generic taken as the claim's, as a `deduce` takes it, a member that is
+    /// always there one that may be missing, and a listing one of more cases.
+    /// A member the claim types `any` holds what the body types it as.
+    ///
+    /// Where none fits and the name has one claim, no other could be meant:
+    /// it is that one, and what the concept concludes is checked against it
+    /// as what a `deduce` concludes is. A record written with a member the
+    /// claim does not have, or without one it always has, is another record,
+    /// refused with the claim it needs.
+    pub(crate) fn concept_claim(&self, name: &str, head: &Syntax, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -2516,6 +2555,23 @@ impl Relations {
                 (declared, typed) => declared == typed,
             }
         }
+        let another_record = |declared: &Type| {
+            let written = super::fact_parts(head).is_some_and(|(_, _, value)| {
+                matches!(value, Syntax::Map(_)) && !super::resolve::keyed(&value)
+            });
+            match (declared, value) {
+                (Type::Record(declared), Type::Record(typed)) if written => {
+                    let has = |fields: &[(String, Field)], name: &str| {
+                        fields.iter().any(|(known, _)| known == name)
+                    };
+                    typed.iter().any(|(name, _)| !has(declared, name))
+                        || declared
+                            .iter()
+                            .any(|(name, field)| !field.optional && !has(typed, name))
+                }
+                _ => false,
+            }
+        };
         let declared = self.declared(name);
         if let Some(claim) = declared
             .iter()
@@ -2529,11 +2585,8 @@ impl Relations {
         match (fitting.next(), fitting.next()) {
             (Some(claim), None) => Some(claim),
             (Some(_), Some(_)) => None,
-            // No other claim could be meant, and what the concept concludes
-            // is checked against it. A record of other members is refused
-            // with the claim it needs.
             (None, _) => match declared {
-                [only] if !matches!(value, Type::Record(_)) => Some(only),
+                [only] if !another_record(&only.value) => Some(only),
                 _ => None,
             },
         }

@@ -1390,7 +1390,7 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
             [r#":n/up "A""#, r#":n/up "B""#],
         ),
         (
-            "(concept (:n/copy ?t) (?e :n/text ?t))",
+            "(deduce {:when #{(?e :n/text ?t)} :assert #{(:n/copy ?t)}})",
             "(select (?e :n/copy ?u))",
             [r#":n/copy "a""#, r#":n/copy "b""#],
         ),

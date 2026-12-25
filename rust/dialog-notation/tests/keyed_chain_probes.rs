@@ -552,7 +552,7 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
 /// key maps to, `depth` keys long.
 fn keyed_successor_recursion(depth: usize) -> String {
     let mut text = String::from(
-        "(claim (:s/item* {text text}) :xyz.s.item)\n(claim (:s/next* {text text}) :xyz.s.next)\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(concept (?l :s/item* {?n ?v})\n  (?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n}))\n",
+        "(claim (:s/item* {text text}) :xyz.s.item)\n(claim (:s/next* {text text}) :xyz.s.next)\n(assert (list:a :s/item* {\"k0\" \"one\"}))\n(deduce {:when #{(?l :s/item* {?k ?v})\n  (list:keys :s/next* {?k ?n})}\n  :assert #{(?l :s/item* {?n ?v})}})\n",
     );
     for at in 1..depth {
         text.push_str(&format!(

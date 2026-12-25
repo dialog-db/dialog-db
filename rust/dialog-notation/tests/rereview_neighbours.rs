@@ -556,7 +556,7 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
 /// A definition one variable of which is tied to one number written two
 /// ways is one definition, whichever order the ties are written in, and
 /// concludes the number: a `deduce` as the first tie writes it, as it
-/// keeps the ties of a number (`crate::phase::closure::closed_deduce`),
+/// keeps the ties of a number,
 /// and a concept as the tie without a point does
 /// (`crate::phase::closure`); `1` and `1.0` are one number.
 #[dialog_common::test]

@@ -612,6 +612,67 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
     Ok(())
 }
 
+/// A `deduce` that is no map, and a `deduce*`, is refused, and the error
+/// shows the form that says the same (#1625). What it shows is taken, and
+/// answers.
+#[dialog_common::test]
+async fn it_refuses_a_deduce_without_a_map_and_shows_what_says_it() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:a/b text) :xyz.a/b) (claim (:a/c text) :xyz.a/c)
+        (claim (:a/item* {text text}) :xyz.a.item)
+        (claim (:a/two {:one text :two (option text)}) :xyz.a/two)"#;
+    for (written, shown, select, answer) in [
+        (
+            "(deduce (?x :a/b ?y) (?x :a/c ?y))",
+            "(concept (?x :a/b ?y) (?x :a/c ?y))",
+            "(select (?x :a/b ?y))",
+            r#"(x:1 :a/b "c")"#,
+        ),
+        (
+            r#"(deduce (?x :a/item* {"k" ?y}) (?x :a/c ?y))"#,
+            r#"(concept (?x :a/item* {"k" ?y}) (?x :a/c ?y))"#,
+            "(select (?x :a/item* {?k ?y}))",
+            r#"(x:1 :a/item* {"k" "c"})"#,
+        ),
+        (
+            "(deduce (?x :a/two {:one ?y}) (?x :a/c ?y))",
+            "(concept (?x :a/two {:one ?y}) (?x :a/c ?y))",
+            "(select (?x :a/two {:one ?y}))",
+            r#"(x:1 :a/two {:one "c"})"#,
+        ),
+        (
+            "(deduce (:a/b ?y) (?x :a/c ?y))",
+            "(deduce {:when #{(?x :a/c ?y)} :assert #{(:a/b ?y)}})",
+            "(select (?e :a/b ?y))",
+            r#":a/b "c")"#,
+        ),
+        (
+            "(deduce* [(?x :a/b ?y) (?x :a/item* {?y ?y})] (?x :a/c ?y))",
+            "(deduce {:when #{(?x :a/c ?y)} :assert #{(?x :a/b ?y) (?x :a/item* {?y ?y})}})",
+            "(select (?x :a/item* {?k ?y}))",
+            r#"(x:1 :a/item* {"c" "c"})"#,
+        ),
+    ] {
+        let refused = refusals(&format!("{CLAIMS} {written}"))?;
+        let [Error::Refused(message)] = refused.as_slice() else {
+            panic!("{written}: {refused:?}");
+        };
+        let Some((said, _)) = message.split_once(" is how this `") else {
+            panic!("{written}: {message}");
+        };
+        assert_eq!(one(said), one(shown), "{written}");
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{CLAIMS} (assert (x:1 :a/c \"c\")) {said}"))
+            .await?;
+        let rows = notebook.submit(select).await?.0;
+        assert!(
+            matches!(rows.as_slice(), [row] if row.ends_with(answer)),
+            "{written}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax the prelude writes refuses a form at the part the
 /// author wrote: the head of a `deduce*`, which is no form, and the relation a
 /// concept says after `:the`.

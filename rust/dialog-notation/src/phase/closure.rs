@@ -142,9 +142,9 @@ pub(crate) fn closed(
     closed_keeping(head, body, optional, Keep::Nothing)
 }
 
-/// A select's head and premises closed over its equalities as a deduce
-/// is ([`closed_deduce`]) where a read, the select's own fact among them,
-/// reads a variable tied to a number: its class stays one variable and
+/// A select's head and premises closed over its equalities. Where a read,
+/// the select's own fact among them, reads a variable tied to a number, its
+/// class stays one variable and
 /// keeps the `=` tying it, which compares the number by its value,
 /// so `(?p :a/f ?x) (?x = 3)` answers the stored `3.0` and not `3.5`,
 /// which a `3` written into the read would match through its own type's
@@ -162,8 +162,6 @@ pub(crate) fn closed_select(
 enum Keep {
     /// None: the number is written in place of every variable tied to it.
     Nothing,
-    /// Every tie to a number, as a deduce keeps them (#1114).
-    Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
     /// a comparison with a sized float read compares that type's nearest
@@ -250,8 +248,7 @@ fn closed_keeping(
         let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
         // A number is kept only for a class some read reads: written into
         // a comparison or formula it is compared as written.
-        let read = keep != Keep::ReadNumbers
-            || members.iter().any(|member| read_by_a_read.contains(member));
+        let read = members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name));
         let constant = classes
             .constant(&root)
@@ -967,19 +964,6 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
-    closed_definition_keeping(definition, false)
-}
-
-/// A `(deduce head …)` closed over its body's equalities as a rule is,
-/// except that a variable tied to a number is kept and compared with it
-/// by `=` ([`closed_keeping`]): a deduce compared it so before it was
-/// closed, and a number written into a read of a claim of another number
-/// type would match through its own lens (#1145).
-pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Error> {
-    closed_definition_keeping(definition, true)
-}
-
-fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<Syntax, Error> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
@@ -991,12 +975,7 @@ fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
-    let keep = if keep_numbers {
-        Keep::Numbers
-    } else {
-        Keep::Nothing
-    };
-    let (head, body) = closed_keeping(head, body, &optional, keep)?;
+    let (head, body) = closed_keeping(head, body, &optional, Keep::Nothing)?;
     let mut items = vec![head];
     items.extend(body);
     Ok(Syntax::Application(

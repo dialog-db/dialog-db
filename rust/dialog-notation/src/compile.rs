@@ -25,6 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
+#[cfg(feature = "repository")]
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
@@ -622,6 +624,42 @@ impl Query {
             true => std::borrow::Cow::Borrowed(self.rule.as_slice()),
             false => self.laid.iter().chain(&self.rule).cloned().collect(),
         }
+    }
+}
+
+impl Query {
+    /// The facts its premises ask the store for, whatever the others
+    /// answer: each relation read, of the entity and with the value the form
+    /// gives where it gives one.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let read = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
+            _ => None,
+        });
+        read.flat_map(|read| {
+            let given = |name: &str| match read.terms.get(name) {
+                Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let of = match given("this") {
+                Some(Value::Entity(of)) => dialog_query::Term::from(of),
+                _ => dialog_query::Term::var("of"),
+            };
+            read.predicate
+                .with()
+                .iter()
+                .filter_map(move |(name, field)| {
+                    let is = given(name).map(dialog_query::Term::Constant);
+                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    Some(AttributeQueryAll::new(
+                        dialog_query::Term::from(the.ok()?),
+                        of.clone(),
+                        is.unwrap_or_else(|| dialog_query::Term::var("is")),
+                        dialog_query::Term::var("cause"),
+                    ))
+                })
+        })
     }
 }
 
@@ -2053,6 +2091,21 @@ fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
 }
 
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }
@@ -2791,14 +2844,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =

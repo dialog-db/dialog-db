@@ -20,9 +20,14 @@
 //! The entity is `claim:` and the reference of that map, so a claim is one
 //! claim whatever it is called and in whatever order its members were
 //! written. `tests/claimed_names.rs` holds the entity of a claim of each
-//! type, spelled out. Its short name is a fact beside it, `dialog.meta/name`, with
-//! neither the star, which the map says, nor the `!` of the channel. A
-//! claim may have several, and one name may be several claims'.
+//! type, spelled out.
+//!
+//! It is stored under its short name: one fact, `dialog.claim/value`, whose
+//! entity is the name, `todo/title:`, with neither the star, which the map
+//! says, nor the `!` of the channel, and whose value is the map. So one read
+//! by the name gives every claim of it, and nothing says which claim a name
+//! means but the claim. A claim may have several names, a fact of each, and
+//! one name may be several claims'.
 //!
 //! What a concept declares for itself is stored as no claim: no author
 //! wrote it, and it is worked out again whenever the concept is defined. A
@@ -32,7 +37,7 @@
 use std::str::FromStr;
 
 use base58::ToBase58;
-use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
+use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
@@ -48,8 +53,8 @@ pub(crate) use read::read;
 /// The scheme of the entity a claim is stored as.
 const SCHEME: &str = "claim:";
 
-/// A claim as it is stored: the value that says it, the entity that value
-/// names, and one short name of it.
+/// A claim as it is stored: the value that says it, one short name, which
+/// it is stored under, and the entity the value names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredClaim {
     /// Its entity: `claim:` and the reference of its value.
@@ -89,11 +94,8 @@ impl StoredClaim {
     }
 
     fn write(self, mut write: impl FnMut(Relation, Entity, Value)) {
-        let named = called(&self.name);
-        for (the, is) in [(CLAIM_VALUE, Some(self.value)), (META_NAME, named)] {
-            if let (Ok(the), Some(is)) = (the.parse(), is) {
-                write(the, self.this.clone(), is);
-            }
+        if let (Ok(the), Some(name)) = (CLAIM_VALUE.parse(), called(&self.name)) {
+            write(the, name, self.value);
         }
     }
 }
@@ -110,12 +112,12 @@ pub struct Taken {
     pub claim: String,
 }
 
-/// A name a database holds that names no claim that can be used.
+/// What a database holds under a name that is no claim that can be used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetAside {
     /// The name the document uses, `todo/tag`.
     pub name: String,
-    /// The entity the name is on.
+    /// The entity a claim stored as this would be, `claim:<reference>`.
     pub this: Entity,
     /// Why it is set aside.
     pub why: Aside,
@@ -124,15 +126,8 @@ pub struct SetAside {
 /// Why a claim a database holds is set aside.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Aside {
-    /// The entity holds no claim's value.
-    #[error("no claim is stored under it")]
-    Absent,
-    /// The entity is not the reference of the value under it: what is
-    /// there is not the claim the entity is of.
-    #[error("what is stored under it is not the claim it is the entity of")]
-    Foreign,
     /// The value is no claim this release reads.
-    #[error("what is stored under it is no claim this release reads")]
+    #[error("it is no claim this release reads")]
     Unread,
 }
 
@@ -140,7 +135,7 @@ impl std::fmt::Display for SetAside {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "`:{}` is also a name of `{}` in the database, which is set aside: {}",
+            "`:{}` also names `{}` in the database, which is set aside: {}",
             self.name, self.this, self.why
         )
     }
@@ -151,10 +146,10 @@ pub(crate) fn is_claim(entity: &Entity) -> bool {
     entity.as_str().starts_with(SCHEME)
 }
 
-/// The value a name is stored as: the entity a keyword is.
-pub(crate) fn called(name: &str) -> Option<Value> {
+/// The entity a claim called `name` is stored on: the one the keyword is.
+pub(crate) fn called(name: &str) -> Option<Entity> {
     match keyword(name) {
-        Syntax::Constant(name) => Some(name),
+        Syntax::Constant(Value::Entity(name)) => Some(name),
         _ => None,
     }
 }
@@ -168,7 +163,9 @@ pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
         Type::Word(word) => text(word),
         Type::Enum(cases) => {
             let cases = cases.iter().map(|case| {
-                called(case).ok_or_else(|| Error::Refused(format!("`:{case}` is no keyword")))
+                called(case)
+                    .map(Value::Entity)
+                    .ok_or_else(|| Error::Refused(format!("`:{case}` is no keyword")))
             });
             composite(Composite::set(cases.collect::<Result<Vec<_>, _>>()?))?
         }
@@ -188,7 +185,8 @@ pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
     })
 }
 
-fn entity(value: &Value) -> Result<Entity, Error> {
+/// The entity the claim stored as `value` is.
+pub(crate) fn entity(value: &Value) -> Result<Entity, Error> {
     let reference = value.reference().as_bytes().to_base58();
     Entity::from_str(&format!("{SCHEME}{reference}"))
         .map_err(|error| Error::Refused(error.to_string()))

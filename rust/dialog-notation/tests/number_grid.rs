@@ -364,7 +364,7 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim (:j{at}/v* any) :xyz.j{at}/v)\n(concept (?p :j{at}/v* {other}) {body})\n\
+                "(claim (:j{at}/v* any) :xyz.j{at}/v)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
                  (concept (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
@@ -596,7 +596,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
 (claim (:s/b any) :xyz.s/b)
 (concept (?p :v/a ?v) (?p :s/a ?v))
 (concept (?p :v/a ?v) (?p :s/b ?v))
-(concept (?p :w/a ?v) (?p :s/b ?v))
+(deduce {:when #{(?p :s/b ?v)} :assert #{(?p :w/a ?v)}})
 (assert (a:1 :s/a 1))
 (assert (a:1 :s/b 1.5))
 (assert (a:1 :w/a 1))

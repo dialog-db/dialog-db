@@ -144,8 +144,8 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                     "(claim (:c/go any) :xyz.c/go) (claim (:out/v* any) :xyz.out/v)
                      (claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
                      (claim (:k/y any) :xyz.k/y)
-                     (concept (?x :k/e ?v) (?x :k/x ?v))
-                     (concept (?x :k/e ?v) (?x :k/y ?v))",
+                     (deduce {:when #{(?x :k/x ?v)} :assert #{(?x :k/e ?v)}})
+                     (deduce {:when #{(?x :k/y ?v)} :assert #{(?x :k/e ?v)}})",
                 );
                 let mut selects = Vec::new();
                 for (at, term) in [first, second, one, other].into_iter().enumerate() {

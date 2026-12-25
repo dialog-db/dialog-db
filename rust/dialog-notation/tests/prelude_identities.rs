@@ -335,10 +335,12 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
             .step_by(2)
             .map(|at| u8::from_str_radix(&stored[at..at + 2], 16))
             .collect::<Result<Vec<u8>, _>>()?;
-        rules.push(match written.starts_with("(deduce") {
-            true => Stored::Deduces(DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
-            false => Stored::Induces(InductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
-        });
+        rules.push(
+            match written.starts_with("(deduce") || written.starts_with("(concept") {
+                true => Stored::Deduces(DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
+                false => Stored::Induces(InductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
+            },
+        );
     }
     notebook
         .branch

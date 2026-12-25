@@ -121,36 +121,43 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
 
 /// Three rules on a cycle answer both relations whichever way they are
 /// installed: by one document or by three, in every order (#1119). The
-/// relations hold many values, so passing one along decides nothing; a
-/// cycle through relations of one value is #1448.
+/// relations hold one value or many: passing the value along decides
+/// nothing (#1448).
 #[dialog_common::test]
 async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
-    let claims = "(claim (:a/t text) :xyz.a/t)
-         (claim (:tf/v* text) :xyz.tf/v)
-         (claim (:tg/v* text) :xyz.tg/v)";
-    let fact = "(assert (p:1 :a/t \"q\"))";
-    let rules = [
-        "(concept (?p :tf/v* ?x) (?p :a/t ?x))",
-        "(concept (?p :tg/v* ?x) (?p :tf/v* ?x))",
-        "(concept (?p :tf/v* ?x) (?p :tg/v* ?x))",
-    ];
-    let (first, second) = (
-        ("(select (?p :tf/v* ?y))", "(p:1 :tf/v* \"q\")"),
-        ("(select (?p :tg/v* ?y))", "(p:1 :tg/v* \"q\")"),
-    );
-    for order in orders(&rules) {
-        let mut several = vec![claims.to_string()];
-        several.extend(order.clone());
-        several.push(fact.to_string());
-        let one = vec![claims.to_string(), order.join("\n"), fact.to_string()];
-        let whole = vec![format!("{claims}\n{}\n{fact}", order.join("\n"))];
-        for texts in [several, one, whole] {
-            for [this, other] in [[first, second], [second, first]] {
-                assert_eq!(
-                    answers(&texts, &[this.0, other.0]).await?,
-                    [[this.1], [other.1]],
-                    "{texts:?}"
-                );
+    for star in ["", "*"] {
+        let claims = format!(
+            "(claim (:a/t text) :xyz.a/t)
+             (claim (:tf/v{star} text) :xyz.tf/v)
+             (claim (:tg/v{star} text) :xyz.tg/v)"
+        );
+        let fact = "(assert (p:1 :a/t \"q\"))";
+        let rules = [
+            format!("(concept (?p :tf/v{star} ?x) (?p :a/t ?x))"),
+            format!("(concept (?p :tg/v{star} ?x) (?p :tf/v{star} ?x))"),
+            format!("(concept (?p :tf/v{star} ?x) (?p :tg/v{star} ?x))"),
+        ];
+        let read = |name: &str| {
+            (
+                format!("(select (?p :{name}/v{star} ?y))"),
+                format!("(p:1 :{name}/v{star} \"q\")"),
+            )
+        };
+        let (first, second) = (read("tf"), read("tg"));
+        for order in orders(&rules.each_ref().map(String::as_str)) {
+            let mut several = vec![claims.clone()];
+            several.extend(order.clone());
+            several.push(fact.to_string());
+            let one = vec![claims.clone(), order.join("\n"), fact.to_string()];
+            let whole = vec![format!("{claims}\n{}\n{fact}", order.join("\n"))];
+            for texts in [several, one, whole] {
+                for [this, other] in [[&first, &second], [&second, &first]] {
+                    assert_eq!(
+                        answers(&texts, &[&this.0, &other.0]).await?,
+                        [[this.1.clone()], [other.1.clone()]],
+                        "{texts:?}"
+                    );
+                }
             }
         }
     }

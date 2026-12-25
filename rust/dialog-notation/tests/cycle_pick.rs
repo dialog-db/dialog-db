@@ -95,7 +95,7 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                 notebook
                     .submit(&format!(
                         "{CLAIMS}
-                         (concept (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
+                         (deduce {{:when #{{(?x :c/n* ?v)}} :assert #{{(?x :k/r* ?v)}}}}) {recursive}
                          (concept (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
                          (concept (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"

@@ -409,7 +409,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         ("(concept (?p :app/page {:html ?h})", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(concept (?p :app/cached ?h)", ")"),
+        ("(deduce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
             "(effect (?p :app/title ?t) @name :app/cache",

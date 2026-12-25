@@ -516,7 +516,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(concept (?p :d{at}/v* ?p) {body})\n\
+                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
                  (concept (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
@@ -604,7 +604,7 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
         .submit(&format!(
             "(claim (:a/t text) :xyz.a/t)\n(claim (:h/v* any) :xyz.h/v)\n\
              (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
-             (concept (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
+             (deduce {{:when #{{(?p :a/f ?v) (?v = {k})}} :assert #{{(?p :h/v* ?v)}}}})"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -734,7 +734,10 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                          (claim (:o/min* any) :mn.o/min)"
                     )];
                     if cycle {
-                        lines.push("(concept (?x :k/r* ?v) (?x :c/up* ?y) (?y :k/r* ?v))".into());
+                        lines.push(
+                            "(deduce {:when #{(?x :c/up* ?y) (?y :k/r* ?v)} :assert #{(?x :k/r* ?v)}})"
+                                .into(),
+                        );
                     }
                     lines.extend([
                         "(concept (?x :o/e* ?v) (?x :k/r* (max ?v)) (?x :k/r* (min ?v)))".into(),

@@ -334,7 +334,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    super::resolve_readable(&branch.revision, env).await?;
+                    branch.catch_up(env).await?;
                 }
                 done => return done,
             }
@@ -390,7 +390,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                super::resolve_readable(&branch.revision, env).await?;
+                branch.catch_up(env).await?;
             }
         }
 
@@ -469,6 +469,7 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
+        branch.save_dropped::<_, CommitError>(env).await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -974,11 +975,13 @@ where
         // learn the two entries a takeover changes (see `successor`).
         let Successor {
             count,
+            carried,
             region,
             context,
         } = successor(
             base_revision,
             version,
+            source.dropped(),
             &source.contexts(),
             &subject,
             &store,
@@ -1037,7 +1040,12 @@ where
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
         let batch = batch.record(&store, self.entries).await?;
-        let batch = batch.record(&store, entries).await?;
+        let mut batch = batch.record(&store, entries).await?;
+        for record in carried {
+            let entries = record.entries(batch.manifest())?;
+            // Boxed, since every commit holds room for it and few carry one.
+            batch = Box::pin(batch.record(&store, entries)).await?;
+        }
 
         // ONE seal covers the data writes and the record entries, into the
         // batch delta (flushing buffers to the leaves first when the caller
