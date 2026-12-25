@@ -26,9 +26,18 @@ and no others.
 
 What this changes for you:
 
-- `dialog_notation::syntax_rules::stored` makes the stored rule of a written
-  one, a `SyntaxRule`, which is asserted in a transaction as any statement is.
-  `expand_stored` expands forms by the rules a branch stores.
+- `dialog_notation::syntax_rules::check_on(&analyzer, &branch, text, &env)`
+  checks a document that is to be applied to a branch. The rules about syntax
+  it defines are steps of what it compiles to (`Step::Syntax`), so `apply` stores
+  them, and its forms are expanded by the rules the branch stores as well as its
+  own. `check` is unchanged and knows of no stored rule.
+- `Step` and `apply::Installation` have a new variant, `Syntax`, so a match on
+  either that names each needs it.
+- A stored rule that cannot be used takes no part, and each form that leads to it
+  is warned of it. One is withdrawn as any rule is, `(retract deduce:1:…)`.
+- Underneath, `stored` makes the stored rule of a written one, a `SyntaxRule`,
+  which is asserted in a transaction as any statement is, and `expand_stored`
+  expands forms by the rules a branch stores.
 - `Branch::syntax_rules` reads the rules of the operators it is given, and
   says which it set aside and why.
 - A commit refuses a rule that no replica could use, with

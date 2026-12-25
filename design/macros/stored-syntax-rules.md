@@ -136,6 +136,16 @@ names is known when the rule is stored, and it stands in the value.
     as text. A key of text that could be a name is refused when the rule is
     stored. Not taken: a name kept as a symbol, which #1669 keeps for words of
     the grammar.
+16. **A document is checked on a branch by a call of its own, `check_on`.
+    [mine]** It stores the rules the document defines and reads the stored ones
+    its forms lead to, at the cost of at most three round trips on a cold
+    replica and two for each further step, also for a document that uses no such
+    form, since what a word stands for is known only by asking. So it is not put
+    into `check`, which reads nothing. A document's own rule that cannot be stored
+    or used beside the stored ones is refused at its form. A stored rule that
+    takes no part is a warning at each form that leads to it. Not taken: loading
+    every stored rule into the `Analyzer`, which a partial replica would have to
+    fetch whole.
 
 ## What the review will test, answered first
 
@@ -181,9 +191,10 @@ Asked by the review thread. The tests are in
   premise in a named layer, a key such as `:doc` beside the body. Each is
   refused by name when the rule is stored. `:name` is left out of the rule and is
   the caller's to write as a fact.
-- **The compiler does not call this yet.** A session that checks a document
-  still takes the rules of its own text. `expand_stored` is what it would call,
-  and `stored` what turns a `deduce` in the text into what a commit asserts.
+- **`check` knows of no stored rule.** It takes neither a branch nor what a read
+  goes through, and does not wait. An embedder calls `check_on` (call 16) for a
+  document it applies to a branch. Making it the one way is a step of replacing
+  the old expander.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
 - **Approvals of two rules that expand one form (#1691)** are not looked up here.

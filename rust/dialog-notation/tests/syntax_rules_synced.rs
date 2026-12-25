@@ -3,24 +3,29 @@
 //! first does.
 
 use anyhow::{Context as _, Result};
-use dialog_corpus::{Composite, Value};
-use dialog_credentials::Credential;
+use dialog_corpus::{Composite, Entity, Relation, Selector, Value};
+use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::syntax_rules::{Rules, expand_stored, stored, told};
-use dialog_notation::{Error, Syntax, read};
+use dialog_notation::apply::Installation;
+use dialog_notation::syntax_rules::{Rules, check_on, expand_stored, stored, told};
+use dialog_notation::{
+    Analyzer, Applied, ApplyError, Checked, Did, Error, Segment, Step, Syntax, apply, check, read,
+};
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_remote_fs::FsAddress;
 use dialog_repository::{
-    Branch, ConnectedReplica, Download, RepositoryExt as _, SiteAddress, contact,
+    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
-use dialog_varsig::Did;
+use dialog_varsig::Did as Principal;
+use futures_util::TryStreamExt as _;
+use std::collections::BTreeSet;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -142,10 +147,10 @@ fn rules() -> Result<Vec<SyntaxRule>> {
 /// of the two that sync through it.
 async fn connect(
     address: &SiteAddress,
-    subject: Did,
+    subject: Principal,
     session: &Peer<VolatileSpace, Session>,
 ) -> Result<ConnectedReplica> {
-    let did: Did = "did:web:origin.test".parse()?;
+    let did: Principal = "did:web:origin.test".parse()?;
     (contact(&did).add_address(address.clone()).name("origin"))
         .perform(session)
         .await?;
@@ -153,50 +158,228 @@ async fn connect(
     Ok(replica.perform(session).await?)
 }
 
-/// A replica at the head of an upstream that stores `rules`, holding none of
-/// its blocks.
-async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>, Branch)> {
-    let (writer, profile) = test_session_with_peer().await;
-    let repository = (profile.space(unique_name("syntax-rules")).create())
-        .perform(&writer)
-        .await?;
-    let location = Location::new(Directory::Temp, unique_name("syntax-rules"));
-    let site = FileSystem::open(&location).await?;
-    (repository.did().credential().key("self"))
-        .save(Credential::Signer(repository.credential().clone()))
-        .perform(&site)
-        .await?;
-    let address = SiteAddress::Fs(FsAddress::new(location));
-    let remote = connect(&address, repository.did(), &writer).await?;
-    let upstream = repository.branch("main").open().perform(&writer).await?;
-    let served = remote.branch("main").open().perform(&writer).await?;
-    upstream.set_upstream(served).perform(&writer).await?;
-    for rule in rules {
-        #[allow(deprecated)]
-        (upstream.transaction().assert(rule).commit().publish())
+type Env = Peer<VolatileSpace, Session>;
+
+/// A branch that a second replica can follow through a folder.
+struct Origin {
+    writer: Env,
+    repository: Repository<SignerCredential>,
+    address: SiteAddress,
+    branch: Branch,
+}
+
+impl Origin {
+    async fn new() -> Result<Origin> {
+        let (writer, profile) = test_session_with_peer().await;
+        let repository = (profile.space(unique_name("syntax-rules")).create())
             .perform(&writer)
             .await?;
+        let location = Location::new(Directory::Temp, unique_name("syntax-rules"));
+        let site = FileSystem::open(&location).await?;
+        (repository.did().credential().key("self"))
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect(&address, repository.did(), &writer).await?;
+        let branch = repository.branch("main").open().perform(&writer).await?;
+        let served = remote.branch("main").open().perform(&writer).await?;
+        branch.set_upstream(served).perform(&writer).await?;
+        Ok(Origin {
+            writer,
+            repository,
+            address,
+            branch,
+        })
     }
-    upstream.push().perform(&writer).await?.context("push")?;
 
-    let (reader, peer) = test_session_with_peer().await;
-    let access = repository.access();
-    let granted = access.claim(&repository).delegate(peer.did());
-    peer.access()
-        .save(granted.perform(&writer).await?)
-        .perform(&reader)
+    /// A replica at the head of the branch, holding none of its blocks.
+    async fn replica(&self) -> Result<(Env, Branch)> {
+        let writer = &self.writer;
+        (self.branch.push().perform(writer).await?).context("push")?;
+        let (reader, peer) = test_session_with_peer().await;
+        let access = self.repository.access();
+        let granted = access.claim(&self.repository).delegate(peer.did());
+        peer.access()
+            .save(granted.perform(writer).await?)
+            .perform(&reader)
+            .await?;
+        let replica = (peer.space(unique_name("replica")).open())
+            .perform(&reader)
+            .await?;
+        let origin = connect(&self.address, self.repository.did(), &reader).await?;
+        let branch = replica.branch("main").open().perform(&reader).await?;
+        let tracked = origin.branch("main").open().perform(&reader).await?;
+        branch.set_upstream(tracked).perform(&reader).await?;
+        (branch.pull(Download::MinimalRanges).perform(&reader))
+            .await?
+            .context("the replica adopts the head")?;
+        Ok((reader, branch))
+    }
+}
+
+/// A replica at the head of an upstream that stores `rules`, holding none of
+/// its blocks.
+async fn replica(rules: Vec<SyntaxRule>) -> Result<(Env, Branch)> {
+    let origin = Origin::new().await?;
+    for rule in rules {
+        #[allow(deprecated)]
+        (origin.branch.transaction().assert(rule).commit().publish())
+            .perform(&origin.writer)
+            .await?;
+    }
+    origin.replica().await
+}
+
+/// Checks `text` on `branch` and applies it, as an embedder runs a document.
+async fn run(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    text: &str,
+    env: &Env,
+) -> Result<(Checked, Applied)> {
+    let checked = check_on(analyzer, branch, text, env).await?;
+    let applied = apply(analyzer, branch, &checked, env).await?;
+    Ok((checked, applied))
+}
+
+/// The values stored on `branch` under `the`, each with what it is of.
+async fn held(branch: &Branch, the: &str, env: &Env) -> Result<Vec<String>> {
+    let selector = Selector::new().the(the.parse::<Relation>()?);
+    let rows = branch.claims().select(selector).perform(env).await?;
+    let rows: Vec<_> = rows.try_collect().await?;
+    let mut held = Vec::new();
+    for row in rows {
+        let fact = row.to_owned()?;
+        held.push(format!("{} {:?}", fact.of, fact.is));
+    }
+    held.sort();
+    Ok(held)
+}
+
+/// What a document that uses the forms claims.
+const NAMES: &str = "(claim (:app/greeting text) :demo.app/greeting)
+(claim (:app/name text) :demo.app/name)";
+
+/// A document defines what a form stands for, and a document on another
+/// replica uses the form. Nothing but the two documents and the sync between
+/// them says what it means.
+#[dialog_common::test]
+async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<()> {
+    let origin = Origin::new().await?;
+    let defines = [CLAIM, GREET, HAIL].into_iter().chain(DO);
+    let defines: Vec<&str> = defines.collect();
+    let mut author = Analyzer::new()?;
+    let text = defines.join("\n");
+    let (checked, applied) = run(&mut author, &origin.branch, &text, &origin.writer).await?;
+    let stored = |step: &&Step| matches!(step, Step::Syntax(_));
+    assert_eq!(checked.steps().iter().filter(stored).count(), 4);
+    let kept = |did: &&Did| matches!(did, Did::Installed(Installation::Syntax, Some(_)));
+    let did = applied.report.forms.iter().flat_map(|form| &form.did);
+    assert_eq!(did.filter(kept).count(), 4);
+
+    let (reader, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let uses = format!("{NAMES}\n{}", FORMS[..3].join("\n"));
+    // Without the branch nothing says what the forms are.
+    assert!(check(&user, &uses).refusals().next().is_some());
+    let (checked, _) = run(&mut user, &branch, &uses, &reader).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:1 String(\"hello\")", "person:2 String(\"hail\")"]
+    );
+    assert_eq!(
+        held(&branch, "demo.app/name", &reader).await?,
+        ["person:3 String(\"C\")"]
+    );
+    // What concluded each form is the rule by the entity it is stored under.
+    let stored: BTreeSet<Entity> = (rules()?.iter())
+        .map(|rule| rule.entity().clone())
+        .collect();
+    assert!(!checked.origin().is_empty());
+    for row in checked.origin() {
+        assert!(stored.contains(&row.rule), "{}", row.rule);
+    }
+    Ok(())
+}
+
+/// A document may define a form, use it, and use one stored before it; a rule
+/// it cannot store is refused at its form, and nothing of it is applied.
+#[dialog_common::test]
+async fn it_uses_the_rules_of_the_text_beside_those_stored() -> Result<()> {
+    let (session, profile) = test_session_with_peer().await;
+    let repository = (profile.space(unique_name("documents")).create())
+        .perform(&session)
         .await?;
-    let replica = (peer.space(unique_name("replica")).open())
-        .perform(&reader)
-        .await?;
-    let origin = connect(&address, repository.did(), &reader).await?;
-    let branch = replica.branch("main").open().perform(&reader).await?;
-    let tracked = origin.branch("main").open().perform(&reader).await?;
-    branch.set_upstream(tracked).perform(&reader).await?;
-    (branch.pull(Download::MinimalRanges).perform(&reader))
-        .await?
-        .context("the replica adopts the head")?;
-    Ok((reader, branch))
+    let branch = repository.branch("main").open().perform(&session).await?;
+    let mut analyzer = Analyzer::new()?;
+    run(&mut analyzer, &branch, GREET, &session).await?;
+    let text = format!("{NAMES}\n{HAIL}\n(app/hail person:2)\n(app/greet person:1 \"hello\")");
+    run(&mut analyzer, &branch, &text, &session).await?;
+    let greeted = ["person:1 String(\"hello\")", "person:2 String(\"hail\")"];
+    assert_eq!(held(&branch, "demo.app/greeting", &session).await?, greeted);
+
+    let before = branch.revision();
+    let typed = "(claim (:app.do/part* text) :app.do.form/part)";
+    let text = format!("{typed}\n{}\n{}\n(app/hail person:7)", DO[0], DO[1]);
+    let checked = check_on(&analyzer, &branch, &text, &session).await?;
+    let refused: Vec<_> = checked.refusals().map(|refused| &refused.path).collect();
+    assert_eq!(refused, [&vec![Segment::Item(1)], &vec![Segment::Item(2)]]);
+    assert!(checked.steps().is_empty());
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await;
+    assert!(matches!(applied, Err(ApplyError::Refused(_))));
+    assert_eq!(branch.revision(), before);
+    Ok(())
+}
+
+/// A document withdraws a stored rule by its entity, and what the form stood
+/// for goes with it.
+#[dialog_common::test]
+async fn it_withdraws_a_stored_rule_about_syntax() -> Result<()> {
+    let (reader, branch) = replica(vec![rules()?.swap_remove(0)]).await?;
+    let entity = rules()?[0].entity().clone();
+    let mut analyzer = Analyzer::new()?;
+    let text = format!("(retract {entity})");
+    let (_, applied) = run(&mut analyzer, &branch, &text, &reader).await?;
+    let did = &applied.report.forms[0].did;
+    assert!(matches!(did.as_slice(), [Did::Uninstalled(rule)] if *rule == entity));
+    assert!(
+        held(&branch, "dialog.rule/operator", &reader)
+            .await?
+            .is_empty()
+    );
+    let text = format!("{NAMES}\n{}", FORMS[0]);
+    let checked = check_on(&analyzer, &branch, &text, &reader).await?;
+    assert!(checked.refusals().next().is_some());
+    Ok(())
+}
+
+/// A stored rule that takes no part is said at each form that leads to it,
+/// and the document is applied.
+#[dialog_common::test]
+async fn it_warns_of_a_stored_rule_that_takes_no_part() -> Result<()> {
+    let odd = SyntaxRule::new(&refused()?)?;
+    let entity = odd.entity().to_string();
+    let (reader, branch) = replica(vec![rules()?.swap_remove(0), odd]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let text = format!("{NAMES}\n; Said of the form.\n{}", FORMS[0]);
+    let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+    let [said] = checked.diagnostics() else {
+        anyhow::bail!("one warning: {:?}", checked.diagnostics());
+    };
+    assert!(said.message.contains(&entity), "{}", said.message);
+    assert_eq!(said.path, [Segment::Item(2)]);
+    assert_eq!(said.span.map(|span| span.start.line), Some(3));
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:1 String(\"hello\")"]
+    );
+    Ok(())
 }
 
 /// What a form comes to by the rules a second replica finds is what it comes

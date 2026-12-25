@@ -203,7 +203,7 @@ mod spelling;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]
-pub use checked::check;
+pub use checked::{check, check_on};
 
 #[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};

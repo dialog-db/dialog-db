@@ -254,6 +254,40 @@ impl SyntaxRules {
         Ok(true)
     }
 
+    /// Takes `written`, rules a commit is about to write, beside those of the
+    /// branch, as the newest, and reads what each leads on to. One of them
+    /// that cannot be used beside those is set aside ([`set_aside`]), and the
+    /// commit is refused.
+    ///
+    /// An error is a read that failed, as of [`take`](Self::take).
+    ///
+    /// [`set_aside`]: Self::set_aside
+    pub async fn lay<Env>(
+        &mut self,
+        written: impl IntoIterator<Item = SyntaxRule>,
+        env: &Env,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        let mut open = BTreeSet::new();
+        for rule in written {
+            open.extend(onward(&rule));
+            self.read.insert(rule.entity().clone());
+            self.rules.insert(rule.entity().clone(), rule);
+        }
+        self.follow(open, env).await?;
+        self.part_joint();
+        Ok(())
+    }
+
     /// Reads every rule listed at one of the places `open`, and what each
     /// leads on to.
     async fn follow<Env>(
@@ -382,21 +416,28 @@ impl SyntaxRules {
     /// the form expands to can lack what they say, which its author is to be
     /// told.
     pub fn unread(&self, operator: &str) -> BTreeMap<&Entity, &RuleError> {
-        let mut unread = BTreeMap::new();
+        (self.leads_to(operator).into_iter())
+            .filter(|entity| self.rule(entity).is_none())
+            .filter_map(|entity| self.set_aside.get_key_value(entity))
+            .collect()
+    }
+
+    /// Every rule that a form of `operator` leads to, of those read, one that
+    /// takes no part among them.
+    pub fn leads_to(&self, operator: &str) -> BTreeSet<&Entity> {
+        let mut met = BTreeSet::new();
         let mut open: Vec<Place> = listed(operator).into_iter().chain(always()).collect();
         let mut seen: BTreeSet<Place> = open.iter().cloned().collect();
         while let Some(place) = open.pop() {
             for entity in self.found.get(&place).into_iter().flatten() {
-                match self.rule(entity) {
-                    Some(rule) => {
-                        let onward = onward(rule).into_iter();
-                        open.extend(onward.filter(|place| seen.insert(place.clone())));
-                    }
-                    None => unread.extend(self.set_aside.get_key_value(entity)),
+                met.insert(entity);
+                if let Some(rule) = self.rule(entity) {
+                    let onward = onward(rule).into_iter();
+                    open.extend(onward.filter(|place| seen.insert(place.clone())));
                 }
             }
         }
-        unread
+        met
     }
 
     /// Notes what `entity`, holding `facts` under `dialog.rule/source`, is.
@@ -499,17 +540,10 @@ where
         + ConditionalSync,
 {
     let mut rules = SyntaxRules::of(at);
-    let mut open = BTreeSet::new();
     let own: BTreeSet<Entity> = (written.iter()).map(|rule| rule.entity().clone()).collect();
-    for rule in written {
-        open.extend(onward(&rule));
-        rules.read.insert(rule.entity().clone());
-        rules.rules.insert(rule.entity().clone(), rule);
-    }
     // One the commit withdraws is not there after it.
     rules.read.extend(withdrawn);
-    rules.follow(open, env).await?;
-    rules.part_joint();
+    rules.lay(written, env).await?;
     // What a commit writes is the newest, so it is what is set aside.
     let refused = (rules.parted.keys())
         .find(|entity| own.contains(*entity))

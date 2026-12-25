@@ -1236,6 +1236,13 @@ impl Rules {
         self.told.get_or_init(|| self.told_whole())
     }
 
+    /// These rules, each told by the entity of `told` at its place: the one
+    /// it is stored under.
+    pub(super) fn told_as(mut self, told: Vec<Entity>) -> Rules {
+        self.told = OnceLock::from(told);
+        self
+    }
+
     /// [`told`](Self::told), worked out.
     fn told_whole(&self) -> Vec<Entity> {
         let count = self.lowered.len();

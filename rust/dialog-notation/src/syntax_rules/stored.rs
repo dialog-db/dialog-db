@@ -39,7 +39,7 @@ use dialog_query::definition::{Definition, Member, Pick, Premise, The};
 
 use dialog_repository::SyntaxRules;
 
-use super::engine::{Expanded, Rules};
+use super::engine::{Expanded, Gathered, Rules};
 use super::lower;
 use crate::form::{Form, Part};
 use crate::live::Reader;
@@ -60,7 +60,7 @@ const WRITTEN: &str = "syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
-    let kept = attributes(claims)?;
+    let kept = attributes(claims);
     let read = lower::read(rule, &phase::Rules::prelude())?;
     let core: &Core = &read.core;
     if let Some((key, _)) = core.keys.iter().find(|(key, _)| key != "name") {
@@ -133,48 +133,53 @@ pub async fn expand_stored<E: Reader>(
     rules: &mut SyntaxRules,
     env: &E,
 ) -> Result<Compiled, Error> {
+    let evaluated = evaluate(forms, rules, env).await?;
     let mut words = BTreeSet::new();
     forms.iter().for_each(|form| applied(form, &mut words));
+    let made = evaluated.forms.iter().flatten();
+    made.flat_map(|expanded| &expanded.forms)
+        .for_each(|form| applied(form, &mut words));
+    let mut unread = evaluated.refused;
+    for word in &words {
+        for (entity, error) in rules.unread(word) {
+            unread
+                .entry(entity.clone())
+                .or_insert_with(|| error.to_string());
+        }
+    }
+    Ok(Compiled {
+        forms: evaluated.forms,
+        unread,
+    })
+}
+
+/// What [`evaluate`] gives.
+pub(super) struct Evaluated {
+    /// What each form comes to.
+    pub(super) forms: Vec<Result<Expanded, Error>>,
+    /// The rules they were evaluated by, each told by the entity it is stored
+    /// under, and what these concluded of which form.
+    pub(super) by: (Rules, Gathered),
+    /// The rules the driver refuses, each with why.
+    pub(super) refused: BTreeMap<Entity, String>,
+}
+
+/// [`expand_stored`], with the rules that made what the forms come to.
+pub(super) async fn evaluate<E: Reader>(
+    forms: &[Syntax],
+    rules: &mut SyntaxRules,
+    env: &E,
+) -> Result<Evaluated, Error> {
+    let mut words = BTreeSet::new();
+    forms.iter().for_each(|form| applied(form, &mut words));
+    let mut alone = BTreeMap::new();
     loop {
         rules
             .take(words.iter().map(String::as_str), env)
             .await
             .map_err(|error| Error::Read(error.to_string()))?;
-        let mut unread: BTreeMap<Entity, String> = words
-            .iter()
-            .flat_map(|word| rules.unread(word))
-            .map(|(entity, error)| (entity.clone(), error.to_string()))
-            .collect();
-        let mut taken = Vec::new();
-        let mut set_aside = |rule: &SyntaxRule, error: Error| {
-            unread.insert(rule.entity().clone(), error.to_string());
-        };
-        for rule in rules.rules() {
-            match told([rule]).and_then(|forms| Rules::of(&forms)) {
-                Ok(_) => taken.push(rule),
-                Err(error) => set_aside(rule, error),
-            }
-        }
-        let together = match told(taken.iter().copied()).and_then(|forms| Rules::of(&forms)) {
-            Ok(together) => together,
-            // Each is taken beside the ones before it, the oldest first.
-            Err(_) => {
-                let mut kept: Vec<&SyntaxRule> = Vec::new();
-                let mut together = Rules::of(&[])?;
-                for rule in taken {
-                    let beside = kept.iter().copied().chain([rule]);
-                    match told(beside).and_then(|forms| Rules::of(&forms)) {
-                        Ok(read) => {
-                            kept.push(rule);
-                            together = read;
-                        }
-                        Err(error) => set_aside(rule, error),
-                    }
-                }
-                together
-            }
-        };
-        let given = together.expand(forms, env).await?;
+        let (together, mut refused) = together(rules.rules().collect(), &mut alone)?;
+        let (given, gathered) = together.expand_gathered(forms, env).await?;
         let known = words.len();
         given
             .iter()
@@ -182,17 +187,96 @@ pub async fn expand_stored<E: Reader>(
             .flat_map(|expanded| &expanded.forms)
             .for_each(|form| applied(form, &mut words));
         if words.len() == known {
-            return Ok(Compiled {
+            refused
+                .extend((alone.into_iter()).filter_map(|(entity, error)| Some((entity, error?))));
+            return Ok(Evaluated {
                 forms: given,
-                unread,
+                by: (together, gathered),
+                refused,
             });
         }
     }
 }
 
+/// `rules`, the oldest first, read by the driver, without those it refuses:
+/// each it refuses by itself, noted in `alone`, and the newest of those it
+/// refuses beside each other, given with why.
+///
+/// The driver reads them all once where it refuses none, once more for each
+/// it refuses beside others, and each by itself where one is refused for
+/// itself.
+fn together(
+    rules: Vec<&SyntaxRule>,
+    alone: &mut BTreeMap<Entity, Option<String>>,
+) -> Result<(Rules, BTreeMap<Entity, String>), Error> {
+    let is_read = |rule: &SyntaxRule, alone: &BTreeMap<Entity, Option<String>>| {
+        !matches!(alone.get(rule.entity()), Some(Some(_)))
+    };
+    let mut kept: Vec<&SyntaxRule> = rules;
+    kept.retain(|rule| is_read(rule, alone));
+    let mut refused = BTreeMap::new();
+    loop {
+        let entities = kept.iter().map(|rule| rule.entity().clone()).collect();
+        let (error, claims) = match told(kept.iter().copied()) {
+            Err(error) => (error, 0),
+            Ok(forms) => match Rules::of(&forms) {
+                Ok(rules) => return Ok((rules.told_as(entities), refused)),
+                Err(error) => (error, forms.len() - kept.len()),
+            },
+        };
+        let (newest, why) = match error {
+            // A refusal names the forms it is about by their places, the
+            // claims first.
+            Error::Together(places, _, why) => {
+                let mut among: Vec<usize> = (places.iter())
+                    .filter_map(|place| place.checked_sub(claims))
+                    .filter(|at| *at < kept.len())
+                    .collect();
+                among.sort_unstable();
+                (among.pop(), beside(&kept, &among, &why))
+            }
+            error => {
+                let mut read = false;
+                for rule in &kept {
+                    if !alone.contains_key(rule.entity()) {
+                        let by_itself = told([*rule]).and_then(|forms| Rules::of(&forms));
+                        let error = by_itself.err().map(|error| error.to_string());
+                        alone.insert(rule.entity().clone(), error);
+                        read = true;
+                    }
+                }
+                let before = kept.len();
+                kept.retain(|rule| is_read(rule, alone));
+                if read && kept.len() < before {
+                    continue;
+                }
+                (None, error.to_string())
+            }
+        };
+        // Where nothing says which rules it is about, the newest of all goes.
+        let newest = match newest.or(kept.len().checked_sub(1)) {
+            Some(newest) => kept.remove(newest),
+            None => return Err(Error::Refused(why)),
+        };
+        refused.insert(newest.entity().clone(), why);
+    }
+}
+
+/// Why a rule takes no part beside those of `kept` at `among`.
+fn beside(kept: &[&SyntaxRule], among: &[usize], why: &str) -> String {
+    let others: Vec<String> = among
+        .iter()
+        .map(|at| kept[*at].entity().to_string())
+        .collect();
+    match others.is_empty() {
+        true => why.to_string(),
+        false => format!("beside {}: {why}", others.join(" and ")),
+    }
+}
+
 /// Every word with a domain that `form` applies, at any depth: one a rule may
 /// take.
-fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
+pub(super) fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
     match form {
         Syntax::Application(operator, operand) => {
             match &**operator {
@@ -283,35 +367,49 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
 }
 
 /// The attribute each relation `claims` declare is kept under, by its name
-/// as it is written, with its star.
-fn attributes(claims: &[Syntax]) -> Result<BTreeMap<String, String>, Error> {
-    let mut kept = BTreeMap::new();
+/// as it is written, with its star. A claim whose relation has no stored form
+/// is an error of the rule that names it, and of no other.
+type Kept = BTreeMap<String, Result<String, Error>>;
+
+fn attributes(claims: &[Syntax]) -> Kept {
+    let mut kept = Kept::new();
     for claim in claims {
         let parts = claim.operand().filter(|_| claim.applies() == Some("claim"));
-        let (Some([Syntax::Application(relation, kind), attribute]), true) = (
-            parts.map(|parts| parts.items.as_slice()),
-            parts.is_some_and(|parts| parts.terms.is_empty()),
-        ) else {
-            return Err(unsupported(claim, "a claim that is not of one relation"));
+        let Some([head, attribute]) = parts.map(|parts| parts.items.as_slice()) else {
+            continue;
         };
-        let any = matches!(
-            kind.items.as_slice(),
-            [Syntax::Reference(word)] if word == "any"
-        );
-        let (Some(name), Some(attribute), true) = (
-            relation.as_label(),
-            attribute.as_label(),
-            any && kind.terms.is_empty(),
-        ) else {
-            return Err(unsupported(claim, "a claim of a type other than `any`"));
+        let (relation, kind) = match head {
+            Syntax::Application(relation, kind) => (&**relation, Some(kind)),
+            relation => (relation, None),
         };
-        kept.insert(name.to_string(), attribute.to_string());
+        let Some(name) = relation.as_label() else {
+            continue;
+        };
+        let any = kind.is_some_and(|kind| {
+            kind.terms.is_empty()
+                && matches!(kind.items.as_slice(), [Syntax::Reference(word)] if word == "any")
+        });
+        let attribute = match (attribute.as_label(), any) {
+            (Some(attribute), true) => Ok(attribute.to_string()),
+            _ => Err(unsupported(claim, "a claim of a type other than `any`")),
+        };
+        // A name claimed twice is claimed for one of them only as `any` is.
+        match kept.get(name) {
+            Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
+                let twice = unsupported(claim, "a relation claimed twice");
+                kept.insert(name.to_string(), Err(twice));
+            }
+            Some(_) => {}
+            None => {
+                kept.insert(name.to_string(), attribute);
+            }
+        }
     }
-    Ok(kept)
+    kept
 }
 
 /// A premise or a conclusion as it is stored.
-fn premise(written: &Syntax, kept: &BTreeMap<String, String>) -> Result<Value, Error> {
+fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     let fact = phase::fact_parts(written);
     let Some((subject, relation, value)) = fact.filter(|(_, the, _)| the.as_label().is_some())
     else {
@@ -335,7 +433,7 @@ fn premise(written: &Syntax, kept: &BTreeMap<String, String>) -> Result<Value, E
         None => (name, false),
     };
     let attribute = match (kept.get(name), bare.strip_prefix(WRITTEN)) {
-        (Some(attribute), _) => attribute.clone(),
+        (Some(attribute), _) => attribute.clone()?,
         (None, Some(of)) => format!("{KEPT}{of}"),
         (None, None) => {
             return Err(Error::Refused(format!(

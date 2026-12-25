@@ -429,6 +429,20 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
     )
 }
 
+/// [`check_trees`], of trees that rules about syntax made of a text's forms,
+/// with what `written` says of them.
+#[cfg(feature = "repository")]
+pub(crate) fn check_made(analyzer: &Analyzer, trees: Vec<Syntax>, written: Written) -> Checked {
+    checked(
+        analyzer,
+        crate::parse::Parsed {
+            trees,
+            written,
+            diagnostics: Vec::new(),
+        },
+    )
+}
+
 fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
     let again = parsed.clone();
     let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
