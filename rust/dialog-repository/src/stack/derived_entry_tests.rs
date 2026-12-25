@@ -1222,11 +1222,13 @@ async fn it_waits_for_no_more_reads_where_a_rule_derives_the_write() -> Result<(
     Ok(())
 }
 
-/// A stored value written again waits for no more reads, one after another,
-/// where many rules derive the relation, but for one, than another value does:
-/// whether what a rule reads is derived is asked beside its body, and a write
-/// that has to land, under a newer value a rule concludes, looks nothing up
-/// to land.
+/// How many reads a write waits for, one after another, does not grow with the
+/// rules that derive its relation. Another value lands whatever they conclude,
+/// after as many as a write no rule derives. A stored value written again waits
+/// for two more at most, the rules and what they read, as whether it lands is
+/// theirs to say; one that does looks nothing up to land. Both are held to the
+/// plain write on the same tree, as how deep a tree is differs with the
+/// identity of its repository.
 #[dialog_common::test]
 async fn it_waits_for_no_more_reads_to_write_again() -> Result<()> {
     let peers = test_session_with_peer().await;
@@ -1257,7 +1259,7 @@ async fn it_waits_for_no_more_reads_to_write_again() -> Result<()> {
         if !newer {
             line.commit(env, concluded.clone()).await?;
         }
-        for the in ["doc/tag", "doc.tags/a"] {
+        for the in ["doc/plain", "doc/tag", "doc.tags/a"] {
             line.commit(env, one(the, "x")?).await?;
         }
         if newer {
@@ -1282,17 +1284,17 @@ async fn it_waits_for_no_more_reads_to_write_again() -> Result<()> {
             branch.refresh(env).await?;
             anyhow::Ok((rounds, branch.revision() != held))
         };
+        let (plain, _) = rounds("doc/plain", "y").await?;
         for derived in ["doc/tag", "doc.tags/a"] {
             let (again, landed) = rounds(derived, "x").await?;
             let context = format!("{derived}, {count} rules, one newer: {newer}");
             assert_eq!(landed, newer, "{context}: whether it lands");
             assert!(!again.is_empty(), "a cold commit reads");
             let (over, _) = rounds(derived, "y").await?;
-            // One read more where the write lands or is judged: what the rules
-            // conclude is evaluated once they are here.
             assert!(
-                again.len() <= over.len() + 1,
-                "{context}, blocks read each round: again {again:?}, another value {over:?}"
+                over.len() == plain.len() && again.len() <= plain.len() + 2,
+                "{context}, blocks read each round: again {again:?}, another value {over:?}, \
+                 a plain write {plain:?}"
             );
         }
     }
