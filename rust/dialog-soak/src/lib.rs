@@ -62,6 +62,8 @@ mod rule_lookup_tests;
 
 #[cfg(test)]
 mod joined_reads_tests;
+#[cfg(test)]
+mod stack_rounds_tests;
 
 /// Held by each test that counts requests while it counts: the counters are
 /// the whole process's, and `cargo test` runs the tests of a crate at once.
