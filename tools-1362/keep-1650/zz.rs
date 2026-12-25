@@ -37,6 +37,7 @@ fn compile(ps: &[Json], vars: &[String]) -> Result<PremiseQuery> { let ps = ps.i
 fn say(row: &PremiseRow) -> String { format!("{:?}", row.values()).replace(&"0".repeat(60), "") }
 fn hash(rows: &[String]) -> String { use std::hash::{Hash as _, Hasher as _}; let mut h = std::collections::hash_map::DefaultHasher::new(); rows.hash(&mut h); let mut s = rows.to_vec(); s.sort(); let mut g = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut g); format!("{} rows order {:08x} set {:08x}", rows.len(), h.finish() as u32, g.finish() as u32) }
 fn files(d: &std::path::Path, o: &mut Vec<(std::path::PathBuf, u64)>) { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { files(&p, o) } else { o.push((p.clone(), e.metadata().map(|m| m.len()).unwrap_or(0))) } } }
+fn sub_first() -> Vec<u64> { Vec::new() }
 pub async fn run(seed: u64, queries: usize) -> Result<()> {
  let mut r = R::new(seed); let _e = entropy::seed(seed);
  let sc = Scenario { kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(), vault_dir: std::env::temp_dir().join("zz-soak"), seed };
@@ -46,7 +47,7 @@ pub async fn run(seed: u64, queries: usize) -> Result<()> {
  if r.p(45) { on.push("d"); rules.push(rule(3, ("x","y"), vec![read(4, var("x"), var("y"))])?); }
  if r.p(45) { on.push("t"); rules.push(rule(5, ("x","n"), vec![read(3, var("x"), var("y")), read(7, var("y"), var("n"))])?); }
  if r.p(30) { on.push("b"); rules.push(rule(1, ("x","z"), vec![read(1, var("x"), var("y")), read(4, var("y"), var("z")), read(5, var("z"), var("q"))])?); }
- let many = [0, 0, 300][r.n(3)]; for i in 0..many { rules.push(other(i)?); }
+ if let Ok(d) = std::env::var("DROP") { let keep: Vec<bool> = on.iter().map(|o| !d.contains(o)).collect(); let mut k = keep.iter(); rules.retain(|_| *k.next().unwrap()); } let many = [0, 0, 300][r.n(3)]; for i in 0..(if std::env::var("DROP").is_ok_and(|d| d.contains("other")) { 0 } else { many }) { rules.push(other(i)?); }
  println!("## seed {seed} n {n} layers {} rules {on:?} other {many}", layers.len());
  let ruled = site.branch.transact(async |mut t| { for l in &layers { t = t.assert(LayerDeclaration::new(l.clone(), LayerType::Branch)); } for rule in &rules { t = t.assert(rule); } Ok::<_, CommitError>(t) }).perform(&site.operator).await;
  if let Err(e) = ruled { println!("RULES REFUSED {}", format!("{e}").chars().take(120).collect::<String>()); return Ok(()); }
@@ -54,16 +55,26 @@ pub async fn run(seed: u64, queries: usize) -> Result<()> {
  for _ in 0..1 + r.n(3) { let mut t = stack.transaction(); for of in 0..n { for rel in 0..8 { if r.p(45) { let v = value(&mut r, rel, n)?; let f = fact(rel, of, v)?; t = if !layers.is_empty() && r.p(50) { let k = r.n(layers.len()); t.assert(f.at(layers[k].clone())) } else { t.assert(f) }; } } } t.commit().publish().perform(&site.operator).await?; }
  site.branch.push().perform(&site.operator).await?.context("pushed")?;
  let mut all = Vec::new(); files(&site.run_dir, &mut all); all.sort(); let hole = std::env::var("HOLE").is_ok();
- for q in 0..queries { let (ps, vars) = query(&mut r, n, &layers); let mut h = R::new(seed * 1000 + q as u64);
+ if std::env::var("RING").is_ok() {
+  // One live query, its premises alike but for what the variables are called.
+  let bodies: [(&str, &[(usize, usize, usize)], usize); 4] = [("ring of 4", &[(1,0,1),(1,1,2),(1,2,3),(1,3,0)], 4), ("ring of 3", &[(1,0,1),(1,1,2),(1,2,0)], 3), ("ring of 5", &[(1,0,1),(1,1,2),(1,2,3),(1,3,4),(1,4,0)], 5), ("star, two joined", &[(1,0,1),(1,0,2),(1,0,3),(1,2,3)], 4)];
+  for (what, body, nv) in bodies { let mut perms: Vec<Vec<usize>> = vec![vec![]]; for _ in 1..nv { perms = perms.into_iter().flat_map(|p| (1..nv).filter(|v| !p.contains(v)).map(|v| { let mut q = p.clone(); q.push(v); q }).collect::<Vec<_>>()).collect(); } perms.truncate(24);
+   let mut subs = Vec::new(); for p in &perms { let name = |v: usize| if v == 0 { "x".to_string() } else { format!("y{}", p[v - 1]) }; let ps: Vec<Json> = body.iter().map(|(r, a, b)| read(*r, var(&name(*a)), var(&name(*b)))).collect(); let vars: Vec<String> = (0..nv).map(&name).collect(); let mut vars = vars; vars.sort();
+     let q = compile(&ps, &vars)?.this("x")?; let mut sub = stack.subscription(q).counting(); sub.poll(&site.operator).await?; subs.push((vars, sub, sub_first())); }
+   for (_, sub, f) in subs.iter_mut() { f.push(sub.rows_read().unwrap_or(0) as u64); }
+   let mut h = R::new(seed * 77); for _ in 0..4 { let mut t = stack.transaction(); for _ in 0..3 { t = t.assert(fact(1, h.n(n), Value::Entity(format!("e:{:04}", h.n(n)).parse()?))?); } t.commit().publish().perform(&site.operator).await?; for (_, sub, f) in subs.iter_mut() { let d = sub.poll(&site.operator).await?; let _ = d; f.push(sub.rows_read().unwrap_or(0) as u64); } }
+   let all: std::collections::BTreeSet<Vec<u64>> = subs.iter().map(|s| s.2.clone()).collect(); println!("RING {what} names {} distinct {} {:?}", perms.len(), all.len(), all.iter().take(6).collect::<Vec<_>>()); }
+  return Ok(()); }
+ for q in 0..queries { let (mut ps, mut vars) = query(&mut r, n, &layers); if let Ok(f) = std::env::var("Q") { let t = std::fs::read_to_string(f)?; let l = t.lines().nth(q).unwrap(); ps = serde_json::from_str(l)?; vars = Vec::new(); for piece in l.split("\"name\":\"").skip(1) { let v = piece.split('"').next().unwrap().to_string(); if !vars.contains(&v) { vars.push(v) } } vars.sort(); } let mut h = R::new(seed * 1000 + q as u64);
   if let Ok(o) = std::env::var("ONLY") { if o.parse::<usize>()? != q { continue } } println!("q{q} {}", serde_json::to_string(&ps)?);
   let query = match compile(&ps, &vars) { Ok(q) => q, Err(e) => { println!("   REFUSED {}", format!("{e:#}").chars().take(100).collect::<String>()); continue } };
   for ahead in [false, true] { site.unshaped = !ahead; simulation::lockstep(true); simulation::reset_tally();
    let (client, op) = site.mount(&format!("zz{q}{ahead}")).await?; client.pull(Download::MinimalRanges).perform(&op).await?; let stack = client.stack().perform(&op).await?;
    let mut gone = Vec::new(); if hole { for (p, size) in &all { if *size > 0 && h.p(6) { let to = p.with_extension("gone"); if std::fs::rename(p, &to).is_ok() { gone.push((p.clone(), to)); } } } }
    let mut ph = Vec::new(); let k = 1 + h.n(4); let early = h.p(30);
-   if early { let asked = stack.query(); let mut s = Box::pin(asked.select(query.clone()).perform(&op)); let mut got = Vec::new(); while got.len() < k { match s.next().await { Some(Ok(row)) => got.push(say(&row)), Some(Err(_)) => { got.push("ERR".into()); break } None => break } } println!("   early {k} {}", if hole { "".into() } else { hash(&got) }); }
+   if early { let got = measured("early", &mut ph, async { let asked = stack.query(); let mut s = Box::pin(asked.select(query.clone()).perform(&op)); let mut got = Vec::new(); while got.len() < k { match s.next().await { Some(Ok(row)) => got.push(say(&row)), Some(Err(_)) => { got.push("ERR".into()); break } None => break } } drop(s); Ok(Ok(got)) }).await?; let p = ph.pop().unwrap(); match got { Ok(got) => { let _: &Vec<String> = &got; println!("   early {k} {} | {} {}", if hole { "".into() } else { hash(&got) }, p.round_trips.unwrap(), p.traffic.requests) } Err(e) => { let e: anyhow::Error = e; return Err(e) } } }
    for time in ["cold", "warm"] { let rows = measured(time, &mut ph, async { Ok(stack.query().select(query.clone()).perform(&op).try_vec().await) }).await?; let p = ph.pop().unwrap();
-    match rows { Ok(rows) => { let rows: Vec<String> = rows.iter().map(say).collect(); println!("   {time} {} {} | {} {}", if ahead { "ahead" } else { "demand" }, hash(&rows), p.round_trips.unwrap(), p.traffic.requests); if std::env::var("SHOW").is_ok() { for r in rows.iter().take(8) { println!("      {r}"); } } }
+    match rows { Ok(rows) => { let rows: Vec<String> = rows.iter().map(say).collect(); println!("   {time} {} {} | {} {}", if ahead { "ahead" } else { "demand" }, hash(&rows), p.round_trips.unwrap(), p.traffic.requests); if std::env::var("SHOW").is_ok() { for r in rows.iter().take(std::env::var("SHOW").unwrap().parse().unwrap_or(8)) { println!("      {r}"); } } }
      Err(e) => println!("   {time} {} ERR {} | {} {}", if ahead { "ahead" } else { "demand" }, format!("{e:#}").chars().take(60).collect::<String>().replace(|c: char| c.is_ascii_digit(), "#"), p.round_trips.unwrap(), p.traffic.requests) } }
    if !hole && h.p(50) { let mut sub = stack.subscription(query.clone()); let d = |d: Option<_>| { d.map_or("none".into(), |d: dialog_repository::Delta<PremiseRow>| { let mut a: Vec<String> = d.asserted.iter().map(say).collect(); let mut b: Vec<String> = d.retracted.iter().map(say).collect(); a.sort(); b.sort(); format!("+{} -{}", hash(&a), hash(&b)) }) };
     match sub.poll(&op).await { Ok(x) => println!("   live 0 {}", d(x)), Err(e) => println!("   live 0 ERR {}", format!("{e}").chars().take(60).collect::<String>()) }

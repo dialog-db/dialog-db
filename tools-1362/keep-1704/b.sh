@@ -1,0 +1,2 @@
+S=${S}; . $S/ci/env.sh; unset RUSTC_WRAPPER; mkdir -p $S/t-1704
+for w in "$@"; do cp $S/keep-1704/zzplan.rs $S/$w/rust/dialog-query/examples/; cd $S/$w; find rust -name '*.rs' -exec touch {} +; CARGO_TARGET_DIR=$S/t-1704 cargo build --release -p dialog-query --example zzplan -j3 > $S/ci/bp-$w 2>&1; echo "$w $?"; grep -A7 "^error" $S/ci/bp-$w | head -40; cp $S/t-1704/release/examples/zzplan $S/zp-$w; done; echo BUILTP

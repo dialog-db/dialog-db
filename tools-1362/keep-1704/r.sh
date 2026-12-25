@@ -1,0 +1,1 @@
+S=${S}; w=$1; p=$2; cd $S/f67/rust/dialog-notation; export CARGO_MANIFEST_DIR=$PWD; PROGRAMS=$S/keep-1704/$p timeout ${3:-280} $S/zk-$w zz_keys::zz_keys --exact --nocapture > $S/keep-1704/o-$w-$p 2>&1; tail -3 $S/keep-1704/o-$w-$p | cut -c1-200

@@ -1,4 +1,3 @@
-# As ways.py, and besides: the key of an entry listed inside a row, and up to two lists on one way.
 # ways.py gen SEED VIEWS ORDERS CASES FACTS    rows that two to four ways lead to
 # ways.py judge SEED VIEWS ORDERS OUT          against the rule, worked out here
 # ways.py live SEED VIEWS STEPS PREFIX         a file a view for zz_live (FILES, SHOW=1): view, facts, a write a line
