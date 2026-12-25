@@ -174,12 +174,47 @@ pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {
     conclusion_claims.into_iter().map(|a| a.of).collect()
 }
 
-/// Extract the source bytes from a `dialog.rule/source` fact batch.
-pub(crate) fn source_bytes(source_claims: Vec<Fact>) -> Option<Vec<u8>> {
-    source_claims.into_iter().find_map(|a| match a.is {
-        Value::Bytes(bytes) => Some(bytes),
-        _ => None,
-    })
+/// Every body of a `dialog.rule/source` fact batch. An entity may hold
+/// more than one: a peer writes what it likes there, and an earlier
+/// release stored some rules in two formats. Which of them is the
+/// entity's rule is told by [`own_body`], never by which comes first.
+pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
+    source_claims
+        .into_iter()
+        .filter_map(|a| match a.is {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the entity holding `bodies` is, each judged by `judged`: the rule
+/// of the body that hashes to the entity, whatever stands beside it. Of
+/// two bodies of one rule the smallest by its bytes is read, so every
+/// replica reads the same. With no rule among them it is why, said of the
+/// body nearest to being the entity's
+/// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
+/// two as near. `None` where there is no body.
+pub(crate) fn own_body(
+    mut bodies: Vec<Vec<u8>>,
+    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
+) -> Option<Result<error::Hydrated, error::RuleError>> {
+    bodies.sort();
+    let mut refused: Option<error::RuleError> = None;
+    for body in &bodies {
+        match judged(body) {
+            Ok(rule) => return Some(Ok(rule)),
+            Err(error) => {
+                if refused
+                    .as_ref()
+                    .is_none_or(|held| error.nearness() > held.nearness())
+                {
+                    refused = Some(error);
+                }
+            }
+        }
+    }
+    refused.map(Err)
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
