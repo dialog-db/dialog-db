@@ -52,6 +52,7 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{Entity, Environment, Premise};
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Variable-usage information for a single premise.
@@ -524,7 +525,7 @@ fn read_as(premises: &[Premise], variable: &str) -> Vec<Kind> {
     }
     let numbers = Primitive::NUMBERS;
     positive()
-        .filter_map(|(premise, _)| TypeEnv::infer(std::slice::from_ref(premise)).ok())
+        .filter_map(|(premise, _)| TypeEnv::infer(from_ref(premise)).ok())
         .flat_map(|types| {
             tied.iter()
                 .filter_map(|name| types.get(name).cloned())

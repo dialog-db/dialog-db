@@ -121,6 +121,61 @@ async fn it_writes_a_number_through_its_claims_type_in_every_form() -> Result<()
     Ok(())
 }
 
+/// A round that retracts the 4.3 and writes 4 through a type the 4.3 reads as
+/// 4 under leaves the 4, as a text saying the two in order does: in one rule,
+/// or in two, whichever fires first. A 5 written in the same round takes the
+/// place of the 4.3 instead, and a 4.3 also asserted stays.
+#[dialog_common::test]
+async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result<()> {
+    let mut wrong = Vec::new();
+    for layer in ["", " :in :session"] {
+        let retract = format!("(retract (?p :a/score 4.3{layer}))");
+        let write = |claim: &str, is: &str| format!("(assert (?p {claim} {is}{layer}))");
+        let four = write(":i/score", "4");
+        let effects = |bodies: &[&str]| -> String {
+            let named = bodies.iter().enumerate().map(|(at, body)| {
+                format!("(effect (_ :p/touch! {{:item ?p}}) @name :demo.e/e{at} {body})")
+            });
+            named.collect::<Vec<_>>().join(" ")
+        };
+        let rule = format!(
+            "(induce {{:when #{{(_ :p/touch! {{:item ?p}})}}
+                       :retract #{{(?p :a/score 4.3{layer})}}
+                       :assert #{{(?p :i/score 4{layer})}}}})"
+        );
+        let five = write(":a/score", "5");
+        let same = write(":a/score", "4.3");
+        for (rules, after) in [
+            (rule, "4"),
+            (effects(&[&retract, &four]), "4"),
+            (effects(&[&four, &retract]), "4"),
+            (effects(&[&retract, &four, &five]), "5"),
+            (effects(&[&five, &four, &retract]), "5"),
+            (effects(&[&retract, &four, &same]), "4.3"),
+            (effects(&[&four]), "4.3"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            notebook
+                .submit(&format!("(assert (p:1 :a/score 4.3{layer}))"))
+                .await?;
+            notebook.submit(&rules).await?;
+            notebook.submit("(:p/touch! {:item p:1 :to 4})").await?;
+            let found = notebook
+                .submit(&format!("(select (p:1 :a/score ?n{layer}))"))
+                .await?
+                .0;
+            if found != [format!("(p:1 :a/score {after}{layer})")]
+                && found != [format!("(p:1 :a/score {after})")]
+            {
+                wrong.push(format!("{rules}: {found:?}, not {after}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// Everything `from` holds, on the branch of `into`.
 async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
     into.branch

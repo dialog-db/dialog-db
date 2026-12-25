@@ -39,6 +39,9 @@ What this changes for you:
 - A stored effect says the type it writes through, of a written number as of a
   variable, `:is (integer 4)`, so it writes the same on a replica that has
   the rule and not the claim. You still write a plain `4`.
+- Rules that retract the `4.3` and write a `4` through `integer` in one round
+  leave the `4`: a write that would have changed nothing takes the place of
+  the number it read, once that number is retracted.
 - `Change` and `Instruction` have a new variant, `AssertThrough(…, type)`, a
   number asserted under cardinality one through a type. A `match` on either
   needs an arm for it; `Change::asserted`, `Instruction::asserted` and

@@ -1013,6 +1013,18 @@ impl Changes {
         })
     }
 
+    /// The writes of the cell of `the` and `of`, in the order they were made:
+    /// in `layer`, or, where none is named, bound for the primary.
+    pub fn cell(&self, layer: Option<&Entity>, the: &Relation, of: &Entity) -> &[Change] {
+        let facts = match layer {
+            Some(layer) => self.layers.get(layer),
+            None => Some(&self.facts),
+        };
+        facts
+            .and_then(|facts| facts.get(of)?.get(the))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Whether the batch changes any asset.
     ///
     /// Only a transaction's commit stores assets. A target that holds facts
@@ -1511,10 +1523,13 @@ fn associate_cell_through(cell: &mut Vec<Change>, is: Value, lens: ValueDataType
     // nothing, or as another number, and it takes the earlier's place and
     // writes. It is not compared through the type again: over a stored 4.3
     // an integer 5 and then 4 leave 4, as they do in two batches. Under
-    // another type it depends on the line, so both stay, in order.
+    // another type it depends on the line, so both stay, in order. So it
+    // does where `lens` does not see the earlier number, as `natural:8` does
+    // not see a 300: an older claim of the line may be what it reads.
     if succeeds_last(cell, &is)
         && let Some(earlier) = cell.last()
         && earlier.lens().is_none_or(|earlier| earlier == lens)
+        && earlier.value().clone().viewed_as(lens).is_some()
     {
         if !earlier.value().reads_through(&is, Some(lens)) {
             cell.pop();
@@ -1961,13 +1976,16 @@ impl Statement for Changes {
 
 #[cfg(test)]
 mod tests {
-    /// What a cell holding `held` holds after `cell` is written, change by
-    /// change, each settled as a transactor settles it.
-    fn written(held: &super::Value, cell: &[super::Change]) -> Vec<super::Value> {
+    /// What a cell holding `held`, the oldest first, holds after `cell` is
+    /// written, change by change, each settled as a transactor settles it.
+    fn written(held: &[super::Value], cell: &[super::Change]) -> Vec<super::Value> {
         use super::{Cardinality, Edition, Settled, Standing};
         let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
-        let mut claims = vec![(held.clone(), at(1))];
-        for (version, change) in (2..).zip(cell) {
+        let mut claims: Vec<_> = (1..)
+            .zip(held)
+            .map(|(version, is)| (is.clone(), at(version)))
+            .collect();
+        for (version, change) in (10..).zip(cell) {
             let Some(value) = change.asserted() else {
                 claims.retain(|(is, _)| is != change.value());
                 continue;
@@ -1990,7 +2008,8 @@ mod tests {
 
     /// Writes of one cell in one batch leave what they leave in a batch
     /// each, whatever types they are written through and whatever the cell
-    /// held, though a batch keeps only the last of some.
+    /// held, two numbers as a merge leaves it included, though a batch keeps
+    /// only the last of some.
     #[dialog_common::test]
     fn writes_through_types_in_one_batch_leave_what_they_leave_in_order() {
         use super::{Cardinality, Changes, Entity, Relation, Update as _, Value};
@@ -2002,12 +2021,14 @@ mod tests {
             Value::Float(4.7),
             Value::SignedInt(-5),
             Value::Float(-4.3),
+            Value::UnsignedInt(300),
         ];
         let lenses = [
             None,
             Some(ValueDataType::SignedInt),
             Some(ValueDataType::UnsignedInt),
             Some(ValueDataType::Float),
+            Some(ValueDataType::U8),
         ];
         let the: Relation = "p/score".parse().expect("a relation");
         let of: Entity = "p:1".parse().expect("an entity");
@@ -2031,20 +2052,26 @@ mod tests {
                 .map(|(_, _, change)| change.clone())
                 .collect::<Vec<_>>()
         };
-        for held in &numbers {
-            for one in &writes {
-                for two in &writes {
-                    for three in &writes {
-                        let each: Vec<_> = [one, two, three]
-                            .into_iter()
-                            .flat_map(|write| batch(&[*write]))
-                            .collect();
-                        assert_eq!(
-                            written(held, &batch(&[*one, *two, *three])),
-                            written(held, &each),
-                            "{one:?}, {two:?}, {three:?} over {held:?}"
-                        );
+        let agree = |held: &[Value], writes: &[(&Value, Option<ValueDataType>)]| {
+            let each: Vec<_> = writes.iter().flat_map(|write| batch(&[*write])).collect();
+            let (batch, each) = (written(held, &batch(writes)), written(held, &each));
+            // The newest stands last, and is what a read returns. Over two
+            // claims a batch may leave the older, which no read returns.
+            assert_eq!(batch.last(), each.last(), "{writes:?} over {held:?}");
+            if held.len() == 1 {
+                assert_eq!(batch, each, "{writes:?} over {held:?}");
+            }
+        };
+        for one in &writes {
+            for two in &writes {
+                for older in &numbers {
+                    for newer in numbers.iter().filter(|newer| *newer != older) {
+                        agree(&[older.clone(), newer.clone()], &[*one, *two]);
                     }
+                }
+                for three in &writes {
+                    agree(&[Value::Float(4.3)], &[*one, *two, *three]);
+                    agree(&[Value::Float(-4.3)], &[*one, *two, *three]);
                 }
             }
         }

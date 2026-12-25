@@ -31,6 +31,7 @@
 //! transaction's own reads, so a read over the transaction sees what
 //! the commit will leave.
 
+use super::induce::held::HeldClaims;
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -292,12 +293,12 @@ impl ReadSettlement {
 /// an inductive rule fired on, which is what its head observed: the
 /// claims the view holds, the writes before it in the round included,
 /// and the candidates rules derive through it. A write the cell already
-/// reads as settles to nothing, and the claim it reads is noted as
-/// asserted in `held_claims`: the round asserted a claim that holds.
+/// reads as settles to nothing, and the claim it reads is noted in
+/// `held_claims` with the value written ([`HeldClaims::hold`]).
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
-    held_claims: &mut Changes,
+    held_claims: &mut HeldClaims,
 ) -> Result<(), CommitError> {
     let cells = head.cells_with_successions();
     if cells.is_empty() {
@@ -312,14 +313,8 @@ pub(crate) async fn resolve_against(
             let written = cell.write(change, &derived, edition)?;
             cell.settled.extend(written);
         }
-        for value in cell.kept.drain(..) {
-            dialog_corpus::Update::associate(
-                held_claims,
-                the.clone(),
-                of.clone(),
-                value,
-                dialog_corpus::Cardinality::Many,
-            );
+        for (held, written) in cell.kept.drain(..) {
+            held_claims.hold(None, &the, &of, held, &written);
         }
         head.put_cell(the, of, cell.squashed());
     }
@@ -626,8 +621,8 @@ struct Cell {
     restaged: Vec<Value>,
     /// The claims a write under one already read as, so that it settled
     /// to nothing: each is the claim the read returns, which the write
-    /// leaves standing.
-    kept: Vec<Value>,
+    /// leaves standing, and the value written.
+    kept: Vec<(Value, Value)>,
 }
 
 impl Cell {
@@ -731,7 +726,7 @@ impl Cell {
                 );
                 let elected = match settled {
                     Settled::Held(index) if pool[index].claim => {
-                        let held = pool[index].value.clone();
+                        let held = (pool[index].value.clone(), value.clone());
                         if !self.kept.contains(&held) {
                             self.kept.push(held);
                         }

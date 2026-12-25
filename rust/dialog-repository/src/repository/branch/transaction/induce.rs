@@ -126,6 +126,7 @@ use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
+use held::HeldClaims;
 use lag::{Arrivals, arrivals};
 use std::fmt::Display;
 use std::iter::once;
@@ -586,7 +587,7 @@ where
         // What this round's heads said of the claims the view holds: the
         // ones asserted again, no news, so not in `novelty`, and the ones
         // an assertion under one succeeds (see `note_held_claim`).
-        let mut held_claims = Changes::new();
+        let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
         let mut woken = Vec::new();
         for (entity, named) in candidates {
@@ -697,7 +698,7 @@ where
             // apart: a match deriving what a commit would refuse is set
             // aside whole, and the rule's other matches land.
             let mut derived = Changes::new();
-            let mut held = Changes::new();
+            let mut held = HeldClaims::default();
             let mut emitted = Changes::new();
             let mut emits = Emits {
                 rule: &entity,
@@ -758,7 +759,7 @@ where
                 );
             }
             absorb(&mut novelty, derived);
-            absorb(&mut held_claims, held);
+            held_claims.absorb(held);
             absorb(&mut emitted_transients, emitted);
         }
         if round > MAX_ROUNDS / 2 {
@@ -780,9 +781,7 @@ where
         // on a held claim settle instead of flipping it round after
         // round. A claim an assertion under one succeeds in the round is
         // replaced, whatever else asserts it, and stays retracted.
-        if !held_claims.is_empty() {
-            novelty.withdraw_retractions(&held_claims);
-        }
+        held_claims.settle(&mut novelty);
 
         // Fold durable novelty into the commit; promote this round's
         // emissions to the next round's stimulus. The incoming
@@ -1848,7 +1847,7 @@ struct Emits<'e> {
     /// The durable heads the matches derive.
     novelty: &'e mut Changes,
     /// What the heads say of the claims the view holds.
-    held_claims: &'e mut Changes,
+    held_claims: &'e mut HeldClaims,
     /// The heads landing in a channel.
     transients: &'e mut Changes,
     /// How a match is judged.
@@ -2648,7 +2647,7 @@ async fn emit_matches<'a>(
         // deriving the cell derive: an evaluation error one of them
         // raises sets this match aside, before any of it lands, and what
         // the store fails with fails the commit.
-        let mut kept = Changes::new();
+        let mut kept = HeldClaims::default();
         match Box::pin(super::succession::resolve_against(
             view,
             &mut asserted,
@@ -2670,7 +2669,7 @@ async fn emit_matches<'a>(
             }
             Err(error) => return Err(error),
         }
-        absorb(emits.held_claims, kept);
+        emits.held_claims.absorb(kept);
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
@@ -2757,44 +2756,26 @@ fn asserting(
 
 /// Note in `held_claims` what a write of `polarity` says of a claim the
 /// round view holds, `held` ([`held_by`]): an assertion that is no news
-/// reaffirms it, a 4.3 where an integer 4 is written over it, and a
-/// retraction of it that an assertion under one wrote, the claim a write
-/// under one succeeds, replaces it. Every other
-/// write says nothing of a held claim the round must weigh: a retracting
-/// write's retraction is what a reaffirmation withdraws (see
-/// [`Changes::withdraw_retractions`]).
+/// asserts it again, or, an integer 4 over a 4.3, holds by it for another
+/// number, and a retraction of it that an assertion under one wrote, the
+/// claim a write under one succeeds, replaces it. Every other write says
+/// nothing of a held claim the round must weigh: a retracting write's
+/// retraction is what the assertions of the round withdraw or give way to
+/// (see [`HeldClaims::settle`]).
 fn note_held_claim(
-    held_claims: &mut Changes,
+    held_claims: &mut HeldClaims,
     layer: Option<&Entity>,
     instruction: &Instruction,
     held: Option<&Value>,
     polarity: Polarity,
 ) {
-    use dialog_corpus::Update as _;
     match (instruction, held, polarity) {
         (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), Some(is), _) => {
-            match layer {
-                Some(layer) => held_claims.associate_in(
-                    layer.clone(),
-                    a.the.clone(),
-                    a.of.clone(),
-                    is.clone(),
-                    dialog_corpus::Cardinality::Many,
-                ),
-                None => held_claims.associate(
-                    a.the.clone(),
-                    a.of.clone(),
-                    is.clone(),
-                    dialog_corpus::Cardinality::Many,
-                ),
-            }
+            held_claims.hold(layer, &a.the, &a.of, is.clone(), &a.is)
         }
-        (Instruction::Retract(a), Some(_), Polarity::Assert) => match layer {
-            Some(layer) => {
-                held_claims.dissociate_in(layer.clone(), a.the.clone(), a.of.clone(), a.is.clone())
-            }
-            None => held_claims.dissociate(a.the.clone(), a.of.clone(), a.is.clone()),
-        },
+        (Instruction::Retract(a), Some(_), Polarity::Assert) => {
+            held_claims.succeed(layer, &a.the, &a.of, a.is.clone())
+        }
         _ => {}
     }
 }
@@ -2974,7 +2955,9 @@ async fn held_by<'a>(
 /// tests reach, not only where a test was written for it.
 #[cfg(test)]
 mod oracle {
-    use super::{Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
+    use super::{
+        Emits, HeldClaims, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches,
+    };
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
@@ -3042,7 +3025,7 @@ mod oracle {
         transient_head: bool,
         rows: &[Fact],
         view: &QueryEnv<'_>,
-        before: (Changes, Changes, Changes, Vec<String>),
+        before: (Changes, HeldClaims, Changes, Vec<String>),
         emits: &Emits<'_>,
     ) -> Result<(), CommitError> {
         let (mut expected_novelty, mut expected_held_claims, mut expected_transients, mut aside) =
@@ -3084,6 +3067,7 @@ mod oracle {
 }
 
 mod dormancy;
+pub(crate) mod held;
 mod lag;
 mod trigger;
 
