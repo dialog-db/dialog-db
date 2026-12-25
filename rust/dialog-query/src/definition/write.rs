@@ -248,6 +248,10 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
         Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
         Term::Blank { kind } => typed(kind.as_ref(), words(word::BLANK)?),
         Term::Number { kind, value } if kind.is_number() && word::is_number(value) => {
+            if kind.held(value).is_none() {
+                let found = format!("({kind} {})", super::error::shown(value));
+                return Err(WriteError::NotHeld(found));
+            }
             typed(Some(&Kind::Type(*kind)), Draft::Value(value.clone()))
         }
         Term::Number { kind, value } => unwritable(

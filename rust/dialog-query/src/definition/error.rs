@@ -249,6 +249,9 @@ pub enum WriteError {
          concludes"
     )]
     AbsentQuotedType(String),
+    /// A number is said to be of a type that does not have it.
+    #[error("{0} is no number: its type does not have it")]
+    NotHeld(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]

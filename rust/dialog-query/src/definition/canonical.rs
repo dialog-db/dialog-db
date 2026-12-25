@@ -3,6 +3,8 @@
 //!
 //! First each part that can be said in several ways is said in one:
 //!
+//! - A number with a type is the one the type has: a float the nearest, so
+//!   `(float 9007199254740993)` is `(float 9007199254740992)`.
 //! - A composite with no variable in it is a constant: `[1 2]` is `'[1 2]`.
 //! - A comparison has a constant after what is none, and else is `<` or `<=`.
 //!   Of the other sides of an `=` the one with the lesser reference is first,

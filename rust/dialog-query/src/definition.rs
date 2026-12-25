@@ -386,7 +386,9 @@ pub enum Term {
     Constant(Value),
     /// `(integer 4)`: a number seen through a type of numbers. A read finds
     /// what the type reads as this number, so `(integer 4)` finds a stored
-    /// `4.3` and `4` does not. A write writes it through the type.
+    /// `4.3` and `4` does not. A write writes it through the type. One the
+    /// type does not have, `(natural 4.3)`, has no value: [`Definition::write`]
+    /// refuses it, and a float is the nearest in the canonical form.
     Number {
         /// The type it is seen through.
         kind: TypeWord,

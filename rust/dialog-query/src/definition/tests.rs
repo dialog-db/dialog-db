@@ -1406,6 +1406,103 @@ fn it_holds_the_type_of_a_number() {
     assert!(matches!(refused, Err(WriteError::Quoted(_))), "{refused:?}");
 }
 
+/// Two rules that read alike have one name: a number seen through `float` is
+/// the float nearest to it. `read` takes the other spelling, and it is not
+/// the one that is stored. With no type the two are two numbers.
+#[dialog_common::test]
+fn it_says_a_number_of_a_type_as_the_one_the_type_has() {
+    let read = |is: &str| fact(":memory", ":a/n", "?p", is);
+    let of = |premises: &str, is: &str| ruled(premises, is);
+    let (given, near) = ("9007199254740993", "9007199254740992");
+    let (typed, kept) = (format!("(float {given})"), format!("(float {near})"));
+    assert_eq!(of(&read(&typed), &typed), of(&read(&kept), &kept));
+    assert_ne!(of(&read(given), "true"), of(&read(near), "true"));
+    // Inside a value, where it is said twice, and through a tie.
+    assert_eq!(
+        of(&read(&format!("{{:k [{typed}]}}")), "true"),
+        of(&read(&format!("{{:k [{kept}]}}")), "true")
+    );
+    let one = of(&read(&kept), "true");
+    assert_eq!(of(&(read(&typed) + &read(&kept)), "true"), one);
+    let tied = read("(float ?n)") + &format!("(?n = {given})");
+    assert_eq!(of(&tied, "true"), one);
+    assert_eq!(of(&tied, "(float ?n)"), of(&read(&kept), &kept));
+    // Its place with no type has the number as it was given.
+    assert_eq!(of(&tied, "?n"), of(&read(&kept), given));
+
+    let mut parts = Vec::new();
+    collect(&one, &mut parts);
+    let near = near.parse::<u128>().expect("a number");
+    let at = parts
+        .iter()
+        .position(|part| part.same_number(&Value::UnsignedInt(near)));
+    let other = replaced(&one, &Value::UnsignedInt(near + 1), &mut at.expect("it"));
+    let other = other.expect("a rule");
+    assert!(Definition::read(&other).is_ok());
+    assert!(matches!(
+        Definition::read_canonical(&other),
+        Err(CanonicalError::Other)
+    ));
+}
+
+/// A type that does not have a number refuses it where the rule is written,
+/// and rounds none.
+#[dialog_common::test]
+fn it_refuses_a_number_its_type_does_not_have() {
+    for (kind, number) in [
+        ("natural", Value::Float(4.3)),
+        ("natural", Value::SignedInt(-4)),
+        ("natural8", Value::UnsignedInt(300)),
+        ("integer", Value::Float(4.3)),
+        ("integer8", Value::SignedInt(-129)),
+        ("integer", Value::UnsignedInt(u128::MAX)),
+        ("decimal1", Value::Float(4.36)),
+    ] {
+        let kind = TypeWord::read(kind).expect("a word");
+        let term = Term::Number {
+            kind,
+            value: number.clone(),
+        };
+        let rule = with_shape(Shape::Term(term));
+        assert!(
+            matches!(rule.write(), Err(WriteError::NotHeld(_))),
+            "{kind} {number:?}"
+        );
+        assert!(
+            matches!(
+                rule.canonical(),
+                Err(CanonicalError::Write(WriteError::NotHeld(_)))
+            ),
+            "{kind} {number:?}"
+        );
+        // Through a tie as well.
+        let here = Value::UnsignedInt(424_242);
+        let tied = holding(&(fact("_", ":a/n", "?p", &format!("({kind} ?n)")) + "(?n = 424242)"));
+        let mut parts = Vec::new();
+        collect(&tied, &mut parts);
+        let mut at = parts.iter().position(|part| *part == here).expect("it");
+        let tied = replaced(&tied, &number, &mut at).expect("a rule");
+        let tied = Definition::read(&tied).expect("a definition");
+        assert!(
+            matches!(
+                tied.canonical(),
+                Err(CanonicalError::Write(WriteError::NotHeld(_)))
+            ),
+            "{kind} {number:?} by a tie"
+        );
+    }
+    for (kind, number) in [
+        ("natural8", "255"),
+        ("natural", "4.0"),
+        ("integer8", "-128"),
+        ("decimal2", "4.36"),
+        ("float", "4.3"),
+    ] {
+        let typed = format!("({kind} {number})");
+        ruled(&fact(":memory", ":a/n", "?p", &typed), &typed);
+    }
+}
+
 /// The canonical value of the rule of `premises` that concludes `is`.
 fn ruled(premises: &str, is: &str) -> Value {
     let rule = value(&format!(
