@@ -93,7 +93,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(deduce (?t :out/v* ?v) {read})"),
             &format!("(deduce (?t :out/done* ?v) {read})"),
             &format!("(concept (?t :k/v* {{:v ?v}}) {read})"),
-            &format!("(effect {read} :name :app/e (assert (?t :c/one ?v)))"),
+            &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {
@@ -371,8 +371,8 @@ fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
         "(deduce (?t :out/v* WRITTEN) (?t :c/any READ))",
         "(deduce (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
         "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
-        "(effect (?t :c/any READ) :name :app/e (assert (?t :out/v* WRITTEN)))",
-        "(effect (?t :c/any READ) :name :app/e (retract (?t :out/v* WRITTEN)))",
+        "(effect (?t :c/any READ) @name :app/e (assert (?t :out/v* WRITTEN)))",
+        "(effect (?t :c/any READ) @name :app/e (retract (?t :out/v* WRITTEN)))",
         "(induce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
         "(induce {:when #{(?t :c/any READ)} :retract #{(?t :out/v* WRITTEN)}})",
         "(view/html (?t :v/p [:p WRITTEN]) (?t :c/any READ))",
@@ -882,7 +882,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
         ("\"x\"", "entity", "e:1"),
     ] {
         let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
-        let effect = tied.replacen("?n)", "?n) :name :app/e", 1);
+        let effect = tied.replacen("?n)", "?n) @name :app/e", 1);
         for stored in [constant, other] {
             let mut notebook = open(&[
                 &format!("(deduce (?t :out/v* ?v) {tied})"),

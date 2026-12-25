@@ -22,6 +22,10 @@ use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
+
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
 // import them from there via the dev-dependency. `test_repo` is the one
@@ -283,6 +287,7 @@ use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -314,6 +319,7 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    gate: Arc<Gate>,
     /// The bytes `Hydrate` answered with.
     fetched: Arc<AtomicU64>,
     /// The rounds `Hydrate` is answered in, where it is
@@ -465,6 +471,10 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
 }
 
 /// Fetches answered in rounds: those begun before any of a round is
@@ -527,6 +537,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            gate: Arc::default(),
             fetched: Arc::new(AtomicU64::new(0)),
             rounds: None,
             blocks: Arc::default(),
@@ -582,6 +593,28 @@ impl<P> Counting<P> {
     /// loop that owns it rather than guessed at.
     pub fn longest_serial_fetch_run_effects(&self) -> Vec<&'static str> {
         self.forks.lock().longest_alone.clone()
+    }
+
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn fetch_chain(&self) -> u64 {
+        self.forks.lock().longest_chain
+    }
+
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is answered, in
+    /// `order`. Returns how many blocks each round fetched, one asked for
+    /// twice counted once.
+    ///
+    /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
+    /// reads as two because chance answered one of them first. What a
+    /// program asks for may still depend on the order of the answers, so a
+    /// test asks in each ([`Order::ALL`]).
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
     }
 
     /// Answer `Hydrate` in rounds, as a remote does whose answers all take
@@ -712,6 +745,7 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
@@ -723,6 +757,8 @@ impl<P> Counting<P> {
             .as_ref()
             .is_some_and(|block| self.blocks.lock().open.insert(block.clone()));
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone());
 
         // What costs a round trip, and what does not.
         //
@@ -741,11 +777,14 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -756,12 +795,14 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let running = self.gate.begin(fetched).await;
         let rounds = self.rounds.clone();
         let rounds = rounds.filter(|_| name.contains("hydrate::Hydrate"));
         let output = match rounds {
@@ -779,7 +820,11 @@ impl<P> Counting<P> {
                 output
             }
         };
-        gauge.lock().current -= 1;
+        drop(running);
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
         if let Some(block) = block.filter(|_| leads) {
             self.blocks.lock().open.remove(&block);
         }
