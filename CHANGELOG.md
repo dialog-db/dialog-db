@@ -14788,6 +14788,11 @@ and names the rule.
   An entity an older release wrote through a parse whose rendering does
   not read back was already refused by its reads and stays so: this
   release refuses the parse instead. Nothing for an embedder to run.
+- A rule with a type of numbers of a size alone, or in a member that may be
+  missing, has another identity when it is written again. One stored by an
+  earlier build of 0.6 keeps its body, and answers without the size until it is
+  retracted. 0.5.0 stored none: its engine had no record patterns, and no
+  notation.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
