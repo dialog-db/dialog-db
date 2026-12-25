@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A composite reads a scalar once, however often it names it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
 
 A composite keeps each scalar once and names it by its place. To check bytes
 that are not canonical, and to put a composite into another one, each of those
