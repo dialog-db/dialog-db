@@ -254,3 +254,177 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
     );
     Ok(())
 }
+
+/// A small deterministic generator (xorshift64).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % bound
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+const RANDOM: &str = "(claim (:h/n any) :xyz.h/n) (claim (:h/w any) :xyz.h/w)
+    (claim (:h/m* any) :xyz.h/m) (claim (:h/o any) :xyz.h/o)
+    (claim (:h/p any) :xyz.h/p) (claim (:h/q any) :xyz.h/q)
+    (claim (:h/d* any) :xyz.h/d) (claim (:h/e* any) :xyz.h/e)
+    (claim (:h/log* {text any}) :xyz.h.log)
+    (concept (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
+    (concept (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
+    (deduce (?x :h/d* ?v) (?x :h/m* ?v :in _))
+    (deduce (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
+
+/// The facts of up to 40 things: few numbers, held as several types, in
+/// memory, in the session or in both, and each absent from some things.
+/// `:h/o` is there for all, for half or for none.
+fn random_facts(rng: &mut Rng, things: usize) -> String {
+    const NUMBERS: [&str; 9] = ["1", "2", "3", "1.0", "2.0", "1.5", "-1", "-1.0", "3"];
+    let numbers = match rng.below(4) {
+        0 => &["3", "3.0", "3", "3.5"][..],
+        _ => &NUMBERS[..],
+    };
+    let held = rng.below(3);
+    let mut facts = String::new();
+    for at in 0..things {
+        for (name, of) in [
+            ("n", 8),
+            ("w", 5),
+            ("m*", 5),
+            ("m*", 3),
+            ("o", 4 * held),
+            ("p", 6),
+            ("q", 6),
+            ("log*", 5),
+        ] {
+            if rng.below(8) >= of {
+                continue;
+            }
+            let mut is = rng.one(numbers).to_string();
+            if name == "log*" {
+                is = format!("{{\"{}\" {is}}}", rng.one(&["k", "j"]));
+            }
+            let layers = rng.one(&["m", "m", "s", "ms"]);
+            if layers.contains('m') {
+                facts += &format!("(assert (e:{at} :h/{name} {is}))");
+            }
+            if layers.contains('s') {
+                facts += &format!("(assert (e:{at} :h/{name} {is} :in :session))");
+            }
+        }
+    }
+    facts
+}
+
+/// The premises of a program: those that hold, and one or two `unless`
+/// asked of the rows they give, and what a concept over them shows. An
+/// `unless` of a record or of a key is of several premises, which a select
+/// takes and a rule refuses: `selects` says whether to write them.
+fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
+    let layer = rng.one(&["", "", " :in _", " :in ?l", " :in ?l", " :in :session"]);
+    let layered = layer == " :in ?l";
+    let mut premises = vec![format!("(?x :h/n ?v{layer})")];
+    let mut shows = vec![":v ?v"];
+    let mut terms = vec![
+        "?v",
+        "?v",
+        "_",
+        "3",
+        "(natural ?v)",
+        "(float ?v)",
+        "(integer ?v)",
+    ];
+    if layered {
+        shows.push(":l ?l");
+    }
+    if rng.below(2) == 0 {
+        premises.push("(?x :h/o (option ?o))".into());
+        shows.push(":o (option ?o)");
+        terms.extend(["?o"; 6]);
+    }
+    if rng.below(3) == 0 {
+        premises.push("(?x :h/w ?w)".into());
+        shows.push(":w ?w");
+        terms.extend(["?w"; 3]);
+    }
+    if rng.below(5) == 0 {
+        premises.push(format!("(?v = {})", rng.one(&["3", "3", "1.0", "-1"])));
+    }
+    let mut dropping = Vec::new();
+    for _ in 0..1 + rng.below(2) {
+        let (is, other) = (rng.one(&terms), rng.one(&terms));
+        let layer = match layered {
+            true => rng.one(&["", " :in ?l", " :in ?l", " :in _"]),
+            false => rng.one(&["", "", " :in _", " :in :session"]),
+        };
+        let read = match rng.below(if selects { 12 } else { 6 }) {
+            0 | 1 => format!("(?x :h/m* {is}{layer})"),
+            2 => format!("(?x :h/d* {is}{layer})"),
+            3 => format!("(?x :h/e* {is})"),
+            4 => format!("(_ :h/m* {is}{layer})"),
+            5 => format!("(?x :h/p {is}{layer})"),
+            6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
+            8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
+            _ => format!("(?x :h/log* {{\"k\" {is}}}{layer})"),
+        };
+        dropping.push(format!("(unless {read})"));
+    }
+    (premises.join(" "), dropping.join(" "), shows.join(" "))
+}
+
+/// Random programs over random facts: what the rows are asked together, the
+/// one read deciding from 16 on, is what they are asked thing by thing.
+#[dialog_common::test]
+async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Result<()> {
+    let mut dropping = 0;
+    for seed in 1..=12u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let things = 1 + rng.below(40);
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RANDOM).await?;
+        notebook.submit(&random_facts(&mut rng, things)).await?;
+        for nth in 0..8 {
+            let selects = nth % 2 == 0;
+            let (premises, unless, shows) = random_premises(&mut rng, selects);
+            let mut ask = format!("{premises} {unless}");
+            let mut all = premises.clone();
+            if !selects {
+                for (name, body) in [("row", &ask), ("all", &all)] {
+                    let rule = format!("(concept (?x :h/{name}{nth}* {{{shows}}}) {body})");
+                    notebook.submit(&rule).await?;
+                }
+                let read = match rng.below(4) {
+                    0 => format!("{{:v {}}}", rng.one(&["3", "1", "1.0", "-1"])),
+                    _ => "?r".to_string(),
+                };
+                ask = format!("(?x :h/row{nth}* {read})");
+                all = format!("(?x :h/all{nth}* {read})");
+            }
+            let all = notebook.submit(&format!("(select {all})")).await?.0.len();
+            let mut at_once = notebook.submit(&format!("(select {ask})")).await?.0;
+            let mut one_by_one = Vec::new();
+            for at in 0..things {
+                let one = ask.replace("?x", &format!("e:{at}"));
+                one_by_one.extend(notebook.submit(&format!("(select {one})")).await?.0);
+            }
+            at_once.sort();
+            one_by_one.sort();
+            assert_eq!(
+                at_once, one_by_one,
+                "seed {seed}, program {nth}, over {things} things: {ask}"
+            );
+            dropping += usize::from(all >= 16 && at_once.len() < all);
+        }
+    }
+    assert!(
+        dropping >= 12,
+        "{dropping} programs drop some of 16 rows or more"
+    );
+    Ok(())
+}

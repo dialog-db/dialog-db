@@ -29,7 +29,7 @@ use core::pin::Pin;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -645,12 +645,19 @@ where
     let output: Pin<Box<dyn Selection + 'a>> =
         plan.evaluate_within(stream::iter(seeds), env, descent.clone());
     tokio::pin!(output);
+    // Counted for each choice of layers on its own: a relation several
+    // layers hold is read once in each, and is no larger for it.
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
-    let mut read = 0usize;
+    let mut read: HashMap<Vec<Vec<u8>>, usize> = HashMap::new();
     let mut present: HashSet<Vec<u8>> = HashSet::new();
     while let Some(row) = output.try_next().await? {
-        read += 1;
-        if read > limit {
+        let layered = layers
+            .iter()
+            .filter_map(|name| Some(row.value_of(name)?.identity_key()))
+            .collect();
+        let read = read.entry(layered).or_default();
+        *read += 1;
+        if *read > limit {
             return Ok(None);
         }
         if let Some(found) = key(&row) {

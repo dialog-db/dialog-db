@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An `unless` hides the same rows however many rows it is asked of
 
-For [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
+[#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
 
 From 16 rows on, what an `unless` names is read once for all of them. That
 read was asked in no layer, where each row asks in its own, so it missed
@@ -37,6 +37,10 @@ What this changes for you:
 - `(?x :todo/due (option ?d)) (unless (?x :todo/done-on ?d))` hides no row
   that has no `:todo/due`, also where none has one. Release 0.5.0 hid every
   row that has a `:todo/done-on` there.
+- One case is left: a `float32` with no exact value, such as `0.3`, set
+  against a `float`. An `unless` still hides it below 16 rows and not from 16
+  on. The sized float types are to go
+  ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)).
 
 Why: how many rows there are is not part of the question.
 
