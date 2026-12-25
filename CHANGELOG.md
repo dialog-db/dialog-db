@@ -14,25 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a set shows the least key of an entity held under several
-
-[#1561](https://github.com/dialog-db/dialog-db/issues/1561).
-
-A repeat that shows an entity once, though a collection holds it under several
-keys, shows the least of those keys. A keyed repeat did. A set, `... #{ROW}`,
-showed the greatest.
-
-What this changes for you:
-
-- **Results differ**: `[:ul ... #{[:li {:of ?m} ?k]}]` over `(?p :p/log {?k
-  ?m})` shows `a` for an `?m` under `"a"` and `"b"`, where it showed `b`. When
-  `"a"` is retracted it shows `b`. An entity under one key is shown as before.
-- `view::shape::Part` and `view::lower::Level` have a field `least`: what a row
-  shows and its identity leaves open.
-
-Why: the design note says the least key, and the same entity stood under one
-key in a list and under another in a set beside it.
-
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -4319,6 +4300,25 @@ to, and what is sent is what the `coalesce` gives.
   retracted.
 - Nothing is rewritten. An older build reads the new rule, and a row whose
   value does not fit fails the read there.
+
+### Breaking: a set shows the least key of an entity held under several
+
+[#1791](https://github.com/dialog-db/dialog-db/pull/1791), for [#1561](https://github.com/dialog-db/dialog-db/issues/1561).
+
+A repeat that shows an entity once, though a collection holds it under several
+keys, shows the least of those keys. A keyed repeat did. A set, `... #{ROW}`,
+showed the greatest.
+
+What this changes for you:
+
+- **Results differ**: `[:ul ... #{[:li {:of ?m} ?k]}]` over `(?p :p/log {?k
+  ?m})` shows `a` for an `?m` under `"a"` and `"b"`, where it showed `b`. When
+  `"a"` is retracted it shows `b`. An entity under one key is shown as before.
+- `view::shape::Part` and `view::lower::Level` have a field `least`: what a row
+  shows and its identity leaves open.
+
+Why: the design note says the least key, and the same entity stood under one
+key in a list and under another in a set beside it.
 
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
