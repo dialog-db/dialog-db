@@ -18,7 +18,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all};
+use futures_util::future::{self, join_all, try_join, try_join_all};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::ptr;
@@ -866,46 +866,6 @@ impl Conjunction {
                         }
                     }
 
-                    // Asked after the hints are out: whether a rule derives a
-                    // relation is itself read from the tree, and what is
-                    // hinted is fetched beside it.
-                    if unsorted.is_none() {
-                        let mut asked = Vec::with_capacity(scans.len() + optional.len());
-                        for scan in &scans {
-                            asked.push(match scan {
-                                MergeInput::Scan(scan) => {
-                                    scan.answers_unsorted(env, &variable, &base).await?
-                                }
-                                MergeInput::Relation(query, narrowing) => {
-                                    MergeInput::relation_unsorted(query, narrowing.as_deref())
-                                }
-                            });
-                        }
-                        for optional in &optional {
-                            let query = optional.query();
-                            asked.push(query.answers_unsorted(env, &variable, &base).await?);
-                        }
-                        unsorted = Some(asked);
-                    }
-                    let Some(asked) = &unsorted else {
-                        continue;
-                    };
-                    // And a value this row binds may name a range of numbers,
-                    // whose rows are in value order and not in that of the
-                    // entity (#1071, #1320). Another row's may not.
-                    let ranged = scans
-                        .iter()
-                        .map(|scan| match scan {
-                            MergeInput::Scan(scan) => scan.pinned_by(&base),
-                            MergeInput::Relation(..) => false,
-                        })
-                        .chain(optional.iter().map(|optional| optional.query().pinned_by(&base)));
-                    let unsorted: Vec<bool> = asked
-                        .iter()
-                        .zip(ranged)
-                        .map(|(unsorted, ranged)| *unsorted || ranged)
-                        .collect();
-
                     // Each scan seeded from the incoming row so any
                     // caller-supplied bindings resolve into the scan's
                     // constants; the shared join variable stays free and
@@ -936,6 +896,52 @@ impl Conjunction {
                             descent.clone(),
                         ));
                     }
+                    // Whether a rule derives a relation is itself read from the
+                    // tree. Asked while the inputs open, it is fetched beside
+                    // what they read first, and not in a round trip before it.
+                    if unsorted.is_none() {
+                        let (asked, opened) = asked_beside(
+                            async {
+                                let scans = scans.iter().map(async |scan| match scan {
+                                    MergeInput::Scan(scan) => {
+                                        scan.answers_unsorted(env, &variable, &base).await
+                                    }
+                                    MergeInput::Relation(query, narrowing) => {
+                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref()))
+                                    }
+                                });
+                                let optional = optional.iter().map(async |optional| {
+                                    optional.query().answers_unsorted(env, &variable, &base).await
+                                });
+                                let (mut scans, optional) =
+                                    try_join(try_join_all(scans), try_join_all(optional)).await?;
+                                scans.extend(optional);
+                                Ok::<_, EvaluationError>(scans)
+                            },
+                            inputs,
+                        )
+                        .await;
+                        inputs = opened;
+                        unsorted = Some(asked?);
+                    }
+                    let Some(asked) = &unsorted else {
+                        continue;
+                    };
+                    // And a value this row binds may name a range of numbers,
+                    // whose rows are in value order and not in that of the
+                    // entity (#1071, #1320). Another row's may not.
+                    let ranged = scans
+                        .iter()
+                        .map(|scan| match scan {
+                            MergeInput::Scan(scan) => scan.pinned_by(&base),
+                            MergeInput::Relation(..) => false,
+                        })
+                        .chain(optional.iter().map(|optional| optional.query().pinned_by(&base)));
+                    let unsorted: Vec<bool> = asked
+                        .iter()
+                        .zip(ranged)
+                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .collect();
                     // One input out of order leads: it is joined as it
                     // streams. An optional field cannot lead, since it does
                     // not say which entities there are, nor can two inputs,
@@ -1004,6 +1010,32 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// What `question` answers, and `inputs`, which have read on towards their
+/// first rows meanwhile. It is over when the question is, whatever the inputs
+/// still wait for.
+async fn asked_beside<'a, Answer>(
+    question: impl Future<Output = Answer>,
+    inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
+) -> (Answer, Vec<Pin<Box<dyn Selection + 'a>>>) {
+    let mut inputs: Vec<_> = inputs
+        .into_iter()
+        .map(|input| Box::pin(input.peekable()))
+        .collect();
+    let opening = async {
+        join_all(inputs.iter_mut().map(|input| input.as_mut().peek())).await;
+        future::pending::<()>().await
+    };
+    let answer = match future::select(pin!(question), pin!(opening)).await {
+        future::Either::Left((answer, _)) => answer,
+        future::Either::Right(((), question)) => question.await,
+    };
+    let inputs = inputs
+        .into_iter()
+        .map(|input| -> Pin<Box<dyn Selection + 'a>> { input })
+        .collect();
+    (answer, inputs)
 }
 
 /// The `inputs` of a merge join on `variable`, those that `unsorted` marks

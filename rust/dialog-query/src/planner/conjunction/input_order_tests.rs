@@ -7,7 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::{MergeInput, sorted_on};
+use super::{MergeInput, asked_beside, sorted_on};
 use crate::attribute::{Keyed, Relation, The};
 use crate::corpus::Type;
 use crate::optional::OptionalAttributeQuery;
@@ -847,6 +847,32 @@ async fn it_reads_an_input_whole_while_the_others_read_on() -> Result<()> {
             sorted.is_sorted_by_key(|row| row.join_key("this")),
             "{case}"
         );
+    }
+    Ok(())
+}
+
+/// What is asked of the inputs is asked while each reads its first row, so
+/// over a cold replica it is no round trip of its own (#1432). An input that
+/// takes longer is not waited for, one that is read reads no farther, and
+/// none loses what it answered meanwhile.
+#[dialog_common::test]
+async fn it_asks_while_the_inputs_read_their_first_rows() -> Result<()> {
+    let (soon, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let inputs = vec![
+        waited((0..10).collect(), 1, soon.clone()),
+        waited((0..10).collect(), 9, late.clone()),
+    ];
+    let asked = async {
+        for _ in 0..4 {
+            yield_now().await;
+        }
+        soon.load(Ordering::Relaxed)
+    };
+    let (read, inputs) = asked_beside(asked, inputs).await;
+    assert_eq!(read, 1, "the first row alone, by when the answer came");
+    assert_eq!(late.load(Ordering::Relaxed), 0);
+    for input in inputs {
+        assert_answers(&Selection::try_vec(input).await?, 0..10, 1);
     }
     Ok(())
 }
