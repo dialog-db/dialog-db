@@ -783,7 +783,7 @@ async fn it_builds_rows_by_member_in_a_commit_with_an_effect() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{}
 (claim (:n/seen* natural) :app.n/seen)
-(effect (?t :k/card {{:f0 ?x}} :in ?l) :name :app/seen (assert (?t :n/seen* ?x)))",
+(effect (?t :k/card {{:f0 ?x}} :in ?l) @name :app/seen (assert (?t :n/seen* ?x)))",
         wide.text()
     ))
     .await?;
@@ -1091,7 +1091,7 @@ async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Res
     let mut replica = Replica::open(&format!(
         "{}
 (claim (:n/seen* natural) :app.n/seen)
-(effect (?t :k/full* ?x) :name :app/seen (assert (?t :n/seen* ?x)))",
+(effect (?t :k/full* ?x) @name :app/seen (assert (?t :n/seen* ?x)))",
         blanks(members, "")
     ))
     .await?;

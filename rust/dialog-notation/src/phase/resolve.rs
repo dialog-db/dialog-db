@@ -315,7 +315,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     }
     if let Some(name) = primitive.key("name")
         && name.as_label().is_none()
-        && !primitive.writes_once()
+        && core.kind == Kind::Deduce
     {
         let error = Error::Unnamed("name".into(), name.to_string());
         return Err((Vec::new(), error));
@@ -557,9 +557,9 @@ fn is_entry(name: &str, domain: &str, key: &Syntax) -> bool {
 
 /// The attributes of `keys` nothing reads, [`Error::Unread`], on a form that
 /// is a `rule` or writes once ([`Definition::writes_once`]). A rule that
-/// writes is called by its `:name` and fires on its `:on`, and the `deduce` a
-/// concept is says its relation as its `:name`; a form that writes once is
-/// neither. A layer is part of a fact, so `:in` beside the facts says nothing
+/// writes fires on its `:on`, and the `deduce` a concept is says its relation
+/// as its `:name`, which a rule that writes is refused with where it is
+/// compiled ([`Error::NameWithin`]); a form that writes once is neither. A layer is part of a fact, so `:in` beside the facts says nothing
 /// of either. All of them are named, sorted, so the order they are written in
 /// changes nothing. A `:description` that is text is let through: it is what a
 /// comment on the form says, which is for whoever reads the document.
@@ -2716,6 +2716,24 @@ fn resolved(
             }),
         _ => None,
     };
+    // A relation of one value a subject has nothing to elect among, in
+    // one layer or, read in a free one, in each (R45). Read `:in _` it
+    // has the value of each layer to elect among, and no premise says so:
+    // it is the one that elects among all a subject was ever given. A
+    // collection read whole is refused below, elected or not.
+    if let Some((_, selector)) = elected
+        && claim.selector() == Selector::One
+        && !matches!(claim.value, Type::Keyed { .. })
+    {
+        let word = match selector {
+            Selector::Min => "min",
+            _ => "max",
+        };
+        return Err((
+            at_value(),
+            Error::ElectsOne(form.to_string(), format!(":{name}"), word.to_string()),
+        ));
+    }
     let record = role == Role::Read && matches!(claim.value, Type::Record(_));
     let value = &super::without_any(elected.map_or(value, |(inner, _)| inner), record);
     let (the, is) = match &claim.value {
