@@ -40,7 +40,7 @@ struct Desk<'a, E> {
 
 impl<E: Writer> Desk<'_, E> {
     async fn check(&self, text: &str) -> Result<Checked> {
-        Ok(check_on(&mut Analyzer::new()?, self.branch, text, self.operator).await?)
+        Ok(check_on(&Analyzer::new()?, self.branch, text, self.operator).await?)
     }
 
     async fn submit(&self, text: &str) -> Result<Vec<String>> {
@@ -49,7 +49,7 @@ impl<E: Writer> Desk<'_, E> {
 
     async fn submit_with(&self, analyzer: &mut Analyzer, text: &str) -> Result<Vec<String>> {
         let checked = check_on(analyzer, self.branch, text, self.operator).await?;
-        let applied = apply(self.branch, &checked, self.operator).await?;
+        let applied = apply(analyzer, self.branch, &checked, self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{error}"))?;
@@ -83,10 +83,10 @@ impl<E: Writer> Desk<'_, E> {
 
 /// What the claim `text` is stored as.
 fn stored(text: &str) -> Result<StoredClaim> {
-    let checked = check(&mut Analyzer::new()?, text);
+    let checked = check(&Analyzer::new()?, text);
     assert_eq!(checked.refusals().next(), None, "{text}");
     match checked.declarations() {
-        [Declaration::Claim(claim)] => Ok(claim.stored.clone()),
+        [Declaration::Claim(claim)] => Ok((*claim.stored).clone()),
         other => Err(anyhow!("{text} is not one claim: {other:?}")),
     }
 }
@@ -154,7 +154,7 @@ async fn resolves_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Error::Undeclared(name) if name == ":todo/title"
     ));
     let whole = format!("{CLAIMS} {LOUD} {MILK}");
-    let first = check(&mut Analyzer::new()?, &whole);
+    let first = check(&Analyzer::new()?, &whole);
     desk.submit(&whole).await?;
     assert_eq!(
         desk.submit(TITLES).await?,
@@ -181,12 +181,15 @@ async fn resolves_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     );
     // The command of a claim, sent by its `!` name, is the same claim.
     no_refusal(&desk.check("(assert (:todo/title! \"eggs\"))").await?);
-    // Nothing of it stays with the analyzer, checked whole or by form.
+    // Nothing of it stays with the analyzer, checked whole or by form, nor
+    // once the document is applied.
     let mut analyzer = Analyzer::new()?;
-    no_refusal(&check_on(&mut analyzer, desk.branch, TITLES, desk.operator).await?);
-    no_refusal(&check_forms_on(&mut analyzer, desk.branch, TITLES, desk.operator).await?);
+    no_refusal(&check_on(&analyzer, desk.branch, TITLES, desk.operator).await?);
+    no_refusal(&check_forms_on(&analyzer, desk.branch, TITLES, desk.operator).await?);
+    desk.submit_with(&mut analyzer, TITLES).await?;
+    desk.submit_with(&mut analyzer, LOUD).await?;
     assert!(matches!(
-        check(&mut analyzer, TITLES)
+        check(&analyzer, TITLES)
             .refusals()
             .next()
             .and_then(|said| said.refusal.clone()),
@@ -199,6 +202,31 @@ on_both!(
     resolves_a_name,
     it_resolves_a_name_from_the_claims_a_volatile_branch_holds,
     it_resolves_a_name_from_the_claims_a_filesystem_branch_holds
+);
+
+/// A concept is found by its name in a later document where a claim of it is
+/// written beside its definition. What a concept declares with no such claim
+/// is stored as none, so a later document defines it again.
+async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let card = "(concept (?t :todo/card* {:title ?x}) (?t :todo/title ?x))";
+    let cards = "(select (?t :todo/card* ?r))";
+    let milk = ["(todo:1 :todo/card* {:title \"milk\"})"];
+    desk.submit(&format!("{CLAIMS} {card} {MILK}")).await?;
+    assert!(matches!(
+        desk.refused(cards).await?,
+        Error::Undeclared(name) if name == ":todo/card*"
+    ));
+    assert_eq!(desk.submit(&format!("{card} {cards}")).await?, milk);
+    let claimed = format!("(claim (:todo/card* {{:title text}}) :app.todo/card) {card}");
+    desk.submit(&claimed).await?;
+    assert_eq!(desk.submit(cards).await?, milk);
+    Ok(())
+}
+
+on_both!(
+    finds_a_concept_claimed,
+    it_finds_a_concept_claimed_beside_its_definition_on_a_volatile_branch,
+    it_finds_a_concept_claimed_beside_its_definition_on_a_filesystem_branch
 );
 
 /// Two claims under one name that a use cannot tell apart leave it open. A
@@ -251,7 +279,7 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert_eq!(desk.refused(text).await?, open, "{text}");
     }
     // A session that was told the claim is refused alike.
-    let told = check_on(&mut session, desk.branch, TITLES, desk.operator).await?;
+    let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
     assert_eq!(
         told.refusals().next().and_then(|said| said.refusal.clone()),
         Some(open.clone())
@@ -463,7 +491,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit_with(&mut session, &format!("(retract {this})"))
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
-    let told = check_on(&mut session, desk.branch, TITLES, desk.operator).await?;
+    let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
     assert!(matches!(
         told.refusals().next().and_then(|said| said.refusal.clone()),
         Some(Error::Undeclared(_))
@@ -482,8 +510,9 @@ on_both!(
 async fn keeps_its_own<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let text = "(claim (:c/v* any) :dialog.claim/value) (claim (:c/w text) :app.c/w)
          (assert (x:1 :c/w \"a\")) (assert (claim:x :c/v* 1))";
-    let checked = desk.check(text).await?;
-    let refused = apply(desk.branch, &checked, desk.operator).await;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, desk.branch, text, desk.operator).await?;
+    let refused = apply(&mut analyzer, desk.branch, &checked, desk.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Refused(said))
             if matches!(said.refusal, Some(Error::DialogOwned(_)))),
@@ -595,7 +624,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
 fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
     for name in [":task/label*", ":task/label!", ":app.task/label"] {
         let text = format!("(claim (:todo/title text) :app.todo/title @name {name})");
-        let checked = check(&mut Analyzer::new()?, &text);
+        let checked = check(&Analyzer::new()?, &text);
         assert!(
             matches!(
                 checked.refusals().next().and_then(|said| said.refusal.clone()),

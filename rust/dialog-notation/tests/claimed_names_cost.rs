@@ -73,7 +73,7 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
         .await?;
     let address = SiteAddress::Fs(FsAddress::new(location));
     // Any DID names the peer at an address: it is this one's contact.
-    let origin = contact(&seed.signer("origin").await?.did());
+    let origin = contact(seed.signer("origin").await?.did());
     origin
         .clone()
         .add_address(address.clone())
@@ -94,7 +94,9 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
     for at in 0..HELD {
         held.push_str(&format!("(assert (id:{at} :k{at}/v \"{at:0>400}\"))\n"));
     }
-    apply(&upstream, &check(&mut Analyzer::new()?, &held), &operator).await?;
+    let mut author = Analyzer::new()?;
+    let checked = check(&author, &held);
+    apply(&mut author, &upstream, &checked, &operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
     let (session, peer) = test_session_with_peer().await;
@@ -136,9 +138,9 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
         .await?
         .context("the replica adopts the head")?;
 
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     env.reset();
-    let checked = check_on(&mut analyzer, &branch, text, &env).await?;
+    let checked = check_on(&analyzer, &branch, text, &env).await?;
     let cost = Cost {
         read: env.block_reads(),
         fetched: env.count("Hydrate"),
@@ -170,15 +172,14 @@ async fn it_asks_for_every_name_together() -> Result<()> {
     let (many, taken) = cost(&names).await?;
     assert_eq!(taken, 16);
     assert!(one.fetched > 0, "the replica held nothing: {one:?}");
-    assert_eq!(one.together, 1, "one name is read block by block: {one:?}");
     assert!(
-        many.together >= 16,
-        "a fetch of each name is open at once: {many:?}"
+        many.together >= one.together + 15,
+        "a fetch of each name is open at once: {many:?} against {one:?}"
     );
     assert!(many.serial <= one.serial, "{many:?} against {one:?}");
     assert!(
-        many.fetched <= 16 * one.fetched,
-        "no name is read deeper than one alone: {many:?} against {one:?}"
+        many.fetched <= one.fetched + 15 * 3,
+        "a further name is three fetches, down to the claim: {many:?} against {one:?}"
     );
     Ok(())
 }

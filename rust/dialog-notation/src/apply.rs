@@ -512,7 +512,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         .iter()
         .zip(&checked.declaration_forms)
         .filter_map(|(declaration, at)| match declaration {
-            Declaration::Claim(claim) => Some((*at, &claim.stored)),
+            Declaration::Claim(claim) => Some((*at, &*claim.stored)),
             _ => None,
         })
         .collect();

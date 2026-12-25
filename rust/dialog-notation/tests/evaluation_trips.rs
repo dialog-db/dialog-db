@@ -104,7 +104,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         .perform(&site)
         .await?;
     let address = SiteAddress::Fs(FsAddress::new(location));
-    let origin = contact(&seed.signer("origin").await?.did());
+    let origin = contact(seed.signer("origin").await?.did());
     origin
         .clone()
         .add_address(address.clone())
@@ -124,7 +124,9 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     let claims: String = (0..HELD).map(claim).collect();
     let mut held = claims.clone();
     held.push_str("(assert (id:0 :k0/v \"first\"))");
-    apply(&upstream, &check(&mut Analyzer::new()?, &held), &operator).await?;
+    let mut author = Analyzer::new()?;
+    let checked = check(&author, &held);
+    apply(&mut author, &upstream, &checked, &operator).await?;
     let mut facts = dialog_corpus::Changes::new();
     for at in 0..HELD {
         for of in 0..FACTS {
@@ -211,7 +213,8 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
 
     let mut analyzer = Analyzer::new()?;
     if names == Names::Told {
-        check(&mut analyzer, &claims);
+        let told = check(&analyzer, &claims);
+        analyzer.applied(&told);
     }
     simulation::lockstep(true);
     simulation::reset_tally();
@@ -219,11 +222,11 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     let errors = match layers {
         1 => {
             let checked = match names {
-                Names::Stored => check_on(&mut analyzer, &branch, text, &session).await?,
-                Names::Told => check(&mut analyzer, text),
+                Names::Stored => check_on(&analyzer, &branch, text, &session).await?,
+                Names::Told => check(&analyzer, text),
             };
             assert_eq!(checked.refusals().next(), None);
-            let applied = apply(&branch, &checked, &session).await?;
+            let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
             applied
                 .answers
                 .forms
@@ -234,11 +237,12 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         _ => {
             let stack = branch.stack().perform(&session).await?;
             let checked = match names {
-                Names::Stored => check_on(&mut analyzer, &stack, text, &session).await?,
-                Names::Told => check(&mut analyzer, text),
+                Names::Stored => check_on(&analyzer, &stack, text, &session).await?,
+                Names::Told => check(&analyzer, text),
             };
             assert_eq!(checked.refusals().next(), None);
-            let (transaction, _) = stage(stack.transaction(), &checked, &session).await?;
+            let (transaction, _) =
+                stage(stack.transaction(), &analyzer, &checked, &session).await?;
             transaction.commit().publish().perform(&session).await?;
             let answers = answer(&stack, &checked, &session).await;
             answers
@@ -258,8 +262,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
 }
 
 /// With the names of a document looked up in the database, evaluating it
-/// takes no more round trips than with an analyzer told them before. One
-/// document takes one more: that of a single name over three layers.
+/// takes no more round trips than with an analyzer told them before.
 #[tokio::test(start_paused = true)]
 async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
     let _alone = REMOTE.lock().await;

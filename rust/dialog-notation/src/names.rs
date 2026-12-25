@@ -50,7 +50,7 @@ use crate::written::Segment;
 /// [`check`] of `text` against `store`: a name it uses and does not claim
 /// is what `store` holds under it. See the [module docs](self).
 pub async fn check_on<S: Read<E>, E: Reader>(
-    analyzer: &mut Analyzer,
+    analyzer: &Analyzer,
     store: &S,
     text: &str,
     env: &E,
@@ -61,7 +61,7 @@ pub async fn check_on<S: Read<E>, E: Reader>(
 /// [`check_forms`] of `text` against `store`, as [`check_on`] is of
 /// [`check`].
 pub async fn check_forms_on<S: Read<E>, E: Reader>(
-    analyzer: &mut Analyzer,
+    analyzer: &Analyzer,
     store: &S,
     text: &str,
     env: &E,
@@ -70,11 +70,11 @@ pub async fn check_forms_on<S: Read<E>, E: Reader>(
 }
 
 async fn against<S: Read<E>, E: Reader>(
-    analyzer: &mut Analyzer,
+    analyzer: &Analyzer,
     store: &S,
     text: &str,
     env: &E,
-    check: fn(&mut Analyzer, &str) -> Checked,
+    check: fn(&Analyzer, &str) -> Checked,
 ) -> Result<Checked, EvaluationError> {
     let trees = parse_document(text).trees;
     let wanted = wanted(&trees, analyzer);
@@ -83,11 +83,14 @@ async fn against<S: Read<E>, E: Reader>(
         ahead(&trees, &wanted, store, env),
     )
     .await;
-    let mut held = held?;
-    let relations = analyzer.relations_mut();
+    let held = held?;
+    // What the database holds is given to a copy: the analyzer is told of
+    // nothing by a check, and none of it is the document's to land.
+    let mut supplied = (!held.claims.is_empty()).then(|| analyzer.clone());
     let mut taken = Vec::new();
-    for (name, claims) in std::mem::take(&mut held.claims) {
-        for claim in relations.supply(&name, claims) {
+    for (name, claims) in held.claims {
+        let Some(analyzer) = &mut supplied else { break };
+        for claim in analyzer.relations_mut().supply(&name, claims) {
             if let Ok(stored) = claimed::StoredClaim::of(&claim) {
                 taken.push(Taken {
                     name: claim.name.clone(),
@@ -97,8 +100,7 @@ async fn against<S: Read<E>, E: Reader>(
             }
         }
     }
-    let mut checked = check(analyzer, text);
-    analyzer.relations_mut().withdraw();
+    let mut checked = check(supplied.as_ref().unwrap_or(analyzer), text);
     for aside in &held.set_aside {
         let path = wanted
             .get(&aside.name)

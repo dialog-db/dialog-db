@@ -1044,7 +1044,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
             .map_err(|(_, why)| why)?;
         expected.push(Declaration::Claim(DeclaredClaim {
-            stored: StoredClaim::of(&claim)?,
+            stored: Box::new(StoredClaim::of(&claim)?),
             claim,
             description: description.map(str::to_string),
             source: source(at),

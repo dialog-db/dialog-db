@@ -1478,7 +1478,7 @@ pub struct Relations {
     /// no star: what the refusal of a retract by a name says to retract.
     named: Uncompared<BTreeMap<String, BTreeSet<String>>>,
     /// The claims taken from a database for the document being read, each
-    /// among [`claims`](Self::claims) until it is read
+    /// among [`claims`](Self::claims) unless the document claims the name
     /// ([`supply`](Self::supply)).
     supplied: Vec<Claim>,
     /// Each name, with no star and no `!`, that the claims held and those
@@ -2065,8 +2065,8 @@ impl Relations {
     }
 
     /// Take `claims`, what a database holds under `name`, a short name
-    /// with no star, that the document read next uses and does not claim,
-    /// until [`withdraw`](Self::withdraw). Answers those no claim held
+    /// with no star, that the document read next uses and does not claim:
+    /// for good, so of relations read for one document. Answers those no claim held
     /// already is.
     ///
     /// They stand beside the claims of the name held already: two of
@@ -2121,14 +2121,6 @@ impl Relations {
         }
         self.supplied.extend(fresh.iter().cloned());
         fresh
-    }
-
-    /// Hold no claim a database gave ([`supply`](Self::supply)).
-    pub(crate) fn withdraw(&mut self) {
-        self.contested.clear();
-        for claim in std::mem::take(&mut self.supplied) {
-            self.leave(&claim);
-        }
     }
 
     /// Have `name` mean what the document being read claims it to: what a

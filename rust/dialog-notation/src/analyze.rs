@@ -651,7 +651,7 @@ impl Analyzer {
         &self.state.relations
     }
 
-    /// The relations, to supply claims to and withdraw them from
+    /// The relations, to supply claims to
     /// ([`crate::phase::Relations::supply`]).
     #[cfg(feature = "repository")]
     pub(crate) fn relations_mut(&mut self) -> &mut crate::phase::Relations {

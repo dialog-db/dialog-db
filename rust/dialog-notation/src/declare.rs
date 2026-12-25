@@ -45,7 +45,7 @@ pub struct DeclaredClaim {
     /// Its resolved name, type, cardinality, attribute and layer.
     pub claim: crate::phase::Claim,
     /// The claim as it is stored.
-    pub stored: crate::StoredClaim,
+    pub stored: Box<crate::StoredClaim>,
     /// Where the author wrote this declaration.
     pub source: DeclarationSource,
     /// The comment above the written form.
@@ -90,7 +90,7 @@ impl DeclaredClaim {
             )));
         };
         Ok(Self {
-            stored: crate::StoredClaim::of(claim)?,
+            stored: Box::new(crate::StoredClaim::of(claim)?),
             claim: claim.clone(),
             source: DeclarationSource::new(at, written),
             description: said(written, &[Segment::Item(at)]),
