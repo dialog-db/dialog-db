@@ -121,6 +121,20 @@ impl fmt::Display for SetPart {
 /// part a set one way on one replica and another way on another.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SetPatternError {
+    /// A part written without `...` holds a variable or a blank. Such a
+    /// part is one member written out, a constant: which member of a
+    /// set a variable there would be is nothing a set says, and a set
+    /// pattern gives one row.
+    #[error(
+        "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
+         written without `...` is one member written out. Write `... {part}` to take every \
+         member that fits, or `... ?rest` and a premise `(?rest collection/member ?member)` \
+         to have a row for each member"
+    )]
+    VariablePart {
+        /// The part, as it is written.
+        part: Box<str>,
+    },
     /// Two parts written alone, or two runs, fit the same members and
     /// neither is the more specific.
     #[error(
@@ -651,6 +665,15 @@ impl SetPattern {
     /// pattern is the same in whatever order they are given.
     pub fn new(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
         let parts: Vec<SetPart> = parts.into_iter().collect();
+        // A part written without `...` is a member written out.
+        if let Some(part) = parts
+            .iter()
+            .find(|part| !part.run && !part.pattern.is_constant())
+        {
+            return Err(SetPatternError::VariablePart {
+                part: part.to_string().into(),
+            });
+        }
         let ordered = Self::order(&parts).map_err(|unordered| {
             let (first, second) = (
                 parts[unordered.first].to_string(),

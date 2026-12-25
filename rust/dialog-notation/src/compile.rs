@@ -2349,10 +2349,28 @@ fn shape_as(
                         ),
                     )));
                 }
+                // A member a record that is read may leave out, of any
+                // type: `{:a (option ?x)}`.
+                if let Syntax::Variable(variable) = inner {
+                    let Variable::Variable {
+                        name: Some(named), ..
+                    } = name(Some(variable))
+                    else {
+                        return Err(Error::Refused(format!("{node} names no variable")));
+                    };
+                    return Ok(Pattern::Term(dialog_query::Term::<Any>::typed_var(
+                        named.to_string(),
+                        dialog_query::type_system::Type::from(
+                            dialog_query::type_system::Primitive::ALL,
+                        )
+                        .optional(),
+                    )));
+                }
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
                     return Err(Error::Unsupported(format!(
-                        "{node}: a member that may be missing is read by its type, \
-                         `(option (text ?x))`, which the claim of the record gives"
+                        "{node}: a member that may be missing is one variable, `(option ?x)`, \
+                         or one read by its type, `(option (text ?x))`; a pattern for a member \
+                         that may be missing is not kept by a stored rule"
                     )));
                 };
                 let Variable::Variable {

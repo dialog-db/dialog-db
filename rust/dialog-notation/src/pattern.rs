@@ -16,6 +16,7 @@ use crate::syntax::{Parameters, Syntax};
 // without the repository.
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
+pub mod collected;
 pub(crate) mod parts;
 
 /// What a pattern's variable took.
@@ -1293,36 +1294,46 @@ pub(crate) fn bounded_with<T>(
     (made, ran_out)
 }
 
-/// What a part of a pattern binds where the tree leaves it out: a
-/// part of variables binds nothing, as before; a list that is a rest
-/// and nothing else, `[... ?w]`, or a set that is one run and nothing
-/// else, `#{... ?w}`, takes no member, as it would of the empty one.
-/// Anything else has to be there.
+/// What a part of a pattern binds where the tree leaves it out. A part
+/// written under a key has to be there, whatever it is. One written
+/// `(option PATTERN)` may be left out: a variable of `PATTERN` under
+/// `...` then took no member, and any other variable of it is bound to
+/// nothing.
 fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
-    // The pattern is walked to see whether it says anything.
-    if !burn_bulk(pattern) {
+    let inner = crate::phase::option(pattern)?;
+    // The pattern is walked for what its runs name.
+    if !burn_bulk(inner) {
         return None;
     }
-    if unsaid(pattern) {
-        return Some(bindings);
-    }
-    if !parts::may_be_absent(pattern) {
-        return None;
+    no_members(inner, bindings, order)
+}
+
+/// `bindings` with every run of `pattern`, `... p`, having taken no
+/// member: what a part that may be left out binds where it is.
+fn no_members<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
+    if let Some(repeated) = rest_of(pattern) {
+        return repeat(std::iter::empty(), repeated, bindings, order);
     }
     match pattern {
         Syntax::Tuple(items) => items
             .iter()
-            .filter_map(rest_of)
-            .try_fold(bindings, |bindings, repeated| {
-                repeat(std::iter::empty(), repeated, bindings, order)
-            }),
-        _ => members_of(pattern)?
-            .into_iter()
-            .filter_map(rest_of)
-            .try_fold(bindings, |bindings, repeated| {
-                repeat(std::iter::empty(), repeated, bindings, order)
-            }),
+            .try_fold(bindings, |bindings, item| no_members(item, bindings, order)),
+        Syntax::Map(entries) => entries.iter().try_fold(bindings, |bindings, (_, value)| {
+            no_members(value, bindings, order)
+        }),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .try_fold(bindings, |bindings, item| no_members(item, bindings, order)),
+        _ => Some(bindings),
     }
+}
+
+/// The pattern a part under a key is matched by where the key is
+/// there: what `(option PATTERN)` wraps, or the part itself.
+fn present(pattern: &Syntax) -> &Syntax {
+    crate::phase::option(pattern).unwrap_or(pattern)
 }
 
 /// Whether `key` is the key that takes a map's other entries, `...`.
@@ -1445,8 +1456,7 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///   recurs. `_` takes anything.
 /// - Parts with no parameter name match in order and in number; `... p` takes
 ///   any number of them, each matching `p`, and `...` alone is `... _`.
-/// - A named part the tree leaves out leaves its variables unbound.
-///   The named parts are one record with the part that has no
+/// - The named parts are one record with the part that has no
 ///   parameter name, so `... ?rest` takes the named parts the pattern does
 ///   not name as well, and `... _` lets them be. Without either the
 ///   tree may have none.
@@ -1460,10 +1470,10 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///   `(do {:effect ?e ... ?rest})`, is the call it reads as,
 ///   `(do effect: ?e ... ?rest)`, an entry `:of` the part with no
 ///   parameter name beside named ones, as the reader reads it.
-/// - A key or a named part the tree leaves out matches a pattern of
-///   variables, which binds nothing, and a set or a list that is a rest
-///   alone, `#{... ?w}` or `[... ?w]`, which takes nothing, as of the
-///   empty one ([`absent`]).
+/// - A key or a named part the pattern writes has to be in the tree.
+///   One written `(option p)` may be left out: a run of `p` then took
+///   nothing, and its other variables are bound to nothing
+///   ([`absent`]).
 ///
 /// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
 /// the order.
@@ -1580,16 +1590,14 @@ pub fn matches_in<'t>(
             };
             let bindings = matches_in(operator, wanted, bindings, order)?;
             let mut bindings = run(&operand.items, &named.items, bindings, order)?;
-            // A part a tree leaves out matches a part of variables under
-            // its parameter name, which binds nothing, or a rest alone,
-            // which takes nothing; a part that says a literal is what
-            // has to be there.
+            // A part written under a parameter name has to be there,
+            // but one written `(option p)`.
             for (label, pattern) in &named.terms {
                 if !burn(1 + label.len()) {
                     return None;
                 }
                 match operand.terms.get(label) {
-                    Some(item) => bindings = matches_in(item, pattern, bindings, order)?,
+                    Some(item) => bindings = matches_in(item, present(pattern), bindings, order)?,
                     None => bindings = absent(pattern, bindings, order)?,
                 }
             }
@@ -1684,7 +1692,7 @@ fn keyed<'t>(
             }
         }
         bindings = match found {
-            Some(value) => matches_in(value, pattern, bindings, order)?,
+            Some(value) => matches_in(value, present(pattern), bindings, order)?,
             None => absent(pattern, bindings, order)?,
         };
     }
@@ -1721,19 +1729,6 @@ fn keyed<'t>(
             Some(bindings)
         }
         _ => extra.is_empty().then_some(bindings),
-    }
-}
-
-/// Whether a part of a pattern says nothing but variables: `?x`, `_`, or
-/// a map or a list of them, `{?k ?v}`.
-fn unsaid(pattern: &Syntax) -> bool {
-    match pattern {
-        Syntax::Variable(_) | Syntax::Blank => true,
-        Syntax::Map(entries) => entries
-            .iter()
-            .all(|(key, value)| unsaid(key) && unsaid(value)),
-        Syntax::Tuple(items) => items.iter().all(unsaid),
-        _ => false,
     }
 }
 

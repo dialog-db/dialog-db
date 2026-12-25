@@ -565,6 +565,13 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
                 .map_err(|error| Error::SetPattern(pattern.to_string(), error))?;
         }
     }
+    // What a part written `... PATTERN` collects is written back under
+    // `...` in what the rule concludes, and read nowhere else.
+    crate::pattern::collected::check(
+        core.when.iter().chain(&core.unless).map(|member| &member.form),
+        core.assert.iter().map(|member| &member.form),
+    )
+    .map_err(Error::Collected)?;
     let mut concludes = Vec::new();
     for member in &core.assert {
         let Some((_, relation, _)) = phase::fact_parts(&member.form) else {
@@ -865,8 +872,9 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut patterns = Vec::new();
     let mut heads = Vec::new();
     {
-        let mut lowering = Lowering::of(&rule.core);
-        let made = lowering.rule(&rule.core, survey)?;
+        let core = matched_members(&rule.core);
+        let mut lowering = Lowering::of(&core);
+        let made = lowering.rule(&core, survey)?;
         patterns.append(&mut lowering.patterns);
         heads.append(&mut lowering.heads);
         for word in lowering.words {
@@ -894,6 +902,134 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
         patterns,
         heads,
     })
+}
+
+/// The variable and the pattern of a premise that takes a value apart
+/// by a pattern written after a backtick: `` (?member = `(assert ?fact)) ``.
+pub(super) fn taken_apart(premise: &Syntax) -> Option<(&str, &Syntax)> {
+    match phase::formula_parts(premise)? {
+        (Syntax::Variable(name), "=", written) => Some((name.as_str(), held(written)?)),
+        _ => None,
+    }
+}
+
+/// `rule` with each member it reads one at a time by a pattern read by
+/// the matcher instead of the engine.
+///
+/// A rule asks for a row a member by taking the members as one value,
+/// reading each, and taking it apart:
+///
+/// ```text
+/// (?f :syntax/form `(app/do {:effect #{... ?effects}}))
+/// (?effects collection/member ?effect)
+/// (?effect = `(assert ?fact))
+/// ```
+///
+/// Where nothing else names `?effects` or `?effect`, the set says no
+/// other part that takes several, and the pattern names one variable
+/// once, the three say what a run of the pattern kept member by member
+/// says ([`Pattern::members`]): the members that fit are told by the
+/// matcher where the form is read, each is kept as a fact, and the
+/// engine reads the fact. The rule concludes the same, and nothing is
+/// asked of the engine about a member that does not fit.
+fn matched_members(rule: &Core) -> Core {
+    let mut core = rule.clone();
+    let uses = |core: &Core, name: &str| {
+        let mut named = Vec::new();
+        for member in core.when.iter().chain(&core.unless).chain(&core.assert) {
+            member.form.variables(&mut named);
+        }
+        named.iter().filter(|other| *other == name).count()
+    };
+    let mut at = 0;
+    while at < core.when.len() {
+        let folded = (|| {
+            let (member, shape) = taken_apart(&core.when[at].form)?;
+            let mut named = Vec::new();
+            shape.variables(&mut named);
+            let [taken] = named.as_slice() else {
+                return None;
+            };
+            if matches!(shape, Syntax::Variable(_)) || uses(&core, member) != 2 {
+                return None;
+            }
+            let (read, set) = core.when.iter().enumerate().find_map(|(read, premise)| {
+                match phase::formula_parts(&premise.form)? {
+                    (Syntax::Variable(set), MEMBER, Syntax::Variable(out)) if out == member => {
+                        Some((read, set.clone()))
+                    }
+                    _ => None,
+                }
+            })?;
+            if uses(&core, &set) != 2 || set == *taken {
+                return None;
+            }
+            // The run takes what fits the pattern, under the name that
+            // took every member, and the others are let be.
+            let run = rest(crate::pattern::replaced(
+                shape,
+                &BTreeMap::from([(taken.clone(), Syntax::Variable(set.clone()))]),
+            ));
+            let reads = phase::apply_parts(
+                Syntax::Variable(set.clone()),
+                MEMBER,
+                Syntax::Variable(taken.clone()),
+            );
+            Some((read, set, run, reads))
+        })();
+        let Some((read, set, run, reads)) = folded else {
+            at += 1;
+            continue;
+        };
+        let placed = core.when.iter_mut().any(|premise| {
+            form_premise(&premise.form).is_some() && member_run(&mut premise.form, &set, &run)
+        });
+        if !placed {
+            at += 1;
+            continue;
+        }
+        core.when[read].form = reads;
+        core.when.remove(at);
+    }
+    core
+}
+
+/// Put `run` and `...` in the place of `... ?set` in the set of `node`
+/// that says it beside members written out alone. `false`, and nothing
+/// changed, where no set of `node` says so.
+fn member_run(node: &mut Syntax, set: &str, run: &Syntax) -> bool {
+    let takes = |member: &Syntax| matches!(rest_of(member), Some(Syntax::Variable(name)) if name == set);
+    match node {
+        Syntax::Map(entries) if crate::select::is_set(&Syntax::Map(entries.clone())) => {
+            let Some(at) = entries.iter().position(|(_, member)| takes(member)) else {
+                return entries
+                    .iter_mut()
+                    .any(|(_, member)| member_run(member, set, run));
+            };
+            let alone = entries.iter().enumerate().all(|(other, (_, member))| {
+                other == at || (rest_of(member).is_none() && fixed(member, false))
+            });
+            if !alone {
+                return false;
+            }
+            entries[at].1 = run.clone();
+            entries.push((Syntax::Reference(String::new()), rest(Syntax::Blank)));
+            true
+        }
+        Syntax::Map(entries) => entries
+            .iter_mut()
+            .any(|(_, value)| member_run(value, set, run)),
+        Syntax::Tuple(items) => items.iter_mut().any(|item| member_run(item, set, run)),
+        Syntax::Application(operator, operand) => {
+            member_run(operator, set, run)
+                || operand
+                    .items
+                    .iter_mut()
+                    .chain(operand.terms.values_mut())
+                    .any(|item| member_run(item, set, run))
+        }
+        _ => false,
+    }
 }
 
 /// Whether `premise` reads a member of what the variable `name` holds:
@@ -1238,8 +1374,24 @@ impl Lowering {
             self.patterns.push(said);
         }
         // Then the premises that are no pattern, as written.
+        let mut apart: Option<whole::Apart> = None;
         for member in &rule.when {
             if form_premise(&member.form).is_some() {
+                continue;
+            }
+            // A value taken apart by a pattern after a backtick: the
+            // engine takes it apart, by the pattern over the value a
+            // form is kept as.
+            if let Some((name, pattern)) = taken_apart(&member.form) {
+                let (by, added) = apart
+                    .get_or_insert_with(|| whole::Apart::of(rule))
+                    .by(pattern)?;
+                premises.push(phase::apply_parts(
+                    Syntax::Variable(name.to_string()),
+                    "=",
+                    by,
+                ));
+                premises.extend(added);
                 continue;
             }
             self.premise(&member.form)?;

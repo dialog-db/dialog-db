@@ -892,6 +892,20 @@ impl Rule {
                 ));
             }
         }
+        // What a part written `... PATTERN` collects is written back
+        // under `...` in what the rule concludes, and read nowhere else.
+        if let Err(error) = crate::pattern::collected::check(
+            core.when.iter().chain(&core.unless).map(|member| &member.form),
+            core.assert.iter().chain(&core.retract).map(|member| &member.form),
+        ) {
+            return Err((
+                core.when
+                    .first()
+                    .map(|member| member.at.clone())
+                    .unwrap_or_default(),
+                Error::Collected(error),
+            ));
+        }
         let Some(pattern) = pattern else {
             return Err((
                 Path::new(),
@@ -3135,6 +3149,15 @@ impl Rules {
             };
             locate(&mut core, form, &read);
             place_made(&mut core, &placed);
+            // What a part written `... PATTERN` collects is written
+            // back under `...` in what the rule concludes, and read
+            // nowhere else: refused here, where the rule is written.
+            if let Err(error) = crate::pattern::collected::check(
+                core.when.iter().chain(&core.unless).map(|member| &member.form),
+                core.assert.iter().chain(&core.retract).map(|member| &member.form),
+            ) {
+                return Err((Path::new(), Error::Collected(error)));
+            }
             for member in &core.when {
                 if let Some(refused) = unheld_handler(&member.form) {
                     return Err((member.written(&[]), refused));
