@@ -761,7 +761,6 @@ const WORDING: &str = "12. both refuse, in different words";
 /// to. A case named whole is one whose rules the engine-alone lowering
 /// refuses and the inversion accepts. See the [module](self).
 const GAPS: &[(&str, &str)] = &[
-    ("own/formula/supplied-in-rule/rules", WORDING),
     ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),

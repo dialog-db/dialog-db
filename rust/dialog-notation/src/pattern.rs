@@ -1634,7 +1634,17 @@ pub fn matches_in<'t>(
             if let ([(key @ Syntax::Variable(_), wanted)], [(given, value)]) =
                 (patterns.as_slice(), entries.as_slice())
             {
-                let bindings = matches_in(given, key, bindings, order)?;
+                // A key is the keyword it is written as, whatever the
+                // reader keeps it as.
+                let bindings = match (given, key) {
+                    (Syntax::Reference(label), Syntax::Variable(name))
+                        if key_label(given).is_some() =>
+                    {
+                        let key = Cow::Owned(crate::phase::keyword(label));
+                        bind(bindings, name, Binding::One(key))?
+                    }
+                    _ => matches_in(given, key, bindings, order)?,
+                };
                 return matches_in(value, wanted, bindings, order);
             }
             if !burn(entries.len()) {

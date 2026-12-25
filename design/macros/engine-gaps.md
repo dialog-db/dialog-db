@@ -1884,10 +1884,10 @@ the engine alone.
 
 | | `f0957ec5` | `49581136` | this branch |
 | --- | --- | --- | --- |
-| inversion, port | 4,582 | 6,244 | 4,475 |
-| inversion, slice | 4,476 | 5,734 | 4,355 |
-| engine alone, port | 8,585 | not measured | 8,389 |
-| engine alone, slice | 7,386 | not measured | 6,986 |
+| inversion, port | 4,582 | 6,244 | 4,484 |
+| inversion, slice | 4,476 | 5,734 | 4,359 |
+| engine alone, port | 8,585 | not measured | 8,405 |
+| engine alone, slice | 7,386 | not measured | 7,000 |
 
 The rules measured are not written alike in the three columns: where the
 earlier ones named a member in the pattern, `#{(assert ?fact) ... ?rest}`,
@@ -1897,7 +1897,11 @@ columns were measured by the earlier sessions and not repeated here.
 
 ### What was run
 
-The counts are filled in at the last commit of this branch.
+At `f8b9c894`: all of `dialog-notation`, 1,598 pass, none fail, 8 are ignored;
+all of `dialog-query`, 1,608 pass, none fail, 3 are ignored; and on the engine
+alone, over the five syntax files, 84 pass and 1 is ignored. The 16 tests of a
+stored pattern rule in `dialog-repository` ran one code commit earlier, at
+`a5370523`'s code, and pass in memory and on the filesystem.
 
 ## What was run, and what was not
 
@@ -2059,8 +2063,21 @@ Not verified:
   under another name, `(?z = ?x)`. A test of any other variable is refused
   where the rule is read. It was accepted and never held, and under `unless`
   always held.
-- A key of a map is a keyword to a test, though a pattern takes it as its
-  bare name.
+- A key of a map is the keyword it is written as wherever a pattern takes it by a
+  variable: to a test, compared, and written out. It was taken as its bare name.
+- A part compared with what the rule writes out, `(?x = 1)`, `(?x = [1])`,
+  ``(?x = `(foo 1))``, `(?x > 1)`, `(?xs collection/member 1)`, is compared by
+  what it writes: numbers by value, forms node by node. It is one more test the
+  driver answers, so both evaluators and `unless` read it alike. It was accepted
+  and never held, and under `unless` always held.
+- What cannot be asked of a part is refused where the rule is read: a formula over
+  it, one part ordered against another, a pattern of it without a backtick, a
+  member of what is no run, and any comparison of a part another rule passed on.
+- Left: `(unless (?xs collection/member 1))` is refused as not supported. A rule of
+  its own says it by a relation of the form, and `unless` denies that one.
+- Left: a part inside a record or a list a rule concludes, `{:kind 1 :part ?x}`, is
+  not followed into the rule that reads it, so a constant compared with it there
+  never holds.
 - `(?xs collection/member ?x)` over the rest of a call, `(app/a ... ?xs)`,
   gives its parts in order, and none of its named parts, by both evaluators.
 - Left: a call's `... ?xs` also takes the named parts of the form by the

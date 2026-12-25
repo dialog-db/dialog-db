@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax tests the parts of its form by what they write
+
+The part a pattern takes is a tree, so `(integer ?x)` and `(?x = 1)` beside the
+pattern were accepted and never held, and under `unless` always did. Where rules
+about syntax are evaluated (`dialog_notation::syntax_rules`) they are now read
+of what the part writes.
+
+What this changes for you:
+
+- Type tests, `(?x = 1)`, `(?x = [1])`, ``(?x = `(foo 1))``, `(?x > 1)` and
+  `(?xs collection/member 1)` hold of the parts they say, and all but the last
+  may stand under `unless`.
+- What cannot be asked of a part is refused by `check` (`Error::Refused`): a
+  formula over it, one part ordered against another, a test of a part that
+  another rule passed on, and `(unless (?xs collection/member 1))`.
+- The key `{?k ?v}` takes is the keyword it is written as: `(app/o ?k ?v)` gives
+  `(app/o :k 1)` where it gave `(app/o k 1)`.
+- `(?xs collection/member ?x)` over the rest of a call gives its parts.
+
+Why: a test that can never hold is a rule that silently does the opposite of what
+it says under `unless`.
+
 ### Two rules about syntax are approved together by a fact
 
 [#1691](https://github.com/dialog-db/dialog-db/issues/1691) (the maintainer,

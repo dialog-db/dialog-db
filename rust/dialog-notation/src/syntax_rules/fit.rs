@@ -59,7 +59,7 @@ fn same_entries(a: &[(Syntax, Syntax)], b: &[(Syntax, Syntax)]) -> bool {
 
 /// Whether two trees are kept as one value: the same but for the order
 /// a set's members and a struct's entries were written in.
-fn alike(a: &Syntax, b: &Syntax) -> bool {
+pub(super) fn alike(a: &Syntax, b: &Syntax) -> bool {
     match (a, b) {
         (Syntax::Application(operator, operand), Syntax::Application(other, held)) => {
             alike(operator, other)
