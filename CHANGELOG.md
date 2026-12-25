@@ -52,6 +52,54 @@ one a peer writes must not stop them.
   before this one keeps and syncs the facts of a stored one and expands nothing
   by it.
 
+### Every expansion of a form is kept, and two rules that differ are a warning
+
+[#1692](https://github.com/dialog-db/dialog-db/issues/1692) (the maintainer,
+2026-12-25: "Warning first").
+
+Where rules about syntax are evaluated (`dialog_notation::syntax_rules`),
+everything they conclude of a form is compiled: every `:syntax/expansion*`,
+and every `:syntax/claim*`, `:syntax/deduction*` and `:syntax/induction*`,
+whichever rules conclude them. Two rules that conclude different ones are
+told of in a warning at the form.
+
+What this changes for you:
+
+- Two rules that gave one form different expansions, or different results by
+  one relation, were refused with `Error::Several`, one rule that gave
+  several expansions and a form given both an expansion and a result with
+  `Error::Refused`. Each now compiles to all of them, in an order that does
+  not depend on the order of the rules, a form reached twice given once.
+- The warning is one for each two rules that each concluded an expansion, a
+  claim, a deduction or an induction of the form, by one relation or two,
+  where one concluded a form the other did not. It names both by name and
+  entity. One rule that gives several, two rules that give the same, and
+  what an error or a warning says raise none.
+- The relation of an expansion is written `:syntax/expansion*`, as the
+  notation's own rewrites write it. `:syntax/expansion`, with no star, is
+  refused where the rule is read, saying to write the star.
+- Still refused, `Error::Several` naming the rules: several expansions of a
+  form written inside another, where one form stands in its place.
+- Also refused, as with one rule: a form one of whose expansions no rule
+  takes further (`Error::Unknown`) or comes back to the form
+  (`Error::Cycle`).
+- Once a written form is given several expansions, all it comes to is counted
+  together at every step against the size it may grow to (`Error::Endless`).
+- New: rules that are each fine and cannot be evaluated together, one reading
+  under `unless` or gathering what another concludes and that one reading what
+  it concludes in turn, are refused where they are read, `Error::Together`,
+  with their places among the forms given. They were read, and every round a
+  form of theirs started failed.
+- A rule about syntax may be written as a `concept`: it is the `deduce` the
+  notation makes of it, and one rule with it.
+- `syntax_rules::Outcome::Expansion` and `Outcome::Results` are one variant,
+  `Outcome::Made { expansions, results }`.
+
+Why: anyone may add a rule for a form, and two rules that differ should not
+by that alone stop a text from compiling. The warning lets their authors
+settle it. A second rule can still stop a text in the cases listed as
+refused above.
+
 ### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
 Design: `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`,
@@ -60,13 +108,12 @@ Design: `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`,
 
 When rules about syntax are evaluated (`dialog_notation::syntax_rules`),
 the driver gives beside each conclusion a row on the form that was
-compiled: what was concluded, the entity of the rule that concluded it, and
-by which relation,
-``(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind ?kind})``.
+compiled: what was concluded and the entity of the rule that concluded it,
+``(?form :syntax/origin* {:concluded ?expansion :rule ?rule})``.
 A fact has no slot for the rule it came through.
 
-What is built, and no more: the rows decide the compile's own refusal of two
-rules that disagree; a rule about syntax reads them with no `:in` while the
+What is built, and no more: the rows decide the compile's own warning of two
+rules that conclude different things of a form; a rule about syntax reads them with no `:in` while the
 forms are compiled; `syntax_rules::check`, the one path that compiles a text
 which defines rules and uses them, hands them on (`Checked::origin`); and a
 host can hold them for a query to read (`Origin::held`). `syntax_rules::check`
@@ -90,22 +137,31 @@ What this changes for you:
   (the rows of every conclusion reached while forms are expanded: about each
   written form, each form it was expanded to, and each form inside one).
   `Checked::origin` gives the rows of a text checked by
-  `syntax_rules::check`, those of a form the rules refused among them; it is
-  empty for every other check.
+  `syntax_rules::check`, those of a form a rule refused among them; it is
+  empty for every other check. `Origin::relation` says by which relation it
+  was concluded, and is no part of the record.
   `Origin::held` holds rows as facts under `dialog.syntax/origin`
   (`syntax_rules::ORIGIN_ATTRIBUTE`) of each form's entity, for a query to
   read by that attribute. The relation is under the notation's own
   namespace, so an assertion, a retraction, a deduction or an induction into
   it by an app is refused (`Error::DialogOwned`); a read of it is accepted.
 - A rule about syntax reads the relation as it reads `:syntax/form`, with no
-  `:in`: ``(?f :syntax/origin* {:concluded ?made :kind :expansion :rule
-  ?rule})``. It reads what the rules that do not read the relation concluded
+  `:in`: ``(?f :syntax/origin* {:concluded ?made :rule ?rule})``. By which
+  relation `?made` was concluded is read from that relation, given beside the
+  rows: `(?f :syntax/expansion* ?made)`, and the same for `:syntax/claim*`,
+  `:syntax/deduction*`, `:syntax/induction*`, `:syntax/error*` and
+  `:syntax/warning*`. A rule may read one of these with no row, under
+  `unless` too, which is how a rule gives a form a default,
+  `(unless (?f :syntax/expansion* _))`; the driver refused such a premise
+  before. Such a rule reads what the rules that read none of these concluded
   about the forms of the same round, so what another rule that reads it
   concludes is no row it sees, and neither is a row of an earlier or a later
   expansion of the form. Under `unless` it is read whole,
   `(unless (?f :syntax/origin* _))`; taken apart by its fields there it is
   refused where the rules are read. A rule that reads it through a relation of its
-  author's own, concluded by a rule that reads it, is asked the same way. A
+  author's own, concluded by a rule that reads it, is asked the same way, and
+  so is one that reads any of these by another name claimed at its
+  attribute: a relation is what its claim keeps it under. A
   rule about syntax that concludes `:syntax/origin*` is refused where the
   rules are read (`Error::DialogOwned`).
 - `:concluded` holds the value as it was concluded: the text of an error or
@@ -113,25 +169,23 @@ What this changes for you:
   (`Origin::value`, `Origin::record`).
 - No rule and no claim an author writes names a relation the driver keeps
   for itself, under `syntax-rule/`, `syntax-match/` or `syntax-form/`
-  (written with a dot too, as the attribute): `Rules::read` and `Rules::of`
+  (written with a dot too, as the attribute; a text only where one names a
+  relation): `Rules::read` and `Rules::of`
   refuse the text with `Error::Reserved` naming what was written, and
   `syntax_rules::check` refuses the form where it is written, whichever way
   the rules are evaluated. Before, a rule could conclude the relation the
   rows are read from and name another rule as the one that concluded.
-- One relation holds the origin of every kind of conclusion
-  (`:syntax/expansion`, `:syntax/claim*`, `:syntax/deduction*`,
-  `:syntax/induction*`, `:syntax/error*`, `:syntax/warning*`), so each row
-  says its kind under `:kind`, a keyword: `:expansion`, `:claim`,
-  `:deduction`, `:induction`, `:error` or `:warning`.
 - `:rule` is the entity that tells a rule about syntax from another
   (`Rules::told`), the same whichever way the rules are evaluated. One rule
   written twice, or in two spellings, gives one row. A rule that only one
   way of evaluating can run yet is told by an entity of the rule as it was
-  written, the same whatever its variables are called and whatever order
-  its premises are in.
-- Two rules that give one form two different expansions are refused as
-  before, naming both rules. The refusal is now told by the rows of the
-  form's origin and by nothing else.
+  written, its relations by the attributes they are claimed at: the same
+  whatever its variables and relations are called and whatever order its
+  premises, or the members of a set in one, are in. A rule whose premises
+  read alike in more than 1,024 ways is refused where it is read, by the
+  bound the engine refuses such a rule by.
+- `Checked::origin` names the rules the first time it is asked: telling them
+  apart is a second compile of them all, which a check does not pay for.
 - A query that runs a rule about syntax outside the driver does not have
   the relation: the driver gives it.
 - Removed: `Rules::compiled`. It gave the copies the driver asks and not the

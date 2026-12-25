@@ -6,8 +6,10 @@ use std::collections::BTreeSet;
 
 use super::engine::Rules;
 use super::lower;
+use super::origin::Origins;
+use super::spelling::Kept;
 use crate::live::Reader;
-use crate::phase::{self, Kind};
+use crate::phase;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Segment, Severity, Syntax, Written, check_trees,
     parse_document,
@@ -30,7 +32,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// for.
 ///
 /// 1. The rules about syntax of the text are told from its other forms.
-///    A `deduce` is one where it holds syntax after a backtick or names
+///    A `concept` is the `deduce` it stands for. A `deduce` is one where it holds syntax after a backtick or names
 ///    one of the notation's relations of syntax, `:syntax/…`, and where
 ///    it concludes a relation that such a rule reads. A `claim` is
 ///    theirs where it claims a relation that one of them concludes.
@@ -75,17 +77,26 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
 
     // Which forms are rules about syntax: those that say so themselves,
     // and then every rule that concludes what one of them reads.
+    // A relation is what its claim keeps it under, whatever it is called.
+    let kept = Kept::of(&trees);
     let prelude = phase::Rules::prelude();
     let said: Vec<Option<lower::Said>> = trees
         .iter()
-        .map(|tree| {
-            (tree.applies() == Some(Kind::Deduce.word())).then(|| lower::said(tree, &prelude))
-        })
+        .map(|tree| lower::written_as_rule(tree).then(|| lower::said(tree, &prelude)))
         .collect();
     let mut about: BTreeSet<usize> = said
         .iter()
         .enumerate()
-        .filter(|(_, said)| said.as_ref().is_some_and(|said| said.syntax))
+        .filter(|(_, said)| {
+            said.as_ref().is_some_and(|said| {
+                said.syntax
+                    || said
+                        .concludes
+                        .iter()
+                        .chain(&said.reads)
+                        .any(|relation| kept.reads_concluded(relation).is_some())
+            })
+        })
         .map(|(at, _)| at)
         .collect();
     if about.is_empty() {
@@ -111,9 +122,10 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
         return Ok(checked);
     }
     loop {
-        let read: BTreeSet<&String> = about
+        let read: BTreeSet<&str> = about
             .iter()
             .flat_map(|at| said[*at].iter().flat_map(|said| &said.reads))
+            .flat_map(|relation| kept.attributes(relation))
             .collect();
         let more: Vec<usize> = said
             .iter()
@@ -123,7 +135,8 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
                     && said.as_ref().is_some_and(|said| {
                         said.concludes
                             .iter()
-                            .any(|relation| read.contains(relation))
+                            .flat_map(|relation| kept.attributes(relation))
+                            .any(|the| read.contains(the))
                     })
             })
             .map(|(at, _)| at)
@@ -148,24 +161,39 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
     // conclude, which are relations of forms and no part of what the
     // text compiles to.
     let mut theirs = Vec::new();
+    let mut from = Vec::new();
     let mut others = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         let claims = (tree.applies() == Some("claim"))
             .then(|| claimed(tree))
             .flatten();
         match claims {
-            _ if about.contains(&at) => theirs.push(tree.clone()),
-            Some(relation) if concluded.contains(relation) => theirs.push(tree.clone()),
+            _ if about.contains(&at) => {
+                theirs.push(tree.clone());
+                from.push(at);
+            }
+            Some(relation) if concluded.contains(relation) => {
+                theirs.push(tree.clone());
+                from.push(at);
+            }
             Some(relation) if read.contains(relation) => {
                 theirs.push(tree.clone());
+                from.push(at);
                 others.push(at);
             }
             _ => others.push(at),
         }
     }
-    let rules = Rules::of(&theirs)?;
+    // A refusal that names rules by their places names them by their
+    // places in the text.
+    let rules = Rules::of(&theirs).map_err(|error| match error {
+        Error::Together(places, rules, why) => {
+            Error::Together(places.iter().map(|at| from[*at]).collect(), rules, why)
+        }
+        error => error,
+    })?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let (expanded, rows) = rules.expand_with_origin(&forms, env).await?;
+    let (expanded, rows) = rules.expand_gathered(&forms, env).await?;
 
     // What each form came to, with the form it came of and whether it
     // stands as written.
@@ -236,7 +264,7 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
     checked.diagnostics = said;
     // Which rule concluded what of each form, a form the rules refused
     // among them: the rows of this compile, handed on with what it made.
-    checked.origin = rows;
+    checked.origin = Origins::of(rules, rows);
     placed(&mut checked, written);
     Ok(checked)
 }
