@@ -5949,6 +5949,9 @@ What this changes for you:
 - A layer withdrawn while something of it is owed is owed nothing after the
   next commit through a stack. Declared again, it fires on what arrives from
   then on.
+- An effect of a layer can fire a second time where another handle commits on
+  the branch between the first writer's head and its mark, as an effect of
+  the primary can, before and after this change.
 - A commit that owes nothing writes nothing more. One that does makes one
   more local write.
 - The first commit through a stack after such a pull takes fewer round
