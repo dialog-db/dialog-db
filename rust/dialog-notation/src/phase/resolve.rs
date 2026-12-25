@@ -1127,6 +1127,51 @@ fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
     }
 }
 
+/// Each variable an equality among `premises` takes out of a record, with the
+/// type its member has in what `types` says of the record, or of what `=` ties
+/// the record to, and the one a pattern keeps what is left in
+/// ([`super::whole::rest_of`]). A member of `any` is of no type said, so it is
+/// left out.
+pub(crate) fn taken_out(
+    premises: &[Syntax],
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Vec<(String, Type)> {
+    use super::view::Bound;
+    let apart: Vec<_> = premises.iter().filter_map(taken_apart).collect();
+    if apart.is_empty() {
+        return Vec::new();
+    }
+    let mut types = types.clone();
+    super::view::meet_ties(premises, &mut types);
+    let mut found = Vec::new();
+    for (whole, pattern) in apart {
+        let held: Vec<&Type> = match types.get(whole) {
+            Some(Bound::Typed(kind)) => vec![kind],
+            Some(Bound::All(several)) => several.iter().collect(),
+            Some(Bound::Tied(each)) => each
+                .iter()
+                .filter_map(|bound| match bound {
+                    Bound::Typed(kind) => Some(kind),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for kind in held {
+            let mut members = Vec::new();
+            kinds(pattern, kind, &mut members);
+            found.extend(
+                members
+                    .into_iter()
+                    .filter(|(_, kind)| **kind != Type::Any)
+                    .map(|(name, kind)| (name, kind.clone())),
+            );
+            found.extend(super::whole::rest_of(pattern, kind));
+        }
+    }
+    found
+}
+
 /// `premise`, an equality that takes a value apart ([`taken_apart`]), with
 /// each variable it alone binds typed as a read of that value by the
 /// pattern would be ([`narrowed`]): the value is of what `types` says of

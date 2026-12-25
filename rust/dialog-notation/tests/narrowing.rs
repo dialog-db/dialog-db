@@ -597,6 +597,78 @@ fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
     Ok(())
 }
 
+/// What an equality takes out of a record of a claimed type is of the type
+/// the claim gives the member, as the member read in place is: written where
+/// its claim holds none of it, the rule is refused, `Error::Mistyped`, naming
+/// the variable. Whichever side the pattern is on, whatever `=` ties the
+/// record to and however many equalities stand between.
+#[dialog_common::test]
+fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Result<()> {
+    let claims = "(claim (:ty/t* {:a text :n (option integer)}) :demo.ty/t)
+         (claim (:c/n* natural) :demo.c/n) (claim (:out/n* {:v natural}) :demo.out/n)
+         (claim (:out/l* {:n (option integer)}) :demo.out/l) (claim (:out/t* {:v text}) :demo.out/t)
+         (claim (:do/copy {:on entity}) :demo.do/copy)";
+    let refusal = |rule: &str| -> Result<Option<Error>> {
+        let checked = check(&Analyzer::new()?, &format!("{claims} {rule}"));
+        Ok(checked.refusals().find_map(|said| said.refusal.clone()))
+    };
+    let written = |into: &str, body: &str| {
+        [
+            format!("(deduce (?x {into} {{:v ?a}}) {body})"),
+            format!("(induce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
+            format!(
+                "(effect (?x :do/copy! {{:on _}}) @name :demo.do/run {body} \
+                 (assert (?x {into} {{:v ?a}})))"
+            ),
+        ]
+    };
+    for body in [
+        "(?x :ty/t* {:a ?a})",
+        "(?x :ty/t* ?w) (?w = {:a ?a})",
+        "(?x :ty/t* ?w) ({:a ?a} = ?w)",
+        "({:a ?a} = ?w) (?x :ty/t* ?w)",
+        "(?x :ty/t* ?u) (?u = ?v) (?v = ?w) (?w = {:a ?a})",
+        "(?x :ty/t* ?w) (?w = {:a ?b}) (?a = ?b)",
+        "(?x :ty/t* ?w) (?w = {:n (option ?n) :a ?a})",
+    ] {
+        for rule in written(":out/n*", body) {
+            let refused = refusal(&rule)?;
+            assert!(
+                matches!(
+                    &refused,
+                    Some(Error::Mistyped(misfit))
+                        if misfit.variable == "?a"
+                            && misfit.bound == "text"
+                            && misfit.declared == "natural"
+                ),
+                "{rule}: {refused:?}"
+            );
+        }
+        for rule in written(":out/t*", body) {
+            assert_eq!(refusal(&rule)?, None, "{rule}");
+        }
+    }
+    // What the pattern leaves is a record of the members it does not name.
+    for (into, taken) in [(":out/l*", true), (":out/t*", false)] {
+        let rule = format!("(deduce (?x {into} ?r) (?x :ty/t* ?w) (?w = {{:a _ ... ?r}}))");
+        match refusal(&rule)? {
+            None => assert!(taken, "{rule}"),
+            Some(Error::Mistyped(misfit)) => assert!(!taken && misfit.variable == "?r", "{rule}"),
+            Some(other) => panic!("{rule}: {other:?}"),
+        }
+    }
+    // An integer is no natural, and one a natural read gives too is one.
+    let number = "(?x :ty/t* ?w) (?w = {:a _ :n ?a})";
+    for rule in written(":out/n*", number) {
+        let refused = refusal(&rule)?;
+        assert!(matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.bound == "integer"));
+    }
+    for rule in written(":out/n*", &format!("{number} (?x :c/n* ?a)")) {
+        assert_eq!(refusal(&rule)?, None, "{rule}");
+    }
+    Ok(())
+}
+
 /// A replica that stored a rule before what its pattern takes out of `any`
 /// was narrowed holds one that asks no type. The claim of `any` it is written
 /// under here gives that body. Written again, the source is a second rule

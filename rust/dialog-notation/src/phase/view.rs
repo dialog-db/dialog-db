@@ -2252,9 +2252,40 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
     let rests = super::whole::rests(premises, relations);
-    let mut types = types_with(premises, relations, Claim::written, rests);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
     meet_ties(premises, &mut types);
     types
+}
+
+/// [`types_with`], with what an equality takes out of a record too,
+/// `(?w = {:a ?a})`: of the type the member has in what `?w` holds, as if the
+/// pattern stood where `?w` is read ([`super::resolve::taken_out`]). Beside
+/// them, what the equalities take out.
+///
+/// Only the check of a write asks this. A rule compiles by [`bound_types`],
+/// as it did, so none stored is another rule for it.
+fn types_taken(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+    more: Vec<(String, Type)>,
+) -> (BTreeMap<String, Bound>, Vec<(String, Type)>) {
+    let mut taken: Vec<(String, Type)> = Vec::new();
+    loop {
+        let read = more.iter().chain(&taken).cloned().collect();
+        let types = types_with(premises, relations, typed_by, read);
+        // What one equality takes out another may take apart, so each is
+        // asked again until none says more.
+        let before = taken.len();
+        for read in super::resolve::taken_out(premises, &types) {
+            if !taken.contains(&read) {
+                taken.push(read);
+            }
+        }
+        if taken.len() == before {
+            return (types, taken);
+        }
+    }
 }
 
 /// What the check of a write asks of each variable: all that `=` ties it to
@@ -2271,7 +2302,7 @@ pub(crate) fn types_checked(
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
     let rests = super::whole::rests(premises, relations);
-    let nearest = types_with(premises, relations, typed_by, rests);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2282,7 +2313,13 @@ pub(crate) fn types_checked(
             held.push(bound);
         }
     };
-    for (name, kind) in super::resolve::float_reads(premises, relations, typed_by) {
+    let floats_taken = taken
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
+        .into_iter()
+        .chain(floats_taken)
+    {
         read(&name, Bound::Typed(kind));
     }
     // What a formula or a fold makes, which no claim types.
@@ -2323,7 +2360,7 @@ pub(crate) fn types_checked(
 /// and nothing a rule compiles to, may rest on it: a concept can gain a
 /// definition of another type later, from a document or a peer.
 pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let mut types = types_by(premises, relations, Claim::reads);
+    let (mut types, _) = types_taken(premises, relations, Claim::reads, Vec::new());
     meet_ties(premises, &mut types);
     types
 }
@@ -2335,7 +2372,7 @@ pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap
 ///
 /// Only the check of a write asks this. A rule compiles by what binds each
 /// variable nearest, as it did, so none stored is another rule for it.
-fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
+pub(crate) fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
     let root = tied_classes(premises);
     if root.is_empty() {
         return;
