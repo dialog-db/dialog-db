@@ -16,7 +16,7 @@ use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
-use futures_util::stream;
+use futures_util::{TryStreamExt as _, stream};
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
-use super::beside::{Answered, beside};
+use super::beside::{Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -456,8 +456,10 @@ impl DynamicAttributeQuery {
                     let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
                 }
-                Answered::Another(selection) => {
-                    self.deduced_too(env, selection, name_blanks, descent).await?
+                Answered::Another(selection, under_way) => {
+                    let read = self.deduced_too(env, selection, name_blanks, descent);
+                    let rows = stream::once(read).try_flatten();
+                    Box::pin(Beside::new(Box::pin(rows), under_way))
                 }
             };
             for await row in rows {
