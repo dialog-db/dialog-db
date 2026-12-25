@@ -141,6 +141,8 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 <div class="aside">
 
+**A relation that rules derive in a circle keeps no layer.** Take `:org/above*`, which holds of a boss and of the boss's bosses, so one of its rules reads `:org/above*` itself. A read of it with `:in :session` finds what every layer gives, and says nothing about it ([#1148](https://github.com/dialog-db/dialog-db/issues/1148)). A rule that asks for the layer, with `:in ?layer`, could not be answered, so saving it is refused.
+
 **What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). The code also gives what a rule derives the layer its premises were read from: a fact derived from the session is found by a read `:in :session`, and `:in ?layer` answers `:session` for it. By the design it is in no layer. Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
 </div>

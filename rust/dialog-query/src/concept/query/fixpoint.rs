@@ -53,7 +53,7 @@
 use super::affected::{MovedRead, moved_reads};
 use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
-use super::{ConceptQuery, Election};
+use super::{ConceptQuery, Election, Reader};
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -979,7 +979,10 @@ fn in_component(
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
-            Some((query, _)) => (query, false, read.occurrence().is_some()),
+            Some((query, ranking)) => {
+                let plain = query.asks(ranking.as_ref(), Reader::Within).is_none();
+                (query, false, plain)
+            }
             None => return Ok(None),
         },
         Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {

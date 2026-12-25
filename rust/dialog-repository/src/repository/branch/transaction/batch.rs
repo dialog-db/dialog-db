@@ -2449,7 +2449,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// it concludes, is refused, since its author can act on it here.
 ///
 /// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// (`RuleError::Deepens`), which reads would set a rule aside over, and one
+/// over which a rule, this one or one held, asks of a relation on a cycle
+/// what the rows of a cycle do not keep (`RuleError::Unkept`). Every
 /// other cycle through an absence test is accepted, and a rule of it set
 /// aside.
 ///
@@ -2501,11 +2503,26 @@ async fn refuse_recursion(
     };
     let withdrawing = OnceLock::new();
     let leaving = |rule: &Entity| leaves(withdrawing.get_or_init(layers), rule);
-    let Some(held) = unheld.pass(view.rules_around(&own, leaving).await)? else {
+    let Some(held) = unheld.pass(view.rules_around(&own, &leaving).await)? else {
         unchecked();
         return Ok(own);
     };
-    if !may_be_refused(&held, &own) {
+    // A rule held may ask of a cycle these make what no row of it keeps, and
+    // be on no name they lead to.
+    let (refusable, names) = may_be_refused(&held, &own);
+    let asking = match names.is_empty() {
+        true => Some(Vec::new()),
+        false => {
+            let (view, unheld) = beneath.noting_unheld();
+            unheld.pass(view.asking(&held, &names).await)?
+        }
+    };
+    let mut out_of_reach = asking.is_none();
+    let mut asking = asking.unwrap_or_default();
+    if asking.is_empty() && !refusable {
+        if out_of_reach {
+            unchecked();
+        }
         #[cfg(test)]
         beneath
             .assert_judged(layers(), rules.clone(), &None, true)
@@ -2514,14 +2531,32 @@ async fn refuse_recursion(
     }
     let (view, unheld) = beneath.noting_unheld();
     let waiting = unheld.pass(view.awaiting(&held, &own).await)?;
-    if waiting.is_none() {
+    out_of_reach |= waiting.is_none();
+    let waiting = waiting.unwrap_or_default();
+    // What a rule asking reads beside the cycle was not asked about.
+    let mut around = None;
+    if !asking.is_empty() {
+        let both: Vec<DeductiveRule> = rules.iter().chain(&asking).cloned().collect();
+        let both = RuleGraph::written(&both);
+        let (view, unheld) = beneath.noting_unheld();
+        match unheld.pass(view.rules_around(&both, leaving).await)? {
+            Some(held) => around = Some((held, both)),
+            None => {
+                out_of_reach = true;
+                asking.clear();
+            }
+        }
+    }
+    if out_of_reach {
         unchecked();
     }
-    let waiting = waiting.unwrap_or_default();
-    let (view, unheld) = beneath.deriving(&held, &own);
+    let (held, about) = around
+        .as_ref()
+        .map_or((&held, &own), |(held, about)| (held, about));
+    let (view, unheld) = beneath.deriving(held, about);
     #[cfg(test)]
     let written = rules.clone();
-    let judged = view.commits_recursion(layers(), rules.clone(), &waiting);
+    let judged = view.commits_recursion(layers(), rules.clone(), &waiting, &asking);
     let Some(caused) = unheld.pass(judged.await)? else {
         unchecked();
         return Ok(own);

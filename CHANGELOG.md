@@ -4036,6 +4036,48 @@ Why: a tie means one thing wherever it is written.
   refuses stays, and answers as before. Notation text an app keeps is
   checked again when it is submitted.
 
+### Breaking: a rule that asks of a cycle what its rows do not keep is refused where it is saved
+
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
+[#1429](https://github.com/dialog-db/dialog-db/issues/1429) and
+[#1148](https://github.com/dialog-db/dialog-db/issues/1148).
+
+`(deduce (?x :out/in* ?l) (?x :k/r* _ :in ?l))` asks which layer each fact of
+`:k/r*` lies in. Where rules derive `:k/r*` round a cycle, the rows they make
+keep no layer. The rule was saved without a word, and every read of what it
+concludes then failed. The same goes for a read asking what caused a fact or
+whether it was deduced and, in a rule of the cycle itself, for a pick by an
+order such as `(max ?v)`.
+
+What this changes for you:
+
+- A commit is refused that writes a rule asking one of these of a relation on a
+  cycle, or that closes a cycle a stored rule asks one of them of:
+  `CommitError::InvalidRule` with the new `RuleError::Unkept`, and nothing is
+  written. The message names the relation, what is asked of it and the cycle.
+  Read the relation without asking, or break the cycle. Where a stored rule
+  asks, `by` lists what it is stored under: retract that, and the cycle is
+  accepted.
+- One a peer sends is set aside and reported in `dialog.rule/error`, as
+  `unkept`. Reads of what it concludes answer without it, where they failed.
+- Still accepted, and answered as before: naming a layer (`:in :memory`) or
+  picking a value from outside the cycle, and `:in _` anywhere.
+- A match over `RuleError` needs an arm for `Unkept`. So does one over
+  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
+- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
+  set aside, as one with `unless`, `option` or a fold is
+  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+
+Why: what is accepted has to run, and a rule nobody can read should be refused
+while its author can still change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A replica that
+holds such a rule opens and commits as before, and its reads answer without the
+rule. An older release reads everything this one writes. There is nothing to
+run.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
