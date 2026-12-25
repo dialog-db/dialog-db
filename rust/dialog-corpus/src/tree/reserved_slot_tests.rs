@@ -1,7 +1,8 @@
 //! What a write does to an entry whose reserved slot (see [`Datum`]) is
 //! filled, as an entry a writer of the per-fact cause may have stored.
 //!
-//! No constructor fills the slot, so an entry built for a write starts with
+//! No constructor of a fact fills the slot (a record that names what it takes
+//! out does, see [`Named`]), so an entry built for a write starts with
 //! it empty. A write beside the entry, or a cardinality-one assertion of the
 //! value a read already returns, leaves the entry as it was read. Any other
 //! assertion of its claim builds the entry anew and empties the slot. A
@@ -18,9 +19,11 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::ops::Range;
+
 use dialog_search_tree::helpers::{Blocks, test_subject};
 use dialog_search_tree::{Manifest, Value as TreeValue};
-use futures_util::stream;
+use futures_util::{StreamExt as _, pin_mut, stream};
 
 use super::{Corpus, CorpusExt as _};
 use crate::history::named::Named;
@@ -289,7 +292,7 @@ async fn a_record_weighs_the_same_whether_it_names_what_it_takes_out() -> anyhow
 #[dialog_common::test]
 async fn an_upgraded_tree_and_a_fresh_one_of_the_same_entries_are_one() -> anyhow::Result<()> {
     let store = Blocks::default();
-    let sizes = |is: &'static str, of: std::ops::Range<u16>| {
+    let sizes = |is: &'static str, of: Range<u16>| {
         of.map(move |of| {
             Ok(Fact {
                 the: "item/size".parse()?,
@@ -358,9 +361,9 @@ async fn an_upgraded_tree_and_a_fresh_one_of_the_same_entries_are_one() -> anyho
 async fn entries(tree: &Corpus, store: &Blocks) -> anyhow::Result<Vec<(Key, State<Datum>)>> {
     let [all] = full_scope();
     let stream = tree.stream_range(all, store);
-    futures_util::pin_mut!(stream);
+    pin_mut!(stream);
     let mut entries = Vec::new();
-    while let Some(entry) = futures_util::StreamExt::next(&mut stream).await {
+    while let Some(entry) = stream.next().await {
         let entry = entry?;
         entries.push((entry.key, entry.value));
     }
