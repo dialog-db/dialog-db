@@ -1081,7 +1081,7 @@ mod tests {
             of: of.parse().unwrap(),
             is,
         };
-        let (four, near) = (Value::UnsignedInt(4), Value::Float(4.3));
+        let (four, near) = (Value::UnsignedInt(4), Value::Float(4.0));
         let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
         let mut tree = Corpus::empty_in(test_subject());
         let mut delta = ArchiveDelta::zero();
@@ -1109,7 +1109,7 @@ mod tests {
         let retract = |is: &Value| Instruction::Retract(count(of, is.clone()));
         let assert = |cardinality| Instruction::Assert(count(of, four.clone()), cardinality);
         let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
-        // The newest claim, 4.3, reads as the 4 written.
+        // The newest claim, 4.0, is the number written.
         let batch = BufferedBatch::apply_telling(
             &SpineSlot::new(),
             &tree,

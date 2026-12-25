@@ -415,8 +415,8 @@ impl Deferred<'_> {
             )
             .await?;
         // What each cell settles to, over what the tree made of its other
-        // writes: a value it is settled to retract, which reads as the one
-        // written (4.3 as 4) or was kept in its place, and the value the tree
+        // writes: a value it is settled to retract, which is the number
+        // written (4.0 for 4) or was kept in its place, and the value the tree
         // did nothing for. A retraction the tree made already does nothing.
         let mut landing = Vec::new();
         for Fact { the, of, .. } in &asked {
@@ -1395,12 +1395,11 @@ impl Cell {
                 let newest = self
                     .newest(value)
                     .map(|newest| (newest.value.clone(), newest.stands_at(edition)));
-                // The newest claim reads as the written value already,
-                // through the lens of its type (see `Value::reads_as`), as
-                // 4.3 does for the integer 4. Where a read returns it, the
-                // write changes nothing. Where a rule raised, what a read
-                // returns is not known, and the write lands (see
-                // [`Concluded`]).
+                // The newest claim is of the written value's number already,
+                // in whatever type, as 4.0 is of the integer 4 and 4.3 is
+                // not (#1145). Where a read returns it, the write changes
+                // nothing. Where a rule raised, what a read returns is not
+                // known, and the write lands (see [`Concluded`]).
                 if let Some((newest, committed)) = &newest
                     && newest.reads_as(value)
                 {

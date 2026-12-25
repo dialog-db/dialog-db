@@ -40,6 +40,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Value;
+use crate::matching::as_read;
+use crate::type_system::Type as Kind;
 
 /// A selective aggregator a concept field reads its claims with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -90,6 +92,36 @@ impl Selective {
         incumbent: Contender<'_>,
     ) -> bool {
         match self.order(listed, candidate.0, incumbent.0) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => Cardinality::newer(candidate, incumbent),
+        }
+    }
+
+    /// [`prefers`](Self::prefers) between two values held as stored, where
+    /// `declared`, if any, is the type that reads them: it is what they read
+    /// as that is ranked. Where that does not decide, as between a `1` and a
+    /// `1.5` that `natural` reads as one, the claims held do, by standing and
+    /// then by the hash of the value held, as a scan of stored claims elects.
+    // Inlined into each fold and pick, as `prefers` was: it is asked for
+    // every claim but the first of a cell.
+    #[inline(always)]
+    pub(crate) fn prefers_as(
+        self,
+        listed: &[Value],
+        declared: Option<&Kind>,
+        candidate: Contender<'_>,
+        incumbent: Contender<'_>,
+    ) -> bool {
+        // `last` ranks no value, so it reads none.
+        let Some(kind) = declared.filter(|_| self != Selective::Last) else {
+            return self.prefers(listed, candidate, incumbent);
+        };
+        match self.order(
+            listed,
+            &as_read(Some(kind), candidate.0),
+            &as_read(Some(kind), incumbent.0),
+        ) {
             Ordering::Greater => true,
             Ordering::Less => false,
             Ordering::Equal => Cardinality::newer(candidate, incumbent),

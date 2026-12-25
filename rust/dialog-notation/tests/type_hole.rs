@@ -452,19 +452,34 @@ async fn it_reads_an_unnarrowed_hole_as_stored() -> Result<()> {
     Ok(())
 }
 
-/// Pins today's lens, which #1071 leaves alone (the open question of
-/// milestone 1.2 on reads that round down): a relation of no declared
-/// type holding `2.5`, read through a variable an integer read narrows,
-/// is seen as the guide's lens sees it, `2`.
+/// A relation of no declared type holding `2.5`, read through a variable
+/// an integer read narrows, is read as the integer `2` (a type's view
+/// rounds down, R69), in either premise order: a value the integer read
+/// binds is found among the stored numbers the narrowed read reads as it,
+/// so the join holds of `2.5` and `2` whichever read binds `?v` first,
+/// and whatever the variables are named.
 #[dialog_common::test]
 async fn it_reads_a_fraction_through_an_integer_narrowed_hole_as_the_lens_does() -> Result<()> {
-    let mut notebook = notebook(&[
-        ("xyz.a/any", "x:1", Value::Float(2.5)),
-        ("xyz.r/i", "y:1", Value::SignedInt(2)),
-    ])
-    .await?;
-    let rows = answered(&mut notebook, "(select (?p :a/any ?v) (?q :r/i ?v))").await?;
-    assert_eq!(named(&rows), set(&["x:1"]), "{rows:?}");
+    for (body, head) in [
+        ("(?p :a/any ?v) (?q :r/i ?v)", "?p :h/v* ?q"),
+        ("(?q :r/i ?v) (?p :a/any ?v)", "?p :h/v* ?q"),
+        ("(?a :a/any ?n) (?b :r/i ?n)", "?a :h/v* ?b"),
+        ("(?b :r/i ?n) (?a :a/any ?n)", "?a :h/v* ?b"),
+    ] {
+        let mut notebook = notebook(&[
+            ("xyz.a/any", "x:1", Value::Float(2.5)),
+            ("xyz.r/i", "y:1", Value::SignedInt(2)),
+        ])
+        .await?;
+        let (_, said) = notebook.submit("(claim (:h/v* any) :xyz.h/v)").await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let (_, said) = notebook
+            .submit(&format!("(deduce ({head}) {body})"))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let rows = answered(&mut notebook, "(select (?p :h/v* ?q))").await?;
+        assert_eq!(rows, ["(x:1 :h/v* y:1)"], "{body}");
+    }
     Ok(())
 }
 

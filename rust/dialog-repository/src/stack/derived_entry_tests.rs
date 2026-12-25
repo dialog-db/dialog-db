@@ -462,9 +462,9 @@ async fn it_withdraws_the_claim_under_a_derived_one_on_the_filesystem() -> Resul
     withdraws_the_claim_under_a_derived_one(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// A number written over another that reads as it, under a newer one a rule
-/// concludes, replaces it: 4 over 4.3 leaves 4 alone.
-async fn replaces_a_number_that_reads_alike<S: PeerSpace>(
+/// A number written over the same number in another type, under a newer one a
+/// rule concludes, replaces it: 4 over 4.0 leaves the integer alone.
+async fn replaces_a_number_of_another_type<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
@@ -476,7 +476,7 @@ async fn replaces_a_number_that_reads_alike<S: PeerSpace>(
         AttributeStatement {
             the: Relation::from(cell.relation()?),
             of: entity("doc:1"),
-            is: Value::Float(4.3),
+            is: Value::Float(4.0),
             cardinality: Some(Cardinality::One),
         }
         .assert(&mut near);
@@ -490,15 +490,15 @@ async fn replaces_a_number_that_reads_alike<S: PeerSpace>(
 }
 
 #[dialog_common::test]
-async fn it_replaces_a_number_that_reads_alike() -> Result<()> {
-    replaces_a_number_that_reads_alike(test_session_with_peer().await).await
+async fn it_replaces_a_number_of_another_type() -> Result<()> {
+    replaces_a_number_of_another_type(test_session_with_peer().await).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_replaces_a_number_that_reads_alike_on_the_filesystem() -> Result<()> {
+async fn it_replaces_a_number_of_another_type_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
-    replaces_a_number_that_reads_alike(filesystem_session_with_peer(root.path()).await?).await
+    replaces_a_number_of_another_type(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// A rule's write into a layer that holds the value already, under a newer

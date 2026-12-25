@@ -869,10 +869,9 @@ impl Selector<Constrained> {
             self.value_lower = None;
             self.value_upper = None;
         }
-        // In the band an exact number is the range of that one number, read
-        // through the lens of its type like any bound: `is(4)` as an integer
-        // finds the stored 4, 4.0 and 4.3 (which the lens reads as 4), and
-        // `is(4.0)` finds the number 4 alone. The per-type bands key each
+        // In the band an exact number is the range of that one number,
+        // compared as it is: `is(4)` finds the stored 4 and 4.0, whatever
+        // their types, and not 4.3 (#1145). The per-type bands key each
         // type apart, so there the exact value stays a key.
         if manifest.value_encoding == crate::NUMBER_BAND
             && self
@@ -881,10 +880,13 @@ impl Selector<Constrained> {
                 .is_some_and(|value| value.data_type().is_number())
             && let Some(value) = self.value.take()
         {
+            // A decimal written with places reads the stored numbers through
+            // them (R69): its range is the one its places read as it.
+            let across = !matches!(value.lens(), ValueDataType::DecimalPlaces(_));
             let bound = ValueBound {
                 value,
                 inclusive: true,
-                across: false,
+                across,
                 narrowing: false,
                 encoded: None,
             };
