@@ -405,7 +405,7 @@ pub enum TypeError {
     /// anywhere but under a run of a set in what it concludes: see
     /// [`CollectedError`](crate::rule::collected::CollectedError).
     #[error(transparent)]
-    Collected(#[from] crate::rule::collected::CollectedError),
+    Collected(#[from] CollectedError),
 
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
