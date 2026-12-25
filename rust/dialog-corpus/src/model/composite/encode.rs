@@ -198,8 +198,11 @@ impl Own {
     }
 }
 
-/// Writes a composite in time proportional to its bytes, but for the
-/// logarithm that sorting costs.
+/// Writes a composite for its depth times its bytes at worst, which is at
+/// most [`MAX_DEPTH`] times them. Do not count on less: the cost of nearly
+/// every value is that of its bytes, and of the logarithm that sorting costs,
+/// and a value can be made that costs the bound, over [`ONE_BYTE_ATOMS`]
+/// atoms (see below).
 ///
 /// Two composites beside each other in a set, or under one key, are ordered
 /// by the canonical bytes each has on its own, so by its own table and not
@@ -214,6 +217,7 @@ impl Own {
 ///   [`ONE_BYTE_ATOMS`] atoms every table gives the same ones. Past that a
 ///   composite is measured again only where one beside it holds exactly the
 ///   atoms it holds, and they are not the atoms it was last measured with.
+///   That can be so at every level, and is the bound above.
 struct Encoder<'a> {
     /// Every atom, in order.
     atoms: Vec<&'a [u8]>,

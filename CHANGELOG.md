@@ -26,8 +26,8 @@ levels. The two are now compared part by part, as far as they agree.
 
 What this changes for you:
 
-- Making, comparing and reading a composite takes time in proportion to its
-  bytes. The most a value was made to cost is that once for each level.
+- Making, comparing and reading a composite takes at most its depth times its
+  bytes. Nearly every value takes its bytes alone, whatever its depth.
 - A set of many composites is made several times as fast.
 - A composite read from JSON is written once, not again for each level.
 - The bytes, the order and the reference of every composite are as before, and
