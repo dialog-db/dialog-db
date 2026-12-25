@@ -313,6 +313,7 @@ impl Error {
             Error::SaidType(key, takes, value) => Error::SaidType(key, takes, say(&value)),
             Error::SaidTwice(key) => Error::SaidTwice(key),
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
+            Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -682,6 +683,17 @@ pub struct Derived {
     pub reads: Vec<String>,
 }
 
+/// How to say a second value of the relation of `key`, written without its
+/// `@`, that has no star: one of the notation's own, with no namespace, is
+/// said once of a form.
+fn again(key: &str) -> String {
+    if key.contains('/') {
+        format!("a relation that holds several is starred, `@{key}* …, …`")
+    } else {
+        format!("write the form once for each `@{key}`")
+    }
+}
+
 /// What [`Error::Derived`] says.
 fn derived(derived: &Derived) -> String {
     let instead = match derived.reads.as_slice() {
@@ -847,8 +859,8 @@ pub enum Error {
     /// A second value of a relation said of a form whose key, as written
     /// without its `@`, has no star.
     #[error(
-        "`@{0}` is given a second value, and holds one: a relation that holds several is \
-         starred, `@{0}* …, …`"
+        "`@{0}` is given a second value, and holds one: {advice}",
+        advice = again(.0)
     )]
     SaidTwice(String),
     /// A relation, `@key` as written, that is said of no definition: it is
@@ -860,6 +872,14 @@ pub enum Error {
          is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
+    /// A rule given a name among its parts, `:name :app.todo/flip`, the
+    /// name as written: a rule's name is no part of what it is, and is
+    /// said of it, `@name :app.todo/flip`.
+    #[error(
+        "`:name {0}` is no part of a rule: what a rule is called is said of its form, a \
+         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+    )]
+    NameWithin(String),
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
@@ -1323,7 +1343,7 @@ pub enum Error {
     /// comes to hold, so it reads it there.
     #[error(
         "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
-         relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
+         relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
     /// An effect's trigger, its `:on` as written, that its premises read
@@ -1337,25 +1357,24 @@ pub enum Error {
          #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
     )]
     EntryTrigger(String),
-    /// An effect's `:on` or `:name` that names no relation, or a `:name` of
-    /// any other rule that is no keyword: the key and
-    /// the value, as written. An effect fires on a relation and is called
-    /// by a relation's name, `domain/name`.
+    /// An effect's `:on` that names no relation, or a `:name` of a `deduce`
+    /// that is no keyword: the key and the value, as written. An effect
+    /// fires on a relation, `domain/name`.
     #[error(
-        "`:{0} {1}` names no relation: an effect fires on a relation and is called by a \
-         relation's name, `:app.todo/flip`"
+        "`:{0} {1}` names no relation: an effect fires on a relation, `:on :app.todo/toggle`, \
+         and a `deduce` is named by the one it derives into"
     )]
     Unnamed(String, String),
     /// Attributes written on a form, beside its facts, that nothing reads
     /// there, `(assert (todo:1 :todo/title "milk") :in :session)` or
     /// `(induce {:when … :assert … :in :session})`: their names, `:in`, in
-    /// order. A rule that writes is called by its `:name` and fires on its
-    /// `:on`; a write is neither, and a fact's layer is part of the fact.
+    /// order. A rule that writes fires on its `:on`; a write is no rule, and
+    /// a fact's layer is part of the fact.
     #[error(
         "{attributes} is written on a form, beside its facts, where nothing reads it: a layer \
          is written inside the fact, `(assert (todo:1 :todo/title \"milk\" :in :session))`, \
          and what a form itself takes is a `:description` that is text and, where it is a \
-         rule that writes, a `:name` and an `:on`",
+         rule that writes, an `:on`",
         attributes = .0.join(" and ")
     )]
     Unread(Vec<String>),
@@ -1386,7 +1405,7 @@ pub enum Error {
     #[error(
         "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
          writes once: write what is written when a fact comes to hold as an effect, \
-         `(effect (?todo :todo/toggle! {{}}) :name :app.todo/flip premise… (assert (?todo \
+         `(effect (?todo :todo/toggle! {{}}) @name :app.todo/flip premise… (assert (?todo \
          :todo/status ?next)))`"
     )]
     PremisedWrite(String),

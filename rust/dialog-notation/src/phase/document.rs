@@ -1282,15 +1282,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             );
             continue;
         }
-        // `(retract (effect :todo/toggle! :name :app.todo/flip))`: the
+        // `(retract (effect :todo/toggle! @name :app.todo/flip))`: the
         // effects stored on the trigger under the name are revoked where
         // the document is applied, the trigger resolved here.
-        if tree.applies() == Some("retract")
-            && let Some(operand) = tree.operand()
-            && operand.terms.is_empty()
-            && let [effect] = operand.items.as_slice()
-            && effect.applies() == Some(EFFECT)
-        {
+        if let Some(effect) = revoking(tree) {
             match revoked(effect, relations) {
                 Ok(revoke) => {
                     phased.primitive.insert(at, vec![revoke]);
@@ -1406,15 +1401,32 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     phased
 }
 
-/// The word of an effect: `(effect head :name … premise… (assert …))`
-/// defines one (`prelude.clj`), and `(retract (effect trigger :name …))`
+/// The word of an effect: `(effect head @name … premise… (assert …))`
+/// defines one (`prelude.clj`), and `(retract (effect trigger @name …))`
 /// revokes the effects stored on a trigger under a name.
 pub(crate) const EFFECT: &str = "effect";
 
-/// The primitive form of `(retract (effect :todo/toggle! :name
+/// The effects `tree` revokes, `(effect trigger @name …)`, where it is
+/// their retraction, `(retract (effect trigger @name …))`, with or
+/// without what is said of them.
+pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
+    let operand = tree
+        .operand()
+        .filter(|operand| tree.applies() == Some("retract") && operand.terms.is_empty())?;
+    let [effect] = operand.items.as_slice() else {
+        return None;
+    };
+    let form = match effect {
+        Syntax::Said(form, _) => form,
+        form => form,
+    };
+    (form.applies() == Some(EFFECT)).then_some(effect)
+}
+
+/// The primitive form of `(retract (effect :todo/toggle! @name
 /// :app.todo/flip))`, `effect` its operand: the revoke of every effect
-/// stored firing on the trigger whose body calls it the name, or, of
-/// `:name _`, of every effect on the trigger
+/// stored firing on the trigger that is called the name, or, of `@name
+/// _`, of every effect on the trigger
 /// ([`Step::Revoke`](crate::Step::Revoke)). The trigger is written as an
 /// effect's head writes it and resolved through the claims of `relations`
 /// to the attribute an effect is stored firing on; one written in full,
@@ -1427,20 +1439,38 @@ pub(crate) const EFFECT: &str = "effect";
 /// so such a trigger is revoked by the attribute written in full.
 fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`, or every effect on a trigger by `:name _`";
-    let operand = effect.operand().filter(|operand| operand.terms.is_empty());
-    let Some([trigger, key, name]) = operand.map(|operand| operand.items.as_slice()) else {
-        return Err((
-            Vec::new(),
-            Error::Refused(format!("{effect} revokes no effect: {shape}")),
-        ));
+                 :todo/toggle! @name :app.todo/flip))`, or every effect on a trigger by `@name _`";
+    let refused = |path| {
+        let error = Error::Refused(format!("{effect} revokes no effect: {shape}"));
+        Err((path, error))
     };
-    if key.as_label() != Some("name") {
-        return Err((
-            vec![Segment::Item(1)],
-            Error::Refused(format!("{effect} revokes no effect: {shape}")),
-        ));
-    }
+    let (form, said) = match effect {
+        Syntax::Said(form, said) => (&**form, said.as_slice()),
+        form => (form, [].as_slice()),
+    };
+    let operand = form.operand().filter(|operand| operand.terms.is_empty());
+    let trigger = match operand.map(|operand| operand.items.as_slice()) {
+        Some([trigger]) => trigger,
+        // The name as it was written while it was part of the effect.
+        Some([_, key, name]) if key.as_label() == Some("name") => {
+            return Err((vec![Segment::Item(1)], Error::NameWithin(name.to_string())));
+        }
+        _ => return refused(Vec::new()),
+    };
+    let [said] = said else {
+        if said.is_empty() {
+            let error = Error::Refused(format!(
+                "{effect} revokes no effect, as it does not say which: `@name :app.todo/flip` takes \
+                 those of the name on the trigger, `@name _` every one on it, and `(retract \
+                 rule:…)` one by its entity, whether or not it has a name"
+            ));
+            return Err((Vec::new(), error));
+        }
+        return refused(Vec::new());
+    };
+    let ("name", [name]) = (said.key.as_str(), said.values.as_slice()) else {
+        return refused(vec![Segment::Said(0, 0)]);
+    };
     let Some(written) = trigger.as_label() else {
         return Err((
             vec![Segment::Item(0)],
@@ -1474,13 +1504,12 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     let name = match name {
         Syntax::Blank => Syntax::Blank,
         named => match named.as_label() {
-            Some(label) if label.parse::<dialog_query::attribute::Relation>().is_ok() => {
-                super::keyword(label)
-            }
-            _ => {
+            Some(label) => super::keyword(label),
+            None => {
+                let takes = crate::relate::NAME_TAKES;
                 return Err((
-                    vec![Segment::Item(2)],
-                    Error::Unnamed("name".into(), named.to_string()),
+                    vec![Segment::Said(0, 0)],
+                    Error::SaidType("name".into(), takes, named.to_string()),
                 ));
             }
         },

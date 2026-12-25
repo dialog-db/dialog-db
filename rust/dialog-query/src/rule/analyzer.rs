@@ -300,12 +300,11 @@ impl AnalyzedRule {
         Ok(Some(analysis))
     }
 
-    /// This analysis with its rule called and triggered as `label` says;
-    /// `None` when it is so already. Each is a relation's name, and only
-    /// a rule its writer compiles, whose head is a set of writes, has
-    /// one.
+    /// This analysis with its rule triggered as `label` says; `None` when
+    /// it is so already. The trigger is a relation's name, and only a rule
+    /// its writer compiles, whose head is a set of writes, has one.
     pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
-        for name in label.name.iter().chain(label.trigger.iter()) {
+        if let Some(name) = &label.trigger {
             name.parse::<Relation>()
                 .map_err(|_| TypeError::InvalidAttributeSyntax {
                     actual: name.clone(),
@@ -317,8 +316,7 @@ impl AnalyzedRule {
             .filter(|identity| identity.writes.is_some())
         else {
             return Err(TypeError::TypeInference {
-                reason: "only a rule whose head is a set of writes is named as an effect"
-                    .to_string(),
+                reason: "only a rule whose head is a set of writes fires as an effect".to_string(),
             });
         };
         if identity.label == label {

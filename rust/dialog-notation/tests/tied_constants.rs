@@ -68,7 +68,7 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         format!("(deduce (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
                         format!("(concept (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
                         format!(
-                            "(effect (?t :c/go ?g) :name :app/e (?t :c/v ?v) {tie}
+                            "(effect (?t :c/go ?g) @name :app/e (?t :c/v ?v) {tie}
                                (assert (?t :out/effect* ?v)))"
                         ),
                         format!(
@@ -122,7 +122,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(CLAIMS).await?;
                 for line in [
-                    format!("(effect {head} :name :app/e {tie} (assert (?t :out/head* true)))"),
+                    format!("(effect {head} @name :app/e {tie} (assert (?t :out/head* true)))"),
                     format!("(assert (t:1 :c/v {constant})) (assert (t:1 :c/v {beside}))"),
                 ] {
                     notebook.submit(&line).await?;
@@ -149,7 +149,7 @@ fn rules(body: &str) -> [String; 4] {
     [
         format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
         format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
-        format!("(effect (?t :c/go ?g) :name :app/e {body} (assert (?t :out/effect* true)))"),
+        format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
 }
