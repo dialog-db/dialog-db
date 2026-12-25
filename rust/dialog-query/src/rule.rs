@@ -891,6 +891,7 @@ fn compile_rule_as<T: Compile>(
     if let Some(field) = stray {
         return Err(TypeError::UnknownField { field });
     }
+    canonical::reserved_in_premises(written.as_deref().unwrap_or(&analysis.premises))?;
     if shaped {
         canonical::reserved(&conclusion)?;
     }

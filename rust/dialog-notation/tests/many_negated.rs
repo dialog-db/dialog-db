@@ -1,0 +1,430 @@
+//! An `unless` drops the rows it drops however many rows it is asked of.
+//! Over many, the engine reads what the `unless` names once, for all of
+//! them; over few, once for each. The layer a row is read in decides what
+//! a read answers, so the one read is given it too, and a value a row has
+//! absent is matched by nothing in either; one number is one number in
+//! both, whatever type it is read as (#1437).
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use dialog_notation::live::Live;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// Things to answer: 15 are checked one by one, 16 and more by one read.
+const COUNTS: [usize; 4] = [15, 16, 17, 60];
+
+const CLAIMS: &str = "(claim (:g/a natural) :xyz.g/a) (claim (:g/mark text) :xyz.g/mark)
+    (claim (:g/next* entity) :xyz.g/next) (claim (:g/none text) :xyz.g/none)
+    (claim (:g/one any) :xyz.g/one) (claim (:g/two any) :xyz.g/two)
+    (claim (:d/marked* text) :xyz.d/marked) (claim (:d/plain* text) :xyz.d/plain)
+    (claim (:d/reach* entity) :xyz.d/reach)";
+
+/// The rows `select` answers over `rules`, of `count` things `e:0` on.
+/// Each has its number under `:g/a`, in memory and in the session. In
+/// turn, a thing is marked in the session, in both layers, or in neither;
+/// one that is marked holds its number under `:g/two` too.
+///
+/// The read is kept from before the facts, and polled before the marks and
+/// after them: it holds the rows a fresh read answers.
+async fn answered(rules: &str, select: &str, count: usize) -> Result<BTreeSet<String>> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(rules).await?;
+    let (mut numbers, mut marks) = (String::new(), String::new());
+    for at in 0..count {
+        numbers += &format!("(assert (e:{at} :g/a {at})) (assert (e:{at} :g/a {at} :in :session))");
+        numbers += &format!("(assert (e:{at} :g/one {at}))");
+        if at % 3 != 2 {
+            marks += &format!("(assert (e:{at} :g/two {at}))");
+            marks += &format!(
+                r#"(assert (e:{at} :g/mark "x" :in :session)) (assert (e:{at} :g/next* e:{at} :in :session))"#
+            );
+        }
+        if at % 3 == 1 {
+            marks += &format!(r#"(assert (e:{at} :g/mark "x"))"#);
+        }
+    }
+
+    let query = notebook.select(select)?;
+    let mut kept = Live::new(notebook.branch.clone()).standing(query)?;
+    let mut held = BTreeSet::new();
+    for facts in ["", &numbers, &marks] {
+        notebook.submit(facts).await?;
+        if let Some(rows) = kept.poll(&notebook.operator).await? {
+            held = rows.iter().map(|row| row.to_string()).collect();
+        }
+    }
+    let fresh: BTreeSet<String> = notebook.submit(select).await?.0.into_iter().collect();
+    assert_eq!(held, fresh, "{select} of {count}, kept and fresh");
+    Ok(fresh)
+}
+
+/// Asserts that `select` over `rules` answers `row` of each thing `kept`
+/// keeps, by its number, however many things there are.
+async fn answers(
+    rules: &str,
+    select: &str,
+    row: impl Fn(usize) -> String,
+    kept: impl Fn(usize) -> bool,
+) -> Result<()> {
+    for count in COUNTS {
+        let expected: BTreeSet<String> = (0..count).filter(|at| kept(*at)).map(&row).collect();
+        assert_eq!(
+            answered(rules, select, count).await?,
+            expected,
+            "{rules} {select} of {count}"
+        );
+    }
+    Ok(())
+}
+
+const MARKED: &str = r#"(deduce (?x :d/marked* "x") (?x :g/mark _ :in _))"#;
+
+fn shown(at: usize) -> String {
+    format!("(e:{at} :k/row* {{:v {at}}})")
+}
+
+fn numbered(at: usize) -> String {
+    format!("(e:{at} :g/a {at})")
+}
+
+/// What a rule deduces from a premise read in every layer, under the
+/// `unless` of a concept that names no layer.
+#[dialog_common::test]
+async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
+    let rules = format!(
+        "{MARKED} (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))"
+    );
+    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+}
+
+/// Below a second `unless`, a row that is not dropped where it should be
+/// drops another that should be kept.
+#[dialog_common::test]
+async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
+    let rules = format!(
+        r#"{MARKED} (deduce (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
+           (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
+    );
+    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
+}
+
+/// What a rule that reads itself reaches through every layer.
+#[dialog_common::test]
+async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
+    let rules = "(deduce (?x :d/reach* ?y) (?x :g/next* ?y :in _))
+                 (deduce (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
+                 (concept (?x :k/row* {:v ?v}) (?x :g/a ?v) (unless (?x :d/reach* _)))";
+    answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+}
+
+/// An `unless` that reads in the layer each row was read in drops a row
+/// only for what that layer answers, and for all it answers: a value two
+/// layers hold drops the rows of both, and what a rule deduces from every
+/// layer drops the rows of each. A row says no layer, so a thing is
+/// answered while either of its rows is kept.
+#[dialog_common::test]
+async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
+    let stored = "(select (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
+    answers("", stored, numbered, |at| at % 3 != 1).await?;
+    let deduced = "(select (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
+    answers(MARKED, deduced, numbered, |at| at % 3 == 2).await
+}
+
+/// A value that is absent is matched by nothing, also where it is absent
+/// in every row: the `unless` drops no row for it.
+#[dialog_common::test]
+async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
+    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
+    answers("", absent, numbered, |_| true).await?;
+    let absent = "(select (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+    answers("", absent, numbered, |_| true).await
+}
+
+/// A number an `unless` reads by a type is the row's own number, held as
+/// another type.
+#[dialog_common::test]
+async fn it_drops_a_number_read_as_another_type() -> Result<()> {
+    let row = |at: usize| format!("(e:{at} :g/one {at})");
+    for kind in ["?v", "(natural ?v)", "(integer ?v)", "(float ?v)"] {
+        let read = format!("(select (?x :g/one ?v) (unless (?x :g/two {kind})))");
+        answers("", &read, row, |at| at % 3 == 2).await?;
+    }
+    Ok(())
+}
+
+/// A type of number, and one of it, written, for a row.
+type Held = (&'static str, fn(usize) -> String);
+
+/// How the types a number is held as write the number `at`, or one that
+/// only a coarser type reads as it.
+const HELD: [Held; 11] = [
+    ("natural", |at| format!("{at}")),
+    ("integer", |at| format!("{at}")),
+    ("integer", |at| format!("-{at}")),
+    ("float", |at| format!("{at}.0")),
+    ("float", |at| format!("{at}.5")),
+    ("natural8", |at| format!("{at}")),
+    ("float32", |at| format!("{at}.0")),
+    ("float32", |at| format!("{at}.1")),
+    ("any", |at| format!("{at}")),
+    ("any", |at| format!("-{at}")),
+    ("any", |at| format!("{at}.5")),
+];
+
+/// What an `unless` drops of 15 things it drops of the same 15 beside a
+/// sixteenth, for each two types a number is held as, one or many of it,
+/// read as it is, by a type, or through a rule.
+#[dialog_common::test]
+async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
+    const FEW: usize = 15;
+    let mut dropped = 0;
+    for (row, row_is) in HELD {
+        for (named, named_is) in HELD {
+            for many in ["", "*"] {
+                let rules = format!(
+                    "(claim (:u/n{many} {row}) :xyz.u/n) (claim (:u/m{many} {named}) :xyz.u/m)
+                     (claim (:u/k* any) :xyz.u/k) (claim (:u/r* any) :xyz.u/r)
+                     (claim (:u/s* any) :xyz.u/s) (deduce (?x :u/r* ?v) (?x :u/m{many} ?v))
+                     (deduce (?x :u/s* ?v) (?x :u/m{many} ?v) (?x :u/k* ?v))"
+                );
+                let reads = [
+                    format!(":u/m{many} ?v"),
+                    format!(":u/m{many} (natural ?v)"),
+                    format!(":u/m{many} (integer ?v)"),
+                    format!(":u/m{many} (float ?v)"),
+                    ":u/r* ?v".to_string(),
+                    ":u/s* ?v".to_string(),
+                ];
+                let mut answers: Vec<Vec<BTreeSet<String>>> = Vec::new();
+                for count in [FEW, FEW + 1] {
+                    let mut notebook = Notebook::open().await?;
+                    notebook.submit(&rules).await?;
+                    let mut facts = String::new();
+                    for at in 1..=count {
+                        facts += &format!("(assert (e:{at} :u/n{many} {}))", row_is(at));
+                        if at % 3 != 0 {
+                            facts += &format!("(assert (e:{at} :u/m{many} {}))", named_is(at));
+                            facts += &format!("(assert (e:{at} :u/k* {at}.7))");
+                        }
+                    }
+                    notebook.submit(&facts).await?;
+                    let mut answered = Vec::new();
+                    for read in &reads {
+                        let select = format!("(select (?x :u/n{many} ?v) (unless (?x {read})))");
+                        // A type that reads none of what is held is refused.
+                        let Ok((rows, ..)) = notebook.submit(&select).await else {
+                            answered.push(BTreeSet::new());
+                            continue;
+                        };
+                        let last = format!("(e:{} ", FEW + 1);
+                        answered.push(
+                            rows.into_iter()
+                                .filter(|row| !row.starts_with(&last))
+                                .collect(),
+                        );
+                    }
+                    answers.push(answered);
+                }
+                for ((read, few), more) in reads.iter().zip(&answers[0]).zip(&answers[1]) {
+                    assert_eq!(
+                        few,
+                        more,
+                        "{row} {} unless {read} {named} {}",
+                        row_is(1),
+                        named_is(1)
+                    );
+                    dropped += usize::from(!few.is_empty() && few.len() < FEW);
+                }
+            }
+        }
+    }
+    assert!(
+        dropped > 100,
+        "an `unless` drops rows in {dropped} of the reads"
+    );
+    Ok(())
+}
+
+/// A small deterministic generator (xorshift64).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % bound
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+const RANDOM: &str = "(claim (:h/n any) :xyz.h/n) (claim (:h/w any) :xyz.h/w)
+    (claim (:h/m* any) :xyz.h/m) (claim (:h/o any) :xyz.h/o)
+    (claim (:h/p any) :xyz.h/p) (claim (:h/q any) :xyz.h/q)
+    (claim (:h/d* any) :xyz.h/d) (claim (:h/e* any) :xyz.h/e)
+    (claim (:h/log* {text any}) :xyz.h.log)
+    (concept (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
+    (concept (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
+    (deduce (?x :h/d* ?v) (?x :h/m* ?v :in _))
+    (deduce (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
+
+/// The facts of up to 40 things: few numbers, held as several types, in
+/// memory, in the session or in both, and each absent from some things.
+/// `:h/o` is there for all, for half or for none.
+fn random_facts(rng: &mut Rng, things: usize) -> String {
+    const NUMBERS: [&str; 9] = ["1", "2", "3", "1.0", "2.0", "1.5", "-1", "-1.0", "3"];
+    let numbers = match rng.below(4) {
+        0 => &["3", "3.0", "3", "3.5"][..],
+        _ => &NUMBERS[..],
+    };
+    let held = rng.below(3);
+    let mut facts = String::new();
+    for at in 0..things {
+        for (name, of) in [
+            ("n", 8),
+            ("w", 5),
+            ("m*", 5),
+            ("m*", 3),
+            ("o", 4 * held),
+            ("p", 6),
+            ("q", 6),
+            ("log*", 5),
+        ] {
+            if rng.below(8) >= of {
+                continue;
+            }
+            let mut is = rng.one(numbers).to_string();
+            if name == "log*" {
+                is = format!("{{\"{}\" {is}}}", rng.one(&["k", "j"]));
+            }
+            let layers = rng.one(&["m", "m", "s", "ms"]);
+            if layers.contains('m') {
+                facts += &format!("(assert (e:{at} :h/{name} {is}))");
+            }
+            if layers.contains('s') {
+                facts += &format!("(assert (e:{at} :h/{name} {is} :in :session))");
+            }
+        }
+    }
+    facts
+}
+
+/// The premises of a program: those that hold, and one or two `unless`
+/// asked of the rows they give, and what a concept over them shows. An
+/// `unless` of a record or of a key is of several premises, which a select
+/// takes and a rule refuses: `selects` says whether to write them.
+fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
+    let layer = rng.one(&["", "", " :in _", " :in ?l", " :in ?l", " :in :session"]);
+    let layered = layer == " :in ?l";
+    let mut premises = vec![format!("(?x :h/n ?v{layer})")];
+    let mut shows = vec![":v ?v"];
+    let mut terms = vec![
+        "?v",
+        "?v",
+        "_",
+        "3",
+        "(natural ?v)",
+        "(float ?v)",
+        "(integer ?v)",
+    ];
+    if layered {
+        shows.push(":l ?l");
+    }
+    if rng.below(2) == 0 {
+        premises.push("(?x :h/o (option ?o))".into());
+        shows.push(":o (option ?o)");
+        terms.extend(["?o"; 6]);
+    }
+    if rng.below(3) == 0 {
+        premises.push("(?x :h/w ?w)".into());
+        shows.push(":w ?w");
+        terms.extend(["?w"; 3]);
+    }
+    if rng.below(5) == 0 {
+        premises.push(format!("(?v = {})", rng.one(&["3", "3", "1.0", "-1"])));
+    }
+    let mut dropping = Vec::new();
+    for _ in 0..1 + rng.below(2) {
+        let (is, other) = (rng.one(&terms), rng.one(&terms));
+        let layer = match layered {
+            true => rng.one(&["", " :in ?l", " :in ?l", " :in _"]),
+            false => rng.one(&["", "", " :in _", " :in :session"]),
+        };
+        let read = match rng.below(if selects { 12 } else { 6 }) {
+            0 | 1 => format!("(?x :h/m* {is}{layer})"),
+            2 => format!("(?x :h/d* {is}{layer})"),
+            3 => format!("(?x :h/e* {is})"),
+            4 => format!("(_ :h/m* {is}{layer})"),
+            5 => format!("(?x :h/p {is}{layer})"),
+            6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
+            8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
+            _ => format!("(?x :h/log* {{\"k\" {is}}}{layer})"),
+        };
+        dropping.push(format!("(unless {read})"));
+    }
+    (premises.join(" "), dropping.join(" "), shows.join(" "))
+}
+
+/// Random programs over random facts: what the rows are asked together, the
+/// one read deciding from 16 on, is what they are asked thing by thing.
+#[dialog_common::test]
+async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Result<()> {
+    let mut dropping = 0;
+    for seed in 1..=12u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let things = 1 + rng.below(40);
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RANDOM).await?;
+        notebook.submit(&random_facts(&mut rng, things)).await?;
+        for nth in 0..8 {
+            let selects = nth % 2 == 0;
+            let (premises, unless, shows) = random_premises(&mut rng, selects);
+            let mut ask = format!("{premises} {unless}");
+            let mut all = premises.clone();
+            if !selects {
+                for (name, body) in [("row", &ask), ("all", &all)] {
+                    let rule = format!("(concept (?x :h/{name}{nth}* {{{shows}}}) {body})");
+                    notebook.submit(&rule).await?;
+                }
+                let read = match rng.below(4) {
+                    0 => format!("{{:v {}}}", rng.one(&["3", "1", "1.0", "-1"])),
+                    _ => "?r".to_string(),
+                };
+                ask = format!("(?x :h/row{nth}* {read})");
+                all = format!("(?x :h/all{nth}* {read})");
+            }
+            let all = notebook.submit(&format!("(select {all})")).await?.0.len();
+            let mut at_once = notebook.submit(&format!("(select {ask})")).await?.0;
+            let mut one_by_one = Vec::new();
+            for at in 0..things {
+                let one = ask.replace("?x", &format!("e:{at}"));
+                one_by_one.extend(notebook.submit(&format!("(select {one})")).await?.0);
+            }
+            at_once.sort();
+            one_by_one.sort();
+            assert_eq!(
+                at_once, one_by_one,
+                "seed {seed}, program {nth}, over {things} things: {ask}"
+            );
+            dropping += usize::from(all >= 16 && at_once.len() < all);
+        }
+    }
+    assert!(
+        dropping >= 12,
+        "{dropping} programs drop some of 16 rows or more"
+    );
+    Ok(())
+}
