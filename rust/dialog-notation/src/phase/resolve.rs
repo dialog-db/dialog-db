@@ -663,7 +663,7 @@ fn mistyped(
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, Role::Write).ok())
         else {
             continue;
         };
@@ -717,7 +717,7 @@ pub(crate) fn claim_of<'a>(
         return None;
     };
     relations
-        .fitting(relation.as_label()?, subject, &value, false)
+        .fitting(relation.as_label()?, subject, &value, Role::Read)
         .ok()
 }
 
@@ -892,7 +892,7 @@ fn written_types(core: &Core, sent: &[&Syntax], relations: &Relations) -> Demand
         let subject = subject.cloned().unwrap_or(Syntax::Blank);
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, &subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, &subject, &value, Role::Write).ok())
         else {
             continue;
         };
@@ -1479,7 +1479,7 @@ fn unusable_key(write: &Member, premises: &[Syntax], relations: &Relations) -> O
         return None;
     };
     let claim = relations
-        .fitting(relation.as_label()?, subject, &value, false)
+        .fitting(relation.as_label()?, subject, &value, Role::Read)
         .ok()?;
     let (Type::Keyed { .. }, Syntax::Map(entries)) = (&claim.value, &value) else {
         return None;
@@ -1562,7 +1562,7 @@ fn unclaimed(
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, Role::Read).ok())
             .filter(|claim| claim.concept)
         else {
             continue;
@@ -2419,7 +2419,7 @@ fn unlisted(
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, Role::Write).ok())
         else {
             continue;
         };
@@ -2722,7 +2722,7 @@ fn derivation(
     }
     let payload = &entries[payload_at].1;
     let claim = relations
-        .fitting(short, output, payload, false)
+        .fitting(short, output, payload, Role::Write)
         .map_err(|(_, error)| (member.written(&[]), error))?;
     let used = Use {
         name: keyword(short),
@@ -2875,7 +2875,7 @@ fn resolved(
         ));
     };
     let claim = relations
-        .fitting(name, subject, value, role == Role::Retract)
+        .fitting(name, subject, value, role)
         .map_err(|(part, error)| {
             let inside = match part {
                 Some(_) => value_at.clone(),
@@ -3112,7 +3112,9 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 /// What a write of `claim` must give: a record names every member not
 /// typed `(option …)`.
 fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(), Error> {
-    let (Type::Record(members), Syntax::Map(entries)) = (&claim.value, value) else {
+    // A definition of a concept no claim is written for has a shape of its
+    // own, whichever others are known.
+    let (Type::Record(members), Syntax::Map(entries)) = (claim.written(), value) else {
         return Ok(());
     };
     let named: Vec<&str> = entries.iter().filter_map(|(key, _)| member(key)).collect();
@@ -3524,7 +3526,7 @@ pub(crate) fn plain_holes(
             };
             relation
                 .as_label()
-                .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+                .and_then(|label| relations.fitting(label, subject, &value, Role::Read).ok())
                 .filter(|claim| matches!(claim.value, Type::Any))
                 .map(|_| name)
         })
@@ -3750,7 +3752,7 @@ fn lensed(
     }
     let hole = relation
         .as_label()
-        .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+        .and_then(|label| relations.fitting(label, subject, &value, Role::Read).ok())
         .is_some_and(|claim| matches!(claim.value, Type::Any));
     match premise {
         Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
@@ -3881,7 +3883,7 @@ pub(crate) fn tied_across_number_types(
         };
         relation
             .as_label()
-            .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+            .and_then(|label| relations.fitting(label, subject, &value, Role::Read).ok())
             .filter(|claim| matches!(claim.value, Type::Any))
             .map(|_| name)
     };
@@ -4292,7 +4294,7 @@ pub(super) fn typed_reads(
         }
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, Role::Read).ok())
         else {
             continue;
         };
@@ -4642,11 +4644,21 @@ fn claimed(
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, Role::Read).ok())
         else {
             continue;
         };
-        bind(&value, typed_by(claim), false, &mut known);
+        match (&value, typed_by(claim)) {
+            // A concept found by its rules, whose definitions are not here:
+            // each member read is of `any`, as in the document that defines
+            // it.
+            (Syntax::Map(entries), Type::Any) if claim.concept => {
+                for (_, value) in entries {
+                    bind(value, &Type::Any, false, &mut known);
+                }
+            }
+            (value, kind) => bind(value, kind, false, &mut known),
+        }
     }
     known
 }

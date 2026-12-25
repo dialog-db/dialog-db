@@ -38,6 +38,10 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claimed_names.rs"]
+mod claimed_names;
+#[path = "claimed_names_cost.rs"]
+mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collections.rs"]
@@ -82,6 +86,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "evaluation_trips.rs"]
+mod evaluation_trips;
 #[path = "every_place.rs"]
 mod every_place;
 #[path = "fallback_types.rs"]

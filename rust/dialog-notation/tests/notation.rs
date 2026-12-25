@@ -1017,7 +1017,8 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     use dialog_notation::{
-        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
+        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, StoredClaim,
+        phase::Claim,
     };
     let text = include_str!("fixtures/todo.clj");
     let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
@@ -1043,6 +1044,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
             .map_err(|(_, why)| why)?;
         expected.push(Declaration::Claim(DeclaredClaim {
+            stored: Box::new(StoredClaim::of(&claim)?),
             claim,
             description: description.map(str::to_string),
             source: source(at),

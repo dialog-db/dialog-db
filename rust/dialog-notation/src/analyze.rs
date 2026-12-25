@@ -737,6 +737,19 @@ impl Analyzer {
         &self.state.relations
     }
 
+    /// The relations, to supply claims to
+    /// ([`crate::phase::Relations::supply`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn relations_mut(&mut self) -> &mut crate::phase::Relations {
+        &mut self.state.relations
+    }
+
+    /// The rules about syntax in force: the prelude's and the documents'.
+    #[cfg(feature = "repository")]
+    pub(crate) fn syntax_rules(&self) -> &crate::phase::Rules {
+        &self.state.agreed
+    }
+
     pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
         &self.state.document_claims
     }
@@ -1269,6 +1282,21 @@ impl Analyzer {
                 .cloned()
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Forget the claim stored as `claim`, which the form `at` of the
+    /// document last analyzed retracts, unless a later form of it claims
+    /// it again.
+    pub(crate) fn unclaim(&mut self, claim: &dialog_corpus::Entity, at: usize) {
+        let entity = claim.to_string();
+        let again = self
+            .state
+            .document_claims
+            .iter()
+            .any(|(of, claim)| *of > at && claim.refers() == entity);
+        if crate::claimed::is_claim(claim) && !again {
+            self.state.relations.unclaim(&entity);
         }
     }
 

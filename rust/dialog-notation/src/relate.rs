@@ -5,12 +5,14 @@
 //! what the form is, so two forms that differ in it alone are one
 //! definition ([`take`]). Once the form is compiled, a fact is written
 //! for each value and each definition the form came to, on the entity the
-//! definition goes by: a rule's, a concept's, or a claim's attribute's.
+//! definition goes by: a rule's, a concept's, or a claim's
+//! ([`crate::StoredClaim`]).
 //!
 //! `@my/name v` is a fact a document may write, and is checked and
 //! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
 //! fact of `dialog.meta/name`, which the engine alone writes
-//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
+//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes. Said
+//! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
 //! is what a revoke finds an effect by ([`called`]).
@@ -143,9 +145,12 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
 /// written: a relation said of a form that gives no definition, a value
 /// that is none, and whatever an `assert` of the fact is refused for,
 /// with the definitions `analyzer` has. A form in `refused` is left out.
+/// `claims` are the claims among the definitions, as they are stored: a
+/// name said of one is one more it is stored under.
 pub(crate) fn relate(
     relations: &BTreeMap<usize, Vec<Said>>,
     defined: &BTreeMap<usize, BTreeSet<Entity>>,
+    claims: &BTreeMap<Entity, Value>,
     refused: &BTreeSet<usize>,
     analyzer: &Analyzer,
 ) -> (Vec<(usize, Step)>, Vec<Diagnostic>) {
@@ -179,13 +184,24 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
+                let claim = entities.iter().any(crate::claimed::is_claim);
                 match crate::form::said_key(&said.key)
-                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value)?)))
+                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claim)?)))
                 {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
-                        let the = the.clone();
-                        let (of, is) = (entity.clone(), is.clone());
-                        (at, Step::Relate(Meta { the, of, is }))
+                        let said = match (claims.get(entity), &is) {
+                            (Some(claim), Value::Entity(name)) if said.key == "name" => Meta {
+                                the: dialog_query::the!("dialog.claim/value").into(),
+                                of: name.clone(),
+                                is: claim.clone(),
+                            },
+                            _ => Meta {
+                                the: the.clone(),
+                                of: entity.clone(),
+                                is: is.clone(),
+                            },
+                        };
+                        (at, Step::Relate(said))
                     })),
                     Err(error) => {
                         diagnostics.push(Diagnostic::refused(Some(value.clone()), path(of), error));
@@ -309,9 +325,20 @@ pub(crate) fn called(is: &Value) -> Option<String> {
 
 /// The value `node` gives the relation `@key` of the notation's own:
 /// `@name` takes a keyword, which is kept as the entity `app/greet:`, and
-/// `@description` a text.
-fn typed(key: &str, node: &Syntax) -> Result<Value, Error> {
+/// `@description` a text. The name of a claim, `claims`, is another short
+/// name of it, so it is one a claim may have.
+fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     let is = constant(node)?;
+    let short = |name: &str| {
+        crate::phase::claim::bare(name) == name && !crate::phase::claim::attribute_shape(name)
+    };
+    if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
+        return Err(Error::SaidType(
+            key.to_string(),
+            "a short name on a claim, with no `*` and no `!`, `@name :todo/title`",
+            node.to_string(),
+        ));
+    }
     let takes = match (key, &is) {
         ("name", Value::Entity(_)) if called(&is).is_some() => return Ok(is),
         ("description", Value::String(_)) => return Ok(is),

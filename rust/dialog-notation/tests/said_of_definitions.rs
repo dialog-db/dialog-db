@@ -218,7 +218,9 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
         "(claim (:said/one any) :dialog.meta/name) (select (?d :said/one ?n))",
     )
     .await?;
-    assert_eq!(one.len(), 1, "{one:?}");
+    // The claim the document reads through has a name too: its own.
+    let of_the_rule = one.iter().filter(|row| row.starts_with("(rule:"));
+    assert_eq!(of_the_rule.count(), 1, "{one:?}");
     Ok(())
 }
 
