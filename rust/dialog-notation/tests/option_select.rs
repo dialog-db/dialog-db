@@ -7,6 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::{Analyzer, Error, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -169,6 +170,65 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
         );
         rows.sort();
         assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// A select whose first part may be missing answers as the same select
+/// with that part written later does: a row for each subject, with the
+/// fact or without it (#1124).
+#[dialog_common::test]
+async fn it_reports_a_first_read_that_may_be_missing() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (select, expected) in [
+        (
+            "(select (?p :a/n (option ?n)) (?p :a/t ?t))",
+            vec!["(z:1 :a/n 3)", "(z:2)"],
+        ),
+        (
+            "(select (?p :a/n (option ?n) :a/b (option ?b)) (?p :a/t ?t))",
+            vec!["(z:1 :a/n 3)", "(z:2)"],
+        ),
+        (
+            r#"(select (?p :a/n (option ?n)) (?p :a/t "two"))"#,
+            vec!["(z:2)"],
+        ),
+        (
+            "(select (?p :a/n (option ?n)) (?p :a/t ?t) (unless (?p :a/n 3)))",
+            vec!["(z:2)"],
+        ),
+        ("(select (z:2 :a/n (option ?n)))", vec!["(z:2)"]),
+    ] {
+        let (mut rows, said) = notebook.submit(select).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{select}: {said:?}"
+        );
+        rows.sort();
+        assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// A select of nothing but facts that may be missing names no subject to
+/// list, and is refused in those words.
+#[dialog_common::test]
+fn it_refuses_a_select_whose_every_read_may_be_missing() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
+    for select in [
+        "(select (?p :a/n (option ?n)))",
+        "(select (?p :a/n (option ?n) :a/b (option ?b)))",
+        "(select (?p :a/n (option ?n)) (?p :a/b (option ?b)))",
+    ] {
+        let checked = check(&analyzer, select);
+        let refused = checked.refusals().next().map(|said| said.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Some(Error::Refused(why)))
+                if why.contains("which subjects to list")),
+            "{select}: {refused:?}"
+        );
     }
     Ok(())
 }

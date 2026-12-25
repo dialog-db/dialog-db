@@ -4458,7 +4458,16 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         };
         slots.push((field.label.clone(), key, slot));
     }
-    if columns.is_empty() {
+    // Two columns beside the entity are two fields of it, and two rows
+    // of one entity would be read back crossed, a field of one beside a
+    // field of the other. The row is concluded as one record too, which
+    // is one value, and read back from it. A query's row is one already.
+    let recorded = columns.len() > 1 && read.domain != crate::select::ROW;
+    // A head holds one value that is always there. A row with none, every
+    // part of the fact reported a constant or read where it may be
+    // missing, says that it holds: the row of an entity without the value
+    // is a row.
+    if !recorded && columns.iter().all(|column| column.optional) {
         columns.push(Field {
             label: "holds".into(),
             attribute: format!("{relation}/holds"),
@@ -4474,11 +4483,6 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             optional: false,
         });
     }
-    // Two columns beside the entity are two fields of it, and two rows
-    // of one entity would be read back crossed, a field of one beside a
-    // field of the other. The row is concluded as one record too, which
-    // is one value, and read back from it. A query's row is one already.
-    let recorded = columns.len() > 1 && read.domain != crate::select::ROW;
     // A query asking a formula whose code is the notation's reads its
     // rows from the variables of its premises, so nothing of it is
     // recorded.
@@ -4572,7 +4576,9 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let written = scope.rule("deduce", concept, None);
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
-        rule: Some(deductive(written, patterns, read)?),
+        rule: Some(
+            deductive(written, patterns, read).map_err(|error| names_no_subject(error, rule))?,
+        ),
         laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
@@ -4585,6 +4591,24 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         variables,
         said: Vec::new(),
     })))
+}
+
+/// `error`, a refusal of the rule of a select of `rule`'s premises, said
+/// as what the author can act on where every premise is a read that may
+/// be missing: none of them binds a subject, so there is none to list.
+fn names_no_subject(error: Error, rule: &Rule) -> Error {
+    let missing = |premise: &Premise| {
+        matches!(premise, Premise::Read(read)
+            if !read.fields.is_empty() && read.fields.iter().all(|field| field.optional))
+    };
+    if !matches!(error, Error::Refused(_)) || !rule.when.iter().all(missing) {
+        return error;
+    }
+    Error::Refused(
+        "every fact this select reads may be missing, `(option ?v)`, so nothing says which \
+         subjects to list: read one fact without `option`, or name the subject"
+            .into(),
+    )
 }
 
 /// The premises of the rule `written` asked with no rule: its `when`,
