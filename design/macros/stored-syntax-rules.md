@@ -229,6 +229,10 @@ Asked by the review thread. The tests are in
   goes through, and does not wait. An embedder calls `check_on` (call 16) for a
   document it applies to a branch. Making it the one way is a step of replacing
   the old expander.
+  A warning of `check` names a rule by what the engine evaluates, and one of
+  `check_on` by the entity it is stored under. So an approval copied from a
+  warning of `check` does not approve the stored rules: `check_on` warns again,
+  with the names to write.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
 - **What a newer version does** (call 11) is the maintainer's to decide.
