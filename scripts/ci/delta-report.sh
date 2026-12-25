@@ -27,6 +27,9 @@ pr=${4:-}
 marker='<!-- dialog-delta-report -->'
 # GitHub refuses a comment body past 65536 characters.
 limit=65000
+# Stands before and after each gate's table, so a cut can tell its rows
+# from the failures and the source above it.
+rows='<!-- rows -->'
 
 section() {
   local title=$1 dir=$2
@@ -50,7 +53,9 @@ section() {
     echo
   fi
   if [ -f "$dir/table.md" ]; then
+    echo "$rows"
     cat "$dir/table.md"
+    echo "$rows"
   elif [ -f "$dir/source.md" ]; then
     echo "No comparison against the base: see the job log."
   else
@@ -92,13 +97,17 @@ if [ "$(wc -c <"$body")" -gt "$limit" ]; then
 fi
 
 if [ "$(wc -c <"$body")" -gt "$limit" ]; then
-  # Then whatever is past the limit, by whole lines. Why a gate failed is
-  # at the head of its section, and the job summary has every row.
-  LC_ALL=C awk -v limit="$limit" '
-    { size += length($0) + 1 }
-    size > limit - 200 { exit }
-    { print }' "$body" >"$body.short"
-  printf '\n_Cut here for length; the job summary has the rest._\n' >>"$body.short"
+  # Then the end of each table, by whole lines, each gate keeping an equal
+  # share: why a gate failed and what it compared against always stay.
+  LC_ALL=C awk -v limit="$limit" -v rows="$rows" '
+    NR == FNR { if ($0 == rows) inside = !inside; else if (!inside) rest += length($0) + 1; next }
+    FNR == 1 { inside = 0; share = (limit - rest - 400) / 2 }
+    $0 == rows {
+      if (inside && cut) print "\n_" cut " more lines cut for length; the job summary has them._"
+      inside = !inside; size = cut = 0; print; next
+    }
+    inside && (cut || size + length($0) + 1 > share) { cut++; next }
+    { if (inside) size += length($0) + 1; print }' "$body" "$body" >"$body.short"
   mv "$body.short" "$body"
 fi
 
