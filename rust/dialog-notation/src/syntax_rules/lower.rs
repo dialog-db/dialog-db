@@ -843,6 +843,9 @@ pub(super) struct Survey {
     /// The attributes of the relations that a rule which gathers
     /// concludes.
     gathered: BTreeSet<String>,
+    /// The attributes of the relations by which a rule concludes a tree
+    /// ([`tested::passed_on`]).
+    passed: BTreeSet<String>,
     /// What each relation is kept under.
     kept: Kept,
 }
@@ -861,7 +864,21 @@ impl Survey {
             .flat_map(|relation| kept.attributes(relation))
             .map(str::to_string)
             .collect();
-        Survey { gathered, kept }
+        let passed = tested::passed_on(rules, &kept);
+        Survey {
+            gathered,
+            passed,
+            kept,
+        }
+    }
+
+    /// Whether some rule concludes a tree by `relation`, by whichever
+    /// name.
+    pub(super) fn passes(&self, relation: &str) -> bool {
+        self.kept
+            .attributes(relation)
+            .into_iter()
+            .any(|the| self.passed.contains(the))
     }
 
     /// Whether a rule that gathers concludes `relation`, by whichever
@@ -1154,7 +1171,7 @@ pub struct Lowered {
     pub patterns: Vec<Pattern>,
     /// What it asks of single parts of a form beside its patterns, each
     /// by its word: `keyword` for `(keyword ?k)`.
-    pub tests: BTreeSet<String>,
+    pub tests: BTreeMap<String, tested::Test>,
     /// The templates of what it concludes about a form by the
     /// notation's own relations, each filled from what its rule
     /// concludes.
@@ -1332,7 +1349,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut needs = Vec::new();
     let mut patterns = Vec::new();
     let mut heads = Vec::new();
-    let (core, tests) = tested::tested(&rule.core)?;
+    let (core, tests) = tested::tested(&rule.core, survey)?;
     {
         let core = matched_members(&core);
         let mut lowering = Lowering::of(&core);
@@ -2873,7 +2890,7 @@ mod tests {
         r#"(deduce (?f :syntax/warning* "app/old is old")
            (?f :syntax/form `(app/old ?x)))"#,
         "(deduce (?f :app.do/assert* ?fact)
-           (?f :syntax/form `(app/do {:effect ?effects ... ?keys}))
+           (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
            (?effects collection/member ?effect)
            (?effect = `(assert ?fact)))",
     ];

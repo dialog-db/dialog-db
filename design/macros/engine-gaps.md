@@ -2063,8 +2063,21 @@ Not verified:
   under another name, `(?z = ?x)`. A test of any other variable is refused
   where the rule is read. It was accepted and never held, and under `unless`
   always held.
-- A key of a map is a keyword to a test, though a pattern takes it as its
-  bare name.
+- A key of a map is the keyword it is written as wherever a pattern takes it by a
+  variable: to a test, compared, and written out. It was taken as its bare name.
+- A part compared with what the rule writes out, `(?x = 1)`, `(?x = [1])`,
+  ``(?x = `(foo 1))``, `(?x > 1)`, `(?xs collection/member 1)`, is compared by
+  what it writes: numbers by value, forms node by node. It is one more test the
+  driver answers, so both evaluators and `unless` read it alike. It was accepted
+  and never held, and under `unless` always held.
+- What cannot be asked of a part is refused where the rule is read: a formula over
+  it, one part ordered against another, a pattern of it without a backtick, a
+  member of what is no run, and any comparison of a part another rule passed on.
+- Left: `(unless (?xs collection/member 1))` is refused as not supported. A rule of
+  its own says it by a relation of the form, and `unless` denies that one.
+- Left: a part inside a record or a list a rule concludes, `{:kind 1 :part ?x}`, is
+  not followed into the rule that reads it, so a constant compared with it there
+  never holds.
 - `(?xs collection/member ?x)` over the rest of a call, `(app/a ... ?xs)`,
   gives its parts in order, and none of its named parts, by both evaluators.
 - Left: a call's `... ?xs` also takes the named parts of the form by the

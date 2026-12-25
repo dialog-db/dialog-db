@@ -941,7 +941,7 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
         r#"(deduce (?f :syntax/expansion* `(out ?k ?v)) :name :r
   (?f :syntax/form `(app/j [{?k ?v}])))"#,
         "(app/j [{:a 1}])",
-        &["(out a 1)"],
+        &["(out :a 1)"],
     ),
     (
         "an all-rest key nested inside the form",
@@ -3371,8 +3371,12 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
          (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
     let both = "(deduce (?f :syntax/expansion* `(app/one ?x ... ?all))
          (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
-    let without = "(deduce (?f :syntax/expansion* `(app/one ... ?all))
-         (?f :syntax/form `(app/ask ... ?all)) (unless (?all collection/member 1)))";
+    let without = "(claim (:my/has* any) :my.form/has)
+         (deduce (?f :my/has* true)
+           (?f :syntax/form `(app/ask ... ?all)) (?all collection/member 1))
+         (deduce (?f :syntax/expansion* `(app/one ... ?all))
+           (?f :syntax/form `(app/ask ... ?all)) (unless (?f :my/has* true)))
+         (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/ask ... _)))";
     comes_to(
         &BOTH,
         &[
@@ -3382,7 +3386,12 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
                 "(app/ask 1 :k)",
                 Ok(&["(app/one 1 1 :k)", "(app/one :k 1 :k)"]),
             ),
-            (without, "(app/ask 2 :k)", Ok(&["(app/one 2 :k)"])),
+            (
+                without,
+                "(app/ask 2 :k)",
+                Ok(&["(app/any)", "(app/one 2 :k)"]),
+            ),
+            (without, "(app/ask 2 1)", Ok(&["(app/any)"])),
         ],
     )
     .await?;
@@ -3484,4 +3493,185 @@ async fn an_error_says_its_reason_of_its_part() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `rule`, with what `TEST` of it stands for, and beside it the rule that
+/// denies the test.
+fn told_apart(pattern: &str, test: &str) -> String {
+    format!(
+        "(deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `{pattern}) {test})
+         (deduce (?f :syntax/expansion* `(app/not)) (?f :syntax/form `{pattern}) (unless {test}))"
+    )
+}
+
+/// A part compared with what a rule writes out is compared by what it
+/// writes: a constant, a list, a map, or what stands after a backtick.
+#[dialog_common::test]
+async fn a_part_is_compared_with_what_a_rule_writes_out() -> Result<()> {
+    let is: Result<&[&str], &str> = Ok(&["(app/is)"]);
+    let not: Result<&[&str], &str> = Ok(&["(app/not)"]);
+    let text = r#""s""#;
+    for (test, part, expected) in [
+        ("(?x = 1)", "1", is),
+        ("(?x = 1)", "2", not),
+        ("(?x = 1)", ":k", not),
+        ("(1 = ?x)", "1", is),
+        ("(?x = 1.0)", "1", is),
+        ("(?x = :k)", ":k", is),
+        ("(?x = :k)", "k", not),
+        (r#"(?x = "s")"#, text, is),
+        (r#"(?x = "s")"#, ":s", not),
+        ("(?x = true)", "true", is),
+        ("(?x = true)", "false", not),
+        ("(?x = [1])", "[1]", is),
+        ("(?x = [1])", "[1 2]", not),
+        ("(?x = [1])", "(1)", not),
+        ("(?x = `1)", "1", is),
+        ("(?x = `(foo 1))", "(foo 1)", is),
+        ("(?x = `(foo 1))", "(foo 2)", not),
+        ("(?x > 1)", "2", is),
+        ("(?x > 1)", "1", not),
+        ("(?x > 1)", ":k", not),
+        ("(1 < ?x)", "2", is),
+        ("(1 < ?x)", "1", not),
+        ("(?x >= 1)", "1", is),
+        ("(?x < 1)", "0", is),
+        ("(?x < 1)", "1", not),
+        ("(?x <= 1)", "2", not),
+    ] {
+        let rules = told_apart("(app/a ?x)", test);
+        let form = format!("(app/a {part})");
+        comes_to(&BOTH, &[(&rules, &form, expected)]).await?;
+    }
+    // By another name for the part.
+    let renamed = "(deduce (?f :syntax/expansion* `(app/is))
+         (?f :syntax/form `(app/a ?x)) (?z = 1) (?x = ?z))";
+    comes_to(&BOTH, &[(renamed, "(app/a 1)", is)]).await
+}
+
+/// A member of a run is asked for by what the rule writes out.
+#[dialog_common::test]
+async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
+    for written in ["1", "`1"] {
+        for pattern in ["[... ?xs]", "#{... ?xs}", "0 ... ?xs"] {
+            let rules = format!(
+                "(deduce (?f :syntax/expansion* `(app/is))
+                 (?f :syntax/form `(app/a {pattern})) (?xs collection/member {written}))
+                 (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a ... _)))"
+            );
+            let form = |second: &str| match pattern {
+                "0 ... ?xs" => format!("(app/a 0 1 {second})").replace("1 3", "2 3"),
+                run => format!("(app/a {})", run.replace("... ?xs", &format!("2 {second}"))),
+            };
+            comes_to(
+                &BOTH,
+                &[
+                    (&rules, &form("1"), Ok(&["(app/any)", "(app/is)"])),
+                    (&rules, &form("3"), Ok(&["(app/any)"])),
+                ],
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// What cannot be asked of a part is refused where the rule is read, and
+/// never accepted as what holds of nothing.
+#[dialog_common::test]
+fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
+    let passed = "(claim (:my/part* any) :my.form/part)
+         (deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))";
+    for (before, pattern, test, why) in [
+        (
+            "",
+            "(app/a ?x)",
+            "({:of ?x :with 1} math/sum ?y)",
+            "?x holds a part",
+        ),
+        ("", "(app/a ?x ?y)", "(?x > ?y)", "?x holds a part"),
+        ("", "(app/a ?x)", "(?x = [?y])", "after a backtick"),
+        ("", "(app/a ?x)", "(?x collection/member 1)", "one part"),
+        ("", "(app/a [... ?x])", "(?x = 1)", "takes several parts"),
+        (
+            "",
+            "(app/a [... ?x])",
+            "(unless (?x collection/member 1))",
+            "under `unless`",
+        ),
+        (
+            passed,
+            "(app/a _)",
+            "(?f :my/part* ?x) (?x = 1)",
+            "no part that a pattern",
+        ),
+        (
+            passed,
+            "(app/a _)",
+            "(?f :my/part* ?x) (unless (?x = 1))",
+            "no part that a pattern",
+        ),
+    ] {
+        let rules = format!(
+            "{before} (deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `{pattern}) {test})"
+        );
+        for eval in BOTH {
+            let refused = Rules::read_by(&rules, eval)
+                .err()
+                .with_context(|| format!("{eval:?} {test}"))?;
+            assert!(
+                refused.to_string().contains(why),
+                "{eval:?} {test}: {refused}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A value a rule concludes is a value: another rule compares it as any
+/// rule does.
+#[dialog_common::test]
+async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
+    let rules = "(claim (:my/way* any) :my.form/way)
+         (deduce (?f :my/way* 1) (?f :syntax/form `(app/a :k)))
+         (deduce (?f :my/way* 2) (?f :syntax/form `(app/a :l)))
+         (deduce (?f :syntax/expansion* `(app/is))
+           (?f :syntax/form `(app/a _)) (?f :my/way* ?x) (?x = 1))
+         (deduce (?f :syntax/expansion* `(app/more))
+           (?f :syntax/form `(app/a _)) (?f :my/way* ?x) (?x > 1))";
+    comes_to(
+        &BOTH,
+        &[
+            (rules, "(app/a :k)", Ok(&["(app/is)"])),
+            (rules, "(app/a :l)", Ok(&["(app/more)"])),
+        ],
+    )
+    .await
+}
+
+/// The key a pattern takes from a map is the keyword it is written as:
+/// written out, compared, and put back as a key.
+#[dialog_common::test]
+async fn a_key_a_pattern_takes_is_a_keyword() -> Result<()> {
+    let rule = |to: &str, from: &str| {
+        format!("(deduce (?f :syntax/expansion* `{to}) (?f :syntax/form `{from}))")
+    };
+    let out = rule("(app/o ?k ?v)", "(app/a 0 {?k ?v})");
+    let back = rule("(app/o 0 {?k ?v})", "(app/a 0 {?k ?v})");
+    let twice = rule("(app/is)", "(app/a {?k ?v} ?k)");
+    let any = rule("(app/any)", "(app/a ... _)");
+    let twice = format!("{twice} {any}");
+    let asked = told_apart("(app/a 0 {?k ?v})", "(?k = :k)");
+    comes_to(
+        &[Eval::Inverted],
+        &[
+            (&out, "(app/a 0 {:k 1})", Ok(&["(app/o :k 1)"])),
+            (&back, "(app/a 0 {:k 1})", Ok(&["(app/o 0 {:k 1})"])),
+            (&twice, "(app/a {:k 1} :k)", Ok(&["(app/any)", "(app/is)"])),
+            (&twice, "(app/a {:k 1} k)", Ok(&["(app/any)"])),
+            (&asked, "(app/a 0 {:k 1})", Ok(&["(app/is)"])),
+            (&asked, "(app/a 0 {:l 1})", Ok(&["(app/not)"])),
+        ],
+    )
+    .await
 }

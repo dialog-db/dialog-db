@@ -350,9 +350,9 @@ async fn a_text_approves_what_applying_it_stores() -> Result<()> {
         (format!("(assert {fact}) (retract {fact})"), 1),
         (format!("(retract {fact}) (assert {fact})"), 0),
     ] {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)\n{written}");
-        let checked = syntax_rules::check(&mut analyzer, &text, &operator).await?;
+        let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
         assert_eq!(
             checked.diagnostics().len(),
             warned,
