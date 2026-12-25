@@ -410,8 +410,8 @@ pub const CORPUS: &[Macro] = &[
   (unless (keyword ?who))
   (unless (list ?who)))"#,
         waits: Some(
-            "a type test as a premise, `{:at :reason}` as what an error says, and a place for a \
-             refusal's code, which the record has none for",
+            "a type test that holds, `(keyword ?x)` and `(list ?x)`, and `{:at :reason}` as what an error says. The codes are \
+             dropped: the guide's error is `:at` and `:reason`",
         ),
         cases: &[
             same("a keyword", "(app/greet :someone)"),
@@ -541,19 +541,25 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`concept`, three rules)",
         old: "",
         new: CONCEPT,
-        waits: Some(
-            "a type test as a premise, and a test for a relation written in full, which has no \
-             decided spelling",
-        ),
+        waits: Some("a type test that holds, `(keyword ?x)`"),
         cases: &[
             same(
                 "a short name",
                 "(concept (?i :grocery/item {:name ?n :done ?d}) (?i :grocery/name ?n) (?i :grocery/done ?d))",
             ),
-            same(
-                "a relation in full",
-                "(concept (?i :demo.grocery/entry {:name ?n}) (?i :grocery/name ?n))",
-            ),
+            Case {
+                what: "a relation in full",
+                form: "(concept (?i :demo.grocery/entry {:name ?n}) (?i :grocery/name ?n))",
+                respelled: None,
+                decided: Some(Decided {
+                    forms: Some(
+                        "(deduce {:when #{(?i :grocery/name ?n)}
+                                  :assert #{(?i :demo.grocery/entry {:name ?n})}})",
+                    ),
+                    why: "the guide, `definitions.md`: a concept needs no claim, so the compiler \
+                          infers it for a full name as for a short one",
+                }),
+            },
             same(
                 "a starred relation in full",
                 "(concept (?i :demo.grocery/label* ?n) (?i :grocery/name ?n))",
@@ -570,7 +576,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`bound`, the formula `syntax/bound`)",
         old: "",
         new: CONCEPT,
-        waits: Some("nothing of its own: it is dropped, and the concept rules take the form"),
+        waits: Some("a type test that holds, `(keyword ?x)`"),
         cases: &[Case {
             what: "markup bound by an equality",
             form: "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
@@ -637,7 +643,7 @@ const CORE_FORM_CASES: &[Case] = &[
   (_ :item/add! {:name ?n})
   ({:name ?n} entity/from ?i))"#,
         respelled: Some(
-            r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} @name :add @doc "an item, tagged new"
+            r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} @name :add @description "an item, tagged new"
   (_ :item/add! {:name ?n})
   ({:name ?n} entity/from ?i))"#,
         ),
@@ -800,16 +806,13 @@ const EFFECT: &str = r#"
   (unless (?f :syntax/form `(effect (_ _ _) ... _))))
 "#;
 
-/// The `concept` of the prelude. `(relation ?relation)` is the old
-/// expander's test, kept until what says a relation is written in full
-/// has a spelling.
+/// The `concept` of the prelude, as the guide writes it
+/// (`metaprogramming.md`, "Who may define what"). It gives no claim: what
+/// the record holds follows from the claims its premises read.
 const CONCEPT: &str = r#"
-(concept (?f :syntax/claim* `(claim (?relation ?value) {:the ?relation :cardinality :one}))
-  (?f :syntax/form `(concept (_ ?relation ?value) ... _))
-  (relation ?relation))
-(concept (?f :syntax/deduction* `(deduce {:when #{... ?premise} :assert #{(?subject ?relation ?value)}}))
-  (?f :syntax/form `(concept (?subject ?relation ?value) ... ?premise))
-  (keyword ?relation))
+(deduce {:when #{(?f :syntax/form `(concept (?subject ?relation ?value) ... ?premise))
+                 (keyword ?relation)}
+         :assert #{(?f :syntax/expansion* `(deduce {:when #{... ?premise} :assert #{(?subject ?relation ?value)}}))}})
 (concept (?f :syntax/error* {:at ?head :reason "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`"})
   (?f :syntax/form `(concept ?head ... _))
   (unless (?f :syntax/form `(concept (_ _ _) ... _))))
