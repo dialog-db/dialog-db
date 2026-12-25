@@ -142,3 +142,20 @@ driver does not read and fail `check_on` with an error, where `check` takes them
 but the one above come to the same steps, diagnostics and places. A word
 inside a quoted value starts no expansion. A document's rule beside a peer's
 for one form gives both results and the warning that names both.
+
+### Again at `9b970f09e`
+
+D1 and D2 are fixed. Ran the same program: no rule for `view/html` is stored,
+the 78 steps are 78, and document A checked again beside the newer rule gives
+its 2 steps while B is still refused. The `core-form` fixtures get a refusal
+at the form. The other documents are as before.
+
+The claim a commit leaves out: ran `probes/written-again.rs`, on the
+volatile store. The rule ends stored once and in force when it is staged and
+amended with itself, staged and written again in a second link, retracted
+and asserted in one link, retracted and then asserted in an amend or in a
+second link, and canonicalized. Asserted and then retracted, it is gone. A
+listing a peer took away comes back when the rule is written, and beside a
+value that is no rule the rule is written. A rule in a session layer is
+refused, so none is left out of the branch for one held there. No fault
+found.
