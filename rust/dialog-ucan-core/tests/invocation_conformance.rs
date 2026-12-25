@@ -201,6 +201,47 @@ mod invocation_conformance {
             .expect("fixture time is in range")
     }
 
+    // The same issuer, proof, scope, nonce and clock on both sides of an
+    // inclusive ceiling. Both invocations are independently signed, so a
+    // signature failure cannot stand in for an unsatisfied predicate.
+    #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), tokio::test)]
+    #[cfg_attr(
+        all(target_arch = "wasm32", target_os = "unknown"),
+        wasm_bindgen_test::wasm_bindgen_test
+    )]
+    async fn reservation_at_and_above_the_delegated_limit() -> TestResult {
+        use dialog_ucan_core::{CheckFailed, Invalid, VerifyError};
+
+        let entry: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/reservation.json"))?;
+        let proofs = parse_proofs(&entry);
+        assert_eq!(
+            proofs[0].encoded(),
+            decode_dag_json_bytes(&entry["proofs"][0])
+        );
+        let store = build_store(proofs).await;
+        let time = parse_time(&entry);
+        let at_limit = parse_invocation(&entry);
+        check_at(&at_limit, &store, Some(time))
+            .await
+            .expect("the inclusive limit must pass");
+
+        let over: Invocation<Ed25519Signature> =
+            serde_ipld_dagcbor::from_slice(&decode_dag_json_bytes(&entry["over"]))?;
+        assert_eq!(over.proofs(), at_limit.proofs());
+        let result = check_at(&over, &store, Some(time)).await;
+        assert!(
+            matches!(
+                result,
+                Err(VerifyError::Invalid(Invalid::Chain(
+                    CheckFailed::PolicyViolation(_)
+                )))
+            ),
+            "expected a policy rejection one unit over the limit, got {result:?}"
+        );
+        Ok(())
+    }
+
     mod valid {
         use super::*;
 

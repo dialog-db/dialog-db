@@ -16,7 +16,10 @@ use arbitrary::Arbitrary;
 ///
 /// [`Predicate`]: crate::delegation::policy::predicate::Predicate
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+// Preserve the wire type. Trying the untagged float variant first on
+// deserialization can turn integer policy bounds into floats, changing the
+// encoded delegation and its proof CID.
+#[serde(untagged, try_from = "Ipld")]
 #[cfg_attr(any(test, feature = "test_utils"), derive(Arbitrary))]
 pub enum Number {
     /// Designate a floating point number
@@ -99,5 +102,27 @@ impl From<i128> for Number {
 impl From<f64> for Number {
     fn from(f: f64) -> Number {
         Number::Float(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Number;
+
+    #[test]
+    fn dag_cbor_keeps_numeric_types() -> testresult::TestResult {
+        for bound in [
+            Number::Integer(-1),
+            Number::Integer(5_000_000),
+            Number::Integer(9_007_199_254_740_993),
+            Number::Float(5_000_000.0),
+            Number::Float(0.5),
+        ] {
+            let bytes = serde_ipld_dagcbor::to_vec(&bound)?;
+            let decoded: Number = serde_ipld_dagcbor::from_slice(&bytes)?;
+            assert_eq!(decoded, bound);
+            assert_eq!(serde_ipld_dagcbor::to_vec(&decoded)?, bytes);
+        }
+        Ok(())
     }
 }
