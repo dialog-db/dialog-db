@@ -10,6 +10,7 @@
 use std::cell::{Cell, OnceCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::mem::replace;
 
 use super::feasibility::Needs;
 use super::{Planner, RelativeBound, compares_key_with};
@@ -154,13 +155,12 @@ impl Way {
     }
 
     /// The premises that cost `least`.
-    fn tied(&self, least: Price) -> Vec<usize> {
-        let ties = |offer: &Offer| matches!(offer, Offer::Costs(cost, _) if *cost == least);
+    fn tied(&self, least: Price) -> impl Iterator<Item = usize> {
+        let ties = move |offer: &Offer| matches!(offer, Offer::Costs(cost, _) if *cost == least);
         let offers = self.offers.iter().enumerate();
         offers
-            .filter(|(_, offer)| ties(offer))
+            .filter(move |(_, offer)| ties(offer))
             .map(|(at, _)| at)
-            .collect()
     }
 }
 
@@ -265,39 +265,41 @@ impl<'a> Order<'a> {
         if !tie {
             return Some((only, cost));
         }
-        let mut tied = way.tied(cost);
-        if !self.idle(way, &tied) {
-            if let Some(relative) = self.costs.relative {
-                let premises = self.costs.premises;
-                keep_least(&mut tied, |at| {
-                    awaits_relative_bound(&premises[at], &way.bound, relative)
-                });
-            }
+        if self.idle(way, way.tied(cost)) {
+            return Some((self.first(way.tied(cost))?, cost));
+        }
+        let mut tied: Vec<usize> = way.tied(cost).collect();
+        if let Some(relative) = self.costs.relative {
+            let premises = self.costs.premises;
             keep_least(&mut tied, |at| {
-                usize::MAX
-                    - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
+                awaits_relative_bound(&premises[at], &way.bound, relative)
             });
-            if self.exhaustive() {
-                keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
-            } else if self.afford(tied.len()) {
-                self.represent(way, &mut tied);
-                if tied.len() > FEW {
-                    tied.sort_by(|one, other| self.compare(*one, *other));
-                    // Of premises alike, one tells what the rest costs
-                    // after any.
-                    tied.dedup_by(|one, other| self.alike(*one, *other));
-                }
-                let steps = AHEAD / (tied.len() * self.needs.len() * (1 + self.ranges));
-                let steps = steps.clamp(1, self.needs.len());
-                if tied.len() > 1 && self.afford(tied.len() * steps) {
-                    keep_least(&mut tied, |at| self.rest(way, at, steps));
-                }
+        }
+        keep_least(&mut tied, |at| {
+            usize::MAX - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
+        });
+        if self.exhaustive() {
+            keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
+        } else if self.afford(tied.len()) {
+            self.represent(way, &mut tied);
+            if tied.len() > FEW {
+                tied.sort_by(|one, other| self.compare(*one, *other));
+                // Of premises alike, one tells what the rest costs
+                // after any.
+                tied.dedup_by(|one, other| self.alike(*one, *other));
+            }
+            let steps = AHEAD / (tied.len() * self.needs.len() * (1 + self.ranges));
+            let steps = steps.clamp(1, self.needs.len());
+            if tied.len() > 1 && self.afford(tied.len() * steps) {
+                keep_least(&mut tied, |at| self.rest(way, at, steps));
             }
         }
-        let first = tied
-            .into_iter()
-            .min_by(|one, other| self.compare(*one, *other))?;
-        Some((first, cost))
+        Some((self.first(tied.into_iter())?, cost))
+    }
+
+    /// The first of `tied` ([`compare`](Self::compare)).
+    fn first(&self, tied: impl Iterator<Item = usize>) -> Option<usize> {
+        tied.min_by(|one, other| self.compare(*one, *other))
     }
 
     /// Whether a range moves what a premise of the body costs.
@@ -326,14 +328,8 @@ impl<'a> Order<'a> {
             let Some((cost, mut index, tie)) = way.least() else {
                 break;
             };
-            if tie {
-                let tied = way.tied(cost);
-                if !self.idle(&way, &tied) {
-                    let first = tied
-                        .into_iter()
-                        .min_by(|one, other| self.compare(*one, *other));
-                    index = first.unwrap_or(index);
-                }
+            if tie && !self.idle(&way, way.tied(cost)) {
+                index = self.first(way.tied(cost)).unwrap_or(index);
             }
             rest = rest.saturating_add(cost.cost as u128);
             self.take(&mut way, index);
@@ -417,9 +413,9 @@ impl<'a> Order<'a> {
 
     /// Whether none of `tied` binds a variable another premise holds, so
     /// that the rest costs the same after any of them.
-    fn idle(&self, way: &Way, tied: &[usize]) -> bool {
+    fn idle(&self, way: &Way, mut tied: impl Iterator<Item = usize>) -> bool {
         let reach = self.ranging() || self.exhaustive();
-        tied.iter().all(|at| match &way.offers[*at] {
+        tied.all(|at| match &way.offers[at] {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
             Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
             Offer::Taken | Offer::Waiting => true,
@@ -541,8 +537,10 @@ impl<'a> Order<'a> {
     /// binds. What the premises that hold one of them cost is asked again:
     /// the others cost what they did, or still cannot run.
     fn take(&self, way: &mut Way, index: usize) -> Environment {
-        let binds = self.binds(way, index);
-        way.offers[index] = Offer::Taken;
+        let binds = match replace(&mut way.offers[index], Offer::Taken) {
+            Offer::Costs(_, binds) => binds,
+            Offer::Taken | Offer::Waiting => Environment::new(),
+        };
         if binds.is_empty() {
             return binds;
         }
@@ -554,10 +552,9 @@ impl<'a> Order<'a> {
     /// Ask again what each premise still to plan that `moved` says costs
     /// where `way` has come to.
     fn ask(&self, way: &mut Way, moved: impl Fn(&Needs) -> bool) {
-        let open = way.offers.iter().enumerate();
-        let open =
-            open.filter(|(at, offer)| !matches!(offer, Offer::Taken) && moved(&self.needs[*at]));
-        let open: Vec<usize> = open.map(|(at, _)| at).collect();
+        let open = |way: &Way, at: usize| {
+            !matches!(way.offers[at], Offer::Taken) && moved(&self.needs[at])
+        };
         let Costs {
             premises,
             proved,
@@ -567,12 +564,17 @@ impl<'a> Order<'a> {
         // Where a range is, every premise still to plan is asked.
         let waits = self
             .ranging()
-            .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
+            .then(|| {
+                let open: Vec<usize> = (0..premises.len()).filter(|at| open(way, *at)).collect();
+                Waits::of(premises, &self.needs, &open, &way.bound, proved, relative)
+            })
             .flatten();
-        for at in open {
-            way.offers[at] = self
-                .costs
-                .of(at, &self.needs[at], &way.bound, waits.as_ref());
+        for at in 0..premises.len() {
+            if open(way, at) {
+                way.offers[at] = self
+                    .costs
+                    .of(at, &self.needs[at], &way.bound, waits.as_ref());
+            }
         }
     }
 }
