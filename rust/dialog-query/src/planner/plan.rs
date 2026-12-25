@@ -904,6 +904,73 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
 /// rule reads through a sized number type ([`viewed_outputs`]).
 pub(crate) const DERIVED: &str = "~derived";
 
+/// The suffix of the variable a formula reads a number from that two reads
+/// give in types of their own ([`viewed_inputs`]).
+const OPERAND: &str = "~operand";
+
+/// `formula`, each number it is given that a read of `any` and a read of a
+/// number type both bind ([`TypeEnv::reads_apart`]) taken in the type the
+/// rule infers. The two reads meet by value, and the variable holds the
+/// value of whichever ran first, `9007199254740992` or `9007199254740992.0`,
+/// while a formula computes in the type of what it is given: one adds up to
+/// a number the other cannot hold. So such an input is a variable of its own,
+/// which an equality pushed into `into` binds to the same number of the
+/// inferred type. A formula given none is as it was.
+pub(crate) fn viewed_inputs(
+    formula: FormulaQuery,
+    types: &TypeEnv,
+    into: &mut Vec<Premise>,
+) -> FormulaQuery {
+    let cells = formula.cells();
+    let parameters = formula.parameters();
+    let mut viewed: Vec<(String, Kind)> = Vec::new();
+    for (cell, term) in parameters.iter() {
+        let output = cells
+            .get(cell)
+            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
+        if let Some(name) = term
+            .name()
+            .filter(|name| !output && types.reads_apart(name))
+            && let Some(kind) = types.get(name).filter(|kind| numbers(kind).is_some())
+            && !viewed.iter().any(|(known, _)| known == name)
+        {
+            viewed.push((name.to_string(), kind.clone()));
+        }
+    }
+    if viewed.is_empty() {
+        return formula;
+    }
+    // An output that is an input too keeps its name: it is compared by value.
+    let mut renamed = Parameters::new();
+    for (cell, term) in parameters.iter() {
+        let output = cells
+            .get(cell)
+            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
+        let read = term
+            .name()
+            .filter(|name| !output && viewed.iter().any(|(known, _)| known == name));
+        renamed.insert(
+            cell.clone(),
+            match read {
+                Some(name) => Term::var(format!("{name}{OPERAND}")),
+                None => term.clone(),
+            },
+        );
+    }
+    let Ok(renamed) = formula.with_parameters(renamed) else {
+        return formula;
+    };
+    for (name, kind) in viewed {
+        into.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality::new(
+                Term::typed_var(format!("{name}{OPERAND}"), kind.clone()),
+                Term::typed_var(name, kind),
+            )),
+        )));
+    }
+    renamed
+}
+
 /// `formula`, and the variables the rule types as a sized number type
 /// ([`Kind::sized_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
@@ -1003,11 +1070,14 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
 /// natural `4`, which it is not. `None` where `own` does not hold every
 /// number as it is, or the variable holds none, or is read through a sized
 /// float, which gives its reading to every read of the variable.
-fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
-    let every = own
-        .is_none_or(|own| !reads_several(own) && own.primitive_part().includes(Primitive::NUMBERS));
-    (every && numbers(inferred).is_some() && inferred.float_view().is_none())
+pub(crate) fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
+    (holds_every_number(own) && numbers(inferred).is_some() && inferred.float_view().is_none())
         .then(|| inferred.reading_every_number())
+}
+
+/// Whether a read of type `own` gives every number, each as it is stored.
+pub(crate) fn holds_every_number(own: Option<&Kind>) -> bool {
+    own.is_none_or(|own| !reads_several(own) && own.primitive_part().includes(Primitive::NUMBERS))
 }
 
 /// The type the field `name` of `concept` declares, when it declares one.

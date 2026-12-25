@@ -2430,12 +2430,22 @@ What this changes for you:
 - `(?p :a/any ?v) (?p :a/n ?v)`, `:a/n` a `natural`, no longer holds of a
   `4.3` and a `4`. It holds of a `4.0` and a `4`. The same goes for `integer`,
   for a whole number past 2^53 beside a `float`, and for two variables tied
-  by `=`.
+  by `=`. Where the rule concludes `?v` into a `natural` field, the field's type
+  still rounds the read, and the join holds.
 - A row is in a join or in its `unless`, not in both.
 - A direct read and a read through a concept answer alike.
+- A formula given such a variable computes in the type of the other read,
+  whichever of the two reads ran first: `2^53`, a whole number under `any` and
+  a `float` beside it, plus `1` is what the `float` alone gives.
 - Still rounded: a read of a claim that declares the type, a type written on
   the variable, `(natural ?v)`, and a read of `any` whose value is concluded,
-  written or sent into a field of a type.
+  written or sent into a field of a type. A type written as a premise,
+  `(?p :a/any ?v) (natural ?v)`, rounds too, but not beside a typed read of
+  `?v`: there `4.3` is not the `4`, and `(?p :a/any (natural ?v))` rounds it.
+- `(natural ?v)` as a premise asks which number `?v` is, not how it is held:
+  `4.0` is a natural, an integer and a `natural8`, as `4` is a `float`. It
+  answers the same whichever read bound `?v` first, and in an `induce` as in a
+  `deduce`. `(unless (natural ?v))` no longer keeps a `4.0`.
 - A `float32` or a `float64` beside the `any` read still gives it its reading.
 
 Why: adding a read to a rule removes rows, and does not change which numbers

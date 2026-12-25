@@ -33,8 +33,8 @@ use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
 use crate::pattern::Pattern;
-use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
+use crate::planner::{field_kind, holds_every_number};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
@@ -113,6 +113,8 @@ pub struct TypeEnv {
     /// The variables a read of a number type that rounds binds or meets, by
     /// name or through an equality ([`Self::meets_number`]).
     met: HashSet<String>,
+    /// The variables of [`Self::reads_apart`].
+    apart: HashSet<String>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -456,10 +458,12 @@ impl TypeEnv {
             });
         }
 
+        let met = Self::met_numbers(premises);
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            met: Self::met_numbers(premises),
+            apart: Self::apart_numbers(&met, premises),
+            met,
             by_name,
             narrowings,
             dead_optionality,
@@ -719,37 +723,48 @@ impl TypeEnv {
     }
 
     /// The variables a positive read of a type that rounds a number
-    /// ([`reads_several`]) binds, one that may be missing and a member of a
-    /// record among them, and every variable an equality ties to one.
+    /// ([`reads_several`]) binds, and every variable an equality ties to one.
     fn met_numbers(premises: &[Premise]) -> HashSet<String> {
+        Self::bound_by(premises, |kind| kind.is_some_and(reads_several))
+    }
+
+    /// Of `met`, the variables a positive read of every number, each as it is
+    /// stored, binds as well, itself or through an equality.
+    fn apart_numbers(met: &HashSet<String>, premises: &[Premise]) -> HashSet<String> {
+        if met.is_empty() {
+            return HashSet::new();
+        }
+        let mut apart = Self::bound_by(premises, holds_every_number);
+        apart.retain(|name| met.contains(name));
+        apart
+    }
+
+    /// The variables a positive read of a type `of` takes binds, one that may
+    /// be missing and a member of a record among them, and every variable an
+    /// equality ties to one.
+    fn bound_by(premises: &[Premise], of: fn(Option<&Kind>) -> bool) -> HashSet<String> {
         let mut met = HashSet::new();
-        let rounded = |is: &Term<Any>, met: &mut HashSet<String>| {
+        let binds = |is: &Term<Any>, met: &mut HashSet<String>| {
             if let Some(name) = is.name()
-                && is.kind().is_some_and(|kind| reads_several(&kind))
+                && of(is.kind().as_ref())
             {
                 met.insert(name.to_string());
             }
         };
         for premise in premises {
             match premise {
-                Premise::Assert(Proposition::Attribute(read)) => rounded(read.is(), &mut met),
-                Premise::Assert(Proposition::OptionalAttribute(read)) => {
-                    rounded(read.is(), &mut met)
-                }
+                Premise::Assert(Proposition::Attribute(read)) => binds(read.is(), &mut met),
+                Premise::Assert(Proposition::OptionalAttribute(read)) => binds(read.is(), &mut met),
                 Premise::Assert(Proposition::Concept(read)) => {
                     for (field, term) in read.terms.iter() {
                         if let Some(name) = term.name()
-                            && field_kind(&read.predicate, field)
-                                .is_some_and(|kind| reads_several(&kind))
+                            && of(field_kind(&read.predicate, field).as_ref())
                         {
                             met.insert(name.to_string());
                         }
                     }
                     for (_, shape) in read.terms.shapes() {
-                        shape
-                            .terms()
-                            .into_iter()
-                            .for_each(|is| rounded(is, &mut met));
+                        shape.terms().into_iter().for_each(|is| binds(is, &mut met));
                     }
                 }
                 // A member of a record is read where the record is taken
@@ -757,9 +772,7 @@ impl TypeEnv {
                 Premise::Assert(Proposition::Constraint(Constraint::Equality(taken))) => {
                     for side in [&taken.this, &taken.is] {
                         if side.is_composite() {
-                            side.terms()
-                                .into_iter()
-                                .for_each(|is| rounded(is, &mut met));
+                            side.terms().into_iter().for_each(|is| binds(is, &mut met));
                         }
                     }
                 }
@@ -1179,6 +1192,13 @@ impl TypeEnv {
     /// as it is stored and the two meet by value (#1081).
     pub(crate) fn meets_number(&self, name: &str) -> bool {
         self.met.contains(name)
+    }
+
+    /// Whether a read of any number and one of a number type that rounds both
+    /// bind `name` ([`Self::meets_number`]), so that its value is of the type
+    /// of whichever ran first: the natural `1`, or the `float` `1.0`.
+    pub(crate) fn reads_apart(&self, name: &str) -> bool {
+        self.apart.contains(name)
     }
 
     /// The types a value of `name` may be of where a positive equality ties
