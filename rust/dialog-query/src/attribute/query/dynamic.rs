@@ -16,7 +16,7 @@ use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
-use futures_util::stream;
+use futures_util::{TryStreamExt as _, stream};
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -26,6 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
+use super::beside::{Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -435,18 +436,50 @@ impl DynamicAttributeQuery {
             return self.scan(env, selection);
         };
         Box::pin(try_stream! {
-            let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
-                let read = if name_blanks { self.with_blanks_named() } else { self };
-                // Boxed so the derived path's two-step lookup state does
-                // not bloat the stream allocated for every non-derived scan.
-                Box::pin(read.derived(env, selection, descent)).await?
-            } else {
-                self.scan(env, selection)
+            // The stored facts are read whatever the answer, so the scan
+            // sets out while a question that is not answered from memory
+            // is on its way.
+            let question = Provider::<DerivesRelation>::execute(env, reach);
+            let answered =
+                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+            let rows = match answered {
+                Answered::Read(rows) => rows,
+                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(true, selection) => {
+                    let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
+                    self.deduced_too(env, selection, name_blanks, descent).await?
+                }
+                Answered::Another(selection, under_way) => {
+                    let read = self.deduced_too(env, selection, name_blanks, descent);
+                    let rows = stream::once(read).try_flatten();
+                    Box::pin(Beside::new(Box::pin(rows), under_way))
+                }
             };
             for await row in rows {
                 yield row?;
             }
         })
+    }
+
+    /// This read of a relation some rule derives: [`derived`](Self::derived),
+    /// boxed so its two-step lookup state does not bloat the stream
+    /// allocated for every scan of a relation none does.
+    async fn deduced_too<'a, Env>(
+        self,
+        env: &'a Env,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        name_blanks: bool,
+        descent: Descent<'a>,
+    ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let read = if name_blanks {
+            self.with_blanks_named()
+        } else {
+            self
+        };
+        Box::pin(read.derived(env, selection, descent)).await
     }
 
     /// What a rule has to conclude for this read to answer more than its
