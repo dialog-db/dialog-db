@@ -311,28 +311,54 @@ With 400 rules stored the times are the same within the noise of the clock
 - Each check compiles again, too, the rules laid for its words, since what
   the driver keeps goes with its `Rules`.
 
-Three ways to spend less, **none of them made**, the largest first:
+Of three ways to spend less, two are built (below) and one is left: **give
+the engine the lowered rule and not a text of it**. Its bound is about 4.9 M
+of the 7.5 M a rule takes now. It takes the refusals of the check with it,
+which would have to be asked for some other way. It would leave a first reading
+above "within twice" of the old `define` (78,000) all the same.
 
-1. **Keep a rule read, by its entity**, across checks and the steps of a
-   chain. The entity names the rule's content, so what is kept cannot go
-   stale. Its bound is all of the second column above, 57 to 71%, on every
-   check but the first. It needs reading to be of one rule at a time, where
-   it is now of all together, and a bound on what is kept. Keeping whole
-   `Rules` by their set of entities is less work and serves a document
-   checked again, though not a chain.
-2. **Give the engine the lowered rule and not a text of it.** Its bound is
-   the 6.3 M less one compile, 5.5 M, or 60% of reading. It takes the
-   refusals of the check with it, which would have to be asked for some
-   other way.
-3. **Compile once.** `foresee` compiles every form to find the shapes it
-   defines, and the lowered rules define none. Tried by leaving it out:
-   8.9 M to 7.5, and the check of 20 words from 269 M to 241. Small, and
-   apart from the other two.
+### What a check holds for the next
 
-None reaches "within twice" of the old `define` (78,000) for a first
-reading: with the second and third at their bounds it is still about 3.4 M.
-The first makes that a cost of a rule's first use, which may be the better
-thing to hold it to.
+`syntax_rules/reading.rs`, on `875e43c1f`. In instructions a check, and in
+time, of the documents above, 100 rules stored:
+
+| Document | Every check before | The first now | Each after it |
+|---|---|---|---|
+| no stored word | 16 M | 23 M | 16 M |
+| one word | 37 M, 7 ms | 35 M, 7 ms | 17 M, 2.3 ms |
+| 20 words | 268 M, 35 ms | 238 M, 30 ms | 63 M, 7.3 ms |
+| a chain of 5 words | 225 M, 48 ms | 204 M, 43 ms | 28 M, 5 ms |
+
+The documents claim 20 relations here, so the first row is higher than the
+one above. *Before* is the first check with nothing held and forms compiled
+twice; its first row is a later check, and the first now has the caches of
+the process to fill.
+
+- **What is held is a set of rules read together**, not a rule. How one is
+  lowered depends on what the others conclude, and some are refused only
+  beside each other, so a rule held alone could answer by another set's
+  reading. The set is told by the entities of its rules in the order they
+  were read, and by the evaluator. The order is part of it, since of two
+  rules refused together the newer goes. The claims are made of the rules,
+  so they need no place in it.
+- The rules set aside are held with it, each with why, so a check that reads
+  nothing warns as one that does. Approvals are not: each check asks the
+  branch.
+- It is held by the environment, as the node cache is, and so shared by the
+  checks of a replica. At most 16 sets, and 256 rules in all: 16 sets of 20
+  took about 85 MB, a quarter of a megabyte a rule. A document that uses
+  more than 256 stored rules is read at each check, as before. The other way is
+  to hold the last set whatever its size, and keep its memory.
+- **A form is compiled once** where its document defines no shape, whatever
+  the document. The look for shapes hands on what it compiled. Reading a
+  rule went from 8.9 M to 7.5, and storing one from 38 M to 33.
+
+**The growing chain within a first check** is as it was: five steps read 15
+rules where there are five, 132 M of the first check's 204. Read once each
+they would be about 35 M, by what a rule of the 20 words takes (6.3 M).
+
+What a later check of 20 words still spends: 27 M finding the rules on the
+branch, 26 M checking what the forms come to, 5 M expanding.
 
 ### A caution
 

@@ -76,6 +76,9 @@ What this changes for you:
 - A document may be checked and applied again. A rule the branch holds is not
   written again, so it stays as old as it was, and a newer rule that is bad
   beside it is the one set aside.
+- The rules a check read are held by the environment for the next check, at most
+  256 rules, about a quarter of a megabyte each. Which rules and approvals are in
+  force is asked of the branch at every check.
 - Underneath, `stored` makes the stored rule of a written one, a `SyntaxRule`,
   which is asserted in a transaction as any statement is, and `expand_stored`
   expands forms by the rules a branch stores, with the `Approvals` it is given.
