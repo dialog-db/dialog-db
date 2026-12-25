@@ -96,3 +96,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(dialog_test_wasm_integration)",
     'cfg(feature, values("web-integration-tests"))',
 ] }
+
+[[test]]
+name = "zz_landed"
+path = "tests/zz_landed.rs"
