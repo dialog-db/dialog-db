@@ -1559,6 +1559,34 @@ facts on a branch.
   stands beside it; and a denied premise in a rule that gathers, which stays one
   rule.
 
+- **A view** with a held premise of several expansions is refused with the way
+  round it, a concept that holds the premise. A view is kept by one rule.
+- **One value.** A rule that gives a relation of one value two, one from each
+  expansion, is refused. The check is the notation's own: the rule is read once
+  more with each such premise a read of a relation of many values (`Either::read`),
+  and what that check says of it is said at the form. It is read only where a
+  rule has such a premise. Where the read itself is refused for another reason,
+  nothing is said of the values.
+
+### A form in a select
+
+A select's pattern and its premises are expanded where they are written.
+
+- With several expansions of a premise the select is one query. Each expansion
+  is compiled as a select of its own, and a select already derives its rows into
+  a relation of its own by a rule, laid for that query. `Query::either` makes the
+  rules of all derive one relation, which the query reads. So a row is given
+  once, each expansion reads through its own types, and a select kept current
+  works as before. The query engine is not changed.
+- The relation is named by all the expansions, so a select of one of them, kept
+  beside this one on the same branch, does not share its rows.
+- Refused: several expansions of the pattern, by which the rows are told
+  [answer rows of two patterns, which no one relation holds]; of a premise whose
+  rows the pattern gathers; and beside a formula of the notation's own,
+  `syntax/read`, which no rule may hold.
+- The old expander still leaves a select's premises alone
+  (`tests/inner_forms.rs`).
+
 ### The warning
 
 It is five rules of Dialog's own over the origin (`syntax_rules/apart.rs`),
@@ -1662,12 +1690,6 @@ wrote sets one aside instead, which is the business of the store of rules.
 
 ### What is open
 
-- A form among the premises of a `(select …)` is expanded by no rule, whether one
-  expansion or several: `(select (?t :todo/title ?x) (app/over ?t))` is refused,
-  "nothing says what (app/over ?t) is". `select` is no core form, and forms inside
-  what is no core form are left alone (`tests/inner_forms.rs`), an agent's call and
-  not the maintainer's. A concept with the premise, and a `select` of the concept,
-  works. Several expansions would need one answer that joins them, not two selects.
 - `(unless (?t :todo/done true :todo/urgent true))`, one fact of several
   relations, denies each relation apart: a task that is done and not urgent does
   not pass. It is so with no rule about syntax, and an expansion of that shape

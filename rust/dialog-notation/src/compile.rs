@@ -629,6 +629,84 @@ impl Query {
     }
 }
 
+#[cfg(feature = "repository")]
+impl Query {
+    /// The one query that answers what any of `queries` does, each row
+    /// once: selects of one pattern, which differ in their premises. Every
+    /// one of them derives its rows by a rule, so the rules of all are made
+    /// to derive one relation, which is read once, as a concept defined
+    /// several times is.
+    ///
+    /// The relation is named by the sites of all: one of `queries` asked on
+    /// its own beside this one, on the overlay of the same branch, derives a
+    /// relation of its own.
+    pub(crate) fn either(mut queries: Vec<Query>) -> Result<Query, Error> {
+        let unlike = || {
+            Error::Unsupported(
+                "a select has a premise that means either of several forms, and with one of \
+                 them its rows come from no rule: ask for each in a select of its own, or \
+                 read the premise in a concept and select that"
+                    .into(),
+            )
+        };
+        if let Some(formula) = queries.iter().find_map(Query::asks) {
+            return Err(Error::Unsupported(format!(
+                "a select that asks `{formula}` has a premise that means either of several \
+                 forms, and no rule may hold the formula: ask for each in a select of its own"
+            )));
+        }
+        let mut sites: Vec<String> = Vec::new();
+        for query in &queries {
+            let (_, site) = query.derives.as_ref().ok_or_else(unlike)?;
+            sites.push(site.clone());
+        }
+        sites.sort();
+        sites.dedup();
+        let site = Value::String(sites.join(" ")).reference().to_string();
+        let short: String = site.chars().take(site_length()).collect();
+        let relation = format!("{REPORTED}{short}");
+        let mut one = None::<Query>;
+        for mut query in queries.drain(..) {
+            let rule = query.rule.take().ok_or_else(unlike)?;
+            let (from, _) = query.derives.take().ok_or_else(unlike)?;
+            let mut descriptor = rule.descriptor();
+            descriptor.deduce = redomained(&descriptor.deduce, &from, &relation)?;
+            let rule = descriptor
+                .compile()
+                .map_err(|error| refused("the rule", error))?;
+            match &mut one {
+                None => {
+                    query.select.predicate = redomained(&query.select.predicate, &from, &relation)?;
+                    query.derives = Some((relation.clone(), site.clone()));
+                    query.rule = Some(rule);
+                    one = Some(query);
+                }
+                Some(one) => {
+                    for laid in query.laid.into_iter().chain([rule]) {
+                        if !one.laid.iter().any(|held| held.this() == laid.this()) {
+                            one.laid.push(laid);
+                        }
+                    }
+                }
+            }
+        }
+        one.ok_or_else(unlike)
+    }
+}
+
+/// `concept` with its attributes of the domain `from` in the domain `to`.
+#[cfg(feature = "repository")]
+fn redomained(
+    concept: &dialog_query::ConceptDescriptor,
+    from: &str,
+    to: &str,
+) -> Result<dialog_query::ConceptDescriptor, Error> {
+    let failed = |error| refused("the query", error);
+    let text = serde_json::to_string(concept).map_err(failed)?;
+    let text = text.replace(&format!("\"{from}/"), &format!("\"{to}/"));
+    serde_json::from_str(&text).map_err(failed)
+}
+
 impl Query {
     /// Answer a report of a fold's relation as the relation folded, by
     /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1

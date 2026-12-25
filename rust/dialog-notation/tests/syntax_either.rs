@@ -368,3 +368,113 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule that gives a relation of one value the values its premise binds is
+/// refused where the expansions may bind two, in the words the same rule is
+/// refused in over a relation of many values. One value a subject, bound
+/// beside the premise, is fine, and so are many for a relation that takes
+/// them, or one elected.
+#[dialog_common::test]
+async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
+    let values = r#"
+(claim (:todo/size integer) :demo.todo/size)
+(claim (:todo/rank integer) :demo.todo/rank)
+(claim (:todo/said* integer) :demo.todo/said)
+(claim (:todo/value integer) :demo.todo/value)
+(claim (:todo/values* integer) :demo.todo/values)
+(deduce (?f :syntax/expansion* `(?t :todo/size ?v)) :name :app/size
+  (?f :syntax/form `(app/value ?t ?v)))
+(deduce (?f :syntax/expansion* `(?t :todo/rank ?v)) :name :app/rank
+  (?f :syntax/form `(app/value ?t ?v)))
+(deduce (?f :syntax/expansion* `(?v = 1)) :name :app/one
+  (?f :syntax/form `(app/constant ?v)))
+(deduce (?f :syntax/expansion* `(?v = 2)) :name :app/two
+  (?f :syntax/form `(app/constant ?v)))
+"#;
+    let written = "(deduce (?t :todo/value ?v) (?t :todo/said* ?v))";
+    let written = refusal(&format!("{values}{written}")).await?.to_string();
+    for form in [
+        "(deduce (?t :todo/value ?v) (app/value ?t ?v))",
+        "(deduce (?t :todo/value ?v) (?t :todo/title _) (app/constant ?v))",
+        "(concept (?t :todo/card {:v ?v}) (?t :todo/title _) (app/value ?t ?v))",
+    ] {
+        let error = refusal(&format!("{values}{form}")).await?;
+        assert!(matches!(&error, Error::Shape(_)), "{form}: {error:?}");
+        assert_eq!(error.to_string(), written, "{form}");
+    }
+    let facts = "(assert (t:1 :todo/size 5)) (assert (t:1 :todo/rank 7))";
+    for (form, ask, rows) in [
+        (
+            "(deduce (?t :todo/value ?v) (?t :todo/size ?v) (app/over ?t))",
+            "(select (?t :todo/value ?v))",
+            ["(t:1 :todo/value 5)"].as_slice(),
+        ),
+        (
+            "(deduce (?t :todo/value ?v) (?t :todo/size ?v) (app/value ?t ?v))",
+            "(select (?t :todo/value ?v))",
+            &["(t:1 :todo/value 5)"],
+        ),
+        (
+            "(deduce (?t :todo/values* ?v) (app/value ?t ?v))",
+            "(select (?t :todo/values* ?v))",
+            &["(t:1 :todo/values* 5)", "(t:1 :todo/values* 7)"],
+        ),
+        (
+            "(concept (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))",
+            "(select (?t :todo/card ?c))",
+            &["(t:1 :todo/card {:v 7})"],
+        ),
+    ] {
+        let (found, _) = answers(&format!("{values}{form}"), &format!("{facts}{ask}")).await?;
+        assert_eq!(found, rows, "{form}");
+    }
+    Ok(())
+}
+
+/// A view is kept by one rule, so one whose premise means either is refused
+/// with the way round, and not as two views of one relation. Under `unless`
+/// it is one rule, and works.
+#[dialog_common::test]
+async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
+    let view = |premise: &str| {
+        format!(
+            "{RULES}(concept (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
+               (?h = [:p ?x]))"
+        )
+    };
+    let (operator, _) = test_session_with_peer().await;
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = syntax_rules::check(&analyzer, &view("(app/over ?t)"), &operator).await?;
+    assert!(checked.steps().is_empty());
+    let refused: Vec<_> = checked.refusals().collect();
+    let [said] = refused.as_slice() else {
+        bail!("{refused:?}");
+    };
+    assert!(
+        matches!(&said.refusal, Some(Error::Several(form, rules, why))
+            if form == "(app/over ?t)"
+                && rules == &["`app/done`", "`app/dropped`"]
+                && why.contains("hold the premise in a concept")),
+        "{:?}",
+        said.refusal
+    );
+    let denied = view("(unless (app/over ?t))");
+    let checked = syntax_rules::check(&analyzer, &denied, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    // The way round.
+    let round = format!(
+        "{RULES}(concept (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
+         (concept (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
+    );
+    let checked = syntax_rules::check(&analyzer, &round, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(())
+}
