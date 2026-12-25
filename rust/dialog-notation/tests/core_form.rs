@@ -226,8 +226,8 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 #[dialog_common::test]
 fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
     let lets_be =
-        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :when #{... ?premise} ... _}))}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :when (option #{... ?premise}) ... _}))}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}
@@ -235,7 +235,7 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
     assert!(KEYS.contains(lets_be));
     let keeps = KEYS.replace(
         lets_be,
-        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :when (option #{... ?premise}) ... ?keys}))}
          :assert #{(?f :syntax/expansion* `(induce {:assert #{(x:1 :item/made {... ?keys})}}))}
          :name   :do/write})",
     );

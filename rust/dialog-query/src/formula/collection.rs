@@ -8,19 +8,19 @@
 //! [partition](crate::constraint::partition).
 
 use crate::Formula;
-use crate::corpus::{CompositeKind, Value};
+use crate::corpus::Value;
 use crate::formula::Input;
 
 /// One row for each member of the list or the set `of`.
 ///
 /// Where `is` is bound the formula is a test: the row stands when the
 /// collection holds that value. A list that holds a value twice gives it
-/// once, since a row is what holds, not where. A tuple is read as a list is.
-/// A value that is none of them has no member and gives no row: a map's entries are
+/// once, since a row is what holds, not where. A value that is neither a
+/// list nor a set has no member and gives no row: a map's entries are
 /// keyed, and are read by a pattern.
 #[derive(Debug, Clone, Formula)]
 pub struct Member {
-    /// The tuple, the list or the set.
+    /// The list or the set.
     pub of: Value,
     /// A member of it.
     #[output]
@@ -34,7 +34,7 @@ impl Member {
         let Value::Composite(collection) = &input.of else {
             return Vec::new();
         };
-        if collection.kind() == CompositeKind::Map {
+        if collection.is_map() {
             return Vec::new();
         }
         let mut members: Vec<Value> = Vec::with_capacity(collection.len());
@@ -91,7 +91,7 @@ mod tests {
 
     #[dialog_common::test]
     async fn it_gives_each_item_of_a_list_in_order() -> anyhow::Result<()> {
-        let list = Value::from(Composite::list([text("b"), text("a"), text("c")])?);
+        let list = Value::from(Composite::tuple([text("b"), text("a"), text("c")])?);
         assert_eq!(
             members(list, Term::var("member")).await?,
             [text("b"), text("a"), text("c")]
@@ -101,7 +101,7 @@ mod tests {
 
     #[dialog_common::test]
     async fn it_gives_an_item_a_list_holds_twice_once() -> anyhow::Result<()> {
-        let list = Value::from(Composite::list([text("a"), text("b"), text("a")])?);
+        let list = Value::from(Composite::tuple([text("a"), text("b"), text("a")])?);
         assert_eq!(
             members(list, Term::var("member")).await?,
             [text("a"), text("b")]
@@ -120,7 +120,7 @@ mod tests {
 
     #[dialog_common::test]
     async fn it_gives_nothing_for_an_empty_collection() -> anyhow::Result<()> {
-        let list = Value::from(Composite::list(Vec::<Value>::new())?);
+        let list = Value::from(Composite::tuple(Vec::<Value>::new())?);
         assert!(members(list, Term::var("member")).await?.is_empty());
         let set = Value::from(Composite::set(Vec::<Value>::new())?);
         assert!(members(set, Term::var("member")).await?.is_empty());
@@ -148,8 +148,8 @@ mod tests {
 
     #[dialog_common::test]
     async fn it_gives_members_that_are_collections_themselves() -> anyhow::Result<()> {
-        let pair = Value::from(Composite::list([text("key"), text("value")])?);
-        let list = Value::from(Composite::list([pair.clone()])?);
+        let pair = Value::from(Composite::tuple([text("key"), text("value")])?);
+        let list = Value::from(Composite::tuple([pair.clone()])?);
         assert_eq!(members(list, Term::var("member")).await?, [pair]);
         Ok(())
     }

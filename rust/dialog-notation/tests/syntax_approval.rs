@@ -58,11 +58,11 @@ fn approval(one: &Entity, other: &Entity) -> String {
 /// `text` checked and committed to `branch`.
 async fn write<E: Writer>(branch: &Branch, text: &str, operator: &E) -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         bail!("{text}: {}", refused.message);
     }
-    apply(branch, &checked, operator).await?;
+    apply(&mut analyzer, branch, &checked, operator).await?;
     Ok(())
 }
 
@@ -115,8 +115,8 @@ async fn a_pair_approved_either_way_round_is_not_warned_of() -> Result<()> {
 
             let mut analyzer = Analyzer::new()?;
             let select = "(select (?one :syntax/approved-with* ?other))";
-            let checked = check(&mut analyzer, select);
-            let applied = apply(&branch, &checked, &operator).await?;
+            let checked = check(&analyzer, select);
+            let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
             let rows = applied.answers.forms[0].answered.as_ref();
             let rows = rows.map_err(|error| anyhow::anyhow!("{error}"))?;
             assert_eq!(
@@ -283,11 +283,11 @@ async fn a_text_approves_the_rules_it_defines() -> Result<()> {
     let (_, told) = rules(&[FLAG, LATE], Eval::chosen())?;
     let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)");
     let warned = |checked: &dialog_notation::Checked| checked.diagnostics().len();
-    let mut analyzer = Analyzer::new()?;
-    let checked = syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let analyzer = Analyzer::new()?;
+    let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
     assert_eq!(warned(&checked), 1, "{:?}", checked.diagnostics());
     let text = format!("{text}\n{}", approval(&told[1], &told[0]));
-    let checked = syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = syntax_rules::check(&analyzer, &text, &operator).await?;
     assert_eq!(warned(&checked), 0, "{:?}", checked.diagnostics());
     assert_eq!(checked.steps().len(), 3, "both expansions and the approval");
     Ok(())
@@ -306,8 +306,8 @@ fn no_rule_approves_two_rules() -> Result<()> {
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax/approved-with* ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{claims}\n{rule}"));
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{claims}\n{rule}"));
         let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         assert!(
             matches!(refused.as_slice(), [Some(Error::Approves)]),
@@ -349,9 +349,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
             false,
         ),
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked =
-            syntax_rules::check(&mut analyzer, &format!("{text}\n{form}"), &operator).await?;
+        let analyzer = Analyzer::new()?;
+        let checked = syntax_rules::check(&analyzer, &format!("{text}\n{form}"), &operator).await?;
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         match refused {
             true => assert!(

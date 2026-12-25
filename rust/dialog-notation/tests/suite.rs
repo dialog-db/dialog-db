@@ -308,6 +308,8 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
 #[path = "syntax_differential.rs"]
 mod syntax_differential;
 #[path = "syntax_identity.rs"]
@@ -322,6 +324,8 @@ mod syntax_rule_told;
 mod syntax_rules_engine;
 #[path = "syntax_rules_synced.rs"]
 mod syntax_rules_synced;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
 mod syntax_value_cost;
 #[path = "tied_constants.rs"]

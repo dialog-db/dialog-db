@@ -1839,10 +1839,14 @@ fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
     let items = values.iter().map(|(_, value)| value.clone());
     match kind {
         0 => (
+            CompositeDraft::tuple(unkeyed(parts)).expect("a draft"),
+            Composite::tuple(items).expect("a composite"),
+        ),
+        1 => (
             CompositeDraft::list(unkeyed(parts)).expect("a draft"),
             Composite::list(items).expect("a composite"),
         ),
-        1 => (
+        2 => (
             CompositeDraft::set(unkeyed(parts)).expect("a draft"),
             Composite::set(items).expect("a composite"),
         ),
@@ -1879,7 +1883,7 @@ fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
 #[dialog_common::test]
 fn it_refuses_in_a_draft_what_a_composite_refuses() {
     assert_eq!(
-        CompositeDraft::list([Value::Float(f64::NAN)]),
+        CompositeDraft::tuple([Value::Float(f64::NAN)]),
         Err(CompositeError::NotANumber)
     );
     assert_eq!(
@@ -1894,16 +1898,16 @@ fn it_refuses_in_a_draft_what_a_composite_refuses() {
         CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
         Err(CompositeError::NotANumber)
     );
-    let key = Value::Composite(Composite::list([natural(1)]).expect("a composite"));
+    let key = Value::Composite(Composite::tuple([natural(1)]).expect("a composite"));
     assert_eq!(
         CompositeDraft::map([(key, natural(1))]),
         Err(CompositeError::CompositeKey)
     );
 
     let nested = |depth: usize| {
-        let mut draft = CompositeDraft::list([natural(1)]);
+        let mut draft = CompositeDraft::tuple([natural(1)]);
         for _ in 1..depth {
-            draft = draft.and_then(|draft| CompositeDraft::list([draft]));
+            draft = draft.and_then(|draft| CompositeDraft::tuple([draft]));
         }
         draft
     };
@@ -1971,7 +1975,7 @@ fn it_writes_what_the_plain_encoder_writes() {
 /// not one are still compared by what they hold.
 #[test]
 fn it_compares_a_view_with_itself_without_reading_it() {
-    let inner = Composite::list((0..40).map(natural)).expect("a list");
+    let inner = Composite::tuple((0..40).map(natural)).expect("a list");
     let outer = |name: &str| {
         Composite::map([
             (text("name"), text(name)),
@@ -1999,9 +2003,9 @@ fn it_compares_a_view_with_itself_without_reading_it() {
     assert_eq!(one, inner, "and a view is the composite on its own");
 
     // Views of one buffer that differ are told apart.
-    let pair = Composite::list([
-        Value::Composite(Composite::list([natural(1)]).expect("a list")),
-        Value::Composite(Composite::list([natural(2)]).expect("a list")),
+    let pair = Composite::tuple([
+        Value::Composite(Composite::tuple([natural(1)]).expect("a list")),
+        Value::Composite(Composite::tuple([natural(2)]).expect("a list")),
     ])
     .expect("a list");
     assert_ne!(pair.item(0), pair.item(1));

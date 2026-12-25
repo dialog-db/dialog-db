@@ -891,7 +891,7 @@ impl TypeEnv {
                 }
                 match list.each() {
                     // Each variable of a pattern every item of the run
-                    // matches holds a list, of what it took of each: it
+                    // matches holds a tuple, of what it took of each: it
                     // is checked as a run's variable is.
                     Some(each) => {
                         for term in each.terms() {
@@ -913,7 +913,7 @@ impl TypeEnv {
                         }
                         // Each variable of a run holds a collection:
                         // the set of the members a variable takes, or
-                        // the list of what it took of each.
+                        // the tuple of what it took of each.
                         true => {
                             for term in part.pattern().terms() {
                                 Self::infer_remainder(ctx, Some(term), records, leaf)?;

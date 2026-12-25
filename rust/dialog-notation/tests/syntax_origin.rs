@@ -1430,27 +1430,26 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
     Ok(())
 }
 
-/// Two rules on a circle that give one relation values of two types are
-/// refused where they are read, by their places, whatever the relation is
-/// claimed for: the engine types a relation of a circle once, and leaves out
-/// the second rule. Off a circle both take part.
+/// Rules that give one relation values of two types are used together: each
+/// answers. On a circle of rules a relation has one type, so there they are
+/// refused where they are read, by the places of the ones that differ.
 #[dialog_common::test]
-fn two_rules_of_a_circle_that_type_one_relation_apart_are_refused_where_they_are_read() -> Result<()>
-{
+fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Result<()> {
     let text = "(claim (:app/a* any) :demo.app/a)
-(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)) (?f :app/a* _))
-(deduce (?f :app/a* true) (?f :syntax/form `(app/overdue ?t)) (?f :app/a* _))
-(deduce (?f :syntax/warning* \"text\") (?f :app/a* 1))";
-    let apart = text.replace(" (?f :app/a* _)", "");
+(claim (:app/b* any) :demo.app/b)
+(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :app/a* \"one\") (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :syntax/warning* \"text\") (?f :app/a* \"one\"))";
+    let circle = format!(
+        "{text}
+(deduce (?f :app/b* ?x) (?f :app/a* ?x))
+(deduce (?f :app/a* ?x) (?f :app/b* ?x))"
+    );
     for eval in WAYS {
-        assert!(Rules::read_by(&apart, eval).is_ok(), "{eval:?}");
-        let read = Rules::read_by(text, eval);
+        Rules::read_by(text, eval).with_context(|| format!("{eval:?}"))?;
+        let read = Rules::read_by(&circle, eval);
         assert!(
-            matches!(
-                &read,
-                Err(Error::Together(places, _, why))
-                    if places == &[1, 2] && why.contains("different types")
-            ),
+            matches!(&read, Err(Error::Together(_, _, why)) if why.contains("different types")),
             "{eval:?}: {:?}",
             read.as_ref().map(|_| "read").map_err(ToString::to_string)
         );

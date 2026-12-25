@@ -1,6 +1,6 @@
 //! A composite put together from its parts and written once.
 //!
-//! [`Composite::map`], [`Composite::list`] and [`Composite::set`] each
+//! [`Composite::map`], [`Composite::tuple`], [`Composite::list`] and [`Composite::set`] each
 //! answer a finished composite: its canonical bytes, table and all. A
 //! composite made of those is written from them, so a value built from
 //! its leaves up, a level at a call, reads every composite back and

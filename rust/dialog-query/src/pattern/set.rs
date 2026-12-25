@@ -121,6 +121,20 @@ impl fmt::Display for SetPart {
 /// part a set one way on one replica and another way on another.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SetPatternError {
+    /// A part written without `...` holds a variable or a blank. Such a
+    /// part is one member written out, a constant: which member of a
+    /// set a variable there would be is nothing a set says, and a set
+    /// pattern gives one row.
+    #[error(
+        "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
+         written without `...` is one member written out. Write `... {part}` to take every \
+         member that fits, or `... ?rest` and a premise `(?rest collection/member ?member)` \
+         to have a row for each member"
+    )]
+    VariablePart {
+        /// The part, as it is written.
+        part: Box<str>,
+    },
     /// Two parts written alone, or two runs, fit the same members and
     /// neither is the more specific.
     #[error(
@@ -168,24 +182,6 @@ pub enum SetPatternError {
         first: String,
         /// The other.
         second: String,
-    },
-    /// A part written alone and a run name one variable. The part binds
-    /// it to what it took of its one member and the run to the list of
-    /// what it took of each of its members, so the two say different
-    /// things of one name.
-    #[error(
-        "a set pattern names `?{name}` in `{part}`, which holds one member, and in `{run}`, \
-         which holds every member that fits: `?{name}` would be what the one member holds \
-         and the list of what each of the others holds at once. Give the two different \
-         names, and say how they compare by a premise"
-    )]
-    SharedVariable {
-        /// The variable both name.
-        name: Box<str>,
-        /// The part written alone.
-        part: Box<str>,
-        /// The run.
-        run: Box<str>,
     },
 }
 
@@ -400,7 +396,7 @@ fn compare<'a>(
         (written, Pattern::Term(Term::Constant(value))) => constant(value, written).turned(),
         (Pattern::Term(_), _) => Specificity::Less,
         (_, Pattern::Term(_)) => Specificity::More,
-        // No tuple is a list.
+        // No value is both a tuple and a list.
         (Pattern::List(this), Pattern::List(other)) if this.kind() != other.kind() => {
             Specificity::Apart
         }
@@ -655,6 +651,15 @@ impl SetPattern {
     /// pattern is the same in whatever order they are given.
     pub fn new(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
         let parts: Vec<SetPart> = parts.into_iter().collect();
+        // A part written without `...` is a member written out.
+        if let Some(part) = parts
+            .iter()
+            .find(|part| !part.run && !part.pattern.is_constant())
+        {
+            return Err(SetPatternError::VariablePart {
+                part: part.to_string().into(),
+            });
+        }
         let ordered = Self::order(&parts).map_err(|unordered| {
             let (first, second) = (
                 parts[unordered.first].to_string(),
@@ -662,25 +667,6 @@ impl SetPattern {
             );
             unordered.said_of(first, second)
         })?;
-        // A part written alone binds a variable to what it took of its
-        // one member, a run to the list of what it took of each.
-        for part in parts.iter().filter(|part| !part.run) {
-            for run in parts.iter().filter(|part| part.run) {
-                let named = run.pattern.variables();
-                if let Some(name) = part
-                    .pattern
-                    .variables()
-                    .into_iter()
-                    .find(|name| named.contains(name))
-                {
-                    return Err(SetPatternError::SharedVariable {
-                        name: name.to_string().into(),
-                        part: part.to_string().into(),
-                        run: run.to_string().into(),
-                    });
-                }
-            }
-        }
         let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
         Ok(Self {
             parts: ordered
@@ -828,6 +814,32 @@ impl SetPattern {
         &self.parts
     }
 
+    /// The parts, each with the number of its kind: what it is with no
+    /// variable named. Two parts that differ only in what their variables
+    /// are called are of one kind, and the numbers are the same under
+    /// every naming.
+    pub(super) fn kinds(&self) -> Vec<(usize, &SetPart)> {
+        let unnamed = |part: &SetPart| {
+            let holed = part.pattern.map_terms(&|term| match term.name() {
+                Some(_) if term.is_optional() => {
+                    Term::typed_var("", Kind::from(Primitive::ALL).optional())
+                }
+                Some(_) => Term::var(""),
+                None => term.clone(),
+            });
+            (key(&holed, Names::Named), part.run)
+        };
+        let kinds: Vec<(Vec<u8>, bool)> = self.parts.iter().map(unnamed).collect();
+        let mut distinct = kinds.clone();
+        distinct.sort();
+        distinct.dedup();
+        kinds
+            .iter()
+            .zip(&self.parts)
+            .map(|(kind, part)| (distinct.partition_point(|other| other < kind), part))
+            .collect()
+    }
+
     /// The parts written alone, each holding one member, in the
     /// pattern's order.
     pub fn ones(&self) -> impl Iterator<Item = &Pattern> {
@@ -940,7 +952,7 @@ impl SetPattern {
                     }
                 }
                 each => {
-                    if !each.every(CompositeKind::Tuple, members.into_iter(), row)? {
+                    if !each.every(members.into_iter(), row)? {
                         return Ok(false);
                     }
                 }
@@ -966,19 +978,14 @@ impl SetPattern {
                     };
                     // What a set pattern takes of a set is a set. The
                     // set of what its parts are also holds the items of
-                    // a tuple, which is what a run of a pattern binds, or
-                    // of a list.
-                    let held = match others.kind() {
-                        CompositeKind::Set => true,
-                        CompositeKind::Tuple | CompositeKind::List => self.built,
-                        CompositeKind::Map => false,
-                    };
+                    // a tuple, which is what a run of a pattern binds.
+                    let held = others.is_set() || (self.built && !others.is_map());
                     if !held {
                         return None;
                     }
                     members.extend(others.items().map(CompositePart::Value));
                 }
-                each => members.extend(each.repeated(CompositeKind::Tuple, row)?),
+                each => members.extend(each.repeated(row)?),
             }
         }
         Some(members)
@@ -1104,8 +1111,8 @@ pub(super) fn key(pattern: &Pattern, names: Names) -> Vec<u8> {
             }
             Pattern::List(list) => {
                 bytes.push(match list.is_tuple() {
-                    false => 6,
-                    true => 9,
+                    true => 6,
+                    false => 9,
                 });
                 count(list.items().len(), bytes);
                 for item in list.items() {
@@ -1207,9 +1214,11 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
                     items.push(both(item, other_item)?);
                 }
             }
-            differ.then(|| match this.is_tuple() {
-                true => Pattern::tuple(items),
-                false => Pattern::list(items),
+            differ.then(|| {
+                Pattern::List(super::ListPattern {
+                    tuple: this.is_tuple(),
+                    ..super::ListPattern::new(items)
+                })
             })
         }
         _ => None,
@@ -1253,8 +1262,8 @@ pub(crate) fn telling(pattern: &Pattern) -> Pattern {
 }
 
 /// The members of the tuple, the list or the set `source` that fit `by`, and the
-/// others, each as a collection of the kind `source` is and, of a tuple
-/// or a list, in its order. Whether a member fits is asked of the member and the
+/// others, each as a collection of the kind `source` is and, of a list,
+/// in its order. Whether a member fits is asked of the member and the
 /// pattern alone: a variable of the pattern takes any value, one
 /// written twice the same value both times. `None` where the two
 /// cannot be written as that kind.
@@ -1272,7 +1281,7 @@ pub(crate) fn parted(
     let collect = |members: Vec<Value>| match source.kind() {
         CompositeKind::Set => Composite::set(members),
         CompositeKind::List => Composite::list(members),
-        _ => Composite::tuple(members),
+        CompositeKind::Tuple | CompositeKind::Map => Composite::tuple(members),
     };
     Ok(match (collect(fitting), collect(others)) {
         (Ok(fitting), Ok(others)) => Some((Value::Composite(fitting), Value::Composite(others))),

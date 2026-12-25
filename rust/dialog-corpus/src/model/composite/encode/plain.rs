@@ -36,13 +36,13 @@ pub(in super::super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
 fn body(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize, out: &mut Vec<u8>) {
     match node {
         Node::Slot(_) => unreachable!("a composite is a map, a tuple, a list or a set"),
-        Node::Tuple(items) | Node::List(items) => {
-            let kind = match node {
-                Node::List(_) => LIST,
-                _ => TUPLE,
-            };
+        Node::Tuple(items) => {
             let items: Vec<Vec<u8>> = items.iter().map(|item| slot(item, index, limit)).collect();
-            write_seq(kind, &items, limit, out);
+            write_seq(TUPLE, &items, limit, out);
+        }
+        Node::List(items) => {
+            let items: Vec<Vec<u8>> = items.iter().map(|item| slot(item, index, limit)).collect();
+            write_seq(LIST, &items, limit, out);
         }
         Node::Set(members) => {
             let mut held: Vec<(Vec<u8>, &Node)> = members

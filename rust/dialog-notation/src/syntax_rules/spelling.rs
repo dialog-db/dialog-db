@@ -400,23 +400,25 @@ mod tests {
     /// inside another too, and the parts of a list are in one.
     #[dialog_common::test]
     fn the_members_of_a_set_are_in_no_order() -> Result<(), Error> {
-        let of = |pattern: &str| {
+        let made_of = |made: &str, pattern: &str| {
             spelled(&format!(
-                "(deduce (?f :syntax/expansion* `(a/made ?t [... ?x]))
+                "(deduce (?f :syntax/expansion* `(a/made {made}))
                    (?f :syntax/form `(a/b {pattern})))"
             ))
         };
-        let set = of("#{(assert {:the ?t :of 1}) (a/c #{?u 1}) ... (assert ?x)}")?;
+        let of = |pattern: &str| made_of("#{... ?t} #{... ?x}", pattern);
+        let set = of("#{:one ... (assert {:the ?t :of 1}) ... (a/c #{1 2} ?u) ... (assert ?x)}")?;
         for other in [
-            "#{... (assert ?x) (a/c #{1 ?u}) (assert {:of 1 :the ?t})}",
-            "#{(a/c #{1 ?w}) (assert {:the ?t :of 1}) ... (assert ?x)}",
+            "#{... (assert ?x) ... (a/c #{2 1} ?u) :one ... (assert {:of 1 :the ?t})}",
+            "#{... (a/c #{1 2} ?w) ... (assert {:the ?t :of 1}) ... (assert ?x) :one}",
         ] {
             assert_eq!(of(other)?, set, "{other}");
         }
         assert_ne!(
-            of("#{(assert {:the ?t :of 1}) (a/c #{?t 1}) ... (assert ?x)}")?,
+            of("#{:one ... (assert {:the ?u :of 1}) ... (a/c #{1 2} ?t) ... (assert ?x)}")?,
             set
         );
+        let of = |pattern: &str| made_of("?t [... ?x]", pattern);
         assert_ne!(of("[?t ?u ... ?x]")?, of("[?u ?t ... ?x]")?);
         Ok(())
     }

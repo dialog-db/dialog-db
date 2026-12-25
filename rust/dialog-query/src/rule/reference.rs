@@ -305,7 +305,7 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
         Shaped::Formula(cells) => ("formula", text(cells.formula().name())),
     };
     let parameters = shaped.parameters();
-    let terms = parameters
+    let mut terms = parameters
         .iter()
         .map(|(name, term)| {
             let reference = match parameters.shape(name) {
@@ -315,6 +315,17 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
             Some((text(name), reference))
         })
         .collect::<Option<Vec<_>>>()?;
+    // A read lists `deduced` among its parameters only where it is a
+    // variable. Written out, `true` or `false`, it says which facts are
+    // read, so it is part of the rule as it is of a read of no pattern.
+    if let Shaped::Read(read) = shaped
+        && read.deduced.is_constant()
+    {
+        terms.push((
+            text("deduced"),
+            term_reference(&Term::<Any>::from(&read.deduced))?,
+        ));
+    }
     Some(Type::MAP.map([
         (text("shaped"), text(kind)),
         (text("assert"), head),
@@ -1808,6 +1819,47 @@ mod tests {
         assert_ne!(read(Some("control:")), read(None));
         assert_ne!(read(Some("control:")), read(Some("memory:")));
         assert_eq!(read(Some("control:")), read(Some("control:")));
+    }
+
+    /// A read whose value is a pattern lists `deduced` among its
+    /// parameters only where it is a variable; written out, it is part
+    /// of its rule's identity all the same: left out, `true` and `false`
+    /// are three rules, and two alike are one.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_whether_a_pattern_read_asks_for_deduced_facts() {
+        use crate::proposition::shaped::{Read, Selected, Shaped};
+        use crate::{Cardinality, ConceptDescriptor, Pattern, Term, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |deduced: Term<bool>| {
+            let read = Shaped::read(Read {
+                the: Selected::Relation(Term::from(the!("probe.source/out"))),
+                cardinality: Cardinality::Many,
+                pick: None,
+                optional: false,
+                of: Term::<Entity>::var("this"),
+                is: Pattern::map([("map".to_string(), Term::<Any>::var("out"))])
+                    .expect("a map pattern"),
+                key: None,
+                cause: Term::blank(),
+                layer: Term::blank(),
+                deduced,
+            })
+            .expect("a read");
+            DeductiveRule::new(head.clone(), vec![Premise::Assert(read)])
+                .expect("the rule compiles")
+                .this()
+        };
+        let both = read(Term::blank());
+        let deduced = read(Term::from(true));
+        let written = read(Term::from(false));
+        assert_ne!(deduced, both, "fixing it to true is another rule");
+        assert_ne!(written, both, "fixing it to false is another rule");
+        assert_ne!(deduced, written, "true and false are two rules");
+        assert_eq!(read(Term::from(true)), deduced, "alike, one rule");
+        assert_eq!(read(Term::blank()), both, "alike, one rule");
     }
 
     /// Whether an attribute premise asks for deduced facts is part of

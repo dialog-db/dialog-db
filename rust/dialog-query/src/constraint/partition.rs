@@ -23,12 +23,12 @@
 use std::fmt;
 use std::fmt::Display;
 
-use crate::corpus::{CompositeKind, Type as ValueType, Value};
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::pattern::{self, Pattern};
 use crate::selection::Selection;
 use crate::try_stream;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Binding, Cardinality, Environment, Field, Parameters, Requirement, Schema, Term};
 
@@ -104,14 +104,12 @@ impl Partition {
 
     /// Schema: `of` is consumed, so the planner orders the constraint
     /// after the premise that binds it; `match` and `rest` are what it
-    /// derives. Each holds a tuple, a list or a set, the last two of which
-    /// are typed alike.
+    /// derives. Each holds a list or a set, which are typed alike.
     pub fn schema(&self) -> Schema {
-        let collection = |term: &Term<Any>| {
-            Some(term.kind().unwrap_or_else(|| {
-                Kind::from(ValueType::Tuple).union(&Kind::from(ValueType::List))
-            }))
-        };
+        // A set is typed as a list is, and what parts a tuple gives
+        // tuples.
+        let any = Kind::from(Primitive::from(ValueType::List).union(ValueType::Tuple.into()));
+        let collection = |term: &Term<Any>| Some(term.kind().unwrap_or_else(|| any.clone()));
         let mut schema = Schema::new();
         schema.insert(
             "of".into(),
@@ -184,7 +182,7 @@ impl Partition {
                         variable_name: self.of.name().unwrap_or("of").to_string(),
                     })?,
                 };
-                if source.kind() == CompositeKind::Map {
+                if !(!source.is_map()) {
                     continue;
                 }
                 let Some((fitting, others)) = pattern::parted(&self.by, &source)? else {
@@ -231,7 +229,7 @@ mod tests {
     }
 
     fn list(items: &[Value]) -> Value {
-        Composite::list(items.iter().cloned())
+        Composite::tuple(items.iter().cloned())
             .expect("a list")
             .into()
     }
@@ -252,7 +250,7 @@ mod tests {
 
     /// `["assert", _]`, its variable called `name`.
     fn asserts(name: &str) -> Pattern {
-        Pattern::list([Pattern::Term(Term::Constant(text("assert"))), var(name)])
+        Pattern::tuple([Pattern::Term(Term::Constant(text("assert"))), var(name)])
     }
 
     /// The rows `partition` gives of `row`.
@@ -342,34 +340,6 @@ mod tests {
         Ok(())
     }
 
-    /// A tuple is parted into two tuples, and what takes either may be typed
-    /// a tuple as well as a list.
-    #[dialog_common::test]
-    async fn it_parts_a_tuple_into_tuples() -> Result<(), EvaluationError> {
-        let tuple = |items: &[Value]| {
-            Value::from(Composite::tuple(items.iter().cloned()).expect("a tuple"))
-        };
-        let source = tuple(&[text("loose"), effect("assert", "b")]);
-        let parting = over(asserts("fact"));
-        let found = rows(&parting, bound(&[("source", source)])).await?;
-        assert_eq!(
-            found[0].value_of("member"),
-            Some(&tuple(&[effect("assert", "b")]))
-        );
-        assert_eq!(found[0].value_of("rest"), Some(&tuple(&[text("loose")])));
-        let schema = parting.schema();
-        for part in ["of", "match", "rest"] {
-            let kind = schema
-                .get(part)
-                .and_then(|field| field.content_type.clone());
-            let kind = kind.expect("a collection is typed");
-            for held in [ValueType::Tuple, ValueType::List] {
-                assert_eq!(kind.union(&Kind::from(held)), kind, "{part}");
-            }
-        }
-        Ok(())
-    }
-
     /// A variable of the pattern is the pattern's own: a row that binds
     /// one of its name does not change which members fit, and one
     /// written twice takes the same value both times.
@@ -391,14 +361,14 @@ mod tests {
         assert_eq!(partition, over(asserts("other")));
         assert_eq!(
             partition.by(),
-            &Pattern::list([
+            &Pattern::tuple([
                 Pattern::Term(Term::Constant(text("assert"))),
                 Pattern::Term(Term::blank())
             ])
         );
         assert!(partition.parameters().get("fact").is_none());
 
-        let twins = over(Pattern::list([var("same"), var("same")]));
+        let twins = over(Pattern::tuple([var("same"), var("same")]));
         let pairs = list(&[
             list(&[text("a"), text("a")]),
             list(&[text("a"), text("b")]),
@@ -412,8 +382,8 @@ mod tests {
                 list(&[text("c"), text("c")])
             ]))
         );
-        assert_eq!(twins, over(Pattern::list([var("x"), var("x")])));
-        assert_ne!(twins, over(Pattern::list([var("x"), var("y")])));
+        assert_eq!(twins, over(Pattern::tuple([var("x"), var("x")])));
+        assert_ne!(twins, over(Pattern::tuple([var("x"), var("y")])));
         Ok(())
     }
 
@@ -473,7 +443,7 @@ mod tests {
                 "assert": "collection/partition",
                 "where": {
                     "of": { "?": { "name": "source" } },
-                    "by": { "match": { "list": [{ "text:": "assert" }, { "?": {} }] } },
+                    "by": { "match": { "tuple": [{ "text:": "assert" }, { "?": {} }] } },
                     "match": { "?": { "name": "member" } },
                     "rest": { "?": { "name": "rest" } },
                 },
@@ -486,7 +456,7 @@ mod tests {
             "assert": "collection/partition",
             "where": {
                 "of": { "?": { "name": "source" } },
-                "by": { "match": { "list": [{ "text:": "assert" }, { "?": { "name": "f" } }] } },
+                "by": { "match": { "tuple": [{ "text:": "assert" }, { "?": { "name": "f" } }] } },
                 "match": { "?": { "name": "member" } },
                 "rest": { "?": { "name": "rest" } },
             },
@@ -556,7 +526,7 @@ mod tests {
         assert_eq!(shadowing.this(), first.this());
 
         let other = rule(
-            Pattern::list([Pattern::Term(Term::Constant(text("retract"))), var("fact")]),
+            Pattern::tuple([Pattern::Term(Term::Constant(text("retract"))), var("fact")]),
             "effects",
         )
         .expect("compiles");

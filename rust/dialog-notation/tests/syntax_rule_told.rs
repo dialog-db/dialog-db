@@ -69,26 +69,36 @@ const DO_CLAIMS: &str = r#"
 "#;
 
 /// What a rule with a set and a rest reads: each fact an effect asserts
-/// and each one it retracts.
+/// and each one it retracts, a row for each member of the set.
 const DO_PARTS: &str = r#"
 (deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))
 (deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))
 "#;
 
-/// A rule with a set and a rest: one member of a set named and the rest
-/// of the set, and the rest of the keys of a record.
+/// A rule with a set and a rest: every member of a set, one at a time,
+/// and the rest of the keys of a record.
 const SET: &str = r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))"#;
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#;
 
 /// The same under another name, with other names for its variables.
 const SET_RESPELLED: &str = r#"(deduce (?form :app.do/assert* ?asserted) :name :app.do/asserted
-  (?form :syntax/form `(app/do {:effect #{(assert ?asserted) ... ?rest} ... ?more})))"#;
+  (?form :syntax/form `(app/do {:effect #{... ?all} ... ?more}))
+  (?all collection/member ?one)
+  (?one = `(assert ?asserted)))"#;
 
 /// The same under no name.
 const SET_NO_NAME: &str = r#"(deduce (?f :app.do/assert* ?fact)
-  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))"#;
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#;
 
 /// A rule with a set and a rest and three premises: the rest of a set
 /// written into the set it concludes, the rest of the keys of a record,
@@ -223,7 +233,9 @@ fn the_premises_of_a_rule_are_in_no_order() -> Result<()> {
 #[dialog_common::test]
 fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<()> {
     let retract = r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))"#;
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#;
     one_entity(DO_CLAIMS, &[SET, SET_RESPELLED, SET_NO_NAME], retract)?;
 
     let before = format!("{DO_CLAIMS}\n{DO_PARTS}");
@@ -381,27 +393,26 @@ fn orders(parts: &[&str]) -> Vec<String> {
 
 /// A set pattern parts a set whatever order its parts are written in,
 /// so a rule whose set pattern is written in every order of its parts is
-/// one rule under one entity, in both ways of evaluating: a part
-/// written alone, two runs of a pattern and a run of every other
-/// member, in each of their twenty-four orders, and in each with other
+/// one rule under one entity, in both ways of evaluating: a member
+/// written out, two runs of a pattern and a run of every other member, in each of their twenty-four orders, and in each with other
 /// names for its variables. A rule one of whose parts names another
 /// kind of member is another rule.
 #[dialog_common::test]
 fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
     let rule = |name: &str, set: &str| {
         format!(
-            "(deduce (?f :syntax/expansion* `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+            "(deduce (?f :syntax/expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
              :name {name}\n  (?f :syntax/form `(app/part #{{{set}}})))"
         )
     };
     let respelled = |set: &str| {
         format!(
-            "(deduce (?form :syntax/expansion* `(app/parted ?first [... ?asserted] [... ?retracted] \
+            "(deduce (?form :syntax/expansion* `(app/parted #{{... ?asserted}} #{{... ?retracted}} \
              #{{... ?others}}))\n  (?form :syntax/form `(app/part #{{{set}}})))"
         )
     };
     let mut spellings: Vec<String> = orders(&[
-        "(first ?m)",
+        ":first",
         "... (assert ?a)",
         "... (retract ?r)",
         "... ?other",
@@ -412,7 +423,7 @@ fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
     assert_eq!(spellings.len(), 24);
     spellings.extend(
         orders(&[
-            "(first ?first)",
+            ":first",
             "... (assert ?asserted)",
             "... (retract ?retracted)",
             "... ?others",
@@ -423,7 +434,7 @@ fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
     let spellings: Vec<&str> = spellings.iter().map(String::as_str).collect();
     let other = rule(
         ":app/part",
-        "(first ?m) ... (assert ?a) ... (derive ?r) ... ?other",
+        ":first ... (assert ?a) ... (derive ?r) ... ?other",
     );
     one_entity("", &spellings, &other)?;
     Ok(())
@@ -431,33 +442,36 @@ fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
 
 /// The rule of every order takes a form the same: the members of a set
 /// in the parts they fit, whichever part is written first and in
-/// whatever order the form writes its members. Neither form lists the
-/// members a run takes in the order the set keeps them, which is the
-/// order each run gives them in.
+/// whatever order the form writes its members.
 #[dialog_common::test]
 async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Result<()> {
     for eval in WAYS {
         for set in orders(&[
-            "(first ?m)",
+            ":first",
             "... (assert ?a)",
             "... (retract ?r)",
             "... ?other",
         ]) {
             let rule = format!(
-                "(deduce (?f :syntax/expansion* `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+                "(deduce (?f :syntax/expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
                  :name :app/part\n  (?f :syntax/form `(app/part #{{{set}}})))"
             );
             for form in [
-                "(app/part #{(retract 4) :six (assert 3) (first 0) (assert 1) 5 (retract 2)})",
-                "(app/part #{(assert 3) (retract 2) 5 (retract 4) (first 0) :six (assert 1)})",
+                "(app/part #{(retract 4) :six (assert 3) :first (assert 1) 5 (retract 2)})",
+                "(app/part #{(assert 3) (retract 2) 5 (retract 4) :first :six (assert 1)})",
             ] {
                 let taken = expanded(&rule, form, eval)
                     .await?
                     .map_err(|error| anyhow::anyhow!("{eval:?}: {set}: {error}"))?;
-                let forms: Vec<String> = taken.forms.iter().map(ToString::to_string).collect();
+                let expected = tree("(app/parted #{1 3} #{2 4} #{5 :six})")?.entity()?;
+                let forms: Vec<Entity> = taken
+                    .forms
+                    .iter()
+                    .map(Syntax::entity)
+                    .collect::<Result<_, _>>()?;
                 assert_eq!(
                     forms,
-                    ["(app/parted 0 [1 3] [2 4] #{5 :six})"],
+                    std::slice::from_ref(&expected),
                     "{eval:?}: {set}: {form}"
                 );
             }
@@ -466,27 +480,30 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
     Ok(())
 }
 
-/// A rule the engine alone cannot say yet: a set pattern with a part of
-/// named parts beside a run (`design/macros/engine-gaps.md`).
-const PARTED: &str = "(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x])) :name :app/parted
-  (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)})))";
+/// A rule the engine alone cannot say yet: a part of a set that
+/// is a map one of whose keys a member may leave out
+/// (`design/macros/engine-gaps.md`).
+const PARTED: &str =
+    "(deduce (?f :syntax/expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
+  (?f :syntax/form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)})))";
 
 /// The same rule with other names for its variables and another name.
 const PARTED_RENAMED: &str =
-    "(deduce (?g :syntax/expansion* `(app/parted ?u [... ?y])) :name :app/other
-  (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
+    "(deduce (?g :syntax/expansion* `(app/parted #{... ?u} #{... ?y})) :name :app/other
+  (?g :syntax/form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
 
 /// The same with a shape left out: another rule.
 const PARTED_NARROWED: &str =
-    "(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x])) :name :app/parted
-  (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)}))
+    "(deduce (?f :syntax/expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
+  (?f :syntax/form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)}))
   (unless (?f :syntax/form `(app/part :never))))";
 
 /// That one with its premises in the other order, other names for its
 /// variables and no name.
-const PARTED_NARROWED_RESPELLED: &str = "(deduce (?g :syntax/expansion* `(app/parted ?u [... ?y]))
+const PARTED_NARROWED_RESPELLED: &str =
+    "(deduce (?g :syntax/expansion* `(app/parted #{... ?u} #{... ?y}))
   (unless (?g :syntax/form `(app/part :never)))
-  (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
+  (?g :syntax/form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
 
 /// A rule only one way of evaluating can run is told by one entity all
 /// the same, whatever its variables are called and whatever order its
@@ -513,7 +530,7 @@ async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> R
     // The rows of a form name the rule by that entity, in either
     // spelling, and the two spellings written together give one row.
     let (operator, _profile) = test_session_with_peer().await;
-    let form = tree("(app/part #{(assert {:the 1}) (assert 2)})")?;
+    let form = tree("(app/part #{{:the 1} (assert 2)})")?;
     let mut rows = Vec::new();
     for text in [
         PARTED.to_string(),
@@ -542,12 +559,12 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     let rule = |name: &str, the: &str, set: &str| {
         format!(
             "(claim (:{name} any) :{the})
-(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x]))
+(deduce (?f :syntax/expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
   (?f :syntax/form `(app/part {set}))
-  (?t :{name} ?z))"
+  (?f :{name} ?z))"
         )
     };
-    let set = "#{(assert {:the ?t}) ... (assert ?x)}";
+    let set = "#{... {:the ?t :b (option _)} ... (assert ?x)}";
     let text = rule("app/m*", "demo.app/one", set);
     assert!(
         Rules::read_by(&text, Eval::Engine).is_err(),
@@ -560,7 +577,7 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     let one = told(&text)?;
     assert_ne!(told(&rule("app/m*", "demo.app/two", set))?, one);
     assert_eq!(told(&rule("app/n*", "demo.app/one", set))?, one);
-    let turned = "#{... (assert ?x) (assert {:the ?t})}";
+    let turned = "#{... (assert ?x) ... {:b (option _) :the ?t}}";
     assert_eq!(told(&rule("app/m*", "demo.app/one", turned))?, one);
     Ok(())
 }

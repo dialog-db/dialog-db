@@ -383,7 +383,7 @@ async fn a_typed_member_of_a_record_pattern_takes_only_its_type() -> anyhow::Res
 
 fn list_of(items: &[&str]) -> Value {
     Value::Composite(
-        Composite::list(items.iter().map(|item| Value::String((*item).into()))).expect("a list"),
+        Composite::tuple(items.iter().map(|item| Value::String((*item).into()))).expect("a list"),
     )
 }
 
@@ -421,7 +421,7 @@ async fn a_read_takes_the_last_items_of_a_list() -> anyhow::Result<()> {
                 "where": {
                     "of": var("x"),
                     "is": { "match": {
-                        "list": [text("home")],
+                        "tuple": [text("home")],
                         "...": var("folders"),
                         "after": [var("leaf")]
                     } }
@@ -485,7 +485,7 @@ async fn a_write_builds_a_list_that_ends_with_its_last_items() -> anyhow::Result
               "where": {
                   "this": var("path"),
                   "is": { "match": {
-                      "list": [text("home")],
+                      "tuple": [text("home")],
                       "...": var("folders"),
                       "after": [var("name")]
                   } }
@@ -523,7 +523,7 @@ async fn a_read_takes_a_part_of_each_item_of_a_list() -> anyhow::Result<()> {
     let order = Entity::new()?;
     let empty = Entity::new()?;
     let odd = Entity::new()?;
-    let lines = |lines: Vec<Value>| Value::Composite(Composite::list(lines).expect("a list"));
+    let lines = |lines: Vec<Value>| Value::Composite(Composite::tuple(lines).expect("a list"));
     assert_claims(
         &branch,
         &operator,
@@ -550,7 +550,7 @@ async fn a_read_takes_a_part_of_each_item_of_a_list() -> anyhow::Result<()> {
                 "where": {
                     "of": var("x"),
                     "is": { "match": {
-                        "list": [],
+                        "tuple": [],
                         "each": { "map": [
                             [text("sku"), var("skus")],
                             [text("count"), var("counts")]
@@ -573,7 +573,7 @@ async fn a_read_takes_a_part_of_each_item_of_a_list() -> anyhow::Result<()> {
     );
     let counts = |counts: &[i128]| {
         Value::Composite(
-            Composite::list(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
+            Composite::tuple(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
         )
     };
     assert_eq!(
@@ -602,7 +602,7 @@ async fn a_write_builds_an_item_for_each_place_of_its_lists() -> anyhow::Result<
     let uneven = Entity::new()?;
     let counts = |counts: &[i128]| {
         Value::Composite(
-            Composite::list(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
+            Composite::tuple(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
         )
     };
     assert_claims(
@@ -627,7 +627,7 @@ async fn a_write_builds_an_item_for_each_place_of_its_lists() -> anyhow::Result<
               "where": {
                   "this": var("lines"),
                   "is": { "match": {
-                      "list": [],
+                      "tuple": [],
                       "each": { "map": [
                           [text("sku"), var("skus")],
                           [text("count"), var("counts")]
@@ -640,7 +640,7 @@ async fn a_write_builds_an_item_for_each_place_of_its_lists() -> anyhow::Result<
         concluded(&branch, &operator, rule, "app/lines").await?,
         vec![(
             order,
-            Value::Composite(Composite::list([line("nut", 4), line("bolt", 2)]).expect("a list"))
+            Value::Composite(Composite::tuple([line("nut", 4), line("bolt", 2)]).expect("a list"))
         )]
     );
     Ok(())

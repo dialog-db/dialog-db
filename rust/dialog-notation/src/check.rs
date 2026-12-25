@@ -1793,6 +1793,7 @@ mod tests {
             Error::Subjectless(_) => "subjectless",
             Error::Refused(_) => "refused",
             Error::SetPattern(..) => "set-pattern",
+            Error::Collected(_) => "collected-variable",
             Error::Coded(..) => "coded",
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",

@@ -11,7 +11,7 @@
 //!
 //! Where a pattern over forms says something the engine's patterns do
 //! not (a call written as a struct of field names, a run of keyword
-//! pairs, a part that also matches a key left out), that part is
+//! pairs, a pattern under a key that may be left out), that part is
 //! written twice, as what takes anything and as what takes nothing
 //! else, and the engine is asked of both. Where the two answers agree
 //! the part had no say in it; where they differ, how the patterns are
@@ -24,7 +24,7 @@ use dialog_query::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{dots, field_name, rank, rest_of, unsaid};
+use super::{dots, field_name, rank, rest_of};
 use crate::syntax::Syntax;
 use dialog_corpus::Value;
 
@@ -70,7 +70,9 @@ pub(crate) fn parts<'p>(wanted: &[&'p Syntax]) -> Result<Vec<Part<'p>>, SetPatte
         },
     };
     if wanted.len() < 2 {
-        return Ok(wanted.iter().map(|member| part(member)).collect());
+        let parts: Vec<Part<'p>> = wanted.iter().map(|member| part(member)).collect();
+        constant_alone(&parts)?;
+        return Ok(parts);
     }
     let number = numbered(wanted);
     let kept = ORDERS.with_borrow(|orders| {
@@ -152,6 +154,7 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
         .collect();
     placed.sort_by_cached_key(|(_, part)| (rank(part.pattern), part.run));
     let parts: Vec<Part<'_>> = placed.iter().map(|(_, part)| *part).collect();
+    constant_alone(&parts)?;
     let shaped = |anything: bool| -> (Vec<SetPart>, usize) {
         let mut shape = Shape {
             anything,
@@ -201,24 +204,43 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
         }
     }
     let order = SetPattern::order(&open).map_err(refused)?;
-    // A part written alone binds a variable to what it took of its one
-    // member, a run to what it took of each: one name is not both.
-    for part in parts.iter().filter(|part| !part.run) {
-        let mut named = Vec::new();
-        part.pattern.variables(&mut named);
-        for run in parts.iter().filter(|part| part.run) {
-            let mut also = Vec::new();
-            run.pattern.variables(&mut also);
-            if let Some(name) = named.iter().find(|name| also.contains(name)) {
-                return Err(SetPatternError::SharedVariable {
-                    name: name.as_str().into(),
-                    part: written(part).into(),
-                    run: written(run).into(),
-                });
-            }
-        }
-    }
     Ok(order.into_iter().map(|at| placed[at].0).collect())
+}
+
+/// Whether `pattern` holds a variable or a blank, at any depth.
+fn holds_variable(pattern: &Syntax) -> bool {
+    match pattern {
+        Syntax::Variable(_) | Syntax::Blank => true,
+        Syntax::Constant(_) | Syntax::Reference(_) => false,
+        Syntax::Tuple(items) => items.iter().any(holds_variable),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| holds_variable(key) || holds_variable(value)),
+        Syntax::Application(operator, operand) => {
+            holds_variable(operator)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(holds_variable)
+        }
+        Syntax::Said(form, _) => holds_variable(form),
+    }
+}
+
+/// Refuse a part written without `...` that holds a variable or a
+/// blank: such a part is one member written out
+/// ([`SetPatternError::VariablePart`]).
+fn constant_alone(parts: &[Part<'_>]) -> Result<(), SetPatternError> {
+    match parts
+        .iter()
+        .find(|part| !part.run && holds_variable(part.pattern))
+    {
+        Some(part) => Err(SetPatternError::VariablePart {
+            part: written(part).into(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Refuse `pattern` where a set pattern in it, at any depth, is one
@@ -248,23 +270,6 @@ pub(crate) fn check(pattern: &Syntax) -> Result<(), SetPatternError> {
         Syntax::Tuple(items) => items.iter().try_for_each(check),
         Syntax::Said(form, _) => check(form),
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => Ok(()),
-    }
-}
-
-/// Whether a part of a pattern also matches where the tree leaves it
-/// out ([`super::absent`]): a part of variables, or a list or a set that
-/// is one run alone, `#{... ?members}`. A set of several runs says what
-/// kinds of member a set holds, and is said of a set that is there.
-pub(super) fn may_be_absent(pattern: &Syntax) -> bool {
-    if unsaid(pattern) {
-        return true;
-    }
-    match pattern {
-        Syntax::Tuple(items) => matches!(items.as_slice(), [only] if rest_of(only).is_some()),
-        Syntax::Map(entries) if crate::select::is_set(pattern) => {
-            matches!(entries.as_slice(), [(_, only)] if rest_of(only).is_some())
-        }
-        _ => false,
     }
 }
 
@@ -433,20 +438,20 @@ impl Shape {
     }
 
     /// The named parts of a call, or the entries of a map: each key
-    /// with what it holds, where a part of variables is a member that
-    /// may be absent. `None` where a part may be absent and is more
-    /// than a variable, which no pattern of the engine says.
+    /// with what it holds, where `(option ?x)` is a member that may be
+    /// absent. `None` where a part that may be absent is more than a
+    /// variable, which no pattern of the engine says.
     fn keyed(&mut self, named: Vec<(Value, &Syntax)>, open: bool) -> Option<Pattern> {
         let mut entries = Vec::with_capacity(named.len());
         for (key, value) in named {
-            let value = match value {
-                Syntax::Variable(name) => optional(name),
-                Syntax::Blank => {
+            let value = match crate::phase::under_key(value) {
+                (true, Syntax::Variable(name)) => optional(name),
+                (true, Syntax::Blank) => {
                     self.blanks += 1;
                     optional(&format!("\u{0}{}", self.blanks))
                 }
-                value if may_be_absent(value) => return None,
-                value => self.of(value),
+                (true, _) => return None,
+                (false, held) => self.of(held),
             };
             entries.push((key, value));
         }
@@ -518,11 +523,11 @@ mod tests {
 
     #[test]
     fn it_gives_one_order_asked_again_and_however_the_parts_are_written() {
-        let expected = ["(assert ?a)", "... (?op ?x)", "... ?others"];
+        let expected = ["... (assert ?a)", "... (?op ?x)", "... ?others"];
         for text in [
-            "#{(assert ?a) ... (?op ?x) ... ?others}",
-            "#{... ?others (assert ?a) ... (?op ?x)}",
-            "#{... (?op ?x) ... ?others (assert ?a)}",
+            "#{... (assert ?a) ... (?op ?x) ... ?others}",
+            "#{... ?others ... (assert ?a) ... (?op ?x)}",
+            "#{... (?op ?x) ... ?others ... (assert ?a)}",
         ] {
             // The second answer is the one kept from the first.
             for _ in 0..2 {
@@ -537,12 +542,12 @@ mod tests {
         // turn: neither is answered by what was kept of the other.
         for _ in 0..2 {
             assert_eq!(
-                order("#{... (?op ?x) (assert ?a)}").expect("ordered"),
-                ["(assert ?a)", "... (?op ?x)"]
+                order("#{... (?op ?x) ... (assert ?a)}").expect("ordered"),
+                ["... (assert ?a)", "... (?op ?x)"]
             );
             assert_eq!(
-                order("#{... (?op ?x) (retract ?a)}").expect("ordered"),
-                ["(retract ?a)", "... (?op ?x)"]
+                order("#{... (?op ?x) ... (retract ?a)}").expect("ordered"),
+                ["... (retract ?a)", "... (?op ?x)"]
             );
         }
     }
@@ -552,10 +557,10 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 order("#{?first ... ?rest}"),
-                Err(SetPatternError::PartAndRun { .. })
+                Err(SetPatternError::VariablePart { .. })
             ));
             assert!(matches!(
-                order("#{?p ?q}"),
+                order("#{... ?p ... ?q}"),
                 Err(SetPatternError::EqualSpecificity { .. })
             ));
         }
@@ -565,14 +570,14 @@ mod tests {
     fn it_drops_what_it_kept_past_its_bound_and_answers_the_same() {
         for at in 0..KEPT + 8 {
             assert_eq!(
-                order(&format!("#{{... (?op ?x) (word{at} ?a)}}")).expect("ordered"),
-                [format!("(word{at} ?a)"), "... (?op ?x)".to_string()]
+                order(&format!("#{{... (?op ?x) ... (word{at} ?a)}}")).expect("ordered"),
+                [format!("... (word{at} ?a)"), "... (?op ?x)".to_string()]
             );
         }
         assert!(ORDERS.with_borrow(|orders| orders.len()) <= KEPT);
         assert_eq!(
-            order("#{... (?op ?x) (word0 ?a)}").expect("ordered"),
-            ["(word0 ?a)", "... (?op ?x)"]
+            order("#{... (?op ?x) ... (word0 ?a)}").expect("ordered"),
+            ["... (word0 ?a)", "... (?op ?x)"]
         );
     }
 }

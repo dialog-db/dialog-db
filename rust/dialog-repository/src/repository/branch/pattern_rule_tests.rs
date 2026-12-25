@@ -1134,9 +1134,9 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
     Ok(())
 }
 
-/// A deductive rule concluding `note/heading` from a set pattern:
-/// `note/tags` of `?this` is a set of `"pinned"` and one other member,
-/// `?heading`.
+/// A deductive rule concluding `note/others` from a set pattern:
+/// `note/tags` of `?this` is a set of `"pinned"` and the members
+/// `?others` holds, one set.
 fn tagged() -> Result<DeductiveRule> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
@@ -1144,11 +1144,11 @@ fn tagged() -> Result<DeductiveRule> {
         "tags".into(),
         Pattern::set([
             SetPart::one(Pattern::Term(Term::Constant(text("pinned")))),
-            SetPart::one(Pattern::Term(Term::var("heading"))),
+            SetPart::run(Pattern::Term(Term::var("others"))),
         ])?,
     );
     Ok(DeductiveRule::new(
-        concept("heading", "note/heading", "text:"),
+        concept("others", "note/others", "composite:list"),
         vec![Premise::Assert(Proposition::Concept(ConceptQuery {
             predicate: concept("tags", "note/tags", "composite:list"),
             terms,
@@ -1156,49 +1156,74 @@ fn tagged() -> Result<DeductiveRule> {
     )?)
 }
 
-/// `bytes`, a stored body, with the one set pattern in it made a set of
-/// two variables written alone: two parts that hold the same members,
-/// neither the more specific, which no author can write.
-fn unparted(bytes: &[u8]) -> Result<Vec<u8>> {
-    fn variable(name: &str) -> Ipld {
-        Ipld::Map(
-            [(
-                "?".to_string(),
-                Ipld::Map([("name".to_string(), Ipld::String(name.into()))].into()),
-            )]
-            .into(),
-        )
-    }
-    fn walk(node: &mut Ipld, found: &mut usize) {
+/// `bytes`, a stored body, with the runs of the one set pattern in it
+/// made what `forge` makes of the one variable they are.
+fn with_runs(bytes: &[u8], forge: impl Fn(Ipld) -> Vec<Ipld>) -> Result<Vec<u8>> {
+    fn walk(node: &mut Ipld, forge: &dyn Fn(Ipld) -> Vec<Ipld>, found: &mut usize) {
         match node {
-            Ipld::Map(map) if map.contains_key("set") => {
-                map.insert(
-                    "set".into(),
-                    Ipld::List(vec![variable("heading"), variable("other")]),
-                );
-                map.remove("runs");
-                *found += 1;
+            Ipld::Map(map) if map.contains_key("runs") => {
+                if let Some(Ipld::List(runs)) = map.get_mut("runs")
+                    && let [run] = runs.as_slice()
+                {
+                    *runs = forge(run.clone());
+                    *found += 1;
+                }
             }
-            Ipld::Map(map) => map.values_mut().for_each(|value| walk(value, found)),
-            Ipld::List(items) => items.iter_mut().for_each(|item| walk(item, found)),
+            Ipld::Map(map) => map.values_mut().for_each(|value| walk(value, forge, found)),
+            Ipld::List(items) => items.iter_mut().for_each(|item| walk(item, forge, found)),
             _ => {}
         }
     }
     let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
     let mut found = 0;
-    walk(&mut body, &mut found);
+    walk(&mut body, &forge, &mut found);
     anyhow::ensure!(found == 1, "one set pattern in the body, found {found}");
     Ok(serde_ipld_dagcbor::to_vec(&body)?)
 }
 
-/// A peer can store a rule whose set pattern no author could write: two
-/// parts that hold the same members, neither the more specific. Its body
-/// does not read, so the rule is set aside: it derives nothing and is
-/// listed in `dialog.rule/invalid` with why, while the branch opens,
+/// The map of one entry, `{key value}`.
+fn keyed(key: &str, value: Ipld) -> Ipld {
+    Ipld::Map([(key.to_string(), value)].into())
+}
+
+/// [`tagged`]'s body with a second run beside its own, a variable alone
+/// as that is: two parts that hold the same members, neither the more
+/// specific, which no author can write.
+fn unparted(bytes: &[u8]) -> Result<Vec<u8>> {
+    with_runs(bytes, |run| {
+        let other = keyed("?", keyed("name", Ipld::String("other".into())));
+        vec![run, other]
+    })
+}
+
+/// [`tagged`]'s body with its run made `... ["assert" ?others]`, so that
+/// the variable it concludes holds what was taken of each member, which
+/// no author may conclude outside a run.
+fn collected(bytes: &[u8]) -> Result<Vec<u8>> {
+    with_runs(bytes, |run| {
+        let kind = keyed("text:", Ipld::String("assert".into()));
+        vec![keyed("tuple", Ipld::List(vec![kind, run]))]
+    })
+}
+
+/// Why the body [`unparted`] forges is refused.
+const UNPARTED: &str = "neither is the more specific";
+
+/// Why the body [`collected`] forges is refused.
+const COLLECTED: &str = "is taken of each member of a set by a run of a set pattern";
+
+/// A peer can store a rule no author could write: [`tagged`] with its
+/// body forged by `forge`, refused with what `says`. The rule is set
+/// aside: it derives nothing and is listed in `dialog.rule/invalid` with why, while the branch opens,
 /// another rule derives as it did, and a commit after it lands and is
 /// derived from. The body is written the way a peer's arrives, as a
 /// replica wrote it, never through the check an author's rule passes.
-async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+async fn forged_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    forge: fn(&[u8]) -> Result<Vec<u8>>,
+    says: &str,
+) -> Result<()> {
     let repo = &test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     seed(&branch, session).await?;
@@ -1221,7 +1246,7 @@ async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     assert_eq!(derived(repo, "main", session).await?, before);
 
     let rule = tagged()?;
-    install_as(&branch, session, &rule, unparted(&rule.encode())?).await?;
+    install_as(&branch, session, &rule, forge(&rule.encode())?).await?;
     assert_eq!(
         derived(repo, "main", session).await?,
         before,
@@ -1232,7 +1257,7 @@ async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         matches!(
             set_aside.as_slice(),
             [(entity, Value::String(why))]
-                if *entity == rule.this() && why.contains("neither is the more specific")
+                if *entity == rule.this() && why.contains(says)
         ),
         "{set_aside:?}"
     );
@@ -1251,7 +1276,7 @@ async fn unparted_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    unparted_scenario(&session, &peer).await
+    forged_scenario(&session, &peer, unparted, UNPARTED).await
 }
 
 /// On the filesystem provider.
@@ -1268,7 +1293,33 @@ async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_f
     use crate::helpers::filesystem_session_with_peer;
 
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    unparted_scenario(&session, &peer).await
+    forged_scenario(&session, &peer, unparted, UNPARTED).await
+}
+
+/// A variable a set's part collected, concluded outside a run: on the
+/// volatile provider.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    forged_scenario(&session, &peer, collected, COLLECTED).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    forged_scenario(&session, &peer, collected, COLLECTED).await
 }
 
 /// `note/payload` of `?this` is `constant`, a map or a list with no
