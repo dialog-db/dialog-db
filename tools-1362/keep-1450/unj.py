@@ -15,3 +15,16 @@ for n,k,p in [(n,k,p) for n in ('330000-24loops','410000-31loops','20000-5') for
         if not kind or q in Q: continue
         Q[q]=1; T[n,kind,'refused before' if x[:3]=='REF' else 'refused now' if y[:3]=='REF' else 'drawn both, differs']+=1
 for k,v in sorted(T.items()): print(v,*k)
+W=S+'k/w50/tools-1362/keep-1450/unjudged.md'; out=['# The draws that differ from integration and that nothing judges','','`before` is integration af69765c8, `here` is #1450 at ee1866553. Most views are here twice, once with their premises in another order.']
+done=set()
+for n in ('330000-24loops','410000-31loops','20000-5'):
+    first=True
+    for k,p in (('tw','two'),('ap','ap')):
+        if not os.path.exists(O+f'{p}-wh-{n}') or not os.path.exists(O+f'{p}-many11-{n}'): continue
+        g=lambda b:re.findall(r'   => (.*)',open(O+f'{p}-{b}-{n}',errors='replace').read())
+        for q,x,y in zip([l.rstrip('\n') for l in open(O+f'{k}-{n}')],g('wh'),g('many11')):
+            if q in done or q not in Q or x[:3]=='REF' or y[:3]=='REF' or x==y: continue
+            done.add(q)
+            if first: out+=['',f'## Facts of {n}','','```clj',*open(O+'f-'+n).read().strip().splitlines(),'```']; first=False
+            out+=['',f'### {len(done)}','','```clj',q.strip(),'```','',f'- before: `{x}`',f'- here: `{y}`']
+open(W,'w').write('\n'.join(out)+'\n'); print(len(done),os.path.getsize(W))
