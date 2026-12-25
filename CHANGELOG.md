@@ -3247,6 +3247,51 @@ writing it out and reading it back may not change it.
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
 
+### Retracting one value leaves the other values its commit wrote
+
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- Replacing a value is not covered. When one commit wrote two values of a cell
+  that both stand and a cardinality one write then replaces one of them, a
+  merge can still take out both. The record of a replacement does not say
+  which value it replaced.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for hundreds: they are settled together, up
+  to 256 at once.
+- `BufferedBatch::amend_reusing` and `BufferedBatch::apply_telling` take what
+  the batches that wrote the version replaced, from
+  `BufferedBatch::take_replaced`. Pass `Replaced::default()` for a batch that
+  amends nothing. A transaction does this for its `amend()`.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form: the
+  retraction a commit now adds is one like any other, which older releases
+  read. The retractions already stored are read the new way too.
+- A commit of an older release that replaced a value and took the new one out
+  again has no such retraction. When one earlier commit had written both values,
+  the replaced one can come back: retract it again.
+- A value already lost does not come back: assert it again.
+- A replica on an older release still loses the other value, and passes the
+  loss on. A group is safe once every replica in it is upgraded.
+
 ### `(retract (s :a _))` retracts every fact it matches
 
 [#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
@@ -5386,9 +5431,10 @@ What this changes for you:
   changes.
 - One way to lose a fact is left,
   [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
-  commit writes two values of one attribute of an entity and one of them is
-  retracted, a merge can take the other away too. Written in two commits,
-  both are safe.
+  commit writes two values of one attribute of an entity and a cardinality
+  one write replaces one of them, or a commit retracts one and writes it
+  again, a merge can take the other away too. Written in two commits, both
+  are safe.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.
