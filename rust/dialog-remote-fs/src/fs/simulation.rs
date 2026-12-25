@@ -130,6 +130,10 @@ impl Traffic {
 static COUNTS: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
 static BYTES: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
 
+/// How many requests were given up in the instant they were issued
+/// ([`given_up`]).
+static GIVEN_UP: AtomicU64 = AtomicU64::new(0);
+
 /// A snapshot of the transfer tally: per-bucket invocation counts and
 /// payload bytes since the last [`reset_tally`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -335,6 +339,10 @@ pub fn get_ledger() -> GetLedger {
 /// request issued after them all. It does not depend on the order the
 /// completions of one instant were processed in, which the rule above
 /// does when branches of different depths complete together.
+///
+/// A request given up in the very instant it was issued counts neither
+/// here nor in the [tally](tally) in lockstep ([`Issued`]): the round it
+/// would have been served in never came for it.
 struct Chain {
     /// The greatest depth of any completed request.
     completed: u64,
@@ -343,20 +351,41 @@ struct Chain {
     /// In lockstep, the instant the latest round was issued at, as time
     /// since the first.
     round: Option<std::time::Duration>,
+    /// How many requests of that round were not given up within it.
+    standing: u64,
+    /// Raised whenever the counts are read or reset. What was counted
+    /// before is then never taken back: a reader has it, or it is gone.
+    reading: u64,
+}
+
+impl Chain {
+    /// The chain, for a reading or a reset of the counts.
+    fn read() -> std::sync::MutexGuard<'static, Chain> {
+        let mut chain = CHAIN.lock().expect("chain lock poisoned");
+        chain.reading += 1;
+        chain
+    }
 }
 
 static CHAIN: std::sync::Mutex<Chain> = std::sync::Mutex::new(Chain {
     completed: 0,
     longest: 0,
     round: None,
+    standing: 0,
+    reading: 0,
 });
 
 /// The longest chain of dependent requests since the last [`reset_tally`]
 /// (see [`Chain`]). The difference between two readings is the chain a
 /// phase between them added, exact when every request before the first
 /// reading had completed by then.
+///
+/// Ends the round: what is asked after a reading counts to the phase it
+/// begins, though the instant be the same.
 pub fn longest_chain() -> u64 {
-    CHAIN.lock().expect("chain lock poisoned").longest
+    let mut chain = Chain::read();
+    chain.round = None;
+    chain.longest
 }
 
 /// Yields to the executor exactly once, so requests issued by work polled
@@ -447,6 +476,7 @@ pub(crate) fn meter_writer(writer: BlobWriter, bucket: Traffic, slot: shaping::S
 
 /// The current transfer tally.
 pub fn tally() -> TransferTally {
+    let _reading = Chain::read();
     let mut snapshot = TransferTally::default();
     for index in 0..BUCKETS {
         snapshot.counts[index] = COUNTS[index].load(Ordering::Relaxed);
@@ -455,17 +485,27 @@ pub fn tally() -> TransferTally {
     snapshot
 }
 
+/// The requests since the last [`reset_tally`] that were given up in the
+/// very instant they were issued, in [lockstep](lockstep): what the tally
+/// and the chain leave out ([`Issued`]). It moves from run to run, by the
+/// order tasks are polled in, so it is a number to read and not to gate.
+pub fn given_up() -> u64 {
+    GIVEN_UP.load(Ordering::Relaxed)
+}
+
 /// Reset the transfer tally (and the get ledger) to zero.
 pub fn reset_tally() {
+    let mut chain = Chain::read();
+    GIVEN_UP.store(0, Ordering::Relaxed);
     for index in 0..BUCKETS {
         COUNTS[index].store(0, Ordering::Relaxed);
         BYTES[index].store(0, Ordering::Relaxed);
     }
     *GET_LEDGER.lock().expect("get ledger lock poisoned") = None;
-    let mut chain = CHAIN.lock().expect("chain lock poisoned");
     chain.completed = 0;
     chain.longest = 0;
     chain.round = None;
+    chain.standing = 0;
 }
 
 /// Forget the round the chain last saw issued: a new lockstep session
@@ -473,7 +513,7 @@ pub fn reset_tally() {
 /// chain so far.
 #[cfg(not(target_arch = "wasm32"))]
 fn forget_round() {
-    CHAIN.lock().expect("chain lock poisoned").round = None;
+    Chain::read().round = None;
 }
 
 /// An in-flight simulated request: [`begin`] has taken a connection and
@@ -502,6 +542,43 @@ impl InFlight {
     }
 }
 
+/// A request that waits to be served, issued in the lockstep round
+/// `round`. Dropped within the instant it was issued in, it is taken back.
+///
+/// A client that reads ahead issues requests in the same instant as its
+/// read ends, and gives them up as it does. How many it had issued by then
+/// is the order its tasks were polled in within that instant, which moves
+/// from run to run, and nobody waits for the round they would be. They are
+/// counted apart ([`given_up`]). One given up later was under way, and
+/// counts as any other, and so does one given up after the counts were read
+/// or reset: taking it back would take from what came after.
+struct Issued {
+    bucket: Traffic,
+    /// [`Chain::reading`] when it was counted.
+    reading: u64,
+    round: Option<std::time::Duration>,
+}
+
+impl Drop for Issued {
+    fn drop(&mut self) {
+        let Some(at) = self.round else { return };
+        if !shaping::is_round(at) {
+            return;
+        }
+        let mut chain = CHAIN.lock().expect("chain lock poisoned");
+        if chain.reading != self.reading || chain.round != Some(at) {
+            return;
+        }
+        COUNTS[self.bucket as usize].fetch_sub(1, Ordering::Relaxed);
+        GIVEN_UP.fetch_add(1, Ordering::Relaxed);
+        chain.standing -= 1;
+        if chain.standing == 0 {
+            chain.longest -= 1;
+            chain.round = None;
+        }
+    }
+}
+
 /// Meter one remote invocation in `bucket`, place it in the dependency
 /// chain, and, when shaping is configured, wait for a connection and
 /// await the request's fixed costs (authorization + round-trip latency).
@@ -511,23 +588,33 @@ impl InFlight {
 /// schedule depends on, and a connection cap lengthens modeled time, not
 /// the dependency.
 pub(crate) async fn begin(bucket: Traffic) -> InFlight {
-    COUNTS[bucket as usize].fetch_add(1, Ordering::Relaxed);
     let round = shaping::round();
-    let depth = {
+    let (depth, reading) = {
         let mut chain = CHAIN.lock().expect("chain lock poisoned");
+        COUNTS[bucket as usize].fetch_add(1, Ordering::Relaxed);
         let depth = match round {
-            Some(at) if chain.round == Some(at) => chain.longest,
+            Some(at) if chain.round == Some(at) => {
+                chain.standing += 1;
+                chain.longest
+            }
             Some(at) => {
                 chain.round = Some(at);
+                chain.standing = 1;
                 chain.longest + 1
             }
             None => chain.completed + 1,
         };
         chain.longest = chain.longest.max(depth);
-        depth
+        (depth, chain.reading)
+    };
+    let mut issued = Issued {
+        bucket,
+        reading,
+        round,
     };
     yield_once().await;
     let slot = shaping::request().await;
+    issued.round = None;
     InFlight {
         bucket,
         depth,
@@ -787,6 +874,13 @@ mod shaping {
         Some(now.duration_since(*session.get_or_insert(now)))
     }
 
+    /// Whether it is still the instant `at` of the current session.
+    pub(super) fn is_round(at: Duration) -> bool {
+        let session = *SESSION.lock().expect("lockstep session lock poisoned");
+        LOCKSTEP.load(Ordering::Relaxed)
+            && session.is_some_and(|first| Instant::now().checked_duration_since(first) == Some(at))
+    }
+
     /// Set (or, with `None`, clear) the active link model, overriding the
     /// `DIALOG_FS_NETWORK` environment default. Takes effect for every
     /// subsequent [`Fs`](crate::Fs) invocation in this process.
@@ -874,6 +968,10 @@ mod shaping {
 
     pub(super) fn round() -> Option<std::time::Duration> {
         None
+    }
+
+    pub(super) fn is_round(_at: std::time::Duration) -> bool {
+        false
     }
 
     pub(super) async fn serve<F>(work: F) -> F::Output
@@ -1003,6 +1101,95 @@ mod tests {
             "issued together, served together"
         );
         assert_eq!(started.elapsed(), Duration::from_millis(1), "one round");
+    }
+
+    /// In lockstep, a request given up in the instant it was issued counts
+    /// neither as a request nor as a round, alone or beside one that
+    /// stands, and leaves the rounds after it as they would be. One given up
+    /// a round later was under way, and counts as both.
+    #[tokio::test(start_paused = true)]
+    async fn it_takes_back_a_request_given_up_in_the_instant_it_was_issued() {
+        let _serial = serial().await;
+        configure(None);
+        lockstep(true);
+        let (chain, before, apart) = (longest_chain(), tally(), super::given_up());
+        let counted = || {
+            let requests = tally().since(&before).count(Traffic::ArchiveGet);
+            (longest_chain() - chain, requests)
+        };
+        let given_up = |waits: Duration| async move {
+            let mut issued = Box::pin(request(Traffic::ArchiveGet));
+            assert!(futures_util::poll!(issued.as_mut()).is_pending());
+            if !waits.is_zero() {
+                tokio::time::sleep(waits).await;
+            }
+        };
+
+        given_up(Duration::ZERO).await;
+        let alone = counted();
+        futures_util::future::join(request(Traffic::ArchiveGet), given_up(Duration::ZERO)).await;
+        let beside = counted();
+        request(Traffic::ArchiveGet).await;
+        let after = counted();
+        given_up(Duration::from_millis(1)).await;
+        let under_way = counted();
+        let apart = super::given_up() - apart;
+        lockstep(false);
+
+        assert_eq!(alone, (0, 0), "nobody waited for it");
+        assert_eq!(beside, (1, 1), "the one that stands is the round");
+        assert_eq!(after, (2, 2), "the next round is one deeper");
+        assert_eq!(under_way, (3, 3), "it had set out");
+        assert_eq!(apart, 2, "the two taken back are counted apart");
+    }
+
+    /// A request counted before a reset and given up after it, in the one
+    /// instant, takes nothing from what was issued since, of its own kind or
+    /// of another.
+    #[tokio::test(start_paused = true)]
+    async fn it_takes_nothing_back_from_what_came_after_a_reset() {
+        let _serial = serial().await;
+        configure(None);
+        for kind in [Traffic::ArchiveGet, Traffic::MemoryResolve] {
+            lockstep(true);
+            let mut earlier = Box::pin(request(Traffic::ArchiveGet));
+            assert!(futures_util::poll!(earlier.as_mut()).is_pending());
+            reset_tally();
+            let mut later = Box::pin(request(kind));
+            assert!(futures_util::poll!(later.as_mut()).is_pending());
+            drop(earlier);
+            later.await;
+            let counted = (longest_chain(), tally().count(kind), tally().total().0);
+            lockstep(false);
+            assert_eq!(counted, (1, 1, 1), "the one issued since: {kind:?}");
+        }
+    }
+
+    /// A request one phase has counted and the next gives up, in the one
+    /// instant, stays with the first: the next is not a trip short, whether it
+    /// asks in that instant or later, and one that asks for nothing counts
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn it_takes_nothing_back_from_the_phase_after() {
+        let _serial = serial().await;
+        configure(None);
+        for (asks, after) in [(0, 0), (1, 0), (2, 0), (2, 1)] {
+            lockstep(true);
+            let mut earlier = Box::pin(request(Traffic::ArchiveGet));
+            assert!(futures_util::poll!(earlier.as_mut()).is_pending());
+            let (before, chain) = (tally(), longest_chain());
+            drop(earlier);
+            if after > 0 {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+            }
+            for _ in 0..asks {
+                request(Traffic::ArchiveGet).await;
+            }
+            let requests = tally().since(&before).count(Traffic::ArchiveGet);
+            let trips = longest_chain().checked_sub(chain);
+            lockstep(false);
+            assert_eq!((trips, requests), (Some(asks), asks), "after {after} ms");
+        }
     }
 
     /// Run only as a child of
