@@ -1,10 +1,15 @@
-//! What a record of an assertion says of the claims it takes out (#1419).
+//! What a record says of the claims it takes out (#1419).
 //!
 //! A record names what it takes out by version, and a version is a commit,
 //! which may have written several values of one cell. The key of a retraction
 //! holds the one value it retracts. The key of an assertion holds the value
 //! it asserts, not the one it replaced, so the record says that beside the
 //! versions, as a [`Named`].
+//!
+//! So does the record of a retraction that names versions for more than the
+//! value it retracts, as one does whose commit replaced a claim with the
+//! value first. A retraction that does not say it, says by its key which value
+//! all its versions are named for.
 //!
 //! A record has room to name one claim of another value. When an assertion
 //! has replaced several, the commit retracts them in records of their own.
@@ -48,15 +53,20 @@ impl ClaimName {
     }
 }
 
-/// Which claims at the versions it names the record of an assertion takes
-/// out: those of its own value, that of one other, both or neither.
+/// Which claims at the versions it names a record takes out: those of its
+/// own value, that of one other, both or neither.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Named {
-    /// Whether the claims of the asserted value are among them: the commit
-    /// took the value out before it asserted it.
+    /// Whether the claims of the value the record is of are among them: the
+    /// commit took the value out, whether or not it asserted it after.
     pub(crate) own: bool,
     /// The claim of another value that is, which the assertion replaced.
     pub(crate) other: Option<ClaimName>,
+    /// Whether the record names versions for claims of other values, be they
+    /// taken out by it or by records of their own. It changes nothing of what
+    /// is taken out; a commit that is amended reads it back, to record what
+    /// one made in one go would have.
+    pub(crate) beside: bool,
 }
 
 /// Set in the first byte of every [`Named`], so that none is all zeros.
@@ -65,6 +75,8 @@ const WRITTEN: u8 = 1;
 const OWN: u8 = 1 << 1;
 /// Set when there is a [`Named::other`].
 const OTHER: u8 = 1 << 2;
+/// Set when [`Named::beside`] is.
+const BESIDE: u8 = 1 << 3;
 
 impl Named {
     /// The bytes a record holds.
@@ -73,6 +85,9 @@ impl Named {
         bytes[0] = WRITTEN;
         if self.own {
             bytes[0] |= OWN;
+        }
+        if self.beside {
+            bytes[0] |= BESIDE;
         }
         if let Some(ClaimName(name)) = self.other {
             bytes[0] |= OTHER;
@@ -85,7 +100,7 @@ impl Named {
     /// and then the record is read as one that names no claim.
     pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Self> {
         let (form, name) = bytes.split_first()?;
-        if form & WRITTEN == 0 || form & !(WRITTEN | OWN | OTHER) != 0 {
+        if form & WRITTEN == 0 || form & !(WRITTEN | OWN | OTHER | BESIDE) != 0 {
             return None;
         }
         let other = match form & OTHER {
@@ -95,6 +110,7 @@ impl Named {
         Some(Self {
             own: form & OWN != 0,
             other,
+            beside: form & BESIDE != 0,
         })
     }
 
@@ -126,7 +142,11 @@ impl Naming {
     /// An assertion that replaced the claim of this name.
     pub(crate) fn replacing(other: Option<ClaimName>) -> Self {
         Self {
-            named: Named { own: false, other },
+            named: Named {
+                own: false,
+                other,
+                beside: true,
+            },
             covers: true,
             nameless: other.is_none(),
             ..Self::default()
@@ -137,6 +157,10 @@ impl Naming {
     /// that has a retraction of its own. It `covers` what that names.
     pub(crate) fn succeeding(covers: bool) -> Self {
         Self {
+            named: Named {
+                beside: covers,
+                ..Named::default()
+            },
             covers,
             ..Self::default()
         }
@@ -148,7 +172,7 @@ impl Naming {
         Self {
             named: Named {
                 own: covers,
-                other: None,
+                ..Named::default()
             },
             covers,
             withdrawn: true,
@@ -159,12 +183,13 @@ impl Naming {
     /// What a stored record says, which an amended commit adds to.
     pub(crate) fn stored(retraction: bool, covers: bool, named: Option<Named>) -> Self {
         match named {
-            _ if retraction => Self::withdrawing(covers),
             Some(named) => Self {
                 named,
                 covers,
+                withdrawn: retraction,
                 ..Self::default()
             },
+            None if retraction => Self::withdrawing(covers),
             None => Self {
                 covers,
                 nameless: covers,
@@ -189,6 +214,7 @@ impl Naming {
                 // to then, as the stored record of a retraction is read.
                 own: self.named.own || later.named.own || (later.withdrawn && self.covers),
                 other,
+                beside: self.named.beside || later.named.beside,
             },
             covers: self.covers || later.covers,
             withdrawn: self.withdrawn || later.withdrawn,
@@ -197,8 +223,11 @@ impl Naming {
         (both, several)
     }
 
-    /// What the record says in the end, when it is one of an assertion.
-    pub(crate) fn settle(self) -> Option<Named> {
-        (!self.nameless).then_some(self.named)
+    /// What the record says in the end: nothing when it names no version, and
+    /// nothing when it is a `retraction` that names all for its own value,
+    /// as its key says that.
+    pub(crate) fn settle(self, retraction: bool) -> Option<Named> {
+        let says = self.covers && !self.nameless && (self.named.beside || !retraction);
+        says.then_some(self.named)
     }
 }

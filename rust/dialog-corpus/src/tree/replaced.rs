@@ -161,9 +161,7 @@ impl Replaced {
                 }
             }
             datum.retraction = retraction;
-            if !retraction {
-                datum.set_named(naming.settle());
-            }
+            datum.set_named(naming.settle(retraction));
             if datum.supersedes.is_empty() {
                 continue;
             }

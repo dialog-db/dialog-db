@@ -288,7 +288,8 @@ pub fn surviving(covered: impl IntoIterator<Item = Covered>) -> Vec<(Key, Option
 /// names it for that value, and the entry stays.
 ///
 /// The record of an assertion holds another value than the one it replaced,
-/// so it says which it takes out ([`Named`](crate::history::named::Named)).
+/// so it says which it takes out ([`Named`](crate::history::named::Named)),
+/// and so does the folded record of a retraction above.
 /// One of a release that did not say it takes out every entry standing at a
 /// version it names (#1419).
 ///
@@ -340,7 +341,7 @@ impl Settled {
             .filter(|(key, _)| record.retraction && is_of_record(record_key, key))
             .flat_map(|(_, held)| held.versions().copied())
             .collect();
-        let named_by = record.named().filter(|_| !record.retraction);
+        let named_by = record.named();
         let mut settled = Self {
             covered: Vec::with_capacity(named.len()),
             unsettled: Vec::new(),
@@ -1501,5 +1502,7 @@ mod screen_tests {
 mod changed_entry_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod replacement_tests;
 #[cfg(test)]
 mod shared_coverage_tests;

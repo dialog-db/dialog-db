@@ -43,10 +43,11 @@ use crate::{Entity, Relation, tree::Corpus, tree::Stamp};
 // stays public.
 #[allow(clippy::partial_pub_fields)]
 pub struct Datum {
-    /// In a history or coverage record of an assertion, which claims it
-    /// takes out of those at the versions it supersedes (a [`Named`]). Empty
-    /// in one that supersedes nothing, and in one of an older release, which
-    /// takes out all of them (#1419).
+    /// In a history or coverage record, which claims it takes out of those
+    /// at the versions it supersedes (a [`Named`]). Empty in one that
+    /// supersedes nothing, in a retraction that names all of them for the
+    /// value its key holds, and in any record of an older release: an
+    /// assertion then takes out all of them (#1419).
     ///
     /// In any other entry it is reserved: the slot held the per-fact cause, a
     /// hash reference to a predecessor fact. No write fills it there and
@@ -147,15 +148,14 @@ impl Datum {
         self.reserved.is_some()
     }
 
-    /// Which claims at the versions it supersedes this record of an
-    /// assertion takes out, when it says so. One that does not takes out all
-    /// of them.
+    /// Which claims at the versions it supersedes this record takes out,
+    /// when it says so.
     pub(crate) fn named(&self) -> Option<Named> {
         let Reserved(bytes) = self.reserved.as_ref()?;
         Named::from_bytes(bytes)
     }
 
-    /// Say which claims this record of an assertion takes out.
+    /// Say which claims this record takes out.
     pub(crate) fn set_named(&mut self, named: Option<Named>) {
         self.reserved = named.map(|named| Reserved(named.to_bytes()));
     }

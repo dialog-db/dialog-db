@@ -2634,11 +2634,7 @@ where
                 (naming, _) = Naming::withdrawing(true).then(naming);
             }
             let record = fold_record(&withdrawn, record);
-            let named = if record.is_assertion() && !record.claim().cause.versions().is_empty() {
-                naming.settle()
-            } else {
-                None
-            };
+            let named = naming.settle(!record.is_assertion());
             if let Some((key, mut entry)) = record.coverage_entry(version) {
                 if let State::Added(datum) = &mut entry {
                     datum.set_named(named);
