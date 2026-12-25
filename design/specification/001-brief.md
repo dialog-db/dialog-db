@@ -38,6 +38,11 @@ read → expand → resolve → compile → store. **[chapter]**
    `(?item :grocery/done ?d)` becomes the primitive fact
    `(_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?d)})`. The row is only
    what an author writes; its name has no known domain until a claim resolves it. **[you, 12-24]**
+
+   **Since 04:05Z, from the plan on #1613:** the grammar has `(type ?0)` and no `(type constant)`.
+   The 0.6 side argues the form must say the type a written number is seen through, or one
+   text under two claims is one rule with two answers. Open, with the maintainer by way of #1613.
+
 4. **Compile.** Variables are renamed and premises sorted, giving the canonical form.
    Its hash is the rule's identity. What that loses goes in a source map.
 5. **Store.** The canonical form is stored as data under the rule's entity, never as
