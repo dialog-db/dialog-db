@@ -48,6 +48,9 @@ enum Names {
     Stored,
     /// Told the analyzer by an earlier document.
     Told,
+    /// Claimed by the document itself, with nothing told and nothing looked
+    /// up.
+    Claimed,
 }
 
 /// The round trips the document waited for one after another, and the
@@ -91,11 +94,6 @@ fn claiming() -> Vec<(&'static str, String, String)> {
     vec![
         ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
         ("1 claim, 1 select of all", claim(7) + &all_of(7), all_of(7)),
-        (
-            "a concept's claim, a rule",
-            format!("(claim (:k7/card* any) :concept.k7/card) {RULE}"),
-            RULE.to_string(),
-        ),
         ("16 claims, 16 selects", reads_all, only_reads),
         ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
         ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
@@ -302,7 +300,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         1 => {
             let checked = match names {
                 Names::Stored => check_on(&analyzer, &branch, text, &session).await?,
-                Names::Told => check(&analyzer, text),
+                Names::Told | Names::Claimed => check(&analyzer, text),
             };
             assert_eq!(checked.refusals().next(), None);
             let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
@@ -317,7 +315,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
             let stack = branch.stack().perform(&session).await?;
             let checked = match names {
                 Names::Stored => check_on(&analyzer, &stack, text, &session).await?,
-                Names::Told => check(&analyzer, text),
+                Names::Told | Names::Claimed => check(&analyzer, text),
             };
             assert_eq!(checked.refusals().next(), None);
             let (transaction, _) =
@@ -349,7 +347,8 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
 ///   the claim the relation, and the relation the facts.
 /// - One that only makes a rule that reads a concept: the name gives the
 ///   concept's rules, their bodies say the concept is there, and only then is
-///   the rule, and where it is stored, known.
+///   the rule, and where it is stored, known. That is one more than with the
+///   concept's claim written in the document as well.
 #[tokio::test(start_paused = true)]
 async fn it_waits_once_more_where_a_name_is_all_there_is_to_ask_for() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -364,6 +363,11 @@ async fn it_waits_once_more_where_a_name_is_all_there_is_to_ask_for() -> Result<
                 let told = cost(&text, Names::Told, layers, ahead).await?;
                 let stored = cost(&text, Names::Stored, layers, ahead).await?;
                 assert_eq!((told.trips, stored.trips), (waits, waits + 1), "{text}");
+                if text == RULE {
+                    let claimed = format!("(claim (:k7/card* any) :concept.k7/card) {RULE}");
+                    let claimed = cost(&claimed, Names::Claimed, layers, ahead).await?;
+                    assert_eq!(claimed.trips, waits);
+                }
             }
         }
     }

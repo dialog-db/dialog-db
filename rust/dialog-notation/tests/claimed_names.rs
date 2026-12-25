@@ -999,6 +999,41 @@ async fn a_claim_of_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
+/// A concept is found where a claim is, in the primary: one whose rules a
+/// session alone holds is not found by its name.
+async fn a_concept_in_session<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let defined = check(&Analyzer::new()?, &format!("{CLAIMS} {CARD}"));
+    let rule = defined.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some((**rule).clone()),
+        _ => None,
+    });
+    let rule = rule.ok_or_else(|| anyhow!("a concept is a rule"))?;
+    let mut held = Changes::new();
+    rule.assert(&mut held);
+    let stack = desk.branch.stack().perform(desk.operator).await?;
+    let session = dialog_repository::SESSION.parse::<Entity>()?;
+    stack.session(&session)?.apply(held.clone())?;
+    let checked = check_on(&Analyzer::new()?, &stack, CARDS, desk.operator).await?;
+    let refused = checked
+        .refusals()
+        .next()
+        .and_then(|one| one.refusal.clone());
+    assert!(
+        matches!(&refused, Some(Error::Undeclared(_))),
+        "{refused:?}"
+    );
+    desk.branch.overlay().apply(held)?;
+    let refused = desk.refused(CARDS).await?;
+    assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
+    Ok(())
+}
+
+on_both!(
+    a_concept_in_session,
+    it_finds_no_concept_a_session_alone_defines_on_a_volatile_branch,
+    it_finds_no_concept_a_session_alone_defines_on_a_filesystem_branch
+);
+
 on_both!(
     a_claim_of_a_concept,
     it_reads_a_concept_alike_whatever_a_claim_says_of_it_on_a_volatile_branch,

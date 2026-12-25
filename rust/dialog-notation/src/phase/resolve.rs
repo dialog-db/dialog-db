@@ -1330,7 +1330,7 @@ fn unusable_key(write: &Member, premises: &[Syntax], relations: &Relations) -> O
         return None;
     };
     let claim = relations
-        .fitting(relation.as_label()?, subject, &value, false)
+        .fitting(relation.as_label()?, subject, &value, Role::Read)
         .ok()?;
     let (Type::Keyed { .. }, Syntax::Map(entries)) = (&claim.value, &value) else {
         return None;

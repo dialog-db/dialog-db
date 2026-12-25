@@ -191,7 +191,8 @@ async fn held<S: Read<E>, E: Reader>(
             Term::var("of"),
             Term::Constant(Value::Entity(on)),
             Term::var("cause"),
-        );
+        )
+        .with_layer(Term::from(primary.clone()));
         Some(async move {
             let rows = store.read(index, &[], env).await?.rows;
             let of: BTreeSet<Entity> = rows.into_iter().map(|row| row.of).collect();
@@ -200,6 +201,7 @@ async fn held<S: Read<E>, E: Reader>(
     });
     let (named, defined): (Vec<(String, BTreeSet<Entity>)>, Vec<_>) =
         try_join(try_join_all(named), try_join_all(defined)).await?;
+    let primary = &primary;
     let concepts = defined.iter().flat_map(|(name, of)| {
         of.iter().map(move |of| async move {
             let source = dialog_query::Relation::from(source_attr());
@@ -208,7 +210,8 @@ async fn held<S: Read<E>, E: Reader>(
                 Term::from(of.clone()),
                 Term::var("is"),
                 Term::var("cause"),
-            );
+            )
+            .with_layer(Term::from(primary.clone()));
             let rows = store.read(body, &[], env).await?.rows;
             let many = rows.iter().filter_map(|row| match &row.is {
                 Value::Bytes(body) => concept_in(name, of, body),
