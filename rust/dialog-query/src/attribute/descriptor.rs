@@ -659,6 +659,14 @@ impl AttributeDescriptor {
         &self.the
     }
 
+    /// This descriptor over `the` in the place of its own relation: how a
+    /// fact is read under its other name, as the relation `l/title` or as
+    /// the entry `title` of the collection `l`.
+    pub(crate) fn named(mut self, the: The) -> Self {
+        self.the = the;
+        self
+    }
+
     /// Returns the attribute domain.
     pub fn domain(&self) -> &str {
         self.the.domain()

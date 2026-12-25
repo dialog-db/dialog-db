@@ -254,6 +254,36 @@ impl Reach {
         }
     }
 
+    /// The keys rules deriving a fact inside this reach are filed under
+    /// (`dialog.rule/derives`): what a reader of it asks the rules of.
+    ///
+    /// The relation `l/title` and the entry `title` of the keyed
+    /// collection `l` are one fact under two names, so a rule concluding
+    /// it is filed under either. A relation has its own key and its
+    /// collection's; a collection its own, and the range of the keys of
+    /// the relations that are entries of it.
+    pub fn derived_under(&self) -> DerivedUnder {
+        DerivedUnder {
+            keys: self.probes(),
+            entries: match self {
+                Reach::Relation(_) => None,
+                Reach::Domain { domain, shape } => Self::entry_keys(domain.as_str(), *shape),
+            },
+        }
+    }
+
+    /// The first key an entry of this half of `domain` can be filed under,
+    /// and the first one after them all. A name of the other half, and the
+    /// half's own cover key, sort outside of them.
+    fn entry_keys(domain: &str, shape: NameShape) -> Option<(Entity, Entity)> {
+        let (first, after) = match shape {
+            NameShape::Position => ('A', '_'),
+            NameShape::Symbol => ('a', '~'),
+        };
+        let key = |edge: char| format!("on:{domain}/{edge}").parse().ok();
+        Some((key(first)?, key(after)?))
+    }
+
     /// The trigger-index entities a touched reach probes: an attribute
     /// probes its own key and its half's cover key, so both a rule
     /// reading that attribute and a rule reading the collection it
@@ -270,6 +300,32 @@ impl Reach {
             }
             Reach::Domain { .. } => self.on_entity().into_iter().collect(),
         }
+    }
+}
+
+/// The keys the rules deriving a fact inside a reach are filed under
+/// ([`Reach::derived_under`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedUnder {
+    /// The keys known by the reach alone.
+    pub keys: Vec<Entity>,
+    /// Of a keyed collection, the range its entries' own keys lie in: from
+    /// the first, to before the second.
+    pub entries: Option<(Entity, Entity)>,
+}
+
+impl DerivedUnder {
+    /// Which of `known` are of these keys, in order.
+    pub fn among<'k>(&self, known: &'k BTreeSet<Entity>) -> Vec<&'k Entity> {
+        let entries = self
+            .entries
+            .iter()
+            .flat_map(|(first, after)| known.range(first..after));
+        self.keys
+            .iter()
+            .filter_map(|key| known.get(key))
+            .chain(entries)
+            .collect()
     }
 }
 

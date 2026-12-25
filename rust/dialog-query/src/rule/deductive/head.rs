@@ -12,7 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::rename::{Rename, fresh_name, rename_premises, variables};
+use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
+use crate::Value;
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::constraint::{Constraint, Equality, TypeOf};
@@ -68,6 +69,106 @@ impl DeductiveRule {
             Some((_, field)) => reads_concluded(read, field.content_type()),
             None => true,
         }
+    }
+
+    /// This head of one attribute, concluding what it derives of `the`
+    /// under the name `the`.
+    ///
+    /// The relation `l/title` and the entry `title` of the keyed
+    /// collection `l` are one fact under two names. A head concluding
+    /// entries of `l` is turned to conclude `l/title` by keeping the rows
+    /// whose key is `title`; a head concluding `l/title` is turned to
+    /// conclude the entries of `l` by giving each row the key `title`. A
+    /// turned head shares its source's body as the head it was turned from
+    /// does ([`Origin`]). It is made for a read and stored nowhere.
+    ///
+    /// The head as it is where it concludes `the` already. `None` where
+    /// nothing it derives is of `the`: another relation, another key, a key
+    /// of the other shape, or a rule that is no head of one attribute.
+    pub fn facing(&self, the: &The) -> Result<Option<Self>, TypeError> {
+        let Some((name, field)) = self.conclusion().attribute_field() else {
+            return Ok(None);
+        };
+        if field.the() == the {
+            return Ok(Some(self.clone()));
+        }
+        let collection = match (field.the(), the) {
+            (collection @ The::Collection { .. }, The::Relation(_))
+            | (The::Relation(_), collection @ The::Collection { .. }) => collection,
+            _ => return Ok(None),
+        };
+        let relation = match field.the() {
+            The::Relation(relation) => relation,
+            _ => match the {
+                The::Relation(relation) => relation,
+                _ => return Ok(None),
+            },
+        };
+        let Some(entry) = relation.as_str().split_once('/').map(|(_, entry)| entry) else {
+            return Ok(None);
+        };
+        // The entry of the collection under that name is this relation, or
+        // the name is no key of it.
+        if !collection
+            .entry(entry)
+            .is_ok_and(|at| at.as_str() == relation.as_str())
+        {
+            return Ok(None);
+        }
+        let key = The::key_operand(name);
+        let entry = entry.to_string();
+        let pins = matches!(the, The::Relation(_));
+        let origin = match self.origin() {
+            Some(origin) if pins => match &origin.key {
+                Some(Term::Constant(Value::String(at))) if *at != entry => return Ok(None),
+                _ => Some(Origin {
+                    pinned: Some(entry.clone()),
+                    ..origin.clone()
+                }),
+            },
+            Some(origin) => Some(Origin {
+                key: Some(Term::Constant(Value::String(entry.clone()))),
+                ..origin.clone()
+            }),
+            None => None,
+        };
+
+        let mut premises: Vec<Premise> = self.analysis().premises().cloned().collect();
+        let mut descriptor = field.descriptor().clone().named(the.clone());
+        if !pins {
+            // The body may name a variable of its own as the key's operand
+            // is named: it moves aside.
+            let taken = variables(&premises);
+            if taken.contains(&key) {
+                let mut map = Rename::new();
+                map.insert(key.clone(), fresh_name(&key, &taken, &map));
+                premises = rename_premises(&premises, &map)?;
+                if let Some(layer) = descriptor.layer().map(|layer| rename_term(layer, &map)) {
+                    descriptor = descriptor.in_layer(layer);
+                }
+            }
+        }
+        premises.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality::new(
+                Term::<Any>::var(&key),
+                Term::Constant(Value::String(entry)),
+            )),
+        )));
+        let conclusion =
+            ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(descriptor));
+        let reduce: Vec<(String, ReduceSpec)> = self
+            .reduce()
+            .iter()
+            .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+            .collect();
+        let turned = match reduce.is_empty() {
+            true => compile_internal::<DeductiveRule>(conclusion, premises)?,
+            false => compile_selective::<DeductiveRule>(conclusion, premises, reduce)?,
+        };
+        Ok(Some(match origin {
+            Some(origin) => turned.with_origin(origin),
+            None => turned,
+        }))
     }
 
     /// This rule split into one rule per head attribute.
@@ -244,7 +345,7 @@ impl DeductiveRule {
         }
         let mut body = rename_premises(premises, &map)?;
         for (operand, term) in equated {
-            let term = super::rename::rename_term(&term, &map);
+            let term = rename_term(&term, &map);
             body.push(Premise::Assert(Proposition::Constraint(
                 Constraint::Equality(Equality::new(Term::<Any>::var(&operand), term)),
             )));
@@ -285,6 +386,7 @@ impl DeductiveRule {
                     entity: write.of.clone(),
                     value: write.value().clone(),
                     key: write.key.clone(),
+                    pinned: None,
                 }),
             })),
             Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),

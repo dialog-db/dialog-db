@@ -228,6 +228,10 @@ pub struct Recall {
     /// The source body's term for the head attribute's key, for a
     /// keyed collection.
     pub key: Option<Term<Any>>,
+    /// The one key whose rows the head takes, where it concludes the
+    /// relation under that name and binds no key
+    /// ([`Origin::pinned`](crate::rule::deductive::Origin::pinned)).
+    pub pinned: Option<String>,
     /// The attribute concept this head derives.
     pub attribute: ConceptDescriptor,
     /// The layer the head's write spells, when it spells one: a
@@ -246,6 +250,7 @@ impl PartialEq for Recall {
             && self.entity == other.entity
             && self.value == other.value
             && self.key == other.key
+            && self.pinned == other.pinned
             && self.attribute == other.attribute
             && self.layer == other.layer
     }
@@ -309,6 +314,24 @@ impl Recall {
         Ok(rows)
     }
 
+    /// Whether the head derives anything from `row` of the source's body:
+    /// not where it takes the rows of one key and the row has another.
+    pub(crate) fn takes(&self, row: &Match) -> bool {
+        match (&self.key, &self.pinned) {
+            (Some(key), Some(pinned)) => matches!(
+                row.lookup(key),
+                Ok(Binding::Present(Value::String(at))) if at == *pinned
+            ),
+            _ => true,
+        }
+    }
+
+    /// The source body's term for the key the head binds: none where it
+    /// concludes a relation.
+    pub(crate) fn binds_key(&self) -> Option<&Term<Any>> {
+        self.key.as_ref().filter(|_| self.pinned.is_none())
+    }
+
     /// The premise this step stands for when a plan is read back: a
     /// read of the attribute concept it derives.
     pub fn premise(&self) -> ConceptQuery {
@@ -318,7 +341,7 @@ impl Recall {
             ConceptDescriptor::VALUE.to_string(),
             Term::<Any>::var(ConceptDescriptor::VALUE),
         );
-        if self.key.is_some() {
+        if self.binds_key().is_some() {
             let key = The::key_operand(ConceptDescriptor::VALUE);
             terms.insert(key.clone(), Term::<Any>::var(&key));
         }
@@ -356,7 +379,7 @@ impl Recall {
         let this_term = Term::<Any>::var("this");
         let value_term = Term::<Any>::var(ConceptDescriptor::VALUE);
         let key_term = self
-            .key
+            .binds_key()
             .is_some()
             .then(|| Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE)));
         try_stream! {
@@ -379,7 +402,7 @@ impl Recall {
                 // compared by band identity (`same_number`), which agrees
                 // with `identity_key` on numbers and values without
                 // allocating for text keys.
-                if let (Some(Term::Constant(key)), Some(key_term)) = (&self.key, &key_term)
+                if let (Some(Term::Constant(key)), Some(key_term)) = (self.binds_key(), &key_term)
                     && let Ok(Binding::Present(asked)) = input.lookup(key_term)
                     && !asked.same_number(key)
                 {
@@ -411,7 +434,10 @@ impl Recall {
                         }
                         _ => continue,
                     }
-                    if let (Some(key), Some(key_term)) = (&self.key, &key_term) {
+                    if !self.takes(row) {
+                        continue;
+                    }
+                    if let (Some(key), Some(key_term)) = (self.binds_key(), &key_term) {
                         match row.lookup(key) {
                             Ok(Binding::Present(value @ Value::String(_))) => {
                                 if extension.bind(key_term, value).is_err() {

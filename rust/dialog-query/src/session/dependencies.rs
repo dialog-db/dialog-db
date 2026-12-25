@@ -2616,6 +2616,29 @@ impl ProgramAnalysis {
         })
     }
 
+    /// The relations and keyed collections the concept premises of `rule`
+    /// read: every field of each, and of the concepts a field of it
+    /// conforms to, however deep.
+    pub(crate) fn reads_named(rule: &DeductiveRule) -> Vec<The> {
+        fn fields(concept: &ConceptDescriptor, named: &mut Vec<The>) {
+            for (_, field) in concept.with().iter() {
+                named.push(field.the().clone());
+                if let Some(target) = field.conforms() {
+                    fields(target, named);
+                }
+            }
+        }
+        let mut named = Vec::new();
+        for premise in rule.analysis().premises() {
+            if let Premise::Assert(Proposition::Concept(query))
+            | Premise::Unless(Negation(Proposition::Concept(query))) = premise
+            {
+                fields(&query.predicate, &mut named);
+            }
+        }
+        named
+    }
+
     /// Whether some premise of `rule` reads a relation as an attribute
     /// read that may reach a rule: one [`reads`](Self::reads) asks its
     /// `relation` and `derived` of. A rule whose attribute premises all

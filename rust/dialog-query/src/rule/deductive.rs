@@ -130,8 +130,14 @@ pub struct Origin {
     /// The source body's term for the head attribute's value.
     pub value: Term<Any>,
     /// The source body's term for the head attribute's key, for a keyed
-    /// collection.
+    /// collection. The name of the entry, for a head concluding a relation
+    /// turned to conclude an entry ([`DeductiveRule::facing`]).
     pub key: Option<Term<Any>>,
+    /// The one key of the collection whose entries this head concludes,
+    /// where it is turned to conclude the relation under that name
+    /// ([`DeductiveRule::facing`]): a row of the body with another key
+    /// derives nothing for it.
+    pub pinned: Option<String>,
 }
 impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
@@ -296,11 +302,16 @@ impl DeductiveRule {
             let Some(source) = origin.rule.reading(derived, collections)? else {
                 return Ok(None);
             };
-            return Ok(source
+            let head = source
                 .heads()?
                 .into_iter()
-                .find(|head| head.rule.origin().is_some_and(|it| it.at == origin.at))
-                .map(|head| head.rule));
+                .find(|head| head.rule.origin().is_some_and(|it| it.at == origin.at));
+            // A head turned to the other name of what its source writes is
+            // turned so again.
+            return match (head, self.conclusion().attribute_field()) {
+                (Some(head), Some((_, field))) => head.rule.facing(field.the()),
+                (head, _) => Ok(head.map(|head| head.rule)),
+            };
         }
         let body = &self.analysis.premises;
         // The premises that split a keyed read's attribute into its key,
@@ -321,25 +332,24 @@ impl DeductiveRule {
                     return None;
                 }
                 // A read of a relation some rule derives reads its attribute
-                // concept. A read of an entry of a keyed collection some rule
-                // concludes entries of reads the collection's, at the key the
-                // entry's attribute names, or at each key where a variable
-                // attribute reads any entry: the key the premise splitting it
-                // off binds, which the collection's read binds instead.
+                // concept, which gathers what is derived of it under either
+                // of its names, a rule concluding entries of the collection
+                // it is an entry of among them. A read of any entry of a
+                // keyed collection, by a variable attribute, reads the
+                // collection's: the key the premise splitting it off binds,
+                // which the collection's read binds instead.
                 let (relation, key) = match query.the() {
                     Term::Constant(the) => {
                         let relation = The::from(Relation::try_from(the.clone()).ok()?);
-                        if derived(&relation) {
-                            if collections {
-                                return None;
-                            }
-                            (relation, None)
-                        } else {
-                            let (collection, key) = query.collection()?;
-                            if !derived(&collection) {
-                                return None;
-                            }
-                            (collection, Some(Term::Constant(Value::String(key?))))
+                        let entry = || {
+                            query
+                                .collection()
+                                .is_some_and(|(collection, _)| derived(&collection))
+                        };
+                        match derived(&relation) {
+                            true if collections => return None,
+                            false if !entry() => return None,
+                            _ => (relation, None),
                         }
                     }
                     Term::Variable {

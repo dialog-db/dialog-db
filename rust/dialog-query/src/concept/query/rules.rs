@@ -689,7 +689,7 @@ impl ConceptRules {
             binds.add("this");
         }
         binds.add(ConceptDescriptor::VALUE);
-        if origin.key.is_some() {
+        if origin.key.is_some() && origin.pinned.is_none() {
             binds.add(The::key_operand(ConceptDescriptor::VALUE));
         }
         let header = Header {
@@ -707,6 +707,7 @@ impl ConceptRules {
             entity: origin.entity.clone(),
             value: origin.value.clone(),
             key: origin.key.clone(),
+            pinned: origin.pinned.clone(),
             attribute: head.conclusion().clone(),
             layer: head.write_layer().cloned().map(Box::new),
         };
