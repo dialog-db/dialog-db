@@ -27,6 +27,11 @@ fn relation(kind: &str) -> String {
     format!("{IS}{kind}*")
 }
 
+/// Whether `relation` is one a test is read by ([`relation`]).
+pub(super) fn is_test(relation: &str) -> bool {
+    relation.starts_with(IS)
+}
+
 /// The attribute the parts of a form that are what `kind` says are kept
 /// under.
 pub(in crate::syntax_rules) fn attribute(kind: &str) -> String {

@@ -1066,13 +1066,6 @@ impl Lowering {
         let rule = &variant.core;
         let mut premises = Vec::new();
         let mut needed: Vec<String> = Vec::new();
-        // Beside a read that names no layer, or that takes a value
-        // apart and names its layer by a variable, the engine gives a
-        // fold its value over nothing and says nothing of it. So every
-        // read of a rule that gathers names the layer the forms are
-        // held in, where everything a rule that does not gather
-        // concludes about them is, and so does the fold.
-        let session = phase::keyword(LAYER);
         let folds = rule
             .when
             .iter()
@@ -1095,10 +1088,7 @@ impl Lowering {
                     None,
                 ),
             );
-            unpaired.push(match folds {
-                true => placed(&read, session.clone()),
-                false => read,
-            });
+            unpaired.push(given(&read));
             unpaired.push(phase::apply_parts(none, "=", Syntax::Map(Vec::new())));
         }
         // A set that is the empty set in this variant: what took its
@@ -1160,12 +1150,7 @@ impl Lowering {
                     ));
                 }
             }
-            for read in reads {
-                premises.push(match folds {
-                    true => placed(&read, session.clone()),
-                    false => read,
-                });
-            }
+            premises.extend(reads.iter().map(given));
             premises.append(&mut self.added);
         }
         premises.append(&mut unpaired);
@@ -1218,10 +1203,7 @@ impl Lowering {
                             member.form
                         )));
                     }
-                    premises.push(match unplaced {
-                        true => placed(&member.form, session.clone()),
-                        false => member.form.clone(),
-                    });
+                    premises.push(survey.placed(&member.form, folds));
                 }
                 // What a rule that gathers concludes is read in
                 // whichever layer holds it, the value whole.
@@ -1239,10 +1221,7 @@ impl Lowering {
                     let layer = self.fresh("layer");
                     premises.push(placed(&member.form, layer));
                 }
-                (None, Some(_)) if folds && unplaced => {
-                    premises.push(placed(&member.form, session.clone()));
-                }
-                _ => premises.push(member.form.clone()),
+                _ => premises.push(survey.placed(&member.form, folds)),
             }
         }
         for name in rule.when.iter().flat_map(|member| {
@@ -1270,10 +1249,7 @@ impl Lowering {
                     for variant in variants(&helper)? {
                         fitting.extend(Lowering::of(&variant.core).rule(&variant, survey)?);
                     }
-                    match folds {
-                        true => placed(&fits, session.clone()),
-                        false => fits,
-                    }
+                    survey.placed(&fits, folds)
                 }
                 None => {
                     self.no_rest_of_a_set(&member.form)?;
@@ -1286,13 +1262,7 @@ impl Lowering {
         // it.
         for (subject, key) in &variant.absent {
             let has = fact(subject, KEY, Syntax::Constant(Value::String(key.clone())));
-            premises.push(phase::apply(
-                "unless",
-                vec![match folds {
-                    true => placed(&has, session.clone()),
-                    false => has,
-                }],
-            ));
+            premises.push(phase::apply("unless", vec![given(&has)]));
         }
         let mut rules = Vec::new();
         for member in &rule.assert {
@@ -1367,12 +1337,7 @@ impl Lowering {
                 "{premise}: `unless` of a relation that a rule which gathers concludes"
             )));
         }
-        Ok(
-            match folds && reads.is_some() && phase::applied_layer(premise).is_none() {
-                true => placed(premise, phase::keyword(LAYER)),
-                false => premise.clone(),
-            },
-        )
+        Ok(survey.placed(premise, folds))
     }
 
     /// A conclusion as it is lowered: a template is the value it builds,
