@@ -30,6 +30,9 @@ What this changes for you:
 - A concept electing in its head, `(concept (?x :k/c {:v (max ?v)}) (?x :k/m* ?v))`,
   is read as fast whatever it is called. At 1,500 subjects one name in two or
   three took seconds, and the others less than a tenth of one.
+- A live query over a recursive rule follows a change for less. It planned the
+  rule's body again for each row it holds, and now once for each round of what
+  the change derives.
 - Answers are the same, and so is what is stored. A query with no order of its
   own may give its rows in another one than it did.
 

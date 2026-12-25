@@ -179,6 +179,8 @@ impl Planner {
         given: Given<'_>,
         concludes: bool,
     ) -> Result<Conjunction, TypeError> {
+        #[cfg(test)]
+        counted::one();
         // A concept premise that holds a map or a list of
         // terms is planned as the concept over the whole value and an
         // equality between the whole and the pattern. A rule's body
@@ -802,6 +804,24 @@ impl From<Vec<Premise>> for Planner {
             relative: None,
             floated: Vec::new(),
         }
+    }
+}
+
+/// How many bodies this thread has planned.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PLANS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn one() {
+        PLANS.with(|plans| plans.set(plans.get() + 1));
+    }
+
+    pub fn plans() -> usize {
+        PLANS.with(Cell::get)
     }
 }
 
