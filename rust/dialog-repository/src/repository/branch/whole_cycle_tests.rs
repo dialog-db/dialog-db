@@ -83,26 +83,31 @@ fn copying(from: &str, to: &str) -> Result<DeductiveRule> {
 /// The rules: a value and a side derived beside the written ones, and the
 /// concept concluded whole of an entity from the one it is next to.
 fn rules() -> Result<Vec<DeductiveRule>> {
-    let next = json!({ "value": { "the": "next/value", "as": "entity:", "cardinality": "many" } });
     Ok(vec![
         copying("copied/value", "cell/value")?,
         copying("aside/value", "side/value")?,
-        DeductiveRule::new(
-            whole(),
-            vec![
-                read(concept(next), &[("this", "this"), ("value", "next")]),
-                read(
-                    whole(),
-                    &[
-                        ("this", "next"),
-                        ("mark", "mark"),
-                        ("value", "value"),
-                        ("side", "side"),
-                    ],
-                ),
-            ],
-        )?,
+        following(None)?,
     ])
+}
+
+/// The concept concluded whole of an entity from the one it is next to,
+/// `beside` holding.
+fn following(beside: Option<Premise>) -> Result<DeductiveRule> {
+    let next = json!({ "value": { "the": "next/value", "as": "entity:", "cardinality": "many" } });
+    let mut premises = vec![
+        read(concept(next), &[("this", "this"), ("value", "next")]),
+        read(
+            whole(),
+            &[
+                ("this", "next"),
+                ("mark", "mark"),
+                ("value", "value"),
+                ("side", "side"),
+            ],
+        ),
+    ];
+    premises.extend(beside);
+    Ok(DeductiveRule::new(whole(), premises)?)
 }
 
 /// The rows of the concept.
@@ -330,6 +335,130 @@ async fn standing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     Ok(())
 }
 
+/// An `unless` on the ring, in the rule that concludes the concept from
+/// itself, and one that asks, from beside it, for a value the ring passes on.
+/// A sealed entity takes no row from the next and passes none on, and the
+/// value a rule finds missing is one the relation does not answer: the one
+/// elected is held, and the one it overrules is not. The rows are the same
+/// asked anew, joined from the fields' relations, and standing.
+async fn negated_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    use Write::{Assert, Retract};
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    let only = |the: &str| concept(json!({ "value": field(the, "many") }));
+    let unsealed = !read(only("sealed/value"), &[("this", "this")]);
+    let missing = DeductiveRule::new(
+        only("missing/value"),
+        vec![
+            read(only("asked/value"), &[("this", "this"), ("value", "value")]),
+            !read(
+                concept(json!({ "value": field("cell/value", "one") })),
+                &[("this", "this"), ("value", "value")],
+            ),
+        ],
+    )?;
+    for rule in [
+        copying("copied/value", "cell/value")?,
+        following(Some(unsealed))?,
+        missing,
+    ] {
+        branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+    }
+    let unanswered = || {
+        PremiseQuery::new(
+            vec![read(
+                only("missing/value"),
+                &[("this", "this"), ("value", "value")],
+            )],
+            ["this", "value"],
+        )
+    };
+    let missed = |values: &[u128]| -> Vec<String> {
+        let this = Some(Value::Entity(entity("a:1")));
+        let row = |value: &u128| format!("{this:?} {:?}", [None, Some(number(*value)), None]);
+        values.iter().map(row).collect()
+    };
+    let mut live = branch.subscribe(asked()?);
+    let mut live_missing = branch.subscribe(unanswered()?);
+    let (mut kept, mut kept_missing) = (Vec::new(), Vec::new());
+    let sealed = |of| (the!("sealed/value"), of, Value::Boolean(true));
+    let (first, second) = (sealed("a:1"), sealed("a:2"));
+    let steps = vec![
+        (
+            vec![
+                Assert(the!("next/value"), "a:1", Value::Entity(entity("a:2"))),
+                Assert(the!("next/value"), "a:2", Value::Entity(entity("a:3"))),
+                Assert(the!("next/value"), "a:3", Value::Entity(entity("a:1"))),
+                Assert(the!("mark/value"), "a:3", text("m")),
+                Assert(the!("cell/value"), "a:3", number(5)),
+                Assert(the!("side/value"), "a:3", number(9)),
+                Assert(the!("asked/value"), "a:1", number(3)),
+                Assert(the!("asked/value"), "a:1", number(5)),
+            ],
+            rows_of("a:1", &["m"], &number(5), 9),
+            missed(&[3]),
+        ),
+        (
+            vec![Assert(the!("copied/value"), "a:3", number(3))],
+            rows_of("a:1", &["m"], &number(3), 9),
+            missed(&[5]),
+        ),
+        (
+            vec![Assert(second.0.clone(), second.1, second.2.clone())],
+            vec![],
+            missed(&[3, 5]),
+        ),
+        (
+            vec![Retract(second.0, second.1, second.2)],
+            rows_of("a:1", &["m"], &number(3), 9),
+            missed(&[5]),
+        ),
+        (
+            vec![Assert(first.0, first.1, first.2)],
+            vec![],
+            missed(&[3, 5]),
+        ),
+    ];
+    let of_first = format!("{:?} ", Some(Value::Entity(entity("a:1"))));
+    for (at, (writes, held, missing)) in steps.into_iter().enumerate() {
+        commit(&branch, session, writes).await?;
+        let rows = answers(&branch, session, asked()?).await?;
+        assert_eq!(
+            rows,
+            answers(&branch, session, joined()?).await?,
+            "the relations of its fields, after write {at}"
+        );
+        let of_a1: Vec<_> = rows
+            .iter()
+            .filter(|row| row.starts_with(&of_first))
+            .collect();
+        assert_eq!(of_a1, held.iter().collect::<Vec<_>>(), "after write {at}");
+        let found = answers(&branch, session, unanswered()?).await?;
+        assert_eq!(found, missing, "the values missing, after write {at}");
+        for (live, kept, rows) in [
+            (&mut live, &mut kept, rows),
+            (&mut live_missing, &mut kept_missing, found),
+        ] {
+            if let Some(delta) = live.poll(session).await? {
+                for row in delta.retracted.iter().map(said) {
+                    let gone = kept.iter().position(|held| *held == row);
+                    kept.remove(gone.expect("a retracted row was asserted"));
+                }
+                kept.extend(delta.asserted.iter().map(said));
+                kept.sort();
+            }
+            assert_eq!(*kept, rows, "standing, after write {at}");
+        }
+    }
+    Ok(())
+}
+
 /// The rules and a value a peer committed, pulled over a value written
 /// here: one row for each entity, the same on both replicas.
 async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -442,6 +571,7 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 async fn it_answers_the_value_each_field_does_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     standing_scenario(&session, &peer).await?;
+    negated_scenario(&session, &peer).await?;
     pull_scenario(&session, &peer).await?;
     pick_scenario(&session, &peer).await
 }
@@ -456,6 +586,7 @@ async fn it_answers_the_value_each_field_does_on_a_filesystem_branch() -> Result
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     standing_scenario(&session, &peer).await?;
+    negated_scenario(&session, &peer).await?;
     pull_scenario(&session, &peer).await?;
     pick_scenario(&session, &peer).await
 }
