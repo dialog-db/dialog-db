@@ -162,7 +162,7 @@ async fn it_asks_nothing_for_a_document_that_claims_its_own_names() -> Result<()
 }
 
 /// Sixteen names cost no more round trips one after another than one name
-/// does: all are asked for together, and then every claim found.
+/// does: all are asked for together.
 #[dialog_common::test]
 async fn it_asks_for_every_name_together() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -178,8 +178,8 @@ async fn it_asks_for_every_name_together() -> Result<()> {
     );
     assert!(many.serial <= one.serial, "{many:?} against {one:?}");
     assert!(
-        many.fetched <= one.fetched + 15 * 3,
-        "a further name is three fetches, down to the claim: {many:?} against {one:?}"
+        many.fetched <= one.fetched + 15 * 2,
+        "a further name is two fetches, down to the claim: {many:?} against {one:?}"
     );
     Ok(())
 }

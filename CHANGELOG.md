@@ -3257,8 +3257,9 @@ What this changes for you:
 - What a peer wrote under a name that is no claim is set aside:
   `Checked::set_aside`, and a warning at the first form that uses the name.
 - `@name` on a claim gives it another short name, and a document may use
-  either. It takes neither a `*` nor a `!`. It and `@my/tag` on a claim are said
-  of the claim's own entity, `claim:…`, no longer of the attribute's.
+  either. It takes neither a `*` nor a `!`. The claim is stored under it as it is
+  under the first. `@my/tag` on a claim is said of the claim's own entity,
+  `claim:…`, no longer of the attribute's.
 - A retraction by a name with more than one claim is refused too where one of
   them came from the database, whatever type it writes: a fact of ours could be
   left standing, and nothing said. Claim the name in the document to say which.
@@ -3266,12 +3267,16 @@ What this changes for you:
   that another layer alone holds, a session's say, is not used. The overlay of a
   branch is `:session` to the branch, and to a stack over it, whose session layer
   is its own, a part of `:memory`, as it is for every fact.
-- A document that does nothing but read every fact of a relation it does not
-  claim, `(select (?t :todo/title ?x))`, waits one round trip more on a replica
-  that holds none of the database than one that claims it. No other document
-  measured waits more, and an app that writes its claims in the document pays
-  nothing.
-- `(retract claim:…)` takes a claim back, with its names.
+- A claim is stored under its short name, so one read of the name gives it. A
+  document that does nothing but read every fact of one relation it does not
+  claim, `(select (?t :todo/title ?x))`, waits one round trip more through a
+  stack than one that claims it, on a replica that holds none of the database.
+  No other document measured waits more, and an app that writes its claims in the
+  document pays nothing.
+- A document that writes its claims reads the first facts of its selects while it
+  asks whether the claims are stored, so on such a replica 16 claims and 16
+  selects wait for 2 round trips and not 17.
+- `(retract claim:…)` takes a claim back, under every name it has.
 - A claim that is stored is not written again, so a document of claims and
   reads makes no revision when it is evaluated again.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
@@ -3290,8 +3295,7 @@ reads the same.
   when a document that writes it is next applied; until then its name is not
   found by `check_on`.
 - An older release reads such a database as before, and has no use for the new
-  facts: `dialog.claim/value` and `dialog.meta/name` on `claim:…`. A query of
-  every `dialog.meta/name` answers the claims' names too.
+  facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
 
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
