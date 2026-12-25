@@ -1413,7 +1413,8 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
             Ok(()) => Ok(()),
             Err(error) => {
                 let local = Local(erased(env));
-                let locally = async { Ok(read_triggers(&view, &local).await?) };
+                // Boxed, as a tree that does not read is rare.
+                let locally = Box::pin(async { Ok(read_triggers(&view, &local).await?) });
                 judge(error.into(), locally).await?
             }
         };
