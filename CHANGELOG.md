@@ -3188,7 +3188,9 @@ What this changes for you:
   same.
 - Where no rule derives a relation it reads, it fetches the same blocks. Where
   one does, the scan that set out may have asked for a few blocks the read
-  does not need: 1 to 4 in 22 of 222 such reads, none in the others.
+  does not need: in 8 of 396 reads drawn at random.
+- A read that its reader lets go of no longer keeps the other reads of its
+  query from looking ahead: they held 16 rows ahead where they may hold 256.
 
 Why: the answer decides how the read goes on, and never whether the stored
 facts are read.
