@@ -62,7 +62,25 @@ A set has no order, so a set pattern divides the set by shape. Each part with `.
 `(app/do #{... (assert ?a) ... (retract ?r)})
 ```
 
-Here `?a` holds every asserted fact and `?r` every retracted one, whatever order they were written in. A part without `...` holds exactly one member. Where two parts fit a member, the more specific one takes it. Two parts that are equally specific are refused when the rule is defined, so a set pattern never depends on order.
+Here `?a` collects every asserted fact and `?r` every retracted one, whatever order they were written in. A collected variable is used under `...` in what the rule concludes, `` `#{... ?a} ``, and nowhere else.
+
+A part without `...` is a constant that has to be there. `` `#{:quiet ... ?rest} `` fits a set that holds `:quiet`, and `?rest` is the set of everything else. A variable in a part without `...` is refused: a set has no first member to give it.
+
+Where two parts fit a member, the more specific one takes it. Two parts that are equally specific are refused when the rule is defined. So a set pattern never depends on order, and it matches a set in one way or not at all.
+
+To say something of each member, ask for the members. Each one is then a row, as with any premise:
+
+```clj
+(?form :syntax/form `(app/do #{... ?effects}))
+(?effects collection/member ?effect)
+(?effect = `(assert ?fact))
+```
+
+A map pattern names keys, and a key written in it has to be there. One that may be left out is written with `option`:
+
+```clj
+`(app/do {:assert #{... ?a} :retract (option #{... ?r})})
+```
 
 ## Premises beside the pattern
 
@@ -94,6 +112,14 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 A rule may also conclude a relation of its own, which other rules about syntax read. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the `induce`. No order is declared anywhere: a rule that reads what another concludes runs after it, as with any two rules.
 
 Expanding repeats until no form has an expansion left.
+
+Beside each conclusion the compiler says which rule gave it:
+
+```clj
+(?form :syntax/origin* {:concluded ?expansion :kind :expansion :rule ?rule})
+```
+
+A rule or a query can read this. Nobody writes it.
 
 ## Variables of the expansion's own
 
@@ -151,6 +177,6 @@ A replica that holds only part of a space fetches the rules for the operators it
 
 <div class="aside">
 
-**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Set patterns are being built ([#1465](https://github.com/dialog-db/dialog-db/issues/1465)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)). How the canonical form writes a form taken as data is open ([#1550](https://github.com/dialog-db/dialog-db/issues/1550)).
+**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Set patterns, required keys and `:syntax/origin*` are on branches ([#1659](https://github.com/dialog-db/dialog-db/issues/1659), [#1685](https://github.com/dialog-db/dialog-db/issues/1685), [#1481](https://github.com/dialog-db/dialog-db/issues/1481)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)).
 
 </div>
