@@ -302,12 +302,13 @@ async fn it_leaves_a_stored_rule_the_meaning_it_was_stored_with() -> Result<()> 
             { "assert": "==", "where": { "this": { "?": { "name": "old" } }, "is": true } }
         ]
     }))?;
+    let rule = stored.compile()?;
     notebook
         .branch
-        .transaction()
-        .assert(stored.compile()?)
-        .commit()
-        .publish()
+        .transact(|transaction| {
+            let rule = rule.clone();
+            async move { Ok::<_, dialog_repository::CommitError>(transaction.assert(rule)) }
+        })
         .perform(&notebook.operator)
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
