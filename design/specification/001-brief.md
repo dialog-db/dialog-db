@@ -173,9 +173,9 @@ says more, or other, than this page:
    `(type constant)`. The 0.6 side argues the form must say the type a written number is
    seen through, or one text under two claims is one rule with two answers. Open, with
    the maintainer by way of #1613.
-   **12-25:** you do not want a type on the number. **[mine]**, told to you: it is stored as
-   a variable that carries the type and is tied to the number,
-   `(?p :p/score (integer ?0)) (?0 = 4)`.
+   **12-25:** a number is stored plain, with no type: "in storage there is single number
+   representation". Open: whether a written `4` still finds a stored `4.3` under
+   `integer`, as you decided on 12-24.
 6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
    members of `:when`; the rule has no `:unless` key.
 
