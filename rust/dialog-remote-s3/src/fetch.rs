@@ -22,7 +22,10 @@
 //! while they waited, and the budget and `ASKED_AHEAD` objects more. The
 //! first part has no limit here: a reader that waits is let through, and so
 //! is each read asked for beside it, and all of them may then be left. Both
-//! are counted for each thread.
+//! are counted for each thread. A reader is not there when its request
+//! is polled in its place, as the scheduler of a peer does
+//! ([`dialog_common::is_driven_for_another`]): the task needs no such help,
+//! and an answer taken so would lie unread and uncounted.
 //!
 //! A request held back is sent with the permit it was given, which may have
 //! run out by the time its reader comes.
@@ -60,6 +63,7 @@ mod browser {
     use std::rc::Rc;
     use std::task::{Poll, Waker};
 
+    use dialog_common::is_driven_for_another;
     use futures_util::future::{AbortHandle, Abortable, select};
 
     use reqwest::Response;
@@ -181,12 +185,15 @@ mod browser {
         /// Takes the answer, once it is there. This is the reader's side.
         async fn take(&self) -> Result<Answer, S3Error> {
             poll_fn(|context| {
-                if let Some(answer) = self.answer.take() {
+                let is_reader = !is_driven_for_another();
+                if is_reader && let Some(answer) = self.answer.take() {
                     return Poll::Ready(answer);
                 }
                 self.reader.replace(Some(context.waker().clone()));
-                self.came.set(true);
-                wake(&self.task);
+                if is_reader {
+                    self.came.set(true);
+                    wake(&self.task);
+                }
                 Poll::Pending
             })
             .await
