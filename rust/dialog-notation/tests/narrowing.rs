@@ -529,6 +529,36 @@ async fn it_keeps_the_row_of_a_source_whose_fallback_does_not_fit() -> Result<()
     Ok(())
 }
 
+/// A record written whole is not narrowed: a rule that gives one a member a
+/// pattern took out of a value of `any` is refused where the record is tied by
+/// an equality, and taken where it is written out, as each member is narrowed
+/// there.
+#[dialog_common::test]
+async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
+    for read in ["(?x :any/v* {:a ?a})", "(?x :any/v* ?w) (?w = {:a ?a})"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RECORDS).await?;
+        let tied = format!("(deduce (?x :out/t* ?r) {read} (?r = {{:v ?a}}))");
+        let error = notebook.submit(&tied).await.expect_err(&tied);
+        assert!(
+            matches!(
+                error.downcast_ref::<dialog_notation::Error>(),
+                Some(dialog_notation::Error::Mistyped(_))
+            ),
+            "{tied}: {error:#}"
+        );
+        notebook
+            .submit(&format!("(deduce (?x :out/t* {{:v ?a}}) {read})"))
+            .await?;
+        let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+        assert!(
+            !rows.is_empty() && rows.iter().all(|row| row.contains("{:v \"")),
+            "{read}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A rule narrowed is the rule that writes the type itself, and one that takes
 /// apart what a claim types is the rule it was: no type is added to it.
 #[dialog_common::test]

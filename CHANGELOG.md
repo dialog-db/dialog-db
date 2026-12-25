@@ -761,6 +761,54 @@ change an answer.
 
 - Nothing a replica stores changes, and nothing is rewritten.
 
+### Breaking: a member taken out of a value of `any` is narrowed to where it is written
+
+[#1618](https://github.com/dialog-db/dialog-db/pull/1618), for [#1580](https://github.com/dialog-db/dialog-db/issues/1580).
+
+`(deduce (?x :out/t* {:v ?a}) (?x :any/v* {:a ?a}))`, with `:any/v*` claimed as
+`any` and `:out/t*` as `{:v text}`, reads `:a` where it is a text and nowhere
+else, as `(?x :any/v* ?a)` alone does. It concluded `{:v 1}` too.
+
+What this changes for you:
+
+- A rule that takes a member, an item or an entry out of a value nothing types
+  gives no row for a value its write does not hold. That is so however deep
+  the pattern is, from a claim of `any`, from a member of one, and through a
+  concept with no claim that gives a record whole. It is no match, and is not
+  reported.
+- The same where an equality takes the value apart, `(?x :any/v* ?w)
+  (?w = {:a ?a})`, and where a `coalesce` stands between, as its source.
+  These stored values their claim does not hold: an `induce` and an effect
+  wrote them.
+- A fallback taken out so is not narrowed, as narrowing it would take away the
+  rows whose source is there. One of another type is still written where the
+  source is missing
+  ([#1640](https://github.com/dialog-db/dialog-db/issues/1640)).
+- A member written into two types no value is of both, `{:v ?a :w ?a}` into a
+  text and a natural, is refused at the check, `Error::Mistyped`, as it is for
+  a value read alone. Such a rule stored what one of the two claims does not
+  hold.
+- A record written whole, `(?x :any/v* ?v)` into `{:v text}`, is not narrowed:
+  [#1576](https://github.com/dialog-db/dialog-db/issues/1576).
+
+Why: inference narrows `any` to the type it is sent to, whatever takes the
+value out.
+
+#### Compatibility and migration
+
+- Such a rule has another identity: that of the rule that writes the type
+  itself, `{:a (text ?a)}`. A rule that writes it so already, and one that
+  reads a typed claim, keep theirs. No release has had the notation, so only
+  a replica written with a build between releases can hold one.
+- There, the stored rule goes on as it was, and the same source written again
+  is a second rule beside it: both answer, and of an effect both fire, so
+  values the claim does not hold are still stored. `Branch::upgrade_rules`
+  does not join them, as nothing says that one is the other. Retract the
+  stored one first, an effect by its name, `(retract (effect :do/copy! :name
+  :app.do/run))`, a deduction by its entity, `(retract rule:…)`.
+- Nothing stored is rewritten: a value such a rule stored under a claim that
+  does not hold it stays.
+
 ### A later link of a transaction batch reads and writes the stack's layers
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1039).
@@ -815,54 +863,6 @@ them, and what a commit is accepted with has to be read afterwards.
 
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
-
-### Breaking: a member taken out of a value of `any` is narrowed to where it is written
-
-[#1618](https://github.com/dialog-db/dialog-db/pull/1618), for [#1580](https://github.com/dialog-db/dialog-db/issues/1580).
-
-`(deduce (?x :out/t* {:v ?a}) (?x :any/v* {:a ?a}))`, with `:any/v*` claimed as
-`any` and `:out/t*` as `{:v text}`, reads `:a` where it is a text and nowhere
-else, as `(?x :any/v* ?a)` alone does. It concluded `{:v 1}` too.
-
-What this changes for you:
-
-- A rule that takes a member, an item or an entry out of a value nothing types
-  gives no row for a value its write does not hold. That is so however deep
-  the pattern is, from a claim of `any`, from a member of one, and through a
-  concept with no claim that gives a record whole. It is no match, and is not
-  reported.
-- The same where an equality takes the value apart, `(?x :any/v* ?w)
-  (?w = {:a ?a})`, and where a `coalesce` stands between, as its source.
-  These stored values their claim does not hold: an `induce` and an effect
-  wrote them.
-- A fallback taken out so is not narrowed, as narrowing it would take away the
-  rows whose source is there. One of another type is still written where the
-  source is missing
-  ([#1640](https://github.com/dialog-db/dialog-db/issues/1640)).
-- A member written into two types no value is of both, `{:v ?a :w ?a}` into a
-  text and a natural, is refused at the check, `Error::Mistyped`, as it is for
-  a value read alone. Such a rule stored what one of the two claims does not
-  hold.
-- A record written whole, `(?x :any/v* ?v)` into `{:v text}`, is not narrowed:
-  [#1576](https://github.com/dialog-db/dialog-db/issues/1576).
-
-Why: inference narrows `any` to the type it is sent to, whatever takes the
-value out.
-
-#### Compatibility and migration
-
-- Such a rule has another identity: that of the rule that writes the type
-  itself, `{:a (text ?a)}`. A rule that writes it so already, and one that
-  reads a typed claim, keep theirs. No release has had the notation, so only
-  a replica written with a build between releases can hold one.
-- There, the stored rule goes on as it was, and the same source written again
-  is a second rule beside it: both answer, and of an effect both fire, so
-  values the claim does not hold are still stored. `Branch::upgrade_rules`
-  does not join them, as nothing says that one is the other. Retract the
-  stored one first, an effect by its name, `(retract (effect :do/copy! :name
-  :app.do/run))`, a deduction by its entity, `(retract rule:…)`.
-- Nothing stored is rewritten: a value such a rule stored under a claim that
-  does not hold it stays.
 
 ### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
 
