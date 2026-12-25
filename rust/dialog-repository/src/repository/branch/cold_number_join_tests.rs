@@ -24,7 +24,7 @@ use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -234,13 +234,16 @@ where
             }
 
             env.reset();
-            let found: Vec<_> = branch
-                .query()
+            let source = branch.query();
+            let read = source
                 .select(query(the, declared, cardinality, fields)?)
-                .perform(&env)
-                .try_collect()
-                .await?;
-            let took = env.fetch_chain();
+                .perform(&env);
+            // Counted by what waits for what, so that chance, which may
+            // answer one of two reads first, adds no trip.
+            let (found, rounds) = env
+                .rounds(Order::Together, read.try_collect::<Vec<_>>())
+                .await;
+            let (found, took) = (found?, rounds.len() as u64);
             let trips = if cardinality == "one" { one } else { many };
             let fetched = env.count("hydrate::Hydrate");
             // The same read again finds what the first one read, whichever
@@ -260,12 +263,8 @@ where
                     env.count("hydrate::Hydrate")
                 ));
             }
-            // Under cardinality one, chance decides which reads overlap.
-            let case = (the, declared, fields, ahead);
-            let trips = match cardinality {
-                "one" => trips,
-                _ => trips.min(*nothing_held.entry(case).or_insert(took)),
-            };
+            let case = (the, declared, cardinality, fields, ahead);
+            let trips = trips.min(*nothing_held.entry(case).or_insert(took));
             if found.len() != rows || took > trips || (share == 0 && took == 0) {
                 wrong.push(format!(
                     "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}, \
