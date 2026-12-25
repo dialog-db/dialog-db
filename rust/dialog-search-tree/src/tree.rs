@@ -766,9 +766,10 @@ where
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                let change = change?;
-                if wanted == Wanted::Difference || matches!(change, Change::Add(_)) {
-                    yield change;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
                 }
             }
         }
