@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule that compares a `float` read finds a number that rounds to the bound
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), closing #1174.
+[#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
 
 A `float` read gives a number as the float nearest it, so it gives a stored
 natural `9007199254740993` as `9007199254740992`. With the comparison
