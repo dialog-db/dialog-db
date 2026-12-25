@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, Instruction, Selector, Statement as _, Value,
+    Cardinality, Changes, Entity, Fact, Instruction, Selector, Statement as _, Update as _, Value,
     selector::Constrained,
 };
 use dialog_peer::helpers::test_session_with_peer;
@@ -526,6 +526,148 @@ async fn never_run_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// Writes `is` here, as a person would.
+async fn writes<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    of: &str,
+    is: Value,
+) -> Result<()> {
+    let mut changes = Changes::new();
+    changes.associate(the.parse()?, of.parse()?, is, Cardinality::One);
+    branch
+        .transaction()
+        .assert(changes)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    Ok(())
+}
+
+/// What is written between this release opening the store and the upgrade
+/// is met once: the rule is inert then, and the mark moves on without it.
+/// What stood before is not met again.
+async fn meanwhile_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for (rule, the, is, fired) in [
+        (labels()?, "out/label", text("Edited"), text("Bob")),
+        (counts()?, "user/visits", natural(1), natural(2)),
+    ] {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let facts = [
+            ("user/name", "id:ann", text("Ann")),
+            (the, "id:ann", is.clone()),
+            (the, "id:bob", is.clone()),
+        ];
+        stored(&main, session, &rule, &facts).await?;
+        commits(&main, session, "opened").await?;
+        writes(&main, session, "user/name", "id:bob", text("Bob")).await?;
+        commits(&main, session, "and another").await?;
+        upgrades(&main, session, &rule).await?;
+        for note in ["after", "after that"] {
+            commits(&main, session, note).await?;
+            assert_eq!(
+                values(&main, session, the, "id:bob").await?,
+                vec![fired.clone()],
+                "{the}: met once, {note}"
+            );
+            assert_eq!(
+                values(&main, session, the, "id:ann").await?,
+                vec![is.clone()],
+                "{the}: what stood before is not met again, {note}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An upgrade ended after the head was published and before the mark moved
+/// fires nothing at the next commit.
+async fn ended_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (rule, the, is) in [
+        (labels()?, "out/label", text("Edited")),
+        (counts()?, "user/visits", natural(1)),
+    ] {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let facts = [
+            ("user/name", "id:ann", text("Ann")),
+            (the, "id:ann", is.clone()),
+        ];
+        stored(&main, session, &rule, &facts).await?;
+        commits(&main, session, "opened").await?;
+        let mark = main.revision().expect("a revision");
+        upgrades(&main, session, &rule).await?;
+        let cell = main.induction_cell();
+        cell.resolve().perform(session).await?;
+        cell.publish(mark).perform(session).await?;
+        main.refresh(session).await?;
+        commits(&main, session, "after").await?;
+        assert_eq!(
+            values(&main, session, the, "id:ann").await?,
+            vec![is.clone()],
+            "{the}: what it had met is not met again"
+        );
+    }
+    Ok(())
+}
+
+/// Three replicas that take the upgrade from one, or each upgrade first,
+/// and push what they hold back: nothing fires, on any of them.
+async fn three_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (rule, the, is) in [
+        (labels()?, "out/label", text("Edited")),
+        (counts()?, "user/visits", natural(1)),
+        (forgets()?, "user/nick", text("back")),
+    ] {
+        for upgraded in 0..=3 {
+            let repo = test_repo(session, peer).await;
+            let main = repo.branch("main").open().perform(session).await?;
+            let facts = [
+                ("user/name", "id:ann", text("Ann")),
+                (the, "id:ann", is.clone()),
+            ];
+            stored(&main, session, &rule, &facts).await?;
+            commits(&main, session, "opened").await?;
+            let mut others = Vec::new();
+            for (at, name) in ["one", "two", "three"].into_iter().enumerate() {
+                let other = repo.branch(name).open().perform(session).await?;
+                other.set_upstream(&main).perform(session).await?;
+                other.pull(Download::MinimalRanges).perform(session).await?;
+                other.refresh(session).await?;
+                commits(&other, session, name).await?;
+                if at < upgraded {
+                    upgrades(&other, session, &rule).await?;
+                }
+                others.push(other);
+            }
+            upgrades(&main, session, &rule).await?;
+            for other in &others {
+                other.pull(Download::MinimalRanges).perform(session).await?;
+                other.refresh(session).await?;
+                commits(other, session, "pulled").await?;
+                other.push().perform(session).await?;
+                main.refresh(session).await?;
+                commits(&main, session, "pushed to").await?;
+                for branch in [other, &main] {
+                    assert_eq!(
+                        values(branch, session, the, "id:ann").await?,
+                        vec![is.clone()],
+                        "{the}, {upgraded} upgraded first"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -660,4 +802,57 @@ async fn it_fires_an_upgraded_rule_never_run_here_on_a_filesystem_branch() -> Re
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     never_run_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_for_what_was_written_before_the_upgrade_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    meanwhile_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_a_moved_rule_for_what_was_written_before_the_upgrade_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_for_what_was_written_before_the_upgrade_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    meanwhile_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_after_an_upgrade_ended_half_way_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    ended_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_after_an_upgrade_ended_half_way_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_after_an_upgrade_ended_half_way_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    ended_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_on_three_replicas_in_any_order_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    three_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_on_three_replicas_in_any_order_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_on_three_replicas_in_any_order_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    three_scenario(&session, &peer).await
 }

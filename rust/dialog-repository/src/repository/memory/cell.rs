@@ -275,6 +275,15 @@ where
         self.cache.content()
     }
 
+    /// Read `read` off the cached value without cloning it.
+    /// Returns `None` if the cell has not been resolved or published yet.
+    pub(crate) fn read<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        let state = self.cache.state.read();
+        state
+            .as_ref()
+            .map(|observed| read(&observed.edition.content))
+    }
+
     /// Read the cached edition (content + version) without hitting env.
     /// Returns `None` if the cell has not been resolved or published yet.
     pub fn edition(&self) -> Option<Edition<T>> {
