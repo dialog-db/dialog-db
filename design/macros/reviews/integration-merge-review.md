@@ -473,3 +473,28 @@ from reading).
   test, whichever of the two was stored first.
 
 Not run: wasm, the filesystem store, the branch's own suites, the cost.
+
+## The fix of S5, at `721d354c1`
+
+S5 is fixed, and nothing new was found.
+
+- (ran) The cases of `probes/clash-takes-newer-rules.rs`: with the six rules
+  stored after `W` and `T`, only `T` is set aside and the form expands. A new
+  expanding rule written and used beside them is taken.
+- (ran, `probes/clash-one-at-a-time.rs`) 400 random sets of 3 to 9 rules out of
+  20, stored in random order: rules that pass a part, that compare or count what
+  is passed, two whose types clash, a cycle, one bad by itself, and unrelated
+  ones. What is set aside is, in all 400, what is left out by taking the rules
+  one at a time from the oldest. In 140 something is set aside. What is kept is
+  always accepted, and no rule set aside could have stayed. A refusal that says
+  `beside` another rule names one that is there. The same with both values of
+  `SYNTAX_EVAL`.
+- (from reading) The halving finds a place where one more rule turns an accepted
+  run into a refused one, whether or not that is the first, so it does not
+  depend on a longer run being refused whenever a shorter one is. In the sets
+  tried that held anyway.
+
+Not covered: a cycle through an `unless` or a fold is refused at the commit (124
+rules here), so two replicas that each store a half of one were not tried.
+Not run: wasm, the filesystem store, the branch's own suites, what the extra
+reads cost.
