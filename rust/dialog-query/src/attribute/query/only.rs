@@ -1,5 +1,5 @@
+use super::Pipelined;
 use super::all::{AttributeQueryAll, Placed, Placement};
-use super::pipelined;
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -26,6 +26,7 @@ use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 use std::mem::take;
 use std::pin::Pin;
+use std::pin::pin;
 
 /// An election winner: the fact and the standing it was stored with.
 type Winner = (Fact, Option<(Edition, [u8; 32])>);
@@ -855,7 +856,7 @@ impl AttributeQueryOnly {
         // mirrors the sliding-window path's blanked scan exactly; the
         // challenge path pipelines its secondary lookups itself, below.
         let hinted = selector.clone();
-        let selection = Box::pin(pipelined(selection, env, move |base| {
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
             if hinted.absent_blocked(base) {
                 return None;
             }
@@ -876,7 +877,7 @@ impl AttributeQueryOnly {
             } else {
                 None
             }
-        }));
+        });
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -886,8 +887,7 @@ impl AttributeQueryOnly {
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
         Box::pin(try_stream! {
-            for await each in selection {
-                let mut base = each?;
+            while let Some(mut base) = selection.next().await? {
                 // Every row this one extends into shares its bindings.
                 base.share();
 
@@ -936,7 +936,7 @@ impl AttributeQueryOnly {
                     // with `in` a constant the selector reads that
                     // layer alone.
                     if scan.binds_layer() {
-                        let layered = Box::pin(elect_layered(
+                        let mut layered = Box::pin(elect_layered(
                             env,
                             &selector,
                             &resolved,
@@ -944,11 +944,11 @@ impl AttributeQueryOnly {
                             input,
                             ranking.as_ref(),
                         ));
-                        for await extension in layered {
+                        while let Some(extension) = selection.during(layered.next()).await {
                             yield extension?;
                         }
                     } else if scan.by_place() {
-                        let placed = Box::pin(elect_placed(
+                        let mut placed = Box::pin(elect_placed(
                             env,
                             &selector,
                             &resolved,
@@ -956,14 +956,15 @@ impl AttributeQueryOnly {
                             input,
                             ranking.as_ref(),
                         ));
-                        for await extension in placed {
+                        while let Some(extension) = selection.during(placed.next()).await {
                             yield extension?;
                         }
                     } else {
                         let pinned = scan.pinned_layer();
-                        let stream = Provider::<Select<'_>>::execute(env, input).await?;
+                        let opening = Provider::<Select<'_>>::execute(env, input);
+                        let mut stream = selection.during(opening).await?;
                         let mut window: Option<FactView> = None;
-                        for await fact in stream {
+                        while let Some(fact) = selection.during(stream.next()).await {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
@@ -1000,13 +1001,19 @@ impl AttributeQueryOnly {
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
                     let elected_layer = selector.elected_layer().cloned();
-                    let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
+                    let mut candidates = Pipelined::new(candidates, env, move |candidate: &Match| {
                         challenged(&source, candidate, elected_layer.as_ref()).ok()
-                    }));
+                    });
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity, Option<Box<Value>>)> = HashSet::new();
-                    for await candidate in candidates {
-                        let candidate = candidate?;
+                    loop {
+                        let found = {
+                            let next = pin!(candidates.next());
+                            selection.during(next).await?
+                        };
+                        let Some(candidate) = found else {
+                            break;
+                        };
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
                             // A cell is answered in each layer that holds its
@@ -1025,7 +1032,7 @@ impl AttributeQueryOnly {
                                     resolved.cause().clone(),
                                 )
                                 .with_layer(resolved.layer().clone());
-                                let places = Box::pin(elect_placed(
+                                let mut places = Box::pin(elect_placed(
                                     env,
                                     &selector,
                                     resolved,
@@ -1033,7 +1040,9 @@ impl AttributeQueryOnly {
                                     (&scan).try_into()?,
                                     ranking.as_ref(),
                                 ));
-                                for await extension in places {
+                                while let Some(extension) =
+                                    selection.during(candidates.during(places.next())).await
+                                {
                                     yield extension?;
                                 }
                                 continue;
@@ -1047,21 +1056,25 @@ impl AttributeQueryOnly {
                             if answered.contains(&cell) {
                                 continue;
                             }
-                            let verified = Box::pin(challenge_range(
+                            let mut verified = Box::pin(challenge_range(
                                 env,
                                 selector.clone(),
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
                             ));
-                            for await row in verified {
+                            while let Some(row) =
+                                selection.during(candidates.during(verified.next())).await
+                            {
                                 answered.insert(cell.clone());
                                 yield row?;
                             }
                             continue;
                         }
-                        let verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
-                        for await v in verified {
+                        let mut verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
+                        while let Some(v) =
+                            selection.during(candidates.during(verified.next())).await
+                        {
                             yield v?;
                         }
                     }
