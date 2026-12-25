@@ -9,6 +9,7 @@
 #![allow(deprecated)]
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
@@ -93,19 +94,28 @@ impl Kind {
 }
 
 /// The round trips a document waited for one after another, the requests,
-/// and what each form answered. A request made ahead that nothing waits for
-/// is no trip.
+/// what each form answered, and how many failed, which answer nothing. A
+/// request made ahead that nothing waits for is no trip.
 #[derive(Debug, Clone, PartialEq)]
 struct Cost {
     trips: u128,
     requests: u64,
     answers: Vec<Vec<String>>,
+    failed: usize,
 }
 
 /// What answering each of `texts` costs a replica of its own, which pulled
 /// the head and holds no block of the tree, over a stack of `layers`
 /// layers.
 async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
+    let runs: Vec<(&str, Range<u64>)> = texts.iter().map(|text| (text.as_str(), 0..0)).collect();
+    let costs = costs_failing(&runs, layers).await?;
+    assert_eq!(costs.iter().map(|cost| cost.failed).sum::<usize>(), 0);
+    Ok(costs)
+}
+
+/// [`costs`], the GETs of each text's run failing, counted from 1.
+async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(1682);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -190,7 +200,7 @@ async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
     upstream.push().perform(&operator).await?.context("push")?;
 
     let mut costs = Vec::with_capacity(texts.len());
-    for text in texts {
+    for (text, failing) in texts {
         let (session, peer) = Seed::new(1683).session_with_peer().await;
         peer.access()
             .save(
@@ -236,25 +246,34 @@ async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
         let started = tokio::time::Instant::now();
         let tally = simulation::tally();
         let answers = match layers {
-            1 => answer(&branch, &checked, &session).await,
+            1 => {
+                simulation::fail_gets(failing.clone());
+                answer(&branch, &checked, &session).await
+            }
             _ => {
                 let stack = branch.stack().perform(&session).await?;
+                simulation::fail_gets(failing.clone());
                 answer(&stack, &checked, &session).await
             }
         };
         let trips = started.elapsed().as_millis();
         let requests = simulation::tally().since(&tally).total().0;
+        simulation::fail_gets(0..0);
         simulation::lockstep(false);
+        let failed = answers.forms.iter().filter(|form| form.answered.is_err());
+        let failed = failed.count();
         let answers = answers
             .forms
             .into_iter()
-            .map(|form| Ok(form.answered?.iter().map(ToString::to_string).collect()))
-            .collect::<Result<_>>()?;
+            .map(|form| form.answered.unwrap_or_default())
+            .map(|rows| rows.iter().map(ToString::to_string).collect())
+            .collect();
         costs.push(Cost {
             // In lockstep a round of requests is one millisecond.
             trips,
             requests,
             answers,
+            failed,
         });
     }
     Ok(costs)
@@ -332,6 +351,51 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
             "{layers} layers: {} trips, {slowest} alone",
             together.trips
         );
+    }
+    Ok(())
+}
+
+/// Whichever GET a link drops, once, no select fails of it: those that wait
+/// for its block are read again, which asks for that block once more and for
+/// nothing else.
+#[tokio::test(start_paused = true)]
+async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    for layers in [1, 3] {
+        for (kind, selects) in [(Kind::Plain, 200), (Kind::Folding, 16)] {
+            let text = kind.document((0..selects).map(|at| relation(at, selects)));
+            let mut runs = vec![(text.as_str(), 0..0)];
+            runs.extend((1..=21).map(|nth| (text.as_str(), nth..nth + 1)));
+            let mut costs = costs_failing(&runs, layers).await?;
+            let whole = costs.remove(0);
+            for (nth, cost) in (1..).zip(costs) {
+                let said = format!("{kind:?}, {layers} layers, GET {nth}");
+                assert_eq!(cost.failed, 0, "{said}");
+                assert_eq!(cost.answers, whole.answers, "{said}");
+                assert!(
+                    cost.requests <= whole.requests + 1,
+                    "{} requests, not {}: {said}",
+                    cost.requests,
+                    whole.requests + 1
+                );
+            }
+            assert_eq!(whole.failed, 0, "{kind:?}, {layers} layers");
+        }
+    }
+    Ok(())
+}
+
+/// Over a link that is down every select fails, and is read again once: the
+/// block they all wait for is asked for twice, not again and again.
+#[tokio::test(start_paused = true)]
+async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    const SELECTS: usize = 16;
+    for kind in [Kind::Plain, Kind::Folding] {
+        let text = kind.document((0..SELECTS).map(|at| relation(at, SELECTS)));
+        let costs = costs_failing(&[(text.as_str(), 1..u64::MAX)], 1).await?;
+        let down = costs.first().context("the link down")?;
+        assert_eq!((down.failed, down.requests), (SELECTS, 2), "{kind:?}");
     }
     Ok(())
 }

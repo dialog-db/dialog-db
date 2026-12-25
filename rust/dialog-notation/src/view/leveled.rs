@@ -41,7 +41,7 @@ use crate::live::{Live, LiveError, Reader};
 
 /// How many of a view's chains are polled at once: a page may hold any
 /// number of lists that share nothing.
-const CHAINS_AT_ONCE: usize = 16;
+pub(crate) const CHAINS_AT_ONCE: usize = 16;
 
 /// A level subscription of a chain's nested fold: one level, or a level
 /// over the levels below it, to any depth.
@@ -160,7 +160,16 @@ impl Leveled {
     /// What changed since the last poll, as one frame: every chain's
     /// snapshot the first time, then a batch of each chain that changed.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
-        self.frame(env, CHAINS_AT_ONCE, async |_| {}).await
+        self.poll_at_once(env, CHAINS_AT_ONCE).await
+    }
+
+    /// [`poll`](Self::poll), `at_once` chains side by side.
+    pub(crate) async fn poll_at_once<E: Reader>(
+        &mut self,
+        env: &E,
+        at_once: usize,
+    ) -> Result<Frame, LiveError> {
+        self.frame(env, at_once, async |_| {}).await
     }
 
     /// [`poll`](Self::poll) one chain at a time, running `between` after

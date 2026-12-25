@@ -61,9 +61,6 @@ dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
-# A replica that holds none of what it reads fetches it from here
-# (`tests/select_trips.rs`).
-dialog-remote-fs = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
@@ -80,8 +77,8 @@ axum.workspace = true
 # The local S3 server two peers sync through, provisioned natively.
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 # The remote a replica that holds nothing reads from, its round trips
-# counted (`tests/key_range_trips.rs`).
-dialog-remote-fs = { workspace = true }
+# counted (`tests/key_range_trips.rs`, `tests/select_trips.rs`).
+dialog-remote-fs = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }
