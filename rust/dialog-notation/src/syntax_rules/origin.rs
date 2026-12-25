@@ -78,16 +78,16 @@ pub(crate) struct Origins(Option<Arc<Reached>>);
 /// What the rules of a compile concluded, and the rules.
 #[derive(Debug)]
 struct Reached {
-    rules: Rules,
+    rules: Arc<Rules>,
     gathered: Gathered,
     rows: OnceLock<Vec<Origin>>,
 }
 
 impl Origins {
     /// The rows of what `rules` concluded.
-    pub(super) fn of(rules: Rules, gathered: Gathered) -> Origins {
+    pub(super) fn of(rules: impl Into<Arc<Rules>>, gathered: Gathered) -> Origins {
         Origins(Some(Arc::new(Reached {
-            rules,
+            rules: rules.into(),
             gathered,
             rows: OnceLock::new(),
         })))

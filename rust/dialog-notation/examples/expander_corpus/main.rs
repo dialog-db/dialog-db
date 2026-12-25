@@ -13,6 +13,8 @@
 //! cargo test -p dialog-notation --example expander_corpus
 //! # what it costs: see `driver_cost.rs`
 //! cargo run -p dialog-notation --example expander_corpus -- cost 400
+//! # and a document that uses stored rules: see `stored_cost.rs`
+//! cargo run -p dialog-notation --example expander_corpus -- stored 100 20
 //! ```
 
 #[cfg(any(target_arch = "wasm32", not(feature = "repository")))]
@@ -28,7 +30,10 @@ fn main() -> anyhow::Result<()> {
         ["cost", rules, step, forms] => {
             driver_cost::run(rules.parse()?, Some(step), forms.parse()?)
         }
-        _ => anyhow::bail!("expander_corpus cost RULES [STEP [FORMS]]"),
+        ["stored", rules, document] => stored_cost::run(rules.parse()?, document),
+        _ => anyhow::bail!(
+            "expander_corpus cost RULES [STEP [FORMS]] | stored RULES none|WORDS|chain|sets"
+        ),
     }
 }
 
@@ -41,3 +46,5 @@ mod corpus;
 mod driver;
 #[cfg(all(not(target_arch = "wasm32"), feature = "repository"))]
 mod driver_cost;
+#[cfg(all(not(target_arch = "wasm32"), feature = "repository"))]
+mod stored_cost;
