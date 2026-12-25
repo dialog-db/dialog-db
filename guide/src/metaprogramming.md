@@ -8,10 +8,10 @@ Ana writes the notes app for her team. She wants to write `(app/greet person:ada
 
 ```clj
 (concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax/form `(app/greet ?who ?text)))
+  (?form :syntax/form `(app/greet ?who ?text) :in :meta))
 ```
 
-Read it as any rule: where a form `?f` has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
+Read it as any rule: where a form `?form` being compiled (that is the `:in :meta`, explained below) has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
 
 **In:**
 
@@ -32,10 +32,10 @@ The rule is stored and synced like every other rule. Ben works in the same space
 Reading turns text into forms, and a form is a value like any other. The reader writes each one down as a fact:
 
 ```clj
-(form:F :syntax/form (app/greet person:ada "Hello"))
+(form:F :syntax/form (app/greet person:ada "Hello") :in :meta)
 ```
 
-The entity `form:F` is the hash of the form, so the same form written in two places is one entity. These facts live in a layer that lasts only while the text is compiled. The text itself is never stored.
+The entity `form:F` is the hash of the form, so the same form written in two places is one entity. These facts are in the layer `:meta`. It lasts for one compile, it is never stored or synced, and no effect is triggered by what is in it. That is why a rule about syntax reads its form `:in :meta`: with no `:in` it would read `:memory`, where no form ever is, and Dialog refuses such a rule with a reason. The text itself is never stored.
 
 That is all a rule about syntax needs. It reads `:syntax/form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
 
@@ -70,7 +70,7 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 
 ```clj
 (concept (?form :syntax/error* {:at ?text :reason "a greeting is text, not a number"})
-  (?form :syntax/form `(app/greet ?who ?text))
+  (?form :syntax/form `(app/greet ?who ?text) :in :meta)
   (integer ?text))
 ```
 
@@ -78,8 +78,8 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 
 ```clj
 (concept (?form :syntax/expansion* `(?t :todo/tag ?k))
-  (?form :syntax/form `(app/tagged ?t ?k))
-  (unless (?form :syntax/form `(app/tagged ?any :urgent))))
+  (?form :syntax/form `(app/tagged ?t ?k) :in :meta)
+  (unless (?form :syntax/form `(app/tagged ?any :urgent) :in :meta)))
 ```
 
 ## What a rule can conclude
@@ -101,7 +101,7 @@ A variable the pattern binds is replaced by what it bound. Any other variable in
 
 ```clj
 (concept (?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
-  (?form :syntax/form `(app/memo-kind ?name)))
+  (?form :syntax/form `(app/memo-kind ?name) :in :meta))
 ```
 
 `?name` came from the pattern. `?t` and `?x` are the expansion's own. A variable that an expansion names only once is refused, since it joins nothing: it is either a misspelling or a place for `_`.
@@ -136,7 +136,7 @@ Dialog defines its own written forms the same way. This is its rule for `concept
 
 ```clj
 (deduce
-  {:when   #{(?form :syntax/form `(concept (?subject ?relation ?value) ... ?premises))
+  {:when   #{(?form :syntax/form `(concept (?subject ?relation ?value) ... ?premises) :in :meta)
              (keyword ?relation)}
    :assert #{(?form :syntax/expansion*
                  `(deduce {:when   #{... ?premises}
