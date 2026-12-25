@@ -63,7 +63,6 @@ use std::future::Future;
 
 use super::Transaction;
 use crate::repository::branch::commit::RETRIES;
-use crate::repository::branch::resolve_readable;
 use crate::{Branch, CommitError, PublishError, RemoteSite, Revision};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -174,9 +173,7 @@ impl<'a, Build> Transact<'a, Build> {
                     if tries < RETRIES =>
                 {
                     tries += 1;
-                    resolve_readable(&self.branch.revision, env)
-                        .await
-                        .map_err(CommitError::from)?;
+                    self.branch.catch_up(env).await.map_err(CommitError::from)?;
                 }
                 done => return done.map_err(Error::from),
             }
