@@ -348,6 +348,43 @@ fn compile(
     Ok(rules)
 }
 
+/// Whether the engine may leave one of `read` out where it takes them all
+/// ([`together`]): some of them read what they conclude in a circle, or
+/// two give one relation values of different types. No other set has a
+/// rule left out of it, and asking the engine costs a good part of what
+/// reading the rules does. `rules` are the ordinary rules they are
+/// compiled to.
+fn may_part(rules: &[(usize, DeductiveRule)], read: &[lower::Read], kept: &Kept) -> bool {
+    let mut typed = BTreeMap::new();
+    for (_, rule) in rules {
+        for field in rule.concluded() {
+            if let Some(found) = field.content_type()
+                && *typed.entry(field.the().to_string()).or_insert(found) != found
+            {
+                return true;
+            }
+        }
+    }
+    // A rule that reads nothing the rules left conclude is on no circle.
+    let mut left: Vec<&lower::Read> = read.iter().collect();
+    loop {
+        let concluded: BTreeSet<&str> = left
+            .iter()
+            .flat_map(|rule| &rule.concludes)
+            .flat_map(|relation| kept.attributes(relation))
+            .collect();
+        let before = left.len();
+        left.retain(|rule| {
+            rule.reads()
+                .flat_map(|relation| kept.attributes(relation))
+                .any(|the| concluded.contains(the))
+        });
+        if left.len() == before {
+            return !left.is_empty();
+        }
+    }
+}
+
 /// The rules about syntax, by their places in `read`, that the engine
 /// cannot evaluate together, and why; `None` where it can evaluate them
 /// all. `rules` are the ordinary rules they are compiled to.
@@ -365,6 +402,9 @@ fn together(
     kept: &Kept,
     laid: &Laid,
 ) -> Result<Option<(Vec<usize>, String)>, Error> {
+    if !may_part(rules, read, kept) {
+        return Ok(None);
+    }
     // What the engine leaves out of the rules about syntax `of` alone.
     let aside = |of: &dyn Fn(usize) -> bool| -> Result<Option<QuarantineReason>, Error> {
         let failed = |error| {

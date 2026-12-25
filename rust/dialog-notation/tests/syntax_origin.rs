@@ -1421,3 +1421,28 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
     }
     Ok(())
 }
+
+/// Two rules that give one relation values of two types are refused where
+/// they are read, by their places, whatever the relation is claimed for:
+/// the engine types a relation once, and leaves out the second rule.
+#[dialog_common::test]
+fn two_rules_that_type_one_relation_apart_are_refused_where_they_are_read() -> Result<()> {
+    let text = "(claim (:app/a* any) :demo.app/a)
+(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :app/a* 2) (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :app/a* \"one\") (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :syntax/warning* \"text\") (?f :app/a* \"one\"))";
+    for eval in WAYS {
+        let read = Rules::read_by(text, eval);
+        assert!(
+            matches!(
+                &read,
+                Err(Error::Together(places, _, why))
+                    if places == &[2, 3] && why.contains("different types")
+            ),
+            "{eval:?}: {:?}",
+            read.as_ref().map(|_| "read").map_err(ToString::to_string)
+        );
+    }
+    Ok(())
+}
