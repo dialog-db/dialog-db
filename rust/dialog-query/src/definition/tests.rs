@@ -1125,6 +1125,28 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_eq!(input("[1]"), input("'[1]"));
 }
 
+/// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.
+/// So a rule that says one has the bytes of a rule that says another, and is
+/// read back as one that says neither by its spelling.
+#[dialog_common::test]
+fn it_writes_one_number_in_one_way() {
+    let of = |number: Value| {
+        let canonical = with_shape(Shape::Term(Term::Constant(number))).canonical();
+        let Ok(Value::Composite(canonical)) = canonical else {
+            panic!("a composite");
+        };
+        canonical
+    };
+    let one = of(Value::UnsignedInt(5));
+    for number in [Value::Float(5.0), Value::SignedInt(5)] {
+        let other = of(number.clone());
+        assert_eq!(other.to_bytes(), one.to_bytes(), "{number:?}");
+        let read = read_back(&Value::Composite(other));
+        assert_eq!(read, Shape::Term(Term::Constant(Value::UnsignedInt(5))));
+    }
+    assert_ne!(of(Value::Float(5.5)).to_bytes(), one.to_bytes());
+}
+
 /// A premise that says no layer is written with the one it reads, `:memory`,
 /// or `:channel` where its relation ends with `!`. So there is one way to
 /// write it, and `_`, which reads every layer, is another rule.
