@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### An upgrade fires no rule for moving it
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684), for [#1676](https://github.com/dialog-db/dialog-db/issues/1676).
+
+`Branch::upgrade_rules` moves the rules an earlier release stored. A moved
+rule counted as one just installed, so an inductive one fired over all that
+was stored: a value it had written, and a person had then changed, went back
+to the rule's own.
+
+What this changes for you:
+
+- What a person wrote after a rule fired is as they left it after the upgrade.
+- A fact that arrived since the replica last ran its rules, by a pull just
+  before the upgrade, still fires a moved rule, once.
+- A rule you install yourself still fires over what holds already.
+- A peer that ran its rules before and then pulls an upgraded branch still
+  fires the moved rules over what it holds.
+
+Why: an upgrade moves rules, and nobody asked it to run them.
+
+Compatibility: nothing is stored otherwise. What an earlier upgrade wrote back
+is not undone.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
