@@ -6,10 +6,10 @@
 //! a long one once, and goes by its place in the table after that, so it takes
 //! time in proportion to the composite's bytes.
 
-use std::array::from_fn;
-use std::collections::BTreeMap;
+use std::array;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl<'a> Table<'a> {
         let mut starts = [0; SCAN_LIMIT + 1];
         if let Some(table) = table.as_ref().filter(|table| table.width == 0) {
             let mut at = Some(table.items);
-            starts = from_fn(|index| {
+            starts = array::from_fn(|index| {
                 let start = at.unwrap_or(table.end);
                 if index < table.count {
                     at = at.and_then(|at| slot_end(&composite.buffer, at, table.end));
@@ -85,8 +85,11 @@ impl<'a> Table<'a> {
         Some(bytes)
     }
 
-    fn is_long(&self, index: usize) -> bool {
-        self.range(index).is_some_and(|range| range.len() > SHORT)
+    /// How many atoms it holds: no more than there are bytes, whatever a table
+    /// nothing checked claims.
+    fn len(&self) -> usize {
+        let count = self.table.as_ref().map_or(0, |table| table.count);
+        count.min(self.composite.buffer.len())
     }
 
     /// The part of `body` at `at`.
@@ -108,22 +111,42 @@ impl<'a> Table<'a> {
     }
 }
 
-/// What a walk found for each long scalar, by its place in the table.
-struct Found<T>(BTreeMap<usize, T>);
+/// What a walk found for each long scalar, by its place in the table: empty
+/// until the first is found.
+struct Found<T>(Vec<Option<T>>);
 
 impl<T: Copy> Found<T> {
+    fn none() -> Self {
+        Found(Vec::new())
+    }
+
+    fn at(&self, index: usize) -> Option<T> {
+        self.0.get(index).copied().flatten()
+    }
+
+    fn keep(&mut self, table: &Table<'_>, index: usize, found: T) {
+        if self.0.is_empty() {
+            self.0.resize(table.len(), None);
+        }
+        if let Some(held) = self.0.get_mut(index) {
+            *held = Some(found);
+        }
+    }
+
+    /// What `find` finds in the atom at `index`, found once for a long one.
     fn get(
         &mut self,
         table: &Table<'_>,
         index: usize,
         find: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Option<T> {
-        if let Some(found) = self.0.get(&index) {
-            return Some(*found);
+        if let Some(found) = self.at(index) {
+            return Some(found);
         }
-        let found = find(table.atom(index)?)?;
-        if table.is_long(index) {
-            self.0.insert(index, found);
+        let atom = table.atom(index)?;
+        let found = find(atom)?;
+        if atom.len() > SHORT {
+            self.keep(table, index, found);
         }
         Some(found)
     }
@@ -256,7 +279,7 @@ struct Pair<'a> {
     shared: bool,
     /// The place in the right table of each long scalar of the left one that
     /// was found in both. A table holds a scalar once, so it has one.
-    found: BTreeMap<usize, usize>,
+    found: Found<usize>,
 }
 
 impl Pair<'_> {
@@ -264,8 +287,8 @@ impl Pair<'_> {
         if self.shared {
             return left == right;
         }
-        if let Some(found) = self.found.get(&left) {
-            return *found == right;
+        if let Some(found) = self.found.at(left) {
+            return found == right;
         }
         let (Some(a), Some(b)) = (self.left.range(left), self.right.range(right)) else {
             return false;
@@ -276,7 +299,7 @@ impl Pair<'_> {
             return false;
         }
         if a.len() > SHORT {
-            self.found.insert(left, right);
+            self.found.keep(&self.left, left, right);
         }
         true
     }
@@ -326,7 +349,7 @@ impl Composite {
     pub fn reference(&self) -> Reference {
         let mut references = References {
             table: Table::of(self),
-            found: Found(BTreeMap::new()),
+            found: Found::none(),
         };
         references
             .body(self.body)
@@ -337,7 +360,7 @@ impl Composite {
     pub(super) fn hash_into<H: Hasher>(&self, state: &mut H) {
         let mut hashes = Hashes {
             table: Table::of(self),
-            found: Found(BTreeMap::new()),
+            found: Found::none(),
             state,
         };
         hashes.body(self.body);
@@ -353,7 +376,7 @@ impl Composite {
             left: Table::of(self),
             right: Table::of(other),
             shared: Arc::ptr_eq(&self.buffer, &other.buffer),
-            found: BTreeMap::new(),
+            found: Found::none(),
         };
         pair.bodies(self.body, other.body).unwrap_or(false)
     }
@@ -365,7 +388,7 @@ impl Composite {
         let table = Table::of(self);
         let body = self.seq().filter(|body| body.kind == MAP);
         let mut at = body.as_ref().map_or(0, |body| body.items);
-        std::iter::from_fn(move || {
+        iter::from_fn(move || {
             let body = body.as_ref().filter(|body| at < body.end)?;
             let part = table.part(body, at)?;
             at = part.end;
