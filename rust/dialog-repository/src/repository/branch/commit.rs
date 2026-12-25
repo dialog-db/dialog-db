@@ -617,6 +617,7 @@ where
         return Ok(());
     }
     let inherited = Inherited::before(Some(&standing), None);
+    let inherited = branch.owed().prepare(inherited, &owed, env).await?;
     branch
         .owed()
         .record(Some(standing.edition), revision, owed, inherited, env)

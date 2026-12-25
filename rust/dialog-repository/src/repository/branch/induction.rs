@@ -527,6 +527,33 @@ impl OwedCell {
             .unwrap_or_default()
     }
 
+    /// Read what [`record`](Self::record) needs of the cell, before the head
+    /// is published: a read that fails then fails a commit that has not
+    /// landed. Gives `inherited` where it is to be recorded.
+    ///
+    /// A commit that owes nothing on a mark this release wrote reads
+    /// nothing.
+    pub(crate) async fn prepare<Env>(
+        &self,
+        inherited: Option<Inherited>,
+        owes: &Owes,
+        env: &Env,
+    ) -> Result<Option<Inherited>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        // A handle that knows that nothing is owed has not read the cell,
+        // and a write needs it as it stands.
+        let unread = !owes.is_empty() && self.0.cell.content().is_none();
+        if inherited.is_none() && !unread {
+            return Ok(None);
+        }
+        let read = self.resolve(env).await?;
+        let held = self.0.cell.content();
+        let recorded = held.is_some_and(|owed| owed.inherited.is_some());
+        Ok(inherited.filter(|_| read && !recorded))
+    }
+
     /// Record that `owes` is owed at `tip`, the revision the mark, last
     /// seen at `standing`, is about to move to. Nothing is written where
     /// nothing is owed at it.
@@ -541,18 +568,12 @@ impl OwedCell {
         standing: Option<Edition>,
         tip: &Revision,
         owes: Owes,
-        mut inherited: Option<Inherited>,
+        inherited: Option<Inherited>,
         env: &Env,
     ) -> Result<(), CommitError>
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
-        // A write needs the cell as it stands, which a handle that knows
-        // that nothing is owed has not read.
-        let unread = !owes.is_empty() && self.0.cell.content().is_none();
-        if (inherited.is_some() || unread) && !self.resolve(env).await? {
-            inherited = None;
-        }
         loop {
             let mut owed = self.0.cell.content().unwrap_or_default();
             let recorded = inherited.is_none() || owed.inherited.is_some();

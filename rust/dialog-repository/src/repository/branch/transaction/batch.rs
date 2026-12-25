@@ -621,6 +621,7 @@ impl BatchPublish {
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
                 let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+                let inherited = owed.prepare(inherited, &owing, env).await?;
                 owed.record(edition, &tip, owing, inherited, env).await?;
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
@@ -644,6 +645,8 @@ impl BatchPublish {
         // that drops them.
         let dropped = &snapshot.caches().dropped;
         dropped.save::<_, CommitError>(&bases, env).await?;
+        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+        let inherited = owed.prepare(inherited, &owing, env).await?;
         head.publish(tip.clone(), env).await?;
         settle()?;
         retract_from_overlay(&overlay, overlay_retractions)?;
@@ -673,7 +676,6 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
         owed.record(standing, &tip, owing, inherited, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
