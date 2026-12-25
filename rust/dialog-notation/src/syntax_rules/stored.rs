@@ -45,8 +45,8 @@ use dialog_repository::SyntaxRules;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
-use super::lower;
 use super::reading::{Reading, Readings};
+use super::{Eval, lower};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
@@ -261,9 +261,10 @@ pub(super) fn together(
     let mut refused = BTreeMap::new();
     loop {
         let entities = kept.iter().map(|rule| rule.entity().clone()).collect();
+        let mut said_of = None;
         let (error, claims) = match told(kept.iter().copied()) {
             Err(error) => (error, 0),
-            Ok(forms) => match Rules::of(&forms) {
+            Ok(forms) => match Rules::of_at(&forms, Eval::chosen(), &mut said_of) {
                 Ok(rules) => return Ok((rules.told_as(entities), refused)),
                 Err(error) => (error, forms.len() - kept.len()),
             },
@@ -284,7 +285,9 @@ pub(super) fn together(
                 for rule in &kept {
                     if !alone.contains_key(rule.entity()) {
                         let by_itself = told([*rule]).and_then(|forms| Rules::of(&forms));
-                        let error = by_itself.err().map(|error| error.to_string());
+                        let error = by_itself
+                            .err()
+                            .map(|error| as_stored(rule, error.to_string()));
                         alone.insert(rule.entity().clone(), error);
                         read = true;
                     }
@@ -302,7 +305,39 @@ pub(super) fn together(
             Some(newest) => kept.remove(newest),
             None => return Err(Error::Refused(why)),
         };
+        // What is said may be of another rule than the one that goes: one that
+        // tests a part is refused for what a newer one passes it.
+        let of = said_of
+            .and_then(|place| place.checked_sub(claims))
+            .and_then(|at| kept.get(at));
+        let why = match of {
+            Some(older) => of_another(older, &why),
+            None => as_stored(newest, why),
+        };
         refused.insert(newest.entity().clone(), why);
+    }
+}
+
+/// `why` a rule takes no part, said of the rule `rule` itself as it is stored.
+/// There its variables are numbered, so where one is named the rule is quoted
+/// as it stands there: it is not what its author wrote.
+pub(super) fn as_stored(rule: &SyntaxRule, why: String) -> String {
+    let numbered = why
+        .split('?')
+        .skip(1)
+        .any(|name| name.starts_with(|first: char| first.is_ascii_digit()));
+    match form(rule).ok().filter(|_| numbered) {
+        Some(form) => format!("stored, this rule is {form}, and of that: {why}"),
+        None => why,
+    }
+}
+
+/// `why` a rule takes no part, where it is said of the older rule `other`.
+fn of_another(other: &SyntaxRule, why: &str) -> String {
+    let entity = other.entity();
+    match form(other) {
+        Ok(form) => format!("beside {entity}, which is {form}, and of that: {why}"),
+        Err(_) => format!("beside {entity}, and of that: {why}"),
     }
 }
 

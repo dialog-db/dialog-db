@@ -254,6 +254,13 @@ sets that rule aside and warns, and every other rule goes on.
 
 A form that several rules refuse has a code only where all say the same one.
 
+A test or a comparison of `_` alone, `(keyword _)`, `(_ < 1)` or `(_ = _)`, names no
+part of the form and has no answer. A text that writes one is refused at the
+rule. One a peer stored is set aside, and said at each form that leads to it.
+
+A rule refused beside the stored ones may be refused for what a stored one says:
+that one is then named and quoted, as it is stored.
+
 ## Not done
 
 - **A written number's lens** (call 4), until the grammar has the term.

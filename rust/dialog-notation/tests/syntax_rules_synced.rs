@@ -15,8 +15,8 @@ use dialog_notation::syntax_rules::{
     told,
 };
 use dialog_notation::{
-    Analyzer, Applied, ApplyError, Checked, Declaration, Did, Error, Segment, Step, Syntax, apply,
-    read,
+    Analyzer, Applied, ApplyError, Checked, Declaration, Diagnostic, Did, Error, Segment, Step,
+    Syntax, apply, read,
 };
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
@@ -1299,6 +1299,86 @@ async fn it_sets_aside_a_rule_whose_tree_no_text_says() -> Result<()> {
     Ok(())
 }
 
+/// A test that names no part, and a comparison with nothing, has no answer. A
+/// text that asks one is refused at the rule and nothing of it is stored.
+#[dialog_common::test]
+async fn it_refuses_a_rule_that_asks_of_no_part() -> Result<()> {
+    let origin = Origin::new().await?;
+    let (branch, writer) = (&origin.branch, &origin.writer);
+    for asked in [
+        "(keyword _)",
+        "(list _)",
+        "(integer _)",
+        "(_ < 1)",
+        "(1 >= _)",
+        "(_ = _)",
+    ] {
+        for premise in [asked.to_string(), format!("(unless {asked})")] {
+            let mut analyzer = Analyzer::new()?;
+            let text = testing(&premise);
+            let checked = check(&analyzer, branch, &text, writer).await?;
+            let refusals: Vec<_> = checked.refusals().collect();
+            assert!(
+                matches!(
+                    refusals.as_slice(),
+                    [Diagnostic { refusal: Some(Error::Refused(why)), .. }]
+                        if why.contains("_ names no part of the form")
+                ),
+                "{premise}: {:?}",
+                checked.diagnostics()
+            );
+            let applied = apply(&mut analyzer, branch, &checked, writer).await;
+            assert!(matches!(applied, Err(ApplyError::Refused(_))), "{premise}");
+        }
+    }
+    let stored = held(branch, "dialog.rule/source", writer).await?;
+    assert!(stored.is_empty(), "{stored:?}");
+    Ok(())
+}
+
+/// A rule that asks of no part, as a peer stores it, is set aside and said, and
+/// a text that uses its form is expanded by the other rules.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_that_asks_of_no_part() -> Result<()> {
+    let mut asks = stored(&tree(&testing("(keyword ?x)"))?, &[])?
+        .definition()
+        .clone();
+    let Definition::Deduce(body) = &mut asks else {
+        anyhow::bail!("a rule about syntax deduces");
+    };
+    let mut nodes = 0;
+    for member in &mut body.when {
+        if let Member::Holds(Premise::Node { of, .. }) = member {
+            *of = Term::Blank { kind: None };
+            nodes += 1;
+        }
+    }
+    assert_eq!(nodes, 1);
+    let odd = SyntaxRule::new(&asks)?;
+    let entity = odd.entity().to_string();
+    let other = testing("(?x = 1)");
+    let (reader, branch) = replica(vec![odd, stored(&tree(&other)?, &[])?]).await?;
+    let text = "(app/test 1)";
+    let checked = check(&Analyzer::new()?, &branch, text, &reader).await?;
+    assert!(
+        checked
+            .diagnostics()
+            .iter()
+            .any(|said| said.refusal.is_none()
+                && said.message.contains(&entity)
+                && said.message.contains("takes no part")),
+        "{:?}",
+        checked.diagnostics()
+    );
+    // The other rule made what nothing here says the meaning of.
+    let refusals: Vec<_> = checked.refusals().map(|said| &said.message).collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if said.contains("app/held")),
+        "{refusals:?}"
+    );
+    Ok(())
+}
+
 /// Of two rules the driver accepts alone and refuses beside each other, the
 /// older takes part and the newer is said. The commit cannot refuse them: what
 /// they conclude has two types only in the driver's eyes.
@@ -1365,6 +1445,41 @@ async fn it_quotes_a_rule_as_it_is_stored_where_it_is_refused_so() -> Result<()>
             if why.contains("stored, this rule is (deduce") && !why.contains("?x")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// Where the stored rule is the one that tests what a new one passes, the new
+/// one is refused, and what is said is of the stored rule: that is named and
+/// quoted, and not the new one, which has no such premise.
+#[dialog_common::test]
+async fn it_quotes_the_stored_rule_a_new_one_is_refused_beside() -> Result<()> {
+    let asks = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
+                  :assert #{(?f :syntax/expansion* `(app/one))}})",
+    )?;
+    let asks = stored(&asks, &trees(&[CLAIM])?)?;
+    let entity = asks.entity().to_string();
+    let (reader, branch) = replica(vec![asks]).await?;
+    let passes = format!(
+        "{CLAIM}
+         (deduce {{:when   #{{(?f :syntax/form `(app/ask ?what))}}
+                   :assert #{{(?f :app.do/part* ?what)}}}})"
+    );
+    let checked = check(&Analyzer::new()?, &branch, &passes, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    let [refused] = refusals.as_slice() else {
+        panic!("{:?}", checked.diagnostics());
+    };
+    assert_eq!(refused.path, vec![Segment::Item(1)]);
+    let Some(Error::Refused(why)) = &refused.refusal else {
+        panic!("{refused:?}");
+    };
+    let quoted = why.split(", and of that: ").next().unwrap_or_default();
+    assert!(
+        quoted.contains(&format!("beside {entity}, which is (deduce")),
+        "{why}"
+    );
+    assert!(quoted.contains(" = 1)"), "{why}");
     Ok(())
 }
 
