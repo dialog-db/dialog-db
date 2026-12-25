@@ -45,6 +45,8 @@ pub mod compare;
 #[cfg(test)]
 mod elector_tests;
 pub mod join;
+#[cfg(test)]
+mod negated_tests;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]
@@ -59,3 +61,8 @@ pub use sweep::{SweepConfig, sweep};
 
 #[cfg(test)]
 mod rule_lookup_tests;
+
+/// Held by each test that counts requests while it counts: the counters are
+/// the whole process's, and `cargo test` runs the tests of a crate at once.
+#[cfg(test)]
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

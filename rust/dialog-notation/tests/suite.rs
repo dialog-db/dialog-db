@@ -116,6 +116,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "inferred.rs"]
 mod inferred;
+#[path = "inherited.rs"]
+mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "keyed.rs"]
@@ -168,6 +170,8 @@ mod legacy_review;
 mod levels;
 #[path = "lines.rs"]
 mod lines;
+#[path = "list_values.rs"]
+mod list_values;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -180,6 +184,8 @@ mod live_equal_rows;
 mod live_in_layers;
 #[path = "lower.rs"]
 mod lower;
+#[path = "many_negated.rs"]
+mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
 #[path = "model.rs"]

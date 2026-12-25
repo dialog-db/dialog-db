@@ -434,8 +434,12 @@ pub enum TypeError {
     },
 
     /// A concept's field is named `this`, the name its entity has in
-    /// every query and rule: the field and the entity would be one.
-    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    /// every query and rule, or `<field>/key`, the name the key of its
+    /// collection field `<field>` has: the two would be one.
+    #[error(
+        "A concept field cannot be named \"{field}\": that is the name of the entity, or of a \
+         collection field's key"
+    )]
     ReservedField {
         /// The field.
         field: String,
