@@ -607,3 +607,43 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     );
     Ok(())
 }
+
+/// Each of a chain of concepts is refused for the one before it, whose
+/// relation it reads, and says so of that one alone. A form that reads the
+/// chain goes with it, one that reads none of it stands, and one whose
+/// relation another definition still gives stands too.
+#[dialog_common::test]
+fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
+    let length = 200;
+    let mut text = String::from(
+        "(claim (:c/base text) :xyz.c/base)
+         (concept (?x :c/two ?v) (?x :c/link0 ?v))
+         (concept (?x :c/two ?v) (?x :c/base ?v))
+         (concept (?x :c/reader ?v) (?x :c/two ?v))
+         (concept (?x :c/link0 ?v) (?x :c/nowhere ?v))",
+    );
+    for at in 1..length {
+        text += &format!(" (concept (?x :c/link{at} ?v) (?x :c/link{} ?v))", at - 1);
+    }
+    let checked = check_forms(&Analyzer::new()?, &text);
+    let refused: Vec<(Vec<Segment>, String)> = checked
+        .refusals()
+        .map(|refusal| {
+            let said = refusal.message.split(' ').next().unwrap_or_default();
+            assert!(
+                matches!(refusal.refusal, Some(Error::Undeclared(..))),
+                "{refusal:?}"
+            );
+            (refusal.path[..1].to_vec(), said.to_string())
+        })
+        .collect();
+    let mut expected = vec![
+        (vec![Segment::Item(1)], ":c/link0".to_string()),
+        (vec![Segment::Item(4)], ":c/nowhere".to_string()),
+    ];
+    expected
+        .extend((1..length).map(|at| (vec![Segment::Item(at + 4)], format!(":c/link{}", at - 1))));
+    assert_eq!(refused, expected);
+    assert_eq!(checked.steps().len(), 2, "the second `two` and its reader");
+    Ok(())
+}

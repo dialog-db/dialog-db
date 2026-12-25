@@ -143,3 +143,40 @@ fn last(name: &str) -> String {
     name.trim_matches(|mark| matches!(mark, '*' | '!' | ':'))
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str = "(claim (:c/base text) :xyz.c/base)
+        (concept (?x :c/one ?v) (?x :c/base ?v))
+        (concept (?x :c/two* ?v) (?x :c/one ?v))
+        (assert (x:1 :c/two* 1))
+        (select (?x :other/one ?v))";
+
+    fn names() -> Names {
+        Names::of(&crate::parse(DOCUMENT).expect("the document parses"))
+    }
+
+    #[dialog_common::test]
+    fn it_finds_the_forms_that_write_a_name_a_form_defines() {
+        // A concept defines its head and what it reads is not touched by it.
+        // The select is found though it reads another relation, as only the
+        // last part of a name counts.
+        let touched = names().touched(&BTreeSet::from([1]));
+        assert_eq!(touched, Some(BTreeSet::from([1, 2, 4])));
+        // A write defines nothing.
+        assert_eq!(names().touched(&BTreeSet::from([3])), Some(BTreeSet::new()));
+    }
+
+    #[dialog_common::test]
+    fn it_reads_a_form_beside_all_that_defines_what_it_reads() {
+        let write = BTreeSet::from([3]);
+        assert_eq!(
+            names().beside(&write, |_| false),
+            BTreeSet::from([0, 1, 2, 3])
+        );
+        // What is gone defines nothing, nor does what only it read.
+        assert_eq!(names().beside(&write, |at| at == 1), BTreeSet::from([2, 3]));
+    }
+}
