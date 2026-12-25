@@ -156,7 +156,10 @@ async fn window_follower(
     pull: Download,
 ) -> Result<Follower> {
     let (operator, profile) = test_session_with_peer().await;
-    let env = Counting::new(operator);
+    let mut env = Counting::new(operator);
+    if let Some(delay) = std::env::var("WDELAY").ok().and_then(|ms| ms.parse().ok()) {
+        env = env.delayed(Duration::from_millis(delay));
+    }
     let site = s3_site_address(s3);
     profile
         .secrets()
