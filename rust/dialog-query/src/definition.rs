@@ -87,6 +87,7 @@ use std::collections::BTreeSet;
 mod canonical;
 mod error;
 mod number;
+mod once;
 mod read;
 mod settle;
 #[cfg(test)]

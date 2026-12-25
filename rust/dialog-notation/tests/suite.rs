@@ -118,6 +118,10 @@ mod inferred;
 mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "key_range_trips.rs"]
+mod key_range_trips;
+#[path = "key_ranges.rs"]
+mod key_ranges;
 #[path = "keyed.rs"]
 mod keyed;
 #[path = "keyed_chain_probes.rs"]
@@ -186,6 +190,8 @@ mod lower;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "merge_order.rs"]
+mod merge_order;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
@@ -196,6 +202,8 @@ mod narrowing;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "number_bounds.rs"]
+mod number_bounds;
 #[path = "number_grid.rs"]
 mod number_grid;
 #[path = "number_meet.rs"]
@@ -208,8 +216,14 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_layer.rs"]
+mod optional_layer;
+#[path = "optional_layer_live.rs"]
+mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
+#[path = "own_name.rs"]
+mod own_name;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
@@ -290,6 +304,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_numbers.rs"]
+mod sized_numbers;
 #[path = "star.rs"]
 mod star;
 #[path = "store.rs"]
