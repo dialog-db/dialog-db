@@ -743,6 +743,7 @@ impl Claim {
 
     /// The claim as a document writes it, on one line: `(claim
     /// (:todo/title text) :app.todo/title)`.
+    #[cfg(feature = "repository")]
     pub(crate) fn line(&self) -> String {
         let head = head(&self.name, &self.value);
         super::apply("claim", vec![head, super::keyword(&self.the)]).to_string()
@@ -2126,6 +2127,7 @@ impl Relations {
     /// type and different relations, or of one relation, one value a
     /// subject and many. Which claims those are does not turn on the order
     /// they are given in, nor on which this analyzer held.
+    #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
