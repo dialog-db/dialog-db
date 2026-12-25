@@ -201,7 +201,7 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
         let named = |text: &str| text.replace(":k/a", relation).replace("?t", value);
         let claim = format!(
             "(claim ({relation} integer) :app{}",
-            &relation.replace(':', ".")
+            relation.replace(':', ".")
         ) + ")";
         let select = format!("(select (?p {relation} ?v))");
         let [base, step, decides] = [BASE, STEP, decides].map(named);

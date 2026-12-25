@@ -14,38 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A rule may take a value of a one-valued relation from the relation it concludes
-
-For [#1448](https://github.com/dialog-db/dialog-db/issues/1448).
-
-A thing takes a value from its parent by a rule that reads the relation it
-concludes: `(deduce (?p :k/a ?v) (?p :p/up ?q) (?q :k/a ?v))`. Where the
-relation holds one value the rule was accepted and then set aside, as one
-that "closes a cycle with an absence test", and only the things with a value
-of their own had one. It runs now, as it did for a starred relation and for a
-keyed collection.
-
-What this changes for you:
-
-- A rule already stored that was set aside for this answers, with no change
-  to it, and is no longer reported under `:dialog.rule/error`. A relation may
-  answer more rows than before.
-- A thing with a value of its own beside its parent's has the newer one.
-- A rule that decides on the value (compares it, joins on it, names it, reads
-  it under `unless`) or makes another of it (a sum, a record that holds it) is
-  set aside and reported as before.
-
-- Two relations of one value that take their values from each other keep both
-  rules. One of them was set aside.
-- A rule that closes a cycle through an absence test by itself is set aside
-  before any other of the cycle, whether the relation holds one value or
-  many. A rule beside it that closes none answers, where it could be set
-  aside too for having been saved last.
-
-Why: a read of one value counted as an absence test whatever the rule did
-with it. Only a rule that acts on the value needs to know which one is
-elected.
-
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -2510,6 +2478,38 @@ labels, which are part of what a form is.
   release. Do not rely on where it is.
 - An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
   can no longer be written as a word.
+
+### A rule may take a value of a one-valued relation from the relation it concludes
+
+[#1646](https://github.com/dialog-db/dialog-db/pull/1646), for
+[#1448](https://github.com/dialog-db/dialog-db/issues/1448).
+
+A thing takes a value from its parent by a rule that reads the relation it
+concludes: `(deduce (?p :k/a ?v) (?p :p/up ?q) (?q :k/a ?v))`. Where the
+relation holds one value the rule was accepted and then set aside, as one
+that "closes a cycle with an absence test", and only the things with a value
+of their own had one. It runs now, as it did for a starred relation and for a
+keyed collection.
+
+What this changes for you:
+
+- A rule already stored that was set aside for this answers, with no change
+  to it, and is no longer reported under `:dialog.rule/error`. A relation may
+  answer more rows than before.
+- A thing with a value of its own beside its parent's has the newer one.
+- A rule that decides on the value (compares it, joins on it, names it, reads
+  it under `unless`) or makes another of it (a sum, a record that holds it) is
+  set aside and reported as before.
+- Two relations of one value that take their values from each other keep both
+  rules. One of them was set aside.
+- A rule that closes a cycle through an absence test by itself is set aside
+  before any other of the cycle, whether the relation holds one value or
+  many. A rule beside it that closes none answers, where it could be set
+  aside too for having been saved last.
+
+Why: a read of one value counted as an absence test whatever the rule did
+with it. Only a rule that acts on the value needs to know which one is
+elected.
 
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
@@ -6344,6 +6344,12 @@ What this changes for you:
   its order now puts it; a row moved to another parent is one
   `Edit::Move`. Rows two entries would order are refused as
   `ShapeError::Ordered`.
+- A rule that passes along a value of the one-valued relation it concludes
+  ([#1646](https://github.com/dialog-db/dialog-db/pull/1646)) is stored as
+  before. Nothing is rewritten and there is nothing to run: one already
+  stored starts to answer on upgrade. An earlier build holds the same rule
+  and sets it aside, so two replicas of different builds answer differently
+  until both are upgraded.
 - A repeat that writes `key:` or `by:` after its row is refused as
   `ShapeError::Malformed`. Order a repeat by keeping its rows in a keyed
   collection, as the layered todo sidebar keeps its layers in
