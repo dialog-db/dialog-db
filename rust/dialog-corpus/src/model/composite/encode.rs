@@ -763,7 +763,7 @@ pub(crate) fn scalar_bytes() -> usize {
 }
 
 /// Counts `bytes` bytes of a scalar looked at.
-fn looked(bytes: usize) {
+pub(super) fn looked(bytes: usize) {
     #[cfg(any(test, feature = "helpers"))]
     LOOKED.with(|count| count.set(count.get() + bytes));
     #[cfg(not(any(test, feature = "helpers")))]
