@@ -88,14 +88,16 @@ mod every_place;
 mod fallback_types;
 #[path = "fired_numbers.rs"]
 mod fired_numbers;
-#[path = "float32_boundaries.rs"]
-mod float32_boundaries;
-#[path = "float32_class.rs"]
-mod float32_class;
-#[path = "float32_members.rs"]
-mod float32_members;
-#[path = "float32_rereview.rs"]
-mod float32_rereview;
+#[path = "float_boundaries.rs"]
+mod float_boundaries;
+#[path = "float_class.rs"]
+mod float_class;
+#[path = "float_joins.rs"]
+mod float_joins;
+#[path = "float_members.rs"]
+mod float_members;
+#[path = "float_rereview.rs"]
+mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
 #[path = "forms.rs"]
@@ -114,6 +116,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "inferred.rs"]
 mod inferred;
+#[path = "inherited.rs"]
+mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "keyed.rs"]
@@ -166,6 +170,8 @@ mod legacy_review;
 mod levels;
 #[path = "lines.rs"]
 mod lines;
+#[path = "list_values.rs"]
+mod list_values;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -178,6 +184,8 @@ mod live_equal_rows;
 mod live_in_layers;
 #[path = "lower.rs"]
 mod lower;
+#[path = "many_negated.rs"]
+mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
 #[path = "model.rs"]
@@ -205,6 +213,10 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_layer.rs"]
+mod optional_layer;
+#[path = "optional_layer_live.rs"]
+mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "paged_query.rs"]
@@ -311,6 +323,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_number_types.rs"]
+mod unless_number_types;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

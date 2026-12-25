@@ -321,7 +321,7 @@ fn narrow_arc_disjunction(
 ///
 /// For each parameter in `exact`, a numeric value already read through a
 /// declared field's own lens must equal what the caller variable's narrowed
-/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:32`
+/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:`
 /// field does not silently floor to `0` when bound into a variable narrowed by
 /// a `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
 fn merge_parameters(

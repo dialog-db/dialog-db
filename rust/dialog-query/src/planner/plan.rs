@@ -29,7 +29,7 @@ use core::pin::Pin;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -477,9 +477,9 @@ where
     Env: crate::Scope<'a>,
 {
     // An anti-join. The candidates are buffered, then either the
-    // negated relation is read once with nothing bound and the
-    // candidates are hashed against it on the variables they bind (many
-    // candidates, a relation not much larger), or every candidate is
+    // negated relation is read once, given the candidates' layers alone,
+    // and the candidates are hashed against it on the variables they bind
+    // (many candidates, a relation not much larger), or every candidate is
     // evaluated through the inner plan at once, each on its own behalf,
     // and those no result came back for pass. Evaluating the inner plan
     // once per candidate instead set the pipeline up, rules and all,
@@ -511,7 +511,7 @@ where
         // may hold a number where the premise reads by an entity. Reading
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
-        // nothing, so it reads by no candidate's value.)
+        // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
@@ -549,11 +549,11 @@ where
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
-/// relation once with nothing bound and hashing the candidates against
-/// it on the variables both bind. `None` when the premise cannot be
-/// read unbound (a formula needing its inputs) or when a candidate
-/// leaves one of those variables without a value, in which case the
-/// per-candidate evaluation decides.
+/// relation once, with nothing bound but the layers the candidates read it
+/// in, and hashing the candidates against it on the variables both bind.
+/// `None` when the premise cannot be read so (a formula needing its
+/// inputs) or when a candidate leaves one of those variables without a
+/// value, in which case the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
@@ -570,15 +570,16 @@ where
         // a candidate binds those, never the whole.
         .leaves()
         .filter_map(|term| term.name().map(String::from))
-        // A variable any candidate binds is part of the key; a candidate
-        // that leaves it without a value (absent, from an optional
-        // premise before the negation) has no key, and the candidates
-        // then go through the per-candidate evaluation, which reads an
-        // absent value as matching nothing.
+        // A variable any candidate binds is part of the key, also one that
+        // every candidate has absent (from an optional premise before the
+        // negation): left out, it would match anything. A candidate that
+        // leaves one without a value has no key, and the candidates then go
+        // through the per-candidate evaluation, which reads an absent value
+        // as matching nothing.
         .filter(|name| {
             candidates
                 .iter()
-                .any(|candidate| candidate.value_of(name).is_some())
+                .any(|candidate| candidate.get(name).is_some())
         })
         .collect::<BTreeSet<String>>()
         .into_iter()
@@ -591,7 +592,19 @@ where
     {
         return Ok(None);
     }
-    let Ok(mut plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    // The layers the candidates read in are given to the read, one seed for
+    // each choice of them the candidates make. Which layer a read is asked
+    // in decides what it answers: asked in none, it answers each row once,
+    // in one of the layers holding it, and a rule whose body names its own
+    // layers in theirs, where the same read asked in a candidate's layer
+    // answers there too.
+    let mut layers = premise.layers();
+    layers.retain(|name| shared.contains(name));
+    let mut bound = Environment::new();
+    for name in &layers {
+        bound.add(name.clone());
+    }
+    let Ok(mut plan) = Planner::from(vec![premise]).plan(&bound) else {
         return Ok(None);
     };
     // Planned alone, a concept read no longer sees the constant that the
@@ -623,15 +636,38 @@ where
         };
         keys.push(found);
     }
+    let mut chosen: HashSet<Vec<&Value>> = HashSet::new();
+    let mut seeds: Vec<Result<Match, EvaluationError>> = Vec::new();
+    for candidate in candidates {
+        // Every candidate has a key, so a value for each of these.
+        let layered: Vec<&Value> = layers
+            .iter()
+            .filter_map(|name| candidate.value_of(name))
+            .collect();
+        if chosen.insert(layered.clone()) {
+            let mut seed = Match::new();
+            for (name, layer) in layers.iter().zip(layered) {
+                seed.bind(&Term::<Any>::var(name.clone()), layer.clone())?;
+            }
+            seeds.push(Ok(seed));
+        }
+    }
     let output: Pin<Box<dyn Selection + 'a>> =
-        plan.evaluate_within(Match::new().seed(), env, descent.clone());
+        plan.evaluate_within(stream::iter(seeds), env, descent.clone());
     tokio::pin!(output);
+    // Counted for each choice of layers on its own: a relation several
+    // layers hold is read once in each, and is no larger for it.
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
-    let mut read = 0usize;
+    let mut read: HashMap<Vec<Vec<u8>>, usize> = HashMap::new();
     let mut present: HashSet<Vec<u8>> = HashSet::new();
     while let Some(row) = output.try_next().await? {
-        read += 1;
-        if read > limit {
+        let layered = layers
+            .iter()
+            .filter_map(|name| Some(row.value_of(name)?.identity_key()))
+            .collect();
+        let read = read.entry(layered).or_default();
+        *read += 1;
+        if *read > limit {
             return Ok(None);
         }
         if let Some(found) = key(&row) {
@@ -732,27 +768,27 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
 }
 
 /// `constraint` with each number written out on one side of a comparison
-/// or an equality whose other side is a variable `types` reads through a
-/// float ([`Kind::literal_reading`]) taken as the value of that float
-/// nearest it: a `float:32` read compared with `0.1` is compared with
-/// `0.10000000149011612`, and a `float:` read with `9007199254740993`
-/// with `9007199254740992.0`, as each would read the number were it
-/// stored. A value the variable reads is one of the float's, so `=`,
-/// `!=`, `<`, `<=`, `>` and `>=` each ask of that value what they ask of
-/// the literal's nearest. A literal the float has no finite value for is
-/// left as written. Every other constraint, and a side of any other kind,
-/// is left as it is: this is planning's work alone, and a constraint over
-/// a variable of no float reading costs one lookup of its kind.
+/// or an equality whose other side is a variable `types` reads as a float
+/// ([`Kind::reads_floats`]) taken as the float nearest it: a `float:` read
+/// is compared with `9007199254740993` as with `9007199254740992.0`, as
+/// the read would read the number were it stored. A value the variable
+/// reads is a float, so `=`, `!=`, `<`, `<=`, `>` and `>=` each ask of that
+/// value what they ask of the literal's nearest. A literal with no finite
+/// float is left as written. Every other constraint, and a side of any
+/// other kind, is left as it is: this is planning's work alone, and a
+/// constraint over a variable of no float reading costs one lookup of its
+/// kind.
 fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     let reading = |term: &Term<Any>| {
         term.name()
             .and_then(|name| types.get(name))
-            .and_then(Kind::literal_reading)
+            .is_some_and(Kind::reads_floats)
     };
-    let near = |literal: &mut Term<Any>, reading: Option<ValueType>| {
-        if let (Some(reading), Term::Constant(value)) = (reading, &*literal)
+    let near = |literal: &mut Term<Any>, floats: bool| {
+        if floats
+            && let Term::Constant(value) = &*literal
             && value.data_type().is_number()
-            && let Some(read) = value.clone().viewed_as(reading)
+            && let Some(read) = value.clone().viewed_as(ValueType::Float)
             && matches!(read, Value::Float(float) if float.is_finite())
         {
             *literal = Term::Constant(read);
@@ -866,8 +902,8 @@ pub(crate) const DERIVED: &str = "~derived";
 /// ([`Kind::sized_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
 /// the rule's variable to it through the type, as a scan's value is
-/// bound, so a sum concluded into a `float:32` field is the `float:32`
-/// nearest it, and one past a `natural:8` field's range concludes
+/// bound, so a quotient concluded into a `natural:8` field is the
+/// whole number below it, and one past a `natural:8` field's range concludes
 /// nothing. A formula's own cells type its terms, so the type cannot
 /// ride on the formula. A formula deriving no such variable is pushed
 /// into `into` as it is, at the cost, at planning alone, of a copy of

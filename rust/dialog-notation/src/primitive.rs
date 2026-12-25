@@ -15,10 +15,10 @@ use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
 /// be sized, as the engine's are: `:natural8` to `:natural128`,
-/// `:integer8` to `:integer128`, `:float32` and `:float64`, each naming
-/// the engine's type `natural:8` and so on. The unsized word is the
-/// engine's unsized type, `natural:`.
-pub const TYPES: [&str; 20] = [
+/// `:integer8` to `:integer128`, each naming the engine's type,
+/// `natural:8` and so on. The unsized word is the engine's unsized type,
+/// `natural:`. A float is not sized ([`SIZED_FLOATS`]).
+pub const TYPES: [&str; 18] = [
     "text",
     "natural",
     "integer",
@@ -37,8 +37,6 @@ pub const TYPES: [&str; 20] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
 ];
 
 /// The type a number written out is read as where no claim types it: every
@@ -47,10 +45,14 @@ pub const TYPES: [&str; 20] = [
 pub const NUMBER: &str = "number";
 
 /// The number types that come sized.
-const NUMBERS: [&str; 3] = ["natural", "integer", "float"];
+const NUMBERS: [&str; 2] = ["natural", "integer"];
 
-/// A type word split into the type it sizes and its size: `float64` is
-/// `("float", Some("64"))`, `text` is `("text", None)`.
+/// The words of the sized floats, which a document is refused for
+/// ([`Error::SizedFloat`]): there is one float, `float`.
+pub const SIZED_FLOATS: [&str; 2] = ["float32", "float64"];
+
+/// A type word split into the type it sizes and its size: `natural8` is
+/// `("natural", Some("8"))`, `text` is `("text", None)`.
 pub fn sized(word: &str) -> (&str, Option<&str>) {
     NUMBERS
         .iter()
@@ -62,7 +64,7 @@ pub fn sized(word: &str) -> (&str, Option<&str>) {
         .unwrap_or((word, None))
 }
 
-/// The entity naming the type `word` names: `text:`, `float:64`.
+/// The entity naming the type `word` names: `text:`, `natural:8`.
 pub fn type_uri(word: &str) -> String {
     match sized(word) {
         (base, Some(size)) => format!("{base}:{size}"),
@@ -159,7 +161,7 @@ pub enum Term {
     Symbol(String),
     /// An application of a formula, standing for its `is:` value.
     Formula(Box<Formula>),
-    /// A struct, `{key value}`, a list, `[a b]`, or a quoted form,
+    /// A struct, `{key value}`, a tuple, `[a b]`, or a quoted form,
     /// `'(todo ?t)`, the form as data. With no variable in it, it is a
     /// value; with one, a pattern. A quoted form holds none: its `?t` is
     /// a literal.
@@ -380,8 +382,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         }
         Syntax::Application(..) => {
             return Err(Error::Refused(format!(
-                "{node} is not a term: it applies no formula, and a list where a value stands \
-                 is `[1 2 3]`"
+                "{node} is not a term: it applies no formula, and parentheses are not data \
+                 without a quote: a value of several items is `[1 2 3]`"
             )));
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),

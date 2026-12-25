@@ -95,14 +95,13 @@ pub enum Step {
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
     /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// :name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, whose body calls it `name`, or every one
-    /// firing on it where `name` is `None`, `:name _`. Each is retracted
-    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
-    /// the document is applied, by the `dialog.rule/trigger` index, and
-    /// told by the name the body holds, never by a `dialog.rule/name`
-    /// fact: a peer may have written one the body does not hold. None is
-    /// no error.
+    /// @name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, that is called `name`, or every one firing
+    /// on it where `name` is `None`, `@name _`. Each is retracted as
+    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
+    /// document is applied, by the `dialog.rule/trigger` index, and told
+    /// by the `dialog.meta/name` facts beside them: an effect of several
+    /// names is taken whole by any of them. None is no error.
     Revoke {
         /// The attribute the effects fire on.
         trigger: String,
@@ -1200,7 +1199,7 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// A value, as the tree that says it. A tuple is said as `[a b]` and a
 /// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
@@ -1238,6 +1237,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
+        // Parentheses are not data without a quote, and a quoted form is
+        // the map of the form, so a list has no written form. It stays the
+        // value it is, and is shown as what has none (see
+        // `Syntax::printed`): a tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -1602,7 +1606,7 @@ fn compiled_under(
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
                 "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`"
+                 :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
     }
@@ -2054,6 +2058,21 @@ fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
 }
 
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }
@@ -2099,7 +2118,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .map(Json::from)
             .map_err(|_| not("float")),
         Some((other, _)) if other != crate::primitive::NUMBER => Err(not(other)),
-        _ if text.contains('.') => text
+        _ if text.contains(['.', 'e', 'E']) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("a number")),
@@ -2114,7 +2133,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// The pattern a struct or a tuple, written `[a b]`, is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2156,8 +2175,8 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The tuple `items` are, and `... ?run` after them for the ones after
+    /// them, as a tuple.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2183,15 +2202,15 @@ fn shape(
             }
             None => None,
         };
-        let list = ListPattern::new(
+        let tuple = ListPattern::tuple(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+            Some(run) => tuple.with_run(run),
+            None => tuple,
         }
         .into())
     }
@@ -2251,8 +2270,7 @@ fn shape(
                 }
                 .into()
             }
-            // `[a b]` is the list of what it holds: the data model has no
-            // tuple, so a tuple where a value stands is a list.
+            // `[a b]` is the tuple of what it holds.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
@@ -2318,37 +2336,6 @@ fn shape(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
-            // A number read where a sized float member stands,
-            // `(float32 0.1)`: the stored numbers that read as it, the
-            // engine's pin of the value under the type, as a fact's value
-            // is ([`Scope::fact`]). A pin is bound by nothing else, so the
-            // pattern is taken apart, never built and looked up.
-            Syntax::Application(..) if crate::phase::typed_number(node).is_some() => {
-                let pinned = crate::phase::typed_number(node).and_then(|(word, number)| {
-                    let kind = sized_float(word)?;
-                    let Syntax::Constant(written) = number else {
-                        return None;
-                    };
-                    let read = kind.view(written.clone())?;
-                    kind.pin(&read)
-                });
-                // Where a blank goes by a name of its own, so that a row
-                // can say what stood there, the pin does too.
-                match pinned {
-                    Some(pin) => Pattern::Term(match name(None) {
-                        Variable::Variable {
-                            name: Some(named), ..
-                        } => Variable::<Any>::typed_var(named.to_string(), pin),
-                        _ => Variable::<Any>::blank().with_kind(pin),
-                    }),
-                    None => {
-                        return Err(Error::Refused(format!(
-                            "{node}: no {} reads the number",
-                            node.applies().unwrap_or("type")
-                        )));
-                    }
-                }
-            }
             // A member of a type, `(boolean ?done)` or `(entity _)`: a
             // variable or a blank of the type, which takes only a value
             // the type reads.
@@ -2392,10 +2379,13 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            // Parentheses are not data without a quote, so no list is
+            // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
-                     is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: parentheses are not data without a \
+                     quote. A value of several items is `[1 2 3]`, and a form as data is \
+                     quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -2466,20 +2456,7 @@ fn engine_type(word: &str) -> Result<Json, Error> {
         .map_err(|error| refused("the type", error))
 }
 
-/// The engine's type of `word` where it is a sized float type, `float32`
-/// or `float64`: a type reading every number as its nearest value of the
-/// size. `None` for every other word.
-fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
-    if !crate::phase::resolve::sized_float(word) {
-        return None;
-    }
-    let corpus: dialog_query::types::Type =
-        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
-    Some(dialog_query::type_system::Type::from(corpus))
-}
-
-/// The engine's type of `word` where it is a sized number type, a sized
-/// float ([`sized_float`]) or a sized natural or integer, `natural8` to
+/// The engine's type of `word` where it is a sized number type, `natural8` to
 /// `integer128`: a type reading every number through the size. `None`
 /// for every other word.
 fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
@@ -2494,8 +2471,7 @@ fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
 /// A variable named `name`, or a blank where there is none, of the type
 /// `word`: a member of a record pattern that takes only a value the type
 /// reads. Of a sized number type it reads through the size: a record
-/// built of it holds the variable's nearest value of a sized float, and
-/// none of a value past a sized natural's or integer's range, and a
+/// built of it holds none of a value past the size's range, and a
 /// record taken apart binds it to the member's value read so
 /// (`dialog_query::Pattern`).
 fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
@@ -2800,14 +2776,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =
@@ -3381,29 +3350,8 @@ impl Scope {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 self.typed(&field.term, kind, &field.only)?
             }
-            (Term::Number(_), Some(kind))
-                if crate::phase::claim::number(kind)
-                    && !crate::phase::resolve::sized_float(kind) =>
-            {
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
                 self.tied(&field.term, kind)?
-            }
-            // A number read where a sized float stands is the stored
-            // numbers that read as it: the engine's pin of the value under
-            // the type, which scans the interval of them and keeps those.
-            (Term::Number(_), Some(kind)) if crate::phase::resolve::sized_float(kind) => {
-                let corpus: dialog_query::types::Type =
-                    serde_json::from_value(json!(type_uri(kind)))
-                        .map_err(|error| refused("the type", error))?;
-                let kind = dialog_query::type_system::Type::from(corpus);
-                let written = value(&field.term, None)?
-                    .ok_or_else(|| Error::Refused(format!("{:?} is no number", field.term)))?;
-                match kind.view(written.clone()).and_then(|read| kind.pin(&read)) {
-                    Some(pin) => serde_json::to_value(
-                        dialog_query::Term::<dialog_query::types::Any>::blank().with_kind(pin),
-                    )
-                    .map_err(|error| refused("the type", error))?,
-                    None => self.term(&field.term, None)?,
-                }
             }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
@@ -3473,12 +3421,9 @@ impl Scope {
 
     /// `form`, a record read, with each number typed by its member, `{:n
     /// (integer 4)}`, tied to a variable of the member's type, `{:n (integer
-    /// ?v)}`, as one in a fact's value is ([`Self::tied`]). A sized float's
-    /// is a pin ([`shape`]).
+    /// ?v)}`, as one in a fact's value is ([`Self::tied`]).
     fn members_tied(&mut self, form: &Syntax) -> Result<Syntax, Error> {
-        if let Some((word, number)) = crate::phase::typed_number(form)
-            && !crate::phase::resolve::sized_float(word)
-        {
+        if let Some((word, number)) = crate::phase::typed_number(form) {
             let place = self.tie(&crate::primitive::term(number)?)?;
             // The name a pattern's variable goes by here begins with the
             // `?` that `name` gives it.
@@ -3649,14 +3594,19 @@ impl Scope {
             }
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
-            // and the fallback where it is absent.
+            // and the fallback where it is absent. `as:` is the type of what
+            // it gives: a row it gives another is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
-                    cells.insert(cell.into(), self.term(term, None)?);
+                    let term = match (cell, formula.at("as")) {
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        _ => self.term(term, None)?,
+                    };
+                    cells.insert(cell.into(), term);
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
@@ -4216,7 +4166,7 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
 /// The word a document writes a value's type by, `(:integer ?x)`.
 fn type_word(kind: dialog_query::corpus::Type) -> String {
     // The word is the type's entity without its colon: `text:` is
-    // `text`, `float:64` is `float64`.
+    // `text`, `natural:8` is `natural8`.
     let word = kind.uri().replace(':', "");
     match TYPES.contains(&word.as_str()) {
         true => word,

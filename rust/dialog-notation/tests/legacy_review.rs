@@ -23,7 +23,7 @@ const CLAIMS: &str = r#"
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/i integer) :xyz.dst/i)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/t text) :xyz.dst/t)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
@@ -118,14 +118,13 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
 /// Ruling (the maintainer, 2026-12-15): a literal flowing into a float
 /// type takes the nearest value of that type and is refused only past
 /// the type's range; a natural or an integer field keeps the exact rule.
-/// So `16777217` and `0.1` into `float32` are accepted, each read back as
-/// the `float32` nearest it: `16777216`, and `0.1`'s nearest `float32`,
-/// printed as the 64-bit float it is, `0.10000000149011612`; `1e39`, past
-/// `float32`'s range, is refused; `7` into a float and `5.0` into a
-/// natural are accepted, and `2.5` into an integer is refused.
+/// So `9007199254740993`, 2^53 + 1, into `float` is accepted, and read back
+/// as the float nearest it, `9007199254740992`; `0.1` reads back as it is
+/// written; `7` into a float and `5.0` into a natural are accepted, and
+/// `2.5` into an integer is refused.
 ///
 /// What the reader cannot write: a whole number past 64 bits, `2^128 -
-/// 1` (within a 64-bit float's range) or `2^128` (past `float32`'s), is
+/// 1` (within a 64-bit float's range) or `2^128`, is
 /// refused as it is read ("past what 64 bits hold", d8d807cb3), before
 /// any field's type is asked, so `u64::MAX` stands for a whole number a
 /// float holds only to its nearest value; and a literal past a 64-bit
@@ -134,11 +133,12 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Result<()> {
     for (write, refused_expected) in [
-        ("(assert (x:1 :dst/f32 16777217))", false),
-        ("(assert (x:1 :dst/f32 16777216))", false),
-        ("(assert (x:1 :dst/f32 0.1))", false),
-        ("(assert (x:1 :dst/f32 1e39))", true),
-        ("(assert (x:1 :dst/f32 -1e39))", true),
+        ("(assert (x:1 :dst/f2 9007199254740993))", false),
+        ("(assert (x:1 :dst/f2 9007199254740992))", false),
+        ("(assert (x:1 :dst/f2 0.1))", false),
+        ("(assert (x:1 :dst/f2 1e39))", false),
+        ("(assert (x:1 :dst/f2 -1e39))", false),
+        ("(assert (x:1 :dst/f2 -1e309))", true),
         ("(assert (x:1 :dst/f 7))", false),
         ("(assert (x:1 :dst/f 18446744073709551615))", false),
         ("(assert (x:1 :dst/f 1e308))", false),
@@ -150,7 +150,7 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
             true,
         ),
         (
-            "(assert (x:1 :dst/f32 340282366920938463463374607431768211456))",
+            "(assert (x:1 :dst/f2 340282366920938463463374607431768211456))",
             true,
         ),
     ] {
@@ -166,14 +166,14 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
     }
     for (write, read, expected) in [
         (
-            "(assert (x:1 :dst/f32 16777217))",
-            "(select (?p :dst/f32 ?v))",
-            "(x:1 :dst/f32 16777216.0)",
+            "(assert (x:1 :dst/f2 9007199254740993))",
+            "(select (?p :dst/f2 ?v))",
+            "(x:1 :dst/f2 9007199254740992.0)",
         ),
         (
-            "(assert (x:1 :dst/f32 0.1))",
-            "(select (?p :dst/f32 ?v))",
-            "(x:1 :dst/f32 0.10000000149011612)",
+            "(assert (x:1 :dst/f2 0.1))",
+            "(select (?p :dst/f2 ?v))",
+            "(x:1 :dst/f2 0.1)",
         ),
     ] {
         let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
@@ -263,7 +263,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
             "}})",
         ),
         (
-            "(effect (?p :app/title ?t) :name :app/page",
+            "(effect (?p :app/title ?t) @name :app/page",
             " (assert (?p :app/page {:html ?h})))",
         ),
     ] {

@@ -1,9 +1,9 @@
 //! Neighbours of the third legacy re-review's probes: a quotient under
 //! `unless` by a divisor a premise binds, of an operand that may hold no
 //! number, and refused where `unless` cannot say what the quotient
-//! answers; a sum of a `float32` read under `unless`; a quotient of a
+//! answers; a sum of a `float` read under `unless`; a quotient of a
 //! float by a whole zero and of a whole number by a float zero; the zeros
-//! as one number wherever a `float32` read is compared or joined;
+//! as one number wherever a `float` read is compared or joined;
 //! a variable read by facts of claims of two types typed by both; and
 //! an operand of any arithmetic that holds no number refused at the
 //! check, nothing written.
@@ -22,16 +22,16 @@ const CLAIMS: &str = r#"
 (claim (:src/n natural) :xyz.src/n)
 (claim (:src/d natural) :xyz.src/d)
 (claim (:src/f float) :xyz.src/f)
-(claim (:src/f32 float32) :xyz.src/f32)
+(claim (:src/f2 float) :xyz.src/f2)
 (claim (:src/any any) :xyz.src/any)
 (claim (:src/t text) :xyz.src/t)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/i integer) :xyz.dst/i)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/r {:r float32 :t text}) :xyz.app/r)"#;
+(claim (:app/m {:m natural :t text}) :xyz.app/m)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -267,27 +267,27 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
     Ok(())
 }
 
-/// A sum of a `float32` read under `unless` asks what the same sum asks
-/// outside it, a peer's unrounded value included: the rows `unless`
+/// A sum of a `float` read under `unless` asks what the same sum asks
+/// outside it, of a peer's values: the rows `unless`
 /// keeps are those the positive read leaves out.
 #[dialog_common::test]
-async fn it_sums_a_float32_read_under_unless_as_outside_it() -> Result<()> {
+async fn it_sums_a_float_read_under_unless_as_outside_it() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
     for (subject, value) in [
         ("x:1", 0.1),
-        ("x:2", f64::from(0.1f32)),
+        ("x:2", 0.1f64.next_up()),
         ("x:3", 0.25),
         ("x:4", 1.0),
     ] {
         planted(
             &notebook,
-            "xyz.src/f32",
+            "xyz.src/f2",
             subject,
             dialog_query::Value::Float(value),
         )
         .await?;
     }
-    let with = f64::from(0.1f32) + 0.5;
+    let with = 0.1f64.next_up() + 0.5;
     for sum in [
         "({:of ?v :with 0.5} math/sum 0.75)".to_string(),
         format!("({{:of ?v :with 0.5}} math/sum {with:?})"),
@@ -295,10 +295,10 @@ async fn it_sums_a_float32_read_under_unless_as_outside_it() -> Result<()> {
         "({:of ?v :with 1} math/sum 2)".to_string(),
     ] {
         let (positive, _) = notebook
-            .submit(&format!("(select (?p :src/f32 ?v) {sum})"))
+            .submit(&format!("(select (?p :src/f2 ?v) {sum})"))
             .await?;
         let (negated, _) = notebook
-            .submit(&format!("(select (?p :src/f32 ?v) (unless {sum}))"))
+            .submit(&format!("(select (?p :src/f2 ?v) (unless {sum}))"))
             .await?;
         let mut together = subjects(&positive);
         together.extend(subjects(&negated));
@@ -351,24 +351,23 @@ async fn it_divides_by_a_float_zero_and_not_by_a_whole_one() -> Result<()> {
     Ok(())
 }
 
-/// A peer's value that a `float32` read rounds to `-0.0` is the number
+/// A peer's `-0.0` under a `float` read is the number
 /// zero wherever it is compared or joined: a join on it with a `float`
 /// holding `0.0`, `=` to a variable bound to `0.0`, a formula whose
 /// result is `0.0` written out, and `!=` of `0.0` agree.
 #[dialog_common::test]
 async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
-    let tiny = f64::from(f32::from_bits(1)) / 2.0;
     planted(
         &notebook,
-        "xyz.src/f32",
+        "xyz.src/f2",
         "x:1",
-        dialog_query::Value::Float(-tiny),
+        dialog_query::Value::Float(-0.0),
     )
     .await?;
     planted(
         &notebook,
-        "xyz.src/f32",
+        "xyz.src/f2",
         "x:2",
         dialog_query::Value::Float(0.5),
     )
@@ -381,21 +380,18 @@ async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
     )
     .await?;
     for (read, expected) in [
-        ("(select (?p :src/f32 ?v) (?q :src/f ?v))", vec!["x:1"]),
+        ("(select (?p :src/f2 ?v) (?q :src/f ?v))", vec!["x:1"]),
+        ("(select (?p :src/f2 ?v) (?w = 0.0) (?v = ?w))", vec!["x:1"]),
         (
-            "(select (?p :src/f32 ?v) (?w = 0.0) (?v = ?w))",
-            vec!["x:1"],
-        ),
-        (
-            "(select (?p :src/f32 ?v) (?w = 0.0) (unless (?v = ?w)))",
+            "(select (?p :src/f2 ?v) (?w = 0.0) (unless (?v = ?w)))",
             vec!["x:2"],
         ),
         (
-            "(select (?p :src/f32 ?v) ({:of ?v :times 1} math/product 0.0))",
+            "(select (?p :src/f2 ?v) ({:of ?v :times 1} math/product 0.0))",
             vec!["x:1"],
         ),
         (
-            "(select (?p :src/f32 ?v) (unless ({:of ?v :times 1} math/product 0.0)))",
+            "(select (?p :src/f2 ?v) (unless ({:of ?v :times 1} math/product 0.0)))",
             vec!["x:2"],
         ),
     ] {
@@ -407,29 +403,24 @@ async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
 
 /// A variable read by facts of claims of two types holds a value of
 /// each, and a write is checked against every one: a `float` also read
-/// as `float32` written into a `float32` field, or sent into a `float32`
+/// as `any` written into a `natural` field, or sent into a `natural`
 /// command field, is `Error::Mistyped` naming `float`, and text also read
-/// as `any` written into a natural field names `text`; a variable read
-/// as `float32` and as `any` is a `float32`, and accepted there, and one
-/// read as `float` and `float32` is accepted into an `any` field.
+/// as `any` written there names `text`; one also read as `any` is accepted
+/// into a field of its own type, and one read as `natural` and `float` into
+/// a `natural` field and an `any` one.
 #[dialog_common::test]
 async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for (document, declared, bound) in [
         (
-            "(deduce (?p :dst/f32 ?x) (?p :src/f ?x) (?p :src/f32 ?x))",
-            "float32",
+            "(deduce (?p :dst/n ?x) (?p :src/any ?x) (?p :src/f ?x))",
+            "natural",
             "float",
         ),
         (
-            "(deduce (?p :dst/f32 ?x) (?p :src/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))",
-            "float32",
-            "float",
-        ),
-        (
-            r#"(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?x :t "a"})} "go"])
+            r#"(view/html (?p :app/page [:button {:onclick (:app/m! {:m ?x :t "a"})} "go"])
                  (?p :src/any ?x) (?p :src/f ?x))"#,
-            "float32",
+            "natural",
             "float",
         ),
         (
@@ -446,8 +437,9 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
         }
     }
     for document in [
-        "(deduce (?p :dst/f32 ?x) (?p :src/f32 ?x) (?p :src/any ?x))",
-        "(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/f32 ?x))",
+        "(deduce (?p :dst/f2 ?x) (?p :src/f2 ?x) (?p :src/any ?x))",
+        "(deduce (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f ?x))",
+        "(deduce (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f ?x))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {
@@ -457,7 +449,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     let mut notebook = notebook(&["(assert (x:1 :src/f 0.1)) (assert (x:1 :src/any 0.1))"]).await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))")
+        .submit("(deduce (?p :dst/n ?x) (?p :src/any ?x) (?p :src/f ?x))")
         .await;
     assert!(
         matches!(
@@ -468,7 +460,7 @@ async fn it_types_a_variable_by_every_claim_that_reads_it() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
+    let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }

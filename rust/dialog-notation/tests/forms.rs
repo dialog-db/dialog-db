@@ -119,7 +119,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     notebook
         .submit(
             r#"(effect (_ :grocery/add! {:list ?list :title ?title})
-                 :name :grocery/add
+                 @name :grocery/add
                  ({:list ?list :title ?title} entity/from ?item)
                  (assert (?item :grocery/name ?title :grocery/done false))
                  (assert (?list :list/title* ?title)))
@@ -234,10 +234,8 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
 
 /// Pairs of a definition are about it and no part of what it is: the
 /// rule is the one written without them. `:description` is what the
-/// comment above a form is sugar for, so the two say the same, and a
-/// `:name` with no `:on` is carried to the compile step's result and
-/// stored nowhere (`tests/phases.rs`); an effect's is part of it
-/// (`tests/effect.rs`).
+/// comment above a form is sugar for, so the two say the same. What a rule
+/// is called is said beside its form (`tests/said_of_definitions.rs`).
 #[dialog_common::test]
 fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
     let bare = "(induce {:when   #{(_ :grocery/add! {:list ?l :title ?t})}
@@ -247,7 +245,6 @@ fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
          :assert #{(?l :list/title* ?t)}})";
     let attributed = "(induce {:when   #{(_ :grocery/add! {:list ?l :title ?t})}
                          :assert #{(?l :list/title* ?t)}
-                         :name   :list/add
                          :description \"Adds a title.\"})";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
@@ -269,7 +266,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
             r#"(assert (item:1 :grocery/name "milk" :grocery/done false :grocery/count 2))
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
                (effect (_ :grocery/toggle! {:item ?item})
-                 :name :grocery/toggle
+                 @name :grocery/toggle
                  (?item :grocery/done ?done)
                  (?done boolean/not ?flipped)
                  (assert (?item :grocery/done ?flipped)))"#,
@@ -666,5 +663,45 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
             "{text}: {of:?}"
         );
     }
+    Ok(())
+}
+
+/// Each of a chain of concepts is refused for the one before it, whose
+/// relation it reads, and says so of that one alone. A form that reads the
+/// chain goes with it, one that reads none of it stands, and one whose
+/// relation another definition still gives stands too.
+#[dialog_common::test]
+fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
+    let length = 200;
+    let mut text = String::from(
+        "(claim (:c/base text) :xyz.c/base)
+         (concept (?x :c/two ?v) (?x :c/link0 ?v))
+         (concept (?x :c/two ?v) (?x :c/base ?v))
+         (concept (?x :c/reader ?v) (?x :c/two ?v))
+         (concept (?x :c/link0 ?v) (?x :c/nowhere ?v))",
+    );
+    for at in 1..length {
+        text += &format!(" (concept (?x :c/link{at} ?v) (?x :c/link{} ?v))", at - 1);
+    }
+    let checked = check_forms(&Analyzer::new()?, &text);
+    let refused: Vec<(Vec<Segment>, String)> = checked
+        .refusals()
+        .map(|refusal| {
+            let said = refusal.message.split(' ').next().unwrap_or_default();
+            assert!(
+                matches!(refusal.refusal, Some(Error::Undeclared(..))),
+                "{refusal:?}"
+            );
+            (refusal.path[..1].to_vec(), said.to_string())
+        })
+        .collect();
+    let mut expected = vec![
+        (vec![Segment::Item(1)], ":c/link0".to_string()),
+        (vec![Segment::Item(4)], ":c/nowhere".to_string()),
+    ];
+    expected
+        .extend((1..length).map(|at| (vec![Segment::Item(at + 4)], format!(":c/link{}", at - 1))));
+    assert_eq!(refused, expected);
+    assert_eq!(checked.steps().len(), 2, "the second `two` and its reader");
     Ok(())
 }

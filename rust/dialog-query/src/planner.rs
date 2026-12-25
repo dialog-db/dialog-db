@@ -60,7 +60,7 @@ pub struct Planner {
     /// The variables the rule reads through a sized number type, never absent,
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
-    floated: Vec<(String, Kind)>,
+    sized: Vec<(String, Kind)>,
 }
 
 impl Planner {
@@ -76,7 +76,7 @@ impl Planner {
             ranged: None,
             proved: None,
             relative: None,
-            floated: Vec::new(),
+            sized: Vec::new(),
         }
     }
 
@@ -208,13 +208,21 @@ impl Planner {
             .iter()
             .map(|premise| (Needs::of(premise), None))
             .collect();
+        // Whether any premise can wait for its layer, asked once: a rule of
+        // none asks nothing of each premise at each step.
+        let layered = remaining.len() > 1
+            && remaining
+                .iter()
+                .any(|premise| widened_layer(premise).is_some());
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
             // bound set. Feasibility (which vars it binds, or which it
             // still needs) is the shared `categorize`; cost is the
             // premise's own estimate over the bound variables.
-            let mut best: Option<(usize, usize, Environment)> = None;
+            // A read that only widens in a layer another premise binds is
+            // taken after every premise that can run.
+            let mut best: Option<(bool, usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
                 let (needs, asked) = &mut asked[index];
                 if matches!(premise, Premise::Unless(_)) {
@@ -227,9 +235,11 @@ impl Planner {
                     // It lets no filter run, so it is taken over another
                     // premise only where it costs less.
                     if let Some(cost) = verdict
-                        && best.as_ref().is_none_or(|(least, _, _)| cost < *least)
+                        && best
+                            .as_ref()
+                            .is_none_or(|(waits, least, _, _)| *waits || cost < *least)
                     {
-                        best = Some((cost, index, Environment::new()));
+                        best = Some((false, cost, index, Environment::new()));
                     }
                     continue;
                 }
@@ -256,21 +266,23 @@ impl Planner {
                 // a tie asks, so a rule whose estimates differ plans as
                 // it did, and a tie no filter decides goes to the premise
                 // listed first, as before.
+                let waits = layered && awaits_its_layer(premise, index, &bound, &remaining);
                 let better = match &best {
                     None => true,
-                    Some((best_cost, _, _)) if cost < *best_cost => true,
-                    Some((best_cost, at, best_binds)) if cost == *best_cost => {
+                    Some((best_waits, _, _, _)) if waits != *best_waits => *best_waits,
+                    Some((_, best_cost, _, _)) if cost < *best_cost => true,
+                    Some((_, best_cost, at, best_binds)) if cost == *best_cost => {
                         enabled_filters(&remaining, index, &bound, &binds)
                             > enabled_filters(&remaining, *at, &bound, best_binds)
                     }
                     Some(_) => false,
                 };
                 if better {
-                    best = Some((cost, index, binds));
+                    best = Some((waits, cost, index, binds));
                 }
             }
 
-            let Some((step_cost, index, binds)) = best else {
+            let Some((_, step_cost, index, binds)) = best else {
                 return Self::fail(&remaining, &bound);
             };
 
@@ -397,7 +409,7 @@ impl Planner {
             )
         });
         let outputs = match formulas {
-            true => tied_to_floats(&self.premises, &types),
+            true => tied_to_sized(&self.premises, &types),
             false => None,
         };
         let mut premises = Vec::with_capacity(self.premises.len());
@@ -426,7 +438,7 @@ impl Planner {
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
         if formulas {
-            self.floated = outputs
+            self.sized = outputs
                 .as_ref()
                 .unwrap_or(&*types)
                 .iter()
@@ -452,7 +464,7 @@ impl Planner {
             Premise::Assert(Proposition::Formula(formula)) => (formula, true),
             _ => return None,
         };
-        if self.floated.is_empty() {
+        if self.sized.is_empty() {
             return None;
         }
         let cells = formula.cells();
@@ -470,9 +482,9 @@ impl Planner {
                     true => name.strip_suffix(plan::DERIVED)?,
                     false => name,
                 };
-                self.floated
+                self.sized
                     .iter()
-                    .find(|(floated, _)| floated == read)
+                    .find(|(sized, _)| sized == read)
                     .map(|(_, kind)| (name.to_string(), kind.clone()))
             })
             .collect();
@@ -496,6 +508,54 @@ impl Planner {
 
         unreachable!("a non-empty remaining set has at least one premise with requirements");
     }
+}
+
+/// The variable naming the layer `premise` reads, where the premise only
+/// widens: an optional read, which gives a row of an entity with no fact.
+fn widened_layer(premise: &Premise) -> Option<&str> {
+    match premise {
+        Premise::Assert(Proposition::OptionalAttribute(optional)) => {
+            optional.query().layer().name()
+        }
+        Premise::Assert(Proposition::Concept(query)) => {
+            // The layer first: most reads name none, and are not asked more.
+            let (_, field) = query.predicate.attribute_field()?;
+            let slot = field.descriptor().layer()?.name()?;
+            query.widens().then(|| query.terms.get(slot)?.name())?
+        }
+        _ => None,
+    }
+}
+
+/// Whether `premise`, at `at` of `remaining`, is an optional read in a
+/// layer `bound` does not hold yet and another of the premises names.
+///
+/// Run first, it reads every layer: it binds the variable to the layer it
+/// found a fact in, or to none, and the other premise then agrees with
+/// neither. The entity with no fact in the layer asked for is lost, where
+/// the read is there to keep it.
+fn awaits_its_layer(
+    premise: &Premise,
+    at: usize,
+    bound: &Environment,
+    remaining: &[Premise],
+) -> bool {
+    let Some(layer) = widened_layer(premise).filter(|layer| !bound.contains(layer)) else {
+        return false;
+    };
+    remaining.iter().enumerate().any(|(index, other)| {
+        if index == at || matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer)
+        {
+            return false;
+        }
+        let (binds, requires) = categorize(
+            &other.schema(),
+            &other.parameters(),
+            false,
+            &Environment::new(),
+        );
+        binds.contains(layer) || requires.contains(layer)
+    })
 }
 
 /// How many comparisons among `remaining`, other than the premise at
@@ -819,11 +879,11 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
 /// where it must hold ties to one a sized number type reads typed as that
 /// one is, `None` where there is none: a formula deriving such a variable reads what it
 /// makes through the type ([`plan::viewed_outputs`]), as it does deriving
-/// the variable tied to it, so `?r` read as `float:32` and `(?r == ?q)`
-/// of a quotient `?q` compare the `float:32` nearest the quotient, as the
+/// the variable tied to it, so `?r` read as `natural:8` and `(?r == ?q)`
+/// of a quotient `?q` compare the whole number below the quotient, as the
 /// quotient written into `?r` does.
-fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
-    let floated = |name: &str| {
+fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
+    let sized = |name: &str| {
         types
             .get(name)
             .filter(|kind| kind.sized_view().is_some() && !kind.is_optional())
@@ -842,7 +902,7 @@ fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
         let (Some(this), Some(is)) = (this.name(), is.name()) else {
             continue;
         };
-        match (floated(this), floated(is)) {
+        match (sized(this), sized(is)) {
             (Some(kind), None) => tied.push((is.to_string(), kind.clone())),
             (None, Some(kind)) => tied.push((this.to_string(), kind.clone())),
             _ => {}
@@ -866,7 +926,7 @@ impl From<Vec<Premise>> for Planner {
             ranged: None,
             proved: None,
             relative: None,
-            floated: Vec::new(),
+            sized: Vec::new(),
         }
     }
 }

@@ -3,6 +3,10 @@ mod induce;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]
+mod later_links_tests;
+#[cfg(test)]
+mod later_session_tests;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;
@@ -12,6 +16,8 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
+#[cfg(test)]
+mod sized_float_migration;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
 mod retractions;

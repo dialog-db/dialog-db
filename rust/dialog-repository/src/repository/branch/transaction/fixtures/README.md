@@ -495,3 +495,17 @@ operator, plus the rules a review found failing the upgrade
 (`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
+
+# Fixtures of rules over a sized float
+
+`v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or
+conclude a `float:32` or a `float:64`, and what it answered from them. For
+each of the two types there are nine cases: a value copied, a join of two
+relations, one concept naming both, a constant, a comparison, a sum, a
+cardinality-many read, an optional field, and a rule over what another
+derives, whose concept is transient. A case holds the facts 0.5.0 wrote in
+`dialog.rule/` and `dialog.concept/` (`installed`), the facts committed after
+(`facts`), the concepts asked for (`ask`, as 0.5.0 spells them) and the rows
+of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
+that installs each case's rules on a branch, commits its facts and reads
+both back.

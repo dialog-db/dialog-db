@@ -104,7 +104,7 @@ const READERS: [&[&str]; 4] = [
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) :name :app.k/fires
+        "(effect (_ :c/go ?y) @name :app.k/fires
            (?y :k/b* {:m ?v})
            (assert (?y :out/f* ?v)))",
     ],
@@ -324,21 +324,18 @@ async fn outcome(
         let select = format!("(select (?t {relation} {value}))");
         answers.extend(notebook.submit(&select).await?.0);
     }
-    // Dialog-DB sets aside a rule of a cycle through concepts that hold one
-    // value and reports it. Of two concepts that read each other it is
-    // chosen by the order of the commits, so what they answer is not
-    // compared; anywhere else it is the same rule in every arrival.
+    // Dialog-DB sets aside a rule that decides on a value of the cycle it is
+    // on, and reports it: the same rule in every arrival. Two concepts that
+    // only pass a value to each other keep both rules (#1448).
     let aside = "(select (?r :rule/quarantined* ?v))";
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
         .any(|text| text.starts_with("(concept (?x :k/b {:m ?v}) (?x :k/r "));
     if mutual {
-        assert_eq!(aside.len(), 1, "{set:?}: {aside:?}");
-        answers.clear();
-    } else {
-        answers.extend(aside);
+        assert!(aside.is_empty(), "{set:?}: {aside:?}");
     }
+    answers.extend(aside);
     Ok(Some((held, answers)))
 }
 
@@ -425,7 +422,7 @@ const SHAPES: [&[&str]; 7] = [
     &[
         "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) :name :app.k/fires (?y :k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
+        "(effect (_ :c/go ?y) @name :app.k/fires (?y :k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
     ],
 ];
 
@@ -601,8 +598,8 @@ const TYPES: [&str; 11] = [
     "natural",
     "natural16",
     "integer",
+    "integer8",
     "float",
-    "float32",
     "[:done :todo]",
     "[:done]",
 ];
@@ -915,7 +912,7 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
 #[dialog_common::test]
 fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Result<()> {
     const WORDS: [&str; 9] = [
-        "text", "natural", "integer", "float", "float32", "boolean", "entity", "bytes", "any",
+        "text", "natural", "integer", "float", "natural8", "boolean", "entity", "bytes", "any",
     ];
     let mut refusals = 0;
     for written in WORDS.iter().filter(|word| **word != "any") {
