@@ -118,6 +118,10 @@ mod inferred;
 mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "key_range_trips.rs"]
+mod key_range_trips;
+#[path = "key_ranges.rs"]
+mod key_ranges;
 #[path = "keyed.rs"]
 mod keyed;
 #[path = "keyed_chain_probes.rs"]

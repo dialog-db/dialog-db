@@ -25,7 +25,7 @@ use crate::attribute::The;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
-use crate::corpus::{CorpusRelation, Type, Value, decode_value};
+use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
@@ -2695,6 +2695,24 @@ impl ConceptQuery {
         })
     }
 
+    /// Whether a comparison of the surrounding rule with a constant ranges the
+    /// key of a collection this read reads the entries of, and those
+    /// entries are free: read now, it reads the range.
+    pub(crate) fn takes_key_range(&self, bound: &Environment, proved: &Environment) -> bool {
+        let unbound = Match::new();
+        let is_bound = |name: &str| {
+            self.terms
+                .get(name)
+                .is_some_and(|term| term.is_bound(bound))
+        };
+        !self.predicate.with().iter().any(|(name, _)| is_bound(name))
+            && self
+                .predicate
+                .with()
+                .iter()
+                .any(|(name, field)| self.key_bound(name, field, &unbound, proved).is_some())
+    }
+
     /// The bound that a proved range of the key of the collection field
     /// `name` gives the scan of that collection: the attribute variable of
     /// the scan, with the kind that holds the range.
@@ -2719,35 +2737,13 @@ impl ConceptQuery {
         first: &Match,
         proved: &Environment,
     ) -> Option<(String, Kind)> {
-        let The::Collection { domain, .. } = field.the() else {
-            return None;
-        };
+        let entries = field.the().kind()?;
         let key = self.terms.get(&The::key_operand(name))?;
         if first.contains(key) || !key.name().is_some_and(|name| proved.contains(name)) {
             return None;
         }
-        let kind = key.kind()?;
-        if kind.primitive_part().required() != Primitive::from(Type::String) {
-            return None;
-        }
-        let interval = kind.refinement()?.interval.as_ref()?;
-        if interval.value_type != Type::String {
-            return None;
-        }
-        let mut attribute = field.the().kind()?;
-        let mut bounded = false;
-        for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
-            let Some(bound) = bound else { continue };
-            let Some((Value::String(key), [])) = decode_value(Type::String, &bound.encoded) else {
-                continue;
-            };
-            let Ok(entry) = CorpusRelation::try_from(format!("{}/{key}", domain.as_str())) else {
-                continue;
-            };
-            attribute = attribute.with_interval(&Value::Symbol(entry), bound.inclusive, lower)?;
-            bounded = true;
-        }
-        bounded.then(|| (The::attribute_variable(name), attribute))
+        let attribute = field.the().entries_within(entries, &key.kind()?)?;
+        Some((The::attribute_variable(name), attribute))
     }
 
     /// This query over the concept narrowed to the fields it binds:

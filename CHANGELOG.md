@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window over a keyed list reads the entries of the window, however it is written
+
+[#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
+
+`(?c :l/log {?k ?m})` read the whole list where a bound of `?k` was written
+out, `(?k >= "n05000")`: only a bound that a variable holds reached the scan.
+Where a bound was computed from a fact by a chain of formulas, or another
+premise named the list, what was read followed the order the premises were
+written in. A window of 50 over a list of 600, its bounds written out, read
+650 rows, and 5,400 where nothing said which of three lists.
+
+What this changes for you:
+
+- A bound written out narrows the read as one that a variable holds does, from
+  either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
+  reads 100 rows, and 450.
+- The order of the premises decides less of what such a rule reads. It still
+  does where two ways to go on cost the same by the planner's count. The
+  premises that lead to a bound of the key are read before the list, unless they
+  read the entries' own members. So are those that name the list, where the
+  bound is written out or is of the same thing: the page a window is of names
+  its list and holds its bounds. Where the two have nothing to do with each
+  other, the window of every list is read, as before, and not once for each pair.
+- On a replica that holds none of the database, no window measured waits more
+  round trips than before, of one layer or three. The first page of two lists of
+  6,000 took up to 79 round trips and 146 requests, and takes 6 and 7.
+- The answers are the same. A bound that can be no key gives no range on its
+  side, and the comparison still filters each row.
+
+Why: the spelling of a query must not decide what it costs, and a written bound
+is how the first page of every list is asked for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -2675,6 +2712,36 @@ principles, "What is accepted runs"), never later.
   body; they set it aside as `dialog.rule/invalid`, and every other rule
   and fact answers as before.
 
+### A sync that merges a layer reads what the two sides do not share
+
+[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
+
+When two replicas both moved a durable layer, the merge compared the
+upstream's side with an empty tree and so read all of it. It now compares it
+with this replica's own side, and fetches nothing of that side to do so.
+
+What this changes for you:
+
+- A sync that merges a layer fetches a path or two of it, however much it
+  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
+  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
+  for 200,000.
+- Where one side holds much that the other lacks, it fetches what it did.
+- The merged layer is the same.
+- A stack's sync pushes on what its pull just learned of the remote and does
+  not ask again where it stands, one round trip less for every sync that has
+  something to push. Where another replica publishes in between, the remote
+  refuses the head as before (`PushError::NonFastForward`), after the new
+  blocks were uploaded and not before.
+- The first sync of a large layer no longer downloads all of it, so a later
+  one may fetch a leaf the replica would have held, and wait a round trip
+  longer for it.
+- A sync merges the layers of a stack at once, where it waited for one after
+  another.
+
+Why: what a sync fetches should go by what was written since, and a layer
+only grows.
+
 ### Breaking: a document that writes a concept's relation is refused at the check
 
 [#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
@@ -3609,36 +3676,6 @@ Why: what the notation accepts means what it says.
   installed and runs as before: the attribute was never stored. Nothing is
   rewritten, and there is nothing to run. Checking the document again
   refuses it.
-
-### A sync that merges a layer reads what the two sides do not share
-
-[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
-
-When two replicas both moved a durable layer, the merge compared the
-upstream's side with an empty tree and so read all of it. It now compares it
-with this replica's own side, and fetches nothing of that side to do so.
-
-What this changes for you:
-
-- A sync that merges a layer fetches a path or two of it, however much it
-  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
-  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
-  for 200,000.
-- Where one side holds much that the other lacks, it fetches what it did.
-- The merged layer is the same.
-- A stack's sync pushes on what its pull just learned of the remote and does
-  not ask again where it stands, one round trip less for every sync that has
-  something to push. Where another replica publishes in between, the remote
-  refuses the head as before (`PushError::NonFastForward`), after the new
-  blocks were uploaded and not before.
-- The first sync of a large layer no longer downloads all of it, so a later
-  one may fetch a leaf the replica would have held, and wait a round trip
-  longer for it.
-- A sync merges the layers of a stack at once, where it waited for one after
-  another.
-
-Why: what a sync fetches should go by what was written since, and a layer
-only grows.
 
 ### A select's head fold is named by what it folds, not by how it is written
 
