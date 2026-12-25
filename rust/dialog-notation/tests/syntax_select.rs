@@ -153,18 +153,24 @@ async fn a_premise_with_two_expansions_means_either() -> Result<()> {
     Ok(())
 }
 
-/// A row says what the expansion it holds by read. One read through
-/// `integer` says the 4 that a stored 4.3 is there, and one through `any`
-/// the 4.3; the 5 that both read is one row.
+/// Two expansions that read one attribute, one through `integer` and one
+/// through `any`. A read of `any` gives a stored 4.3 as it is, which is not
+/// the 4 `integer` reads there, so a pattern meets the expansion of its own
+/// type alone; the 5 meets both, and is one row.
 #[dialog_common::test]
 async fn each_expansion_reads_through_its_own_type() -> Result<()> {
-    let (answers, _) = asked("(select (?t :todo/exact ?n) (app/sized ?t ?n))").await?;
-    let rows = [
-        "(t:1 :todo/exact 4)",
-        "(t:1 :todo/exact 4.3)",
-        "(t:2 :todo/exact 5)",
-    ];
-    assert_eq!(answers, [rows]);
+    for (ask, rows) in [
+        (
+            "(select (?t :todo/exact ?n) (app/sized ?t ?n))",
+            ["(t:1 :todo/exact 4.3)", "(t:2 :todo/exact 5)"],
+        ),
+        (
+            "(select (?t :todo/size ?n) (app/sized ?t ?n))",
+            ["(t:1 :todo/size 4)", "(t:2 :todo/size 5)"],
+        ),
+    ] {
+        assert_eq!(asked(ask).await?.0, [rows], "{ask}");
+    }
     Ok(())
 }
 
