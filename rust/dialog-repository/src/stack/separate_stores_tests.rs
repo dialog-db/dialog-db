@@ -40,13 +40,14 @@
 //! again; and the wide property over separate stores. Each needs a remote apart from
 //! the replica's store, or reads the remote's own holdings.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs::{self, create_dir_all};
 use std::iter::once;
 use std::ops::Range;
 use std::path::Path;
 use std::process;
+use std::slice::from_ref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1304,7 +1305,9 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
 /// The layers are read together as the stack opens, and what each read
 /// found is applied to its own layer: the stack opens, the one layer alone
 /// is reported, and a read of it fails naming its tree and the block that is
-/// missing. The layers before it and after it read what `b` wrote.
+/// missing. The layers before it and after it read what `b` wrote. A commit
+/// into all ten is refused with [`CommitError::LayerUnread`] of the one and
+/// moves nothing, and a commit into the others lands.
 async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) -> Result<()> {
     use dialog_capability::Provider;
     use dialog_common::Blake3Hash;
@@ -1402,6 +1405,47 @@ async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) 
         let found: Vec<Value> = found.into_iter().map(|claim| claim.is).collect();
         assert_eq!(found, vec![Value::String(format!("in {layer}"))]);
     }
+
+    // The layers are written together, and all or none: a commit into all
+    // ten is refused for the one, which is the fifth, and moves no other.
+    let into = |layers: &[Entity]| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for layer in layers {
+            AttributeStatement {
+                the: QueryRelation::from("doc/note".parse::<Relation>()?),
+                of: "doc:beside".parse()?,
+                is: Value::String(format!("more in {layer}")),
+                cardinality: Some(Cardinality::Many),
+            }
+            .at(layer.clone())
+            .assert(&mut changes);
+        }
+        Ok(changes)
+    };
+    let every = [&beside[..4], &[notes()], &beside[4..]].concat();
+    let head = a.stack.primary().revision();
+    let refused = a.attempt(into(&every)?).await;
+    assert!(
+        matches!(&refused, Err(CommitError::LayerUnread { layer, tree, .. })
+            if *layer == notes() && *tree == theirs.tree),
+        "{refused:?}"
+    );
+    for open in [false, true] {
+        if open {
+            a.reopen().await?;
+        }
+        assert_eq!(a.stack.primary().revision(), head);
+        for layer in &beside {
+            assert_eq!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
+        }
+    }
+
+    // Without the one it lands, in every layer it names.
+    a.commit(into(&beside)?).await?;
+    a.reopen().await?;
+    for layer in &beside {
+        assert_ne!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
+    }
     Ok(())
 }
 
@@ -1442,6 +1486,141 @@ async fn it_opens_the_layers_beside_one_it_never_fetched_on_the_filesystem() -> 
         false,
     )
     .await
+}
+
+/// A stack of ten layers, two of which lose blocks that nothing reads before
+/// a commit writes there. The commit into all ten is refused for the first of
+/// the two, and that one alone is set aside. The other was no reason for the
+/// refusal: once its blocks are back, the same open stack reads it and
+/// writes into it, though its write ran beside the refused one.
+async fn two_of_ten_lost<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    const HELD: usize = 200;
+    let (a, _b) = pair(replicas);
+    let ten = (0..10)
+        .map(|index| Ok(format!("memory:ten{index}").parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = a.stack.primary().transaction();
+    for layer in &ten {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(&a.operator).await?;
+
+    let the = "doc/note".parse::<Relation>()?;
+    let into = |layers: &[Entity], text: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for layer in layers {
+            for id in 0..HELD {
+                AttributeStatement {
+                    the: QueryRelation::from(the.clone()),
+                    of: format!("doc:{id}").parse()?,
+                    is: Value::String(format!("{text} in {layer} {}", "y".repeat(300))),
+                    cardinality: Some(Cardinality::One),
+                }
+                .at(layer.clone())
+                .assert(&mut changes);
+            }
+        }
+        Ok(changes)
+    };
+    let open = async |env: &Failing<_>| -> Result<_> {
+        let branch = a.repository.branch("main").open().perform(env).await?;
+        Ok(branch.stack().perform(env).await?)
+    };
+    let whole = Failing::new(a.operator.clone());
+    let stack = open(&whole).await?;
+    stack
+        .transaction()
+        .assert(into(&ten, "first")?)
+        .commit()
+        .publish()
+        .perform(&whole)
+        .await?;
+
+    // What a write into one layer reads, and one into another does not.
+    let asked = async |layer: &Entity| -> Result<HashSet<Blake3Hash>> {
+        let recording = Failing::new(a.operator.clone());
+        let stack = open(&recording).await?;
+        let _ = stack
+            .transaction()
+            .assert(into(from_ref(layer), "probe")?)
+            .commit()
+            .perform(&recording)
+            .await?;
+        Ok(recording.asked())
+    };
+    let common = asked(&ten[0]).await?;
+    let failing = Failing::new(a.operator.clone());
+    for lost in [&ten[2], &ten[6]] {
+        let own: Vec<Blake3Hash> = asked(lost).await?.difference(&common).cloned().collect();
+        assert!(!own.is_empty(), "a write into {lost} reads blocks of it");
+        for block in own {
+            failing.fault(block, Fault::Absent);
+        }
+    }
+
+    let stack = open(&failing).await?;
+    let aside = || -> Vec<Entity> {
+        let aside = stack.set_aside().into_iter();
+        aside.map(|aside| aside.layer).collect()
+    };
+    let known = aside();
+    assert!(!known.contains(&ten[2]) && !known.contains(&ten[6]));
+    let head = stack.primary().revision();
+    let refused = stack
+        .transaction()
+        .assert(into(&ten, "second")?)
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await
+        .map(|_| ());
+    assert!(
+        matches!(&refused, Err(CommitError::LayerUnread { layer, .. }) if *layer == ten[2]),
+        "{refused:?}"
+    );
+    assert_eq!(stack.primary().revision(), head, "nothing moved");
+    assert!(aside().contains(&ten[2]), "{:?}", aside());
+    assert!(!aside().contains(&ten[6]), "{:?}", aside());
+
+    failing.heal();
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from(the.clone()))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(ten[6].clone())));
+    let found: Vec<dialog_query::Claim> = stack
+        .query()
+        .select(query)
+        .perform(&failing)
+        .try_vec()
+        .await?;
+    assert_eq!(found.len(), HELD, "the layer behind reads as before");
+    let stood = stack.pointed(&ten[6]);
+    stack
+        .transaction()
+        .assert(into(&ten[6..7], "third")?)
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    assert_ne!(stack.pointed(&ten[6]), stood, "and is written into");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_refused_layer_alone() -> Result<()> {
+    let seed = Seed::new(162_001);
+    let _entropy = seed.entropy();
+    two_of_ten_lost(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_refused_layer_alone_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(162_002);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    two_of_ten_lost(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// A cardinality-one write of the number a durable layer answers with leaves
