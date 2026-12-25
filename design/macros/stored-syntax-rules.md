@@ -220,6 +220,11 @@ Asked by the review thread. The tests are in
 - **A set that is all a conclusion says**, `` `#{... ?facts} ``: the grammar has a
   quasiquote over a list alone, so `stored` refuses it. Inside a list,
   `` `(app/all #{... ?facts}) ``, it is stored.
+- **A test of what kind of node a part is**, `(list ?x)`, `(keyword ?x)`: the
+  grammar has the types of values and no kinds of nodes, so `stored` refuses it.
+  `(integer ?x)`, `(text ?x)` and a comparison with a constant, a list or a tuple
+  are stored. One with a whole map or set, and one with a tree after `'`, are
+  refused.
 - **`check` knows of no stored rule.** It takes neither a branch nor what a read
   goes through, and does not wait. An embedder calls `check_on` (call 16) for a
   document it applies to a branch. Making it the one way is a step of replacing

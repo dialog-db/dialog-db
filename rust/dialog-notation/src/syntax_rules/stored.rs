@@ -27,7 +27,8 @@
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
 //! in a map's pattern, a key written as text where a name can stand, a
-//! premise in a named layer, and what is said of a rule beside its body.
+//! premise in a named layer, a test of what kind of node a part is
+//! (`(list ?x)`, `(keyword ?x)`), and what is said of a rule beside its body.
 //! The rule's `:name` is no part of the rule and is left out: two rules that
 //! differ in it alone are one, and it is a fact about that rule's entity.
 
@@ -47,7 +48,7 @@ use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
 use crate::phase::{self, core::Core};
-use crate::primitive::QUASIQUOTE;
+use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
 
@@ -423,10 +424,18 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     let fact = phase::fact_parts(written);
     let Some((subject, relation, value)) = fact.filter(|(_, the, _)| the.as_label().is_some())
     else {
-        // A formula or a constraint stands as it is written.
-        return match phase::formula_parts(written) {
-            Some(_) => data(&written.form()),
-            None => Err(unsupported(written, "this premise")),
+        // A formula, a constraint or a test of a type stands as it is written.
+        let sides = phase::formula_parts(written).map(|(input, _, output)| [input, output]);
+        let is_type = || {
+            phase::written_type(written)
+                .is_some_and(|(kind, _)| TYPES.contains(&kind) && written.applies() == Some(kind))
+        };
+        return match sides {
+            Some(sides) if sides.iter().any(|side| side.applies() == Some(QUOTE)) => {
+                Err(unsupported(written, "a tree written after `'`"))
+            }
+            None if !is_type() => Err(unsupported(written, "this premise")),
+            _ => data(&written.form()),
         };
     };
     if phase::applied_layer(written).is_some() {
@@ -623,11 +632,15 @@ fn fact(value: &Value) -> Option<String> {
     let [_, pick, Value::Composite(body)] = parts.as_slice() else {
         return text(value);
     };
+    // A formula or a constraint.
+    let compared = || {
+        let parts: Option<Vec<String>> = parts.iter().map(operand).collect();
+        Some(format!("({})", parts?.join(" ")))
+    };
     let star = match word(pick) {
         Some("claim/many") => "*",
         Some("claim/one") => "",
-        // A formula or a constraint.
-        _ => return text(value),
+        _ => return compared(),
     };
     let part = |key: &str| body.first(&Value::String(key.into()));
     let (Some(Value::Entity(the)), Some(of), Some(is), 3) =
@@ -643,7 +656,34 @@ fn fact(value: &Value) -> Option<String> {
         Some(name) => format!("{WRITTEN}{name}"),
         None => the.to_string(),
     };
-    Some(format!("({} :{name}{star} {})", text(&of)?, text(&is)?))
+    Some(format!("({} :{name}{star} {})", text(&of)?, operand(&is)?))
+}
+
+/// The text of what a member names. A tree with no variable is stored as a
+/// constant, `(quote tree)`, and written after a backtick, as the driver
+/// reads a tree. `None` where a name in it would be a variable there.
+fn operand(value: &Value) -> Option<String> {
+    match items(value).as_deref() {
+        Some([opens, tree]) if word(opens) == Some(QUOTE) => {
+            let written = text(tree).filter(|_| !holds_variable(tree))?;
+            Some(format!("`{written}"))
+        }
+        _ => text(value),
+    }
+}
+
+/// Whether a name in `value` is a variable, a blank or the rest after a
+/// backtick.
+fn holds_variable(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) if held.is_map() => held
+            .entries()
+            .any(|(key, value)| holds_variable(&key) || holds_variable(&value)),
+        Value::Composite(held) => held.items().any(|item| holds_variable(&item)),
+        value => {
+            word(value).is_some_and(|word| word.starts_with('?') || word == "_" || word == REST)
+        }
+    }
 }
 
 fn keyword(entity: &Entity) -> Option<&str> {

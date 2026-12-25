@@ -36,7 +36,8 @@ What this changes for you:
   either that names each needs it.
 - A stored rule that cannot be used takes no part, and each form that leads to it
   is warned of it. Two that give a form different expansions are warned of until
-  the branch or the text approves them together. A rule is withdrawn as any rule is, `(retract deduce:1:…)`.
+  the branch or the text approves them together. A rule is withdrawn as any
+  rule is, `(retract deduce:1:…)`.
 - A document may be checked and applied again. A rule the branch holds is not
   written again, so it stays as old as it was, and a newer rule that is bad
   beside it is the one set aside.
@@ -57,7 +58,8 @@ What this changes for you:
 - `RuleError` has new variants, so a match on it that names each needs them.
 - `Definition` reads and writes sets and runs under a quasiquote.
 - A claim of a type other than `any`, a variable key in a map's pattern and a
-  layer in a premise have no stored form yet, and `stored` refuses them.
+  layer in a premise have no stored form yet, and `stored` refuses them, and so
+  a test of what kind of node a part is, `(list ?x)` or `(keyword ?x)`.
 
 Why: a macro an author writes has to reach the replicas that use its forms, and
 one a peer writes must not stop them.

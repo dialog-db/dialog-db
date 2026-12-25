@@ -719,6 +719,122 @@ async fn it_expands_beside_a_rule_the_driver_refuses() -> Result<()> {
     Ok(())
 }
 
+/// A rule that tests a part of a form, by `test`.
+fn testing(test: &str) -> String {
+    format!(
+        "(deduce {{:when   #{{(?f :syntax/form `(app/test ?x)) {test}}}
+                   :assert #{{(?f :syntax/expansion* `(app/held ?x))}}}})"
+    )
+}
+
+/// What a rule asks of a part of a form, it asks once it is stored too.
+#[dialog_common::test]
+async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
+    let forms = trees(&[
+        "(app/test 1)",
+        "(app/test 2)",
+        "(app/test \"a\")",
+        "(app/test (foo 1))",
+        "(app/test [1])",
+    ])?;
+    for (test, held) in [
+        ("(integer ?x)", [true, true, false, false, false]),
+        ("(unless (integer ?x))", [false, false, true, true, true]),
+        ("(text ?x)", [false, false, true, false, false]),
+        ("(?x = 1)", [true, false, false, false, false]),
+        ("(?x > 1)", [false, true, false, false, false]),
+        ("(?x = `(foo 1))", [false, false, false, true, false]),
+        ("(unless (?x = `(foo 1)))", [true, true, true, false, true]),
+        ("(?x = [1])", [false, false, false, false, true]),
+    ] {
+        let rule = tree(&testing(test))?;
+        let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
+        let there = expand_stored(
+            &forms,
+            &mut branch.syntax_rules(),
+            &Approvals::default(),
+            &reader,
+        )
+        .await?;
+        assert!(there.unread.is_empty(), "{test}: {:?}", there.unread);
+        let here = Rules::of(&[rule])?.expand(&forms, &reader).await?;
+        for (given, by) in [(&there.forms, "stored"), (&here, "written")] {
+            let given: Vec<bool> = given.iter().map(Result::is_ok).collect();
+            assert_eq!(given, held, "{test}, {by}");
+        }
+    }
+    Ok(())
+}
+
+/// What a rule asks of a part that has no stored form is refused where the rule
+/// is stored.
+#[dialog_common::test]
+fn it_refuses_to_store_a_test_it_cannot_say() -> Result<()> {
+    for test in ["(list ?x)", "(keyword ?x)", "(?x = '(foo 1))"] {
+        let rule = tree(&testing(test))?;
+        Rules::of(std::slice::from_ref(&rule))?;
+        assert!(
+            matches!(stored(&rule, &[]), Err(Error::Unsupported(_))),
+            "{test}"
+        );
+    }
+    Ok(())
+}
+
+/// `value` with each symbol `from` in it as `to`.
+fn renamed(value: &Value, from: &Value, to: &Value) -> Result<Value> {
+    let Value::Composite(held) = value else {
+        return Ok(if value == from { to } else { value }.clone());
+    };
+    if held.is_map() {
+        let entries: Result<Vec<_>> = (held.entries())
+            .map(|(key, value)| Ok((key, renamed(&value, from, to)?)))
+            .collect();
+        return Ok(Value::Composite(Composite::map(entries?)?));
+    }
+    let items: Result<Vec<_>> = held.items().map(|item| renamed(&item, from, to)).collect();
+    Ok(Value::Composite(match (held.is_set(), held.is_tuple()) {
+        (true, _) => Composite::set(items?)?,
+        (_, true) => Composite::tuple(items?)?,
+        _ => Composite::list(items?)?,
+    }))
+}
+
+/// A tree a peer's rule compares a part with may hold a name that would be a
+/// variable where the driver reads it. The rule is set aside and said, and does
+/// not match more than it says.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_tree_no_text_says() -> Result<()> {
+    let symbol = |name: &str| -> Result<Value> { Ok(Value::Symbol(name.parse()?)) };
+    let plain = stored(&tree(&testing("(?x = `(foo y))"))?, &[])?;
+    let value = renamed(
+        &plain.definition().write()?,
+        &symbol("/y")?,
+        &symbol("/?y")?,
+    )?;
+    let odd = SyntaxRule::new(&Definition::read(&value)?)?;
+    let entity = odd.entity().clone();
+    assert_ne!(&entity, plain.entity());
+
+    let (reader, branch) = replica(vec![odd, stored(&tree(GREET)?, &[])?]).await?;
+    let compiled = expand_stored(
+        &trees(&["(app/test (foo 1))", FORMS[0]])?,
+        &mut branch.syntax_rules(),
+        &Approvals::default(),
+        &reader,
+    )
+    .await?;
+    let made: Result<Vec<_>, Error> = compiled.forms.into_iter().collect();
+    let made: Vec<_> = made?.into_iter().map(|made| made.forms).collect();
+    assert_eq!(made[0], trees(&["(app/test (foo 1))"])?);
+    assert_eq!(
+        made[1],
+        trees(&["(assert (person:1 :app/greeting \"hello\"))"])?
+    );
+    assert_eq!(compiled.unread.keys().collect::<Vec<_>>(), [&entity]);
+    Ok(())
+}
+
 /// Of two rules the driver accepts alone and refuses beside each other, the
 /// older takes part and the newer is said. The commit cannot refuse them: what
 /// they conclude has two types only in the driver's eyes.
