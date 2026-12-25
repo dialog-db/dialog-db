@@ -458,6 +458,24 @@ back, a query has to be able to evaluate rules inside a formula.
 about syntax that an expansion gives is in force for its own document ("Same
 document", 2026-12-23). It is refused.
 
+**What an author notices**, found by running the expander's tests on the driver.
+All of it was so on the joined branch already, wherever a document was checked
+against a branch:
+
+- A rule for one of Dialog's words, or under `view/`, is `Error::Refused`, no
+  longer `Unnamespaced` or `Builtin`.
+- A document with a refused rule says that refusal alone. Its other forms are
+  not looked at until it is mended, unless the document is checked form by form.
+- A `deduce` with a `:name` that a macro gives does not declare its relation. One
+  written by hand never did; a `concept` does, either way.
+- `:description` on a rule about syntax is refused, as the stored form has no
+  place for it.
+- An expansion that is one variable is written without the backtick, `?form`.
+  With it, the rule is refused, saying so.
+- A form nested deeper at each step is refused for its depth, 128, and not as
+  endless. The bound of 32 steps is of one chain, so a rule that gives 33 forms
+  at once is no longer refused for it; the bound on size holds.
+
 What became of the tests:
 
 - **Moved to the driver:** the cases of `inner_forms.rs`, `rule_relations.rs`

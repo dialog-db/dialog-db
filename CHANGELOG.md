@@ -38,6 +38,12 @@ What this changes for you:
 - A rule about syntax with `:on` is refused, `Error::Untriggerable`, and one
   with a key nothing reads, `Error::Unread`. The engine's side ignored both.
 - Refusals of `concept`, `effect` and `deduce` read as they did.
+- A refusal of what a rule about syntax made of a form is said at the part of
+  the form its author wrote, where that part can be told. It was said at the
+  whole form.
+- A template that names what only the notation writes, `:dialog.n/x`, refuses
+  its rule where it is written. It was accepted, and each use refused.
+- An expansion written with no backtick is refused saying to write one.
 - Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching
   written rules. `phase::Words` holds Dialog's words and the built-in macros,
   and `Words::with_macro` adds one, as `Analyzer::with_macro` still does.
