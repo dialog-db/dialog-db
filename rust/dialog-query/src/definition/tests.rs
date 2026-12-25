@@ -809,3 +809,54 @@ fn it_holds_a_type_that_has_a_word() {
         assert_eq!(TypeWord::new(kind), None, "{kind}");
     }
 }
+
+/// What a rule's identity tells apart since #1621, its form does too: whether
+/// a read of an entry asks for written or concluded facts, and the layer of
+/// each fact the target of a read is checked by. The form has no concept and
+/// so no name of a field: it holds what a concept reads as facts, and a layer
+/// two of them share is one variable.
+#[dialog_common::test]
+fn it_tells_apart_what_a_rules_identity_does() {
+    let entry = |deduced: &str| {
+        format!("(_ claim/one {{:the {{:domain :a.list :name ?1}} :of ?0 :is ?2 {deduced}}})")
+    };
+    let pattern =
+        |deduced: &str| format!("(_ claim/one {{:the :a/b :of ?0 :is {{:c ?1 ... _}} {deduced}}})");
+    let asked = ["", ":deduced true", ":deduced false", ":deduced ?3"];
+    let read = |layer: &str, the: &str, of: &str, is: &str| {
+        format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+    };
+    let checked = |title: &str, body: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read(title, ":doc/title", "?1", "(text _)")
+            + &read(body, ":doc/body", "?1", "(text _)")
+    };
+    let nested = |title: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read("_", ":doc/owner", "?1", "?2")
+            + &read(title, ":doc/title", "?2", "(text _)")
+    };
+    let mut premises: Vec<String> = asked.iter().map(|asked| entry(asked)).collect();
+    premises.extend(asked.iter().map(|asked| pattern(asked)));
+    premises.extend([
+        checked("_", "_"),
+        checked(":memory", "_"),
+        checked("session:tab", "_"),
+        checked("channel:mail", "_"),
+        checked("_", ":memory"),
+        checked("?2", "?2"),
+        checked("?2", "?3"),
+        nested("_"),
+        nested(":memory"),
+        nested("session:tab"),
+    ]);
+    let read: Vec<Definition> = premises
+        .iter()
+        .map(|premises| Definition::read(&holding(premises)).expect("a definition"))
+        .collect();
+    for (at, one) in read.iter().enumerate() {
+        for (other, premises) in read[..at].iter().zip(&premises) {
+            assert_ne!(one, other, "{premises}");
+        }
+    }
+}
