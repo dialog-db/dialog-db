@@ -1,0 +1,138 @@
+//! A concept over the relation of its own name: `{:left ?n}` under `:k/n`
+//! from what `:k/n` holds. What it answers is read by it again, a level
+//! deeper each time, so saving it is refused and says to use another name
+//! (#1563).
+//!
+//! A cycle through an absence test that makes no value deeper is saved, and
+//! a rule of it set aside by every read. That is #1638's.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+use anyhow::Result;
+
+const CLAIM: &str = "(claim (:k/n any) :app.k/n)\n(assert (t:1 :k/n 3))";
+const HELD: &str = "(select (?t :k/n ?v))";
+
+/// Submit `texts` in turn, and expect the last refused for putting what is
+/// read of `relation` in a value of it again, with `:k/n` answered as
+/// before.
+async fn refused(texts: &[&str], relation: &str) -> Result<()> {
+    let (last, before) = texts.split_last().expect("a text");
+    let mut book = Notebook::open().await?;
+    for text in before {
+        book.submitted(text).await?;
+    }
+    let answers = book.submitted(HELD).await?.0;
+    let refused = match book.submitted(last).await {
+        Ok(answer) => panic!("{last} is refused: {answer:?}"),
+        Err(refused) => format!("{refused:#}"),
+    };
+    assert!(
+        refused.contains(&format!(
+            "deepens: concluding {relation} puts what is read of {relation} in a value of \
+             {relation} again"
+        )) && refused.contains("another name"),
+        "{refused}"
+    );
+    let (rows, said) = book.submitted(HELD).await?;
+    assert_eq!(rows, answers, "{last}: nothing is written");
+    assert!(said.is_empty(), "{last}: {said:?}");
+    Ok(())
+}
+
+/// Written after its claim, whatever else it reads or holds, and as a
+/// deduction.
+#[dialog_common::test]
+async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
+    let other = "(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))";
+    let up = "(claim (:k/up entity) :app.k/up)\n(assert (t:2 :k/up t:1))";
+    for definition in [
+        "(concept (?t :k/n {:left ?n}) (?t :k/n ?n))",
+        "(deduce (?t :k/n {:left ?n}) (?t :k/n ?n))",
+        "(deduce (?t :k/n [?n]) (?t :k/n ?n))",
+        "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/o ?o) (?t :k/n ?n))",
+        "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/n ?n) (?t :k/o ?o))",
+        "(concept (?t :k/n {:left ?n}) (?t :k/up ?u) (?u :k/n ?n))",
+    ] {
+        refused(&[CLAIM, other, up, definition], "app.k/n").await?;
+    }
+    Ok(())
+}
+
+/// Through a second concept, saved before it or with it.
+#[dialog_common::test]
+async fn it_refuses_one_through_another_concept() -> Result<()> {
+    let second = "(concept (?t :k/m {:v ?n}) (?t :k/n ?n))";
+    let own = "(concept (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
+    refused(&[CLAIM, second, own], "app.k/n").await?;
+    refused(&[CLAIM, &format!("{second}\n{own}")], "app.k/n").await
+}
+
+/// Of a member it wraps again.
+#[dialog_common::test]
+async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
+    let base = "(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))\n\
+                (concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
+    let own = "(concept (?t :k/n {:left {:left ?n}}) (?t :k/n {:left ?n}))";
+    refused(&[base, own], "concept.k/n").await
+}
+
+/// What the refusal says to write is saved and answers: the claim, or the
+/// concept, under another name.
+#[dialog_common::test]
+async fn it_takes_the_concept_under_another_name() -> Result<()> {
+    for (texts, ask, answer) in [
+        (
+            [
+                "(claim (:k/c any) :app.k/n)\n(assert (t:1 :k/c 3))",
+                "(concept (?t :k/n {:left ?n}) (?t :k/c ?n))",
+            ],
+            HELD,
+            "(t:1 :k/n {:left 3})",
+        ),
+        (
+            [CLAIM, "(concept (?t :k/c {:left ?n}) (?t :k/n ?n))"],
+            "(select (?t :k/c ?v))",
+            "(t:1 :k/c {:left 3})",
+        ),
+    ] {
+        let mut book = Notebook::open().await?;
+        for text in texts {
+            book.submitted(text).await?;
+        }
+        let (rows, said) = book.submitted(ask).await?;
+        assert_eq!(rows, [answer]);
+        assert!(said.is_empty(), "{said:?}");
+    }
+    Ok(())
+}
+
+/// Two rules that wrap a value and take it out again are saved, and so is
+/// a concept over a relation of many values, which reads no absence.
+#[dialog_common::test]
+async fn it_saves_what_ran_before() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    for text in [
+        "(claim (:k/a any) :app.k/a)\n(claim (:k/b any) :app.k/b)\n\
+         (claim (:k/s any) :app.k/s)\n(assert (t:1 :k/s 3))\n\
+         (deduce (?t :k/a ?v) (?t :k/s ?v))",
+        "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
+        "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
+    ] {
+        book.submitted(text).await?;
+    }
+    let (rows, _) = book.submitted("(select (?t :k/a ?v))").await?;
+    assert_eq!(rows, ["(t:1 :k/a 3)"]);
+
+    let mut book = Notebook::open().await?;
+    book.submitted("(claim (:k/n* any) :app.k/n)\n(assert (t:1 :k/n* 3))")
+        .await?;
+    book.submitted("(concept (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
+        .await?;
+    Ok(())
+}

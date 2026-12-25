@@ -29,7 +29,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
+use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
@@ -3836,8 +3836,9 @@ impl QueryEnv<'_> {
     /// Refuse nothing, or the rule of `rules` that a commit staging
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
-    /// ([`recursion_caused`](Self::recursion_caused)), or one new here
-    /// that reads would leave out of a cycle typed twice already
+    /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
+    /// that makes a value deeper each time round
+    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
@@ -3860,14 +3861,65 @@ impl QueryEnv<'_> {
         // commit writes.
         let cycles = program.typed_cycles();
         let typed_twice = program.roots_of(&cycles);
-        if typed_twice.is_empty() {
+        if !typed_twice.is_empty() {
+            let caused = staged.recursion_caused(&written, &typed_twice, &program);
+            if let Some(caused) = caused.await? {
+                return Ok(Some(caused));
+            }
+        }
+        if let Some(closed) = staged.deepening_closed(&written, &program).await? {
+            return Ok(Some(closed));
+        }
+        match typed_twice.is_empty() {
+            true => Ok(None),
+            false => staged.left_out_at_once(&written, program).await,
+        }
+    }
+
+    /// The rule of `written` that closes a cycle making a value deeper each
+    /// time round ([`ProgramAnalysis::deepening`]) in `whole`, the rules in
+    /// force once they are committed, if one does: the first, taken in the
+    /// order of their identities, to close one beside those before it.
+    ///
+    /// Such a cycle has a rule set aside by every read, so nothing that
+    /// answers is refused. A rule held already that reads set aside counts
+    /// for nothing: a cycle that is broken without what is written refuses
+    /// no commit, nor does writing a rule of it again.
+    async fn deepening_closed(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        if whole.deepening().is_none() {
             return Ok(None);
         }
-        let caused = staged.recursion_caused(&written, &typed_twice, &program);
-        match caused.await? {
-            Some(caused) => Ok(Some(caused)),
-            None => staged.left_out_at_once(&written, program).await,
+        // Walked from all that `whole` holds, as a rule may be reached there
+        // only through one written.
+        let every: Vec<ConceptDescriptor> = whole
+            .entries
+            .iter()
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect();
+        let program = async |taken: usize| {
+            let taking = self.clone().judging(written, taken);
+            Box::pin(taking.program_from(&every)).await
+        };
+        let held = program(0).await?.analysis();
+        let aside = held.quarantined();
+        let Some(mut closed) = whole.without(aside).deepening() else {
+            return Ok(None);
+        };
+        // One that closes such a cycle closes it whatever is taken after it.
+        let (mut least, mut most) = (0, written.0.len());
+        while most - least > 1 {
+            let taken = least + (most - least) / 2;
+            match program(taken).await?.without(aside).deepening() {
+                Some(earlier) => (most, closed) = (taken, earlier),
+                None => least = taken,
+            }
         }
+        let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
+        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, closed))))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -5421,7 +5473,7 @@ impl<'a> QueryEnv<'a> {
     /// What the rules held here lead from and to, as far as the rules `own`
     /// can reach: one graph a line and one a layer holding rules, over
     /// exactly the layers [`rule_key`](Self::rule_key) names, for
-    /// [`may_type_twice`] to be asked about `own` by.
+    /// [`may_be_refused`] to be asked about `own` by.
     ///
     /// A layer is in memory, and its graph is of every rule it holds. A
     /// line's is asked about the names `own` leads from and to, each a
@@ -6173,6 +6225,17 @@ impl Program {
     /// gives each.
     pub(crate) fn typed_cycles(&self) -> Vec<TypedCycle> {
         ProgramAnalysis::typed_cycles(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            &self.derived,
+        )
+    }
+
+    /// A cycle of these rules that makes a value deeper each time round
+    /// ([`ProgramAnalysis::deepening`]).
+    fn deepening(&self) -> Option<Deepening> {
+        ProgramAnalysis::deepening(
             self.entries
                 .iter()
                 .map(|(entity, _, bundle)| (entity, bundle)),
