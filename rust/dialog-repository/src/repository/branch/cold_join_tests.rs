@@ -16,21 +16,27 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::DeductiveRule;
 use dialog_query::attribute::Relation;
 use dialog_query::optional::OptionalAttributeQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{AttributeQuery, Entity, Premise, Proposition, Term, the};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
+use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 /// Entities enough that a relation of theirs takes several leaves.
 const ENTITIES: u32 = 1_500;
+
+/// What lists every entity.
+const LIST: &str = "id:list";
 
 fn held() -> Result<Changes> {
     let mut facts = Vec::new();
@@ -41,8 +47,26 @@ fn held() -> Result<Changes> {
             let (the, of) = (the.parse()?, of.clone());
             facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::Many));
         }
+        let (the, is) = ("join/listed".parse()?, Value::Entity(of));
+        let of = LIST.parse()?;
+        facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::Many));
     }
     Ok(facts.into_iter().collect())
+}
+
+/// A rule, so that to ask whether one derives a relation takes reads of the
+/// tree.
+fn derived() -> Result<DeductiveRule> {
+    let of = json!({ "?": { "name": "of" } });
+    let is = json!({ "?": { "name": "is" } });
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{ "attribute": { "the": "join/derived", "cardinality": "many" }, "of": of, "is": is }],
+        "when": [{
+            "assert": { "the": { "symbol:": "join/c" }, "cardinality": "many" },
+            "where": { "of": of, "is": is }
+        }]
+    }))?;
+    Ok(rule.compile()?)
 }
 
 /// `(?this the ?name)`.
@@ -60,10 +84,11 @@ fn required(the: Relation, name: &str) -> Premise {
     Premise::Assert(Proposition::Attribute(Box::new(stored(the, name))))
 }
 
-/// The joins: of two relations, of three, and of one with an optional other,
-/// whose range is not fetched ahead. With each, how many round trips fewer it
-/// takes with its ranges fetched ahead.
-fn joins() -> Result<Vec<(&'static str, u64, PremiseQuery)>> {
+/// One relation read alone, first, and the joins: of two relations, of three,
+/// of one with the values of one entity, and of one with an optional other,
+/// whose range is not fetched ahead. With each, how many round trips more than
+/// the one read alone it may take, with its ranges fetched ahead and without.
+fn reads() -> Result<Vec<(&'static str, [usize; 2], PremiseQuery)>> {
     let optional = OptionalAttributeQuery::new(
         Term::from(the!("join/b")),
         Term::<Entity>::var("this"),
@@ -71,35 +96,50 @@ fn joins() -> Result<Vec<(&'static str, u64, PremiseQuery)>> {
         Term::blank(),
         Some(dialog_query::Cardinality::Many),
     );
+    let listed = AttributeQuery::new(
+        Term::from(the!("join/listed")),
+        Term::from(LIST.parse::<Entity>()?),
+        Term::var("this"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    );
+    let listed = Premise::Assert(Proposition::Attribute(Box::new(listed)));
     let (a, b, c) = (
         || required(the!("join/a"), "a"),
         || required(the!("join/b"), "b"),
         || required(the!("join/c"), "c"),
     );
     Ok(vec![
+        ("one", [0, 0], PremiseQuery::new(vec![a()], ["this", "a"])?),
         (
             "two",
-            2,
+            [0, 2],
             PremiseQuery::new(vec![a(), b()], ["this", "a", "b"])?,
         ),
         (
             "three",
-            2,
+            [0, 3],
             PremiseQuery::new(vec![a(), b(), c()], ["this", "a", "b", "c"])?,
         ),
         (
+            "listed",
+            [0, 2],
+            PremiseQuery::new(vec![listed, b()], ["this", "b"])?,
+        ),
+        (
             "optional",
-            1,
+            [2, 3],
             PremiseQuery::new(vec![a(), optional.into()], ["this", "a", "b"])?,
         ),
     ])
 }
 
-/// Every join, read whole by a fresh replica with its ranges fetched ahead and
-/// by another with nothing. Fetching ahead saved one trip less, for two
-/// relations and for the optional one, where the join asked whether a rule
-/// derives a relation before it said what to fetch. Both read one tree, as the
-/// height of a tree is not the same in every run.
+/// Every read, made whole by a fresh replica with its ranges fetched ahead and
+/// by another with nothing. A join of relations in order fetches them together,
+/// so it takes the trips of one of them alone, and on demand those to find
+/// where the others begin. It took one more where it asked whether a rule
+/// derives a relation before it fetched any. All read one tree, as the height
+/// of a tree is not the same in every run.
 async fn assert_asks_beside_what_it_fetches<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -129,6 +169,7 @@ where
     upstream
         .transaction()
         .integrate(held()?)
+        .assert(derived()?)
         .commit()
         .publish()
         .perform(&operator)
@@ -136,7 +177,8 @@ where
     upstream.push().perform(&operator).await?.context("push")?;
 
     let mut wrong = Vec::new();
-    for (name, fewer, query) in joins()? {
+    let mut alone: Option<Vec<usize>> = None;
+    for (name, more, query) in reads()? {
         let mut trips = Vec::new();
         for ahead in [true, false] {
             let (session, peer) = peers().await?;
@@ -161,24 +203,25 @@ where
                 .perform(&session)
                 .await?
                 .context("the replica adopts the head")?;
-            let counting = Counting::new(session).in_rounds();
+            let counting = Counting::new(session);
             let env = match ahead {
                 true => counting,
                 false => counting.on_demand(),
             };
-            let rows: Vec<PremiseRow> = branch
-                .query()
-                .select(query.clone())
-                .perform(&env)
-                .try_vec()
-                .await?;
+            let source = branch.query();
+            let read = source.select(query.clone()).perform(&env);
+            // Counted by what waits for what: a count that polls until the
+            // others of a round are answered never lets a browser answer them.
+            let (rows, rounds) = env.rounds(Order::Together, read.try_vec()).await;
+            let rows: Vec<PremiseRow> = rows?;
             assert_eq!(rows.len(), ENTITIES as usize, "{name}, ahead {ahead}");
-            trips.push(env.round_trips());
+            trips.push(rounds.len());
         }
-        if trips[0] == 0 || trips[0] + fewer > trips[1] {
+        let alone = alone.get_or_insert_with(|| trips.clone());
+        let bound = [alone[0] + more[0], alone[1] + more[1]];
+        if trips[0] == 0 || trips[0] > bound[0] || trips[1] > bound[1] {
             wrong.push(format!(
-                "{name}: {} trips ahead, {} on demand",
-                trips[0], trips[1]
+                "{name}: {trips:?} trips ahead and on demand, where {bound:?} do"
             ));
         }
     }
