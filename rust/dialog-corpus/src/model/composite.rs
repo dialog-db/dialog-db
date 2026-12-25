@@ -72,6 +72,9 @@ mod check;
 mod encode;
 mod layout;
 
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) use self::encode::steps;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
@@ -1120,25 +1123,91 @@ impl Serialize for Composite {
 
 impl<'de> Deserialize<'de> for Composite {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Body(read) = Body::deserialize(deserializer)?;
+        match read.value() {
+            Ok(Value::Composite(composite)) => Ok(composite),
+            Ok(_) => Err(de::Error::custom(CompositeError::Malformed)),
+            Err(error) => Err(de::Error::custom(error)),
+        }
+    }
+}
+
+/// A value read from a format. A composite read part by part is kept as its
+/// content until all that holds it is read, so it is written once and not
+/// again for each composite around it.
+pub(crate) enum Read {
+    /// A value as it is.
+    Value(Value),
+    /// The content of a composite.
+    Content(Node),
+}
+
+impl Read {
+    /// The value read.
+    pub(crate) fn value(self) -> Result<Value, CompositeError> {
+        match self {
+            Read::Value(value) => Ok(value),
+            Read::Content(node) => Composite::of(&node).map(Value::Composite),
+        }
+    }
+
+    /// Whether a value of the type `kind`, one of the composite types, was
+    /// read.
+    pub(crate) fn holds(&self, kind: ValueDataType) -> bool {
+        match self {
+            Read::Value(value) => kind.holds(value),
+            Read::Content(node) => node.is(kind),
+        }
+    }
+
+    fn node(self) -> Result<Node, CompositeError> {
+        match self {
+            Read::Value(value) => node(&value),
+            Read::Content(node) => Ok(node),
+        }
+    }
+
+    fn key(self) -> Result<Vec<u8>, CompositeError> {
+        match self {
+            Read::Value(value) => scalar(&value),
+            Read::Content(_) => Err(CompositeError::CompositeKey),
+        }
+    }
+}
+
+/// A composite read as its type entity names it: the reverse of what
+/// [`Composite`] is serialized as.
+pub(crate) struct Body(pub(crate) Read);
+
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !deserializer.is_human_readable() {
             let bytes = serde_bytes::ByteBuf::deserialize(deserializer)?;
-            return Composite::from_bytes(&bytes).map_err(de::Error::custom);
+            return Composite::from_bytes(&bytes)
+                .map(|composite| Body(Read::Value(Value::Composite(composite))))
+                .map_err(de::Error::custom);
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "lowercase")]
         enum Form {
-            Map(Vec<(Value, Value)>),
-            Tuple(Vec<Value>),
-            List(Vec<Value>),
-            Set(Vec<Value>),
+            Map(Vec<(Read, Read)>),
+            Tuple(Vec<Read>),
+            List(Vec<Read>),
+            Set(Vec<Read>),
         }
-        match Form::deserialize(deserializer)? {
-            Form::Map(entries) => Composite::map(entries),
-            Form::Tuple(items) => Composite::tuple(items),
-            Form::List(items) => Composite::list(items),
-            Form::Set(members) => Composite::set(members),
-        }
-        .map_err(de::Error::custom)
+        let nodes = |items: Vec<Read>| items.into_iter().map(Read::node).collect::<Result<_, _>>();
+        let node = match Form::deserialize(deserializer)? {
+            Form::Map(entries) => entries
+                .into_iter()
+                .map(|(key, value)| Ok((key.key()?, value.node()?)))
+                .collect::<Result<_, _>>()
+                .map(Node::Map),
+            Form::Tuple(items) => nodes(items).map(Node::Tuple),
+            Form::List(items) => nodes(items).map(Node::List),
+            Form::Set(members) => nodes(members).map(Node::Set),
+        };
+        node.map(|node| Body(Read::Content(node)))
+            .map_err(de::Error::custom)
     }
 }
 

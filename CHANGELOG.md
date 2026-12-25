@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A composite costs what its bytes do, however deep it nests
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Making, comparing and reading a composite takes time in proportion to its
+  bytes. The most a value was made to cost is that once for each level.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).

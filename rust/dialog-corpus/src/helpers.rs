@@ -1,6 +1,6 @@
 //! Test helpers for generating deterministic test data.
 
-use crate::model::decoded;
+use crate::model::{decoded, steps};
 use std::str::FromStr;
 
 mod counting;
@@ -78,4 +78,10 @@ pub fn generate_data(entity_count: usize) -> Result<Vec<Fact>> {
 /// it returned.
 pub fn composite_decodes() -> usize {
     decoded()
+}
+
+/// How many parts this thread has visited to write composites so far: a test
+/// reads it before and after to say what making or reading one costs.
+pub fn composite_steps() -> usize {
+    steps()
 }
