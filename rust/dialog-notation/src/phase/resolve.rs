@@ -1199,7 +1199,10 @@ fn constants_given<'a>(variable: &'a str, premises: &'a [Syntax]) -> Vec<&'a Syn
         for value in given {
             match value {
                 Syntax::Variable(name) => open.push(name),
-                value => constants.push(value),
+                Syntax::Constant(_) => constants.push(value),
+                // Not a term a `coalesce` takes: refused as that, or for
+                // what it is, where the premise is read.
+                _ => {}
             }
         }
         found.extend(
