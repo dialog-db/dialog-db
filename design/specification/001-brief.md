@@ -160,7 +160,8 @@ says more, or other, than this page:
    No `:meta`. (I had called `:meta` and withdrew it.)
 3. ~~`:by` on a fact.~~ **Decided 12-25:** "Separate relation". The compiler gives, beside
    each conclusion, ``(?form :syntax/origin* {:concluded ?expansion :rule ?rule})``; the
-   primitive fact gains no slot. The shape and the name are **[mine]**.
+   primitive fact gains no slot. **Confirmed 12-25:** "Right as built", with `:kind` added:
+   `{:concluded … :kind … :rule …}`.
 4. **What a version counts.** **[mine]**: the highest version among the constructs a
    definition uses, so adding a construct moves no existing definition.
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
