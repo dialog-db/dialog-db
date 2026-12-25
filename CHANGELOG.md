@@ -1253,6 +1253,24 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
 
+### A concept that gathers the keys of a collection has each of them
+
+[#1733](https://github.com/dialog-db/dialog-db/pull/1733), for [#1717](https://github.com/dialog-db/dialog-db/issues/1717).
+
+`(concept (?p :z/keys {:n (distinct ?k)}) (?p :z/log {?k ?m}))` left out a key
+where an entity stands under two: of the keys `a` and `b` of one entity it had
+`b` alone. A key that is itself what a field gathers now tells its rows apart.
+
+What this changes for you:
+
+- `(distinct ?k)` and `(count ?k)` of a collection's key, in a concept or a
+  view, have every key, whatever else the premises read. Some answers grow.
+- An entity gathered from the same rows is still there once, and a list a view
+  draws still shows it once.
+
+Why: a view draws an entity under two keys once, so its key does not tell two
+rows apart. Where the key is the value asked for, that dropped it.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
