@@ -85,8 +85,8 @@ fn rules(text: &str) -> Result<Vec<String>> {
 /// Every form that makes a rule refuses an attribute beside its facts that
 /// nothing reads, `Error::Unread` naming each, whatever order they are
 /// written in: `:in` would read as the layer the rule writes into, and it
-/// writes into the primary. `:name`, `:on` and a `:description` that is
-/// text are read.
+/// writes into the primary. `:on`, a `deduce`'s `:name` and a
+/// `:description` that is text are read.
 #[dialog_common::test]
 async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
     let form = |at: usize, attributes: &str| match at {
@@ -94,7 +94,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
             "(induce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
         ),
         1 => format!(
-            "(effect (?t :a/title ?x) :name :a/copy {attributes} (assert (?t :out/text* ?x)))"
+            "(effect (?t :a/title ?x) @name :a/copy {attributes} (assert (?t :out/text* ?x)))"
         ),
         2 => format!("(deduce (?t :out/text* ?x) {attributes} (?t :a/title ?x))"),
         3 => format!(
@@ -129,9 +129,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         }
     }
     for (at, attributes) in [
-        (0, ":name :a/copy"),
         (0, ":on :a/title"),
-        (0, ":name :a/copy :on :a/title"),
         (2, ":name :a/copy"),
         (3, ":name :a/copy"),
         (6, ":name :a/copy"),
@@ -140,7 +138,15 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         let error = refused(&form)?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
-    for at in [0, 2, 3, 6] {
+    for name in [":a/copy", "5", r#""n""#, "_"] {
+        let form = form(0, &format!(":name {name}"));
+        let error = refused(&form)?;
+        assert!(
+            matches!(&error, Some(Error::NameWithin(said)) if said == name),
+            "{form}: {error:?}"
+        );
+    }
+    for at in [2, 3, 6] {
         for name in ["5", r#""n""#, "_"] {
             let form = form(at, &format!(":name {name}"));
             let error = refused(&form)?;
@@ -478,7 +484,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         .submit(
             "(claim (:c/at entity) :xyz.c/at)
              (concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (effect (?x :c/at ?y) :name :app.c/copy
+             (effect (?x :c/at ?y) @name :app.c/copy
                (?y :k/w ?v)
                (assert (?x :out/integer* ?v)))",
         )
@@ -591,14 +597,14 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
              (deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
              (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
              (deduce (?t :out/yes true) (?t :k/r {:m ?v}))
-             (effect (?t :k/r {:m ?v}) :name :app/e (assert (?t :out/yes true)))"
+             (effect (?t :k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
             "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-            "rule:8s7HwEudZGJqAFy3AEx4xWLDjeVhSzSeHEkbggnn5TW1",
             "rule:9aDaqUo6ocSWjDXKWxQvpUa2Toqo9oiRh2CW5M3Q1P2t",
             "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
             "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
+            "rule:BcCGVaModBUNBXvuV9sZXVdr1PjpaNLNmpxoPKj3qQyd",
             "rule:CPcgb6Knuksqs6GLVsJzBgpPRFPL2WGrDJLmTsVC97YP",
             "rule:D5Ja5bCfiK3rJvXRytHhJoMkZdu8e9juim8xBN3sGmvx",
             "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
@@ -823,7 +829,7 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     notebook
         .submit(
             "(deduce (?t :out/derived ?a) (?t :k/r {:a ?a}))
-             (effect (?t :k/r {:a ?a}) :name :app/e (assert (?t :out/written ?a)))",
+             (effect (?t :k/r {:a ?a}) @name :app/e (assert (?t :out/written ?a)))",
         )
         .await?;
     match peer {
@@ -1687,7 +1693,7 @@ async fn stores_values_of_the_type_written<E: Writer>(
                         match word {
                             "deduce" => format!("(deduce {fact} {premises})"),
                             _ => format!(
-                                "(effect (_ :c/go ?y) :name :app.write/{name}
+                                "(effect (_ :c/go ?y) @name :app.write/{name}
                                    {premises} (assert {fact}))"
                             ),
                         },
@@ -1845,7 +1851,7 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
            (claim (:c/go entity) :xyz.c/go) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
         "(concept (?x :k/w* ?v) (?x :c/s ?v))",
         "(concept (?x :k/w* ?v) (?x :c/t ?v))",
-        "(effect (?x :c/go ?y) :name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
+        "(effect (?x :c/go ?y) @name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
         "(assert (c:7 :c/go c:2))",
     ] {
         notebook.submit(document).await?;
@@ -1874,7 +1880,7 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     for write in [
         "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
         "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
-        "(effect (?t :c/t _) :name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
     ] {
         for document in orders(&[&retract, write]) {
             let checked = check(&analyzer, &document);
