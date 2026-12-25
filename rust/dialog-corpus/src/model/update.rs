@@ -1964,7 +1964,7 @@ mod tests {
     /// What a cell holding `held` holds after `cell` is written, change by
     /// change, each settled as a transactor settles it.
     fn written(held: &super::Value, cell: &[super::Change]) -> Vec<super::Value> {
-        use super::{Cardinality, Change, Edition, Settled, Standing};
+        use super::{Cardinality, Edition, Settled, Standing};
         let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
         let mut claims = vec![(held.clone(), at(1))];
         for (version, change) in (2..).zip(cell) {
