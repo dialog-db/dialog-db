@@ -888,6 +888,13 @@ impl DeductiveRule {
     /// spelling of the rule, so a rule's body is found by encoding the
     /// rule. Every rule that compiles has one: each premise it can hold,
     /// a direct attribute read included, has a spelling.
+    ///
+    /// [`decode`](Self::decode) reads back the body of every rule an
+    /// author can write. It refuses some of a rule the engine builds to
+    /// read by ([`selecting`](Self::selecting), [`heads`](Self::heads)),
+    /// which no author can: one that folds a field by its `pick`, or that
+    /// reads one relation into two fields. No store holds such a body: a
+    /// commit reads every rule body back, and refuses what does not read.
     pub fn encode(&self) -> Vec<u8> {
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
