@@ -432,6 +432,10 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Of a record written, whole or by a member that may be missing, what
+    /// the write does that its claim does not take, why, and a way to have it
+    /// taken; `None` of any other value.
+    pub whole: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
     /// fallback does not fit and how to have the write taken; `None` of any
     /// other value.
@@ -493,6 +497,9 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        if let Some(whole) = &self.whole {
+            return format!("{} {whole}", self.write);
+        }
         if let Some(given) = &self.given {
             return format!(
                 "{} writes {}, where its claim takes {}: {given}",
