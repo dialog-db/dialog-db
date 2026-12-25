@@ -1,6 +1,9 @@
 //! A commit that puts an elector on a loop of rules is refused, whichever
 //! of its rules was there first, and one that a pull closes is not.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod random;
+
 use super::*;
 use crate::{CommitError, RuleError};
 
