@@ -95,6 +95,30 @@ the `!` form derives.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
 
+### A cold read of a stack asks its layers together
+
+[#1601](https://github.com/dialog-db/dialog-db/pull/1601), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
+
+A read through a stack asked each layer in turn for its rows, for whether a
+rule derives the relation, for the rules, and for how broad a range is. It now
+asks all layers at once and takes what they answer in the layers' order.
+
+What this changes for you:
+
+- On a replica that holds none of the layers, the round trips of a lookup no
+  longer follow how many there are: 3 over 2, 3 or 8 layers. It took 4, 6
+  and 16.
+- A read that names one layer took a round trip for every other layer too. It
+  takes 3 over 8 layers, where it took 9.
+- A read of a whole relation still waits for the next leaf of each layer where
+  it reaches it: 7 round trips over 8 layers, where it took 20.
+- After a pull that moved every layer, a commit whose write triggers a derived
+  head takes 6 round trips. It took 7, 9 and 16 with 1, 3 and 10 layers.
+- No read fetches more blocks, and the answers are the same. Where several
+  layers do not read, the error is that of the first of them.
+
+Why: no layer's answer depends on another's, so a stack this replica has not
+read yet was as slow as it is deep.
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
