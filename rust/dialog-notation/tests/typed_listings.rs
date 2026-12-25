@@ -366,6 +366,7 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
 #[dialog_common::test]
 fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
     let listed = "([:done :todo] ?v)";
+    let advised = "write `?v` here, and `([:done :todo] ?v)` in the premise that reads it";
     for text in [
         "(deduce (?t :out/v* WRITTEN) (?t :c/any READ))",
         "(deduce (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
@@ -387,19 +388,47 @@ fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
         for read in ["?v", listed] {
             let refused = rules(&write(listed, read))?;
             assert!(
-                matches!(&refused, Err(Some(Error::TypesNoRead(form, variable)))
-                    if form == listed && variable == "?v"),
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == listed && instead == advised),
                 "{text}: {refused:?}"
             );
         }
+        // A blank names nothing to bind: the advice names a variable.
+        let refused = rules(&write("([:done :todo] _)", "?v"))?;
+        assert!(
+            matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                if form == "([:done :todo] _)"
+                    && instead == &advised.replace("write `?v` here", "write a variable here, `?v`")),
+            "{text}: {refused:?}"
+        );
         let moved = rules(&write("?v", listed))?;
         assert!(moved.is_ok(), "{text}: {moved:?}");
     }
-    let refused = rules(&format!("(assert (t:1 :c/any {listed}))"))?;
-    assert!(
-        matches!(&refused, Err(Some(Error::TypesNoRead(..)))),
-        "{refused:?}"
-    );
+    // A statement has no premise the listing could move to.
+    for write in ["assert", "retract"] {
+        for typed in [listed, "([:done :todo] _)"] {
+            let refused = rules(&format!("({write} (t:1 :c/any {typed}))"))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == typed && instead.contains("write the value here")),
+                "{refused:?}"
+            );
+        }
+        let moved = rules(&format!("({write} (t:1 :c/any :done))"))?;
+        assert!(moved.is_ok(), "{moved:?}");
+    }
+    // A layer typed by a listing is not built, in a write as in a premise.
+    for text in [
+        "(assert (t:1 :out/v* 1 :in ([:memory :session] ?l)))",
+        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ?v :in ([:memory :session] ?l))}})",
+        "(induce {:when #{(?t :c/any ?v :in ([:memory :session] ?l))} :assert #{(?t :out/v* ?v)}})",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(&refused, Err(Some(Error::Unbuilt(..)))),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }
 

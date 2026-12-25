@@ -352,11 +352,24 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
         // `(?h = [:h1 ?t])` does: it elects nothing.
         let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
         if matches!(&**operator, Syntax::Tuple(_)) && !equated {
-            if let Some((_, variable)) = crate::phase::listing(part)
+            if let Some((_, typed)) = crate::phase::listing(part)
                 && written(tree).iter().any(|write| holds(write, part))
             {
-                let error = Error::TypesNoRead(part.to_string(), variable.to_string());
-                return Some((part, error));
+                // A statement has no premise for the listing to move to, and
+                // a blank names nothing a premise could bind.
+                let instead = match (tree.applies(), typed) {
+                    (Some("assert" | "retract"), _) => {
+                        "write the value here, such as one of the cases".to_string()
+                    }
+                    (_, Syntax::Blank) => format!(
+                        "write a variable here, `?v`, and `{}` in the premise that reads it",
+                        part.to_string().replacen(" _)", " ?v)", 1)
+                    ),
+                    (_, typed) => {
+                        format!("write `{typed}` here, and `{part}` in the premise that reads it")
+                    }
+                };
+                return Some((part, Error::TypesNoRead(part.to_string(), instead)));
             }
             let what = "a ranked sentinel, an election by the order of a list of values (A2)";
             return Some((part, Error::Unbuilt(part.to_string(), what.into())));
@@ -426,7 +439,8 @@ fn written(tree: &Syntax) -> Vec<&Syntax> {
     }
 }
 
-/// Whether `part` is `tree` or stands within it.
+/// Whether `part` is `tree` or stands within it, but for the layer a fact
+/// names: a listing typing one is not built in a premise either.
 fn holds(tree: &Syntax, part: &Syntax) -> bool {
     std::ptr::eq(tree, part)
         || match tree {
@@ -435,9 +449,21 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
                 .any(|(key, value)| holds(key, part) || holds(value, part)),
             Syntax::Tuple(items) => items.iter().any(|item| holds(item, part)),
             Syntax::Application(operator, operand) => {
+                let layer = |at: usize| {
+                    at.checked_sub(1)
+                        .and_then(|before| operand.items[before].as_label())
+                        .is_some_and(|key| key == "in")
+                };
                 holds(operator, part)
-                    || operand.items.iter().any(|item| holds(item, part))
-                    || operand.terms.values().any(|term| holds(term, part))
+                    || operand
+                        .items
+                        .iter()
+                        .enumerate()
+                        .any(|(at, item)| !layer(at) && holds(item, part))
+                    || operand
+                        .terms
+                        .iter()
+                        .any(|(key, term)| key != "in" && holds(term, part))
             }
             _ => false,
         }
