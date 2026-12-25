@@ -28,6 +28,7 @@ use super::{
 };
 use crate::Channel;
 use crate::Ephemeral;
+use crate::EphemeralRevision;
 use crate::Moment;
 use crate::placement::{
     Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
@@ -161,6 +162,8 @@ pub struct TransactionBatch {
     /// lands, so what a transaction read is what its publish leaves.
     overlay: Ephemeral,
     overlay_retractions: Vec<Withdrawn>,
+    /// The session overlay as the links so far leave it, once one moved it.
+    moved: Moved,
     /// The stack the chain was committed through, as its last link read
     /// it. [`transaction`](Self::transaction) carries it to where the
     /// chain leaves the layers and hands it to the next link; the publish
@@ -212,6 +215,81 @@ impl Withdrawn {
     /// `facts`, retracted after `after` ticks; none for no fact.
     fn after(after: usize, facts: Vec<Fact>) -> Option<Self> {
         (!facts.is_empty()).then_some(Self { after, facts })
+    }
+}
+
+/// The branch's session overlay as the links of a chain leave it, and how
+/// far along the chain it is: each link lands its own writes on it, so a
+/// chain's length does not weigh on its links.
+#[derive(Default)]
+struct Moved {
+    /// The branch's overlay at the revision it was copied at, with what the
+    /// links did to it since. `None` while no link has moved it.
+    overlay: Option<(EphemeralRevision, Ephemeral)>,
+    /// How many of the chain's ticks are in it, and how many of its
+    /// retractions.
+    ticks: usize,
+    withdrawn: usize,
+    /// The commit the last of the ticks is of, how many ticks come before
+    /// that commit's first, and the time its rows are written at: a link
+    /// that amends it writes at that time too.
+    commit: usize,
+    before: usize,
+    written: Option<Moment>,
+}
+
+impl Moved {
+    /// The copy the links write on, made from `overlay` for the first.
+    fn over(&mut self, overlay: &Ephemeral) -> &Ephemeral {
+        let (_, moved) = self.overlay.get_or_insert_with(|| {
+            let copy = overlay.extending(Changes::new());
+            (copy.revision(), copy)
+        });
+        moved
+    }
+
+    /// The time the rows of the tick at `at` are written at, of commits
+    /// that wrote as many ticks as `commits` says.
+    fn written(&mut self, at: usize, commits: &[usize]) -> Moment {
+        while let Some(ticks) = commits.get(self.commit)
+            && at >= self.before + ticks
+        {
+            self.before += ticks;
+            self.commit += 1;
+            self.written = None;
+        }
+        *self.written.get_or_insert_with(Moment::next)
+    }
+
+    /// Land what the links of the chain did to the session since the last
+    /// time, as [`land_chain`] does on the publish. `writes` says whether
+    /// their writes into `session:` go to the branch's overlay.
+    fn follow(
+        &mut self,
+        overlay: &Ephemeral,
+        withdrawn: &[Withdrawn],
+        ticks: &[Vec<(Entity, Changes)>],
+        commits: &[usize],
+        writes: bool,
+    ) -> Result<(), CommitError> {
+        let own = session_layer();
+        loop {
+            if let Some(gone) = withdrawn.get(self.withdrawn)
+                && gone.after <= self.ticks
+            {
+                self.withdrawn += 1;
+                retract_from_overlay(self.over(overlay), gone.facts.clone())?;
+                continue;
+            }
+            let Some(shares) = ticks.get(self.ticks) else {
+                return Ok(());
+            };
+            let written = self.written(self.ticks, commits);
+            self.ticks += 1;
+            for (_, share) in shares.iter().filter(|(layer, _)| writes && *layer == own) {
+                self.over(overlay).apply_at(share.clone(), written)?;
+            }
+        }
     }
 }
 
@@ -371,35 +449,31 @@ impl TransactionBatch {
     /// it is what the publish of the chain so far would leave. It is the
     /// overlay itself, shared, while no link has moved it.
     fn read_session(&mut self) {
-        // Through a stack `session:` is the stack's own layer, not the
-        // branch's overlay, and no link writes into this one.
-        let own = session_layer();
-        let written =
-            self.stack.is_none() && self.shares.iter().flatten().any(|(layer, _)| *layer == own);
-        if self.overlay_retractions.is_empty() && !written {
-            self.snapshot.read_under(self.overlay.clone());
-            return;
+        // The branch's overlay moved under the copy: begin again from it.
+        if let Some((from, _)) = &self.moved.overlay
+            && *from != self.overlay.revision()
+        {
+            self.moved = Moved::default();
         }
-        let session = self.overlay.extending(Changes::new());
-        let (memories, shares) = if written {
-            (vec![(own, session.clone())], self.shares.clone())
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        // As in the publish, nothing here can fail today: an asset and a
-        // layer declaration in `session:` were refused or set aside before
-        // the link was minted.
-        if let Err(error) = land_chain(
-            &session,
+        // Through a stack `session:` is the stack's own layer, not the
+        // branch's overlay, and no link writes into this one. As in the
+        // publish, nothing here can fail today: an asset and a layer
+        // declaration in `session:` were refused or set aside before the
+        // link was minted.
+        if let Err(error) = self.moved.follow(
+            &self.overlay,
             &self.overlay_retractions,
-            &memories,
-            None,
-            shares,
+            &self.shares,
             &self.commits,
+            self.stack.is_none(),
         ) {
             tracing::warn!(%error, "a batch's session writes are not read by its next link");
         }
-        self.snapshot.read_under(session);
+        let session = match &self.moved.overlay {
+            Some((_, moved)) => moved,
+            None => &self.overlay,
+        };
+        self.snapshot.read_under(session.clone());
     }
 
     /// The stack the chain was committed through, for its next link, with
@@ -574,6 +648,7 @@ impl BatchPublish {
             memories,
             overlay,
             overlay_retractions,
+            moved: _,
             stack,
             base: root,
             absorbed: _,
@@ -1153,6 +1228,7 @@ impl TransactionCommit<&Branch> {
                 memories,
                 overlay,
                 overlay_retractions: Vec::from_iter(Withdrawn::after(0, retractions)),
+                moved: Moved::default(),
                 stack,
                 base: root,
                 absorbed: 0,
@@ -1190,6 +1266,7 @@ impl TransactionCommit<&Branch> {
                     memories,
                     overlay,
                     overlay_retractions: Vec::from_iter(Withdrawn::after(0, retractions)),
+                    moved: Moved::default(),
                     stack,
                     base: root,
                     absorbed: 0,

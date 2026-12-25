@@ -444,3 +444,86 @@ async fn it_takes_out_what_the_link_it_amends_wrote() -> Result<()> {
     assert!(!read!(env, branch.query()).contains(&note), "published");
     Ok(())
 }
+
+/// What a read of the one value of `doc/note` in the session answers, of
+/// two rows one commit wrote: which it is depends on the time each was
+/// written at.
+fn one_note() -> Result<PremiseQuery> {
+    let query = AttributeQuery::new(
+        Term::from(QueryRelation::from("doc/note".parse::<Relation>()?)),
+        Term::from("doc:1".parse::<Entity>()?),
+        Term::var("v"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::One),
+    )
+    .with_layer(Term::Constant(Value::Entity("session:".parse()?)));
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Attribute(Box::new(query)))],
+        ["v"],
+    )?)
+}
+
+/// A link that amends the one before it writes at that one's time, and a
+/// link that does not writes later, in the batch as in what it publishes: of
+/// two values, whichever is written first, both pick the same.
+/// Each link writes a stored fact too: one that mints no revision is not
+/// amended, and the next is a commit of its own.
+#[dialog_common::test]
+async fn it_writes_an_amended_link_at_the_time_of_its_commit() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let mut picked = Vec::new();
+    for (first, second) in [("a", "z"), ("z", "a")] {
+        for amend in [false, true] {
+            let branch = ruled(&peers).await?;
+            let wrote = branch
+                .transaction()
+                .assert(changes(&[
+                    ("doc/tag", first, true),
+                    ("session:doc/note", first, true),
+                ])?)
+                .commit()
+                .perform(env)
+                .await?;
+            let mut commit = wrote
+                .assert(changes(&[
+                    ("doc/tag", second, true),
+                    ("session:doc/note", second, true),
+                ])?)
+                .commit();
+            if amend {
+                commit = commit.amend();
+            }
+            let batch = commit.perform(env).await?;
+            let staged: Vec<PremiseRow> = batch
+                .query()
+                .select(one_note()?)
+                .perform(env)
+                .try_vec()
+                .await?;
+            batch.publish().perform(env).await?;
+            let published: Vec<PremiseRow> = branch
+                .query()
+                .select(one_note()?)
+                .perform(env)
+                .try_vec()
+                .await?;
+            let value = |rows: &[PremiseRow]| match rows {
+                [row] => row.get("v").cloned(),
+                _ => None,
+            };
+            assert!(value(&staged).is_some(), "one value: {staged:?}");
+            assert_eq!(
+                value(&staged),
+                value(&published),
+                "{first}, {second}, {amend}"
+            );
+            picked.push(value(&staged));
+        }
+    }
+    // Two commits: the later. One commit: the same whatever the order.
+    assert_eq!(picked[0], Some(Value::String("z".into())));
+    assert_eq!(picked[2], Some(Value::String("a".into())));
+    assert_eq!(picked[1], picked[3]);
+    Ok(())
+}
