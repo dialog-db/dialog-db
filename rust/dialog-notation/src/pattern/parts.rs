@@ -536,11 +536,11 @@ mod tests {
 
     #[test]
     fn it_gives_one_order_asked_again_and_however_the_parts_are_written() {
-        let expected = ["(assert ?a)", "... (?op ?x)", "... ?others"];
+        let expected = ["... (assert ?a)", "... (?op ?x)", "... ?others"];
         for text in [
-            "#{(assert ?a) ... (?op ?x) ... ?others}",
-            "#{... ?others (assert ?a) ... (?op ?x)}",
-            "#{... (?op ?x) ... ?others (assert ?a)}",
+            "#{... (assert ?a) ... (?op ?x) ... ?others}",
+            "#{... ?others ... (assert ?a) ... (?op ?x)}",
+            "#{... (?op ?x) ... ?others ... (assert ?a)}",
         ] {
             // The second answer is the one kept from the first.
             for _ in 0..2 {
@@ -555,12 +555,12 @@ mod tests {
         // turn: neither is answered by what was kept of the other.
         for _ in 0..2 {
             assert_eq!(
-                order("#{... (?op ?x) (assert ?a)}").expect("ordered"),
-                ["(assert ?a)", "... (?op ?x)"]
+                order("#{... (?op ?x) ... (assert ?a)}").expect("ordered"),
+                ["... (assert ?a)", "... (?op ?x)"]
             );
             assert_eq!(
-                order("#{... (?op ?x) (retract ?a)}").expect("ordered"),
-                ["(retract ?a)", "... (?op ?x)"]
+                order("#{... (?op ?x) ... (retract ?a)}").expect("ordered"),
+                ["... (retract ?a)", "... (?op ?x)"]
             );
         }
     }
@@ -570,10 +570,10 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 order("#{?first ... ?rest}"),
-                Err(SetPatternError::PartAndRun { .. })
+                Err(SetPatternError::VariablePart { .. })
             ));
             assert!(matches!(
-                order("#{?p ?q}"),
+                order("#{... ?p ... ?q}"),
                 Err(SetPatternError::EqualSpecificity { .. })
             ));
         }
@@ -583,14 +583,14 @@ mod tests {
     fn it_drops_what_it_kept_past_its_bound_and_answers_the_same() {
         for at in 0..KEPT + 8 {
             assert_eq!(
-                order(&format!("#{{... (?op ?x) (word{at} ?a)}}")).expect("ordered"),
-                [format!("(word{at} ?a)"), "... (?op ?x)".to_string()]
+                order(&format!("#{{... (?op ?x) ... (word{at} ?a)}}")).expect("ordered"),
+                [format!("... (word{at} ?a)"), "... (?op ?x)".to_string()]
             );
         }
         assert!(ORDERS.with_borrow(|orders| orders.len()) <= KEPT);
         assert_eq!(
-            order("#{... (?op ?x) (word0 ?a)}").expect("ordered"),
-            ["(word0 ?a)", "... (?op ?x)"]
+            order("#{... (?op ?x) ... (word0 ?a)}").expect("ordered"),
+            ["... (word0 ?a)", "... (?op ?x)"]
         );
     }
 }

@@ -488,12 +488,10 @@ impl Pattern {
     }
 
     /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// that may be absent, named or not: a member the map may not hold.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
         }
     }
@@ -867,6 +865,9 @@ impl Pattern {
                         ([value], _) => value,
                         // An optional member the map does not hold is
                         // absent: bound so, or already bound so.
+                        // One that names nothing, a variable the rule
+                        // reads nowhere else, binds nothing.
+                        ([], Some(term)) if term.is_blank() => continue,
                         ([], Some(term)) => {
                             match row.lookup(term) {
                                 Ok(Binding::Absent) => {}

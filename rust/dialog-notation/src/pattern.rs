@@ -2202,7 +2202,9 @@ mod tests {
     /// template of a rule about syntax are read: `...` and the form
     /// after it one node.
     fn one(text: &str) -> Syntax {
-        let held = parse(&format!("`{text}")).unwrap().remove(0);
+        let held = parse(&format!("`{text}"))
+            .unwrap_or_else(|error| panic!("{text}: {error}"))
+            .remove(0);
         held.operand().unwrap().items[0].clone()
     }
 
@@ -2257,7 +2259,11 @@ mod tests {
     #[test]
     fn it_renames_a_variable_the_pattern_did_not_bind() {
         assert_eq!(
-            rewrite("(todo ?t)", "(todo ?t text: ?x)", "(xyz.todo ?t text: ?x)").as_deref(),
+            rewrite(
+                "(todo ?t)",
+                "(todo ?t text: (option ?x))",
+                "(xyz.todo ?t text: ?x)"
+            ).as_deref(),
             Some("(xyz.todo ?t text: ?x[s])")
         );
     }
@@ -2321,7 +2327,7 @@ mod tests {
     fn it_gives_back_a_part_the_call_left_out_as_the_templates_own_variable() {
         let (call, pattern, template) = (
             one("(task ?mine)"),
-            one("(task ?t title: ?x)"),
+            one("(task ?t title: (option ?x))"),
             one("(xyz.todo ?t text: (:last (:text ?x)))"),
         );
         let became = fill(
@@ -2332,7 +2338,9 @@ mod tests {
         .unwrap();
         let took = matches(&became, &template, Bindings::new()).unwrap();
         assert_eq!(
-            fill(&pattern, &took, "s").unwrap().to_string(),
+            fill(&one("(task ?t title: ?x)"), &took, "s")
+                .unwrap()
+                .to_string(),
             "(task ?mine title: ?x[s])"
         );
     }
@@ -2364,8 +2372,22 @@ mod tests {
         assert!(matches(&one("(f a)"), &pattern, Bindings::new()).is_none());
         assert!(matches(&one("(f a state: :open)"), &pattern, Bindings::new()).is_none());
         assert!(matches(&one("(f a state: :done)"), &pattern, Bindings::new()).is_some());
-        assert!(matches(&one("(f a)"), &one("(f ?x state: ?s)"), Bindings::new()).is_some());
-        assert!(matches(&one("(f a)"), &one("(f ?x state: _)"), Bindings::new()).is_some());
+        // A part of variables has to be there as well, but one written
+        // `(option p)`.
+        assert!(matches(&one("(f a)"), &one("(f ?x state: ?s)"), Bindings::new()).is_none());
+        assert!(matches(&one("(f a)"), &one("(f ?x state: _)"), Bindings::new()).is_none());
+        for pattern in ["(f ?x state: (option ?s))", "(f ?x state: (option _))"] {
+            assert!(matches(&one("(f a)"), &one(pattern), Bindings::new()).is_some());
+            assert!(matches(&one("(f a state: :open)"), &one(pattern), Bindings::new()).is_some());
+        }
+        assert!(
+            matches(
+                &one("(f a state: :open)"),
+                &one("(f ?x state: (option :done))"),
+                Bindings::new()
+            )
+            .is_none()
+        );
     }
 
     /// A repeat fills its template once for each of what its repeating
@@ -2435,26 +2457,31 @@ mod tests {
         assert_eq!(rewrite("(f {:a b})", "(f #{... ?r})", "x"), None);
     }
 
-    /// A set pattern parts a set: a part written alone holds exactly
-    /// one member, `... PATTERN` every member that fits it, and a member
+    /// A set pattern parts a set: a part written alone is one member
+    /// written out, `... PATTERN` every member that fits it, and a member
     /// is in one part only, the most specific it fits, wherever the
     /// parts are written.
     #[test]
     fn it_parts_a_set_by_the_most_specific_part_a_member_fits() {
-        // A pattern that says what a member is takes that one, and the
-        // variable beside it the one other.
+        // A part without `...` is one member written out: one that
+        // holds a variable is refused, and matches nothing.
         for pattern in ["(f #{(assert ?a) ?other})", "(f #{?other (assert ?a)})"] {
             assert_eq!(
-                rewrite("(f #{(retract y) (assert x)})", pattern, "(g ?a ?other)").as_deref(),
-                Some("(g x (retract y))")
-            );
-            // Exactly one member each: two that fit `(assert ?a)` do
-            // not, and neither does a third member.
-            assert_eq!(rewrite("(f #{(assert x) (assert y)})", pattern, "x"), None);
-            assert_eq!(
-                rewrite("(f #{(assert x) (retract y) (retract z)})", pattern, "x"),
+                rewrite("(f #{(retract y) (assert x)})", pattern, "x"),
                 None
             );
+        }
+        // A member written out has to be there, and takes no part's
+        // member.
+        for pattern in [
+            "(f #{(assert x) ... (?op ?y)})",
+            "(f #{... (?op ?y) (assert x)})",
+        ] {
+            assert_eq!(
+                rewrite("(f #{(retract y) (assert x)})", pattern, "(g ... ?y)").as_deref(),
+                Some("(g y)")
+            );
+            assert_eq!(rewrite("(f #{(retract y)})", pattern, "x"), None);
         }
         // `assert` is taken by the part that names it, so the part that
         // takes any operator holds every other member.
@@ -2504,16 +2531,15 @@ mod tests {
         );
     }
 
-    /// `#{?m}` is a set of one member and `#{}` the empty set: neither
-    /// takes the other, nor a set of more.
+    /// `#{a}` is a set of one member and `#{}` the empty set: neither
+    /// takes the other, nor a set of more. `#{?m}` is refused, and
+    /// matches nothing.
     #[test]
     fn it_takes_a_set_of_one_and_the_empty_set_for_what_they_are() {
-        assert_eq!(
-            rewrite("(f #{a})", "(f #{?m})", "(g ?m)").as_deref(),
-            Some("(g a)")
-        );
-        assert_eq!(rewrite("(f #{})", "(f #{?m})", "x"), None);
-        assert_eq!(rewrite("(f #{a b})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{a})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{a})", "(f #{a})", "ok").as_deref(), Some("ok"));
+        assert_eq!(rewrite("(f #{})", "(f #{a})", "x"), None);
+        assert_eq!(rewrite("(f #{a b})", "(f #{a})", "x"), None);
         assert_eq!(rewrite("(f #{})", "(f #{})", "ok").as_deref(), Some("ok"));
         assert_eq!(rewrite("(f #{a})", "(f #{})", "x"), None);
     }
@@ -2525,23 +2551,33 @@ mod tests {
     fn it_matches_nothing_by_a_set_pattern_that_is_refused() {
         use dialog_query::SetPatternError;
         let check = |pattern: &str| parts::check(&one(pattern));
-        // Two parts that take any member.
-        assert_eq!(rewrite("(f #{b a})", "(f #{?p ?q})", "x"), None);
-        assert!(matches!(
-            check("(f #{?p ?q})"),
-            Err(SetPatternError::EqualSpecificity { .. })
-        ));
-        // A first member and the rest: a set has no first member.
-        for pattern in ["(f #{?first ... ?rest})", "(f #{... ?rest ?first})"] {
+        // A part without `...` that holds a variable or a blank: one
+        // member, a first member beside the rest, a member that fits
+        // and the others let through.
+        for pattern in [
+            "(f #{?p})",
+            "(f #{?p ?q})",
+            "(f #{?first ... ?rest})",
+            "(f #{... ?rest ?first})",
+            "(f #{(assert ?a) ...})",
+            "(f #{(assert ?a) (retract ?a)})",
+        ] {
             assert_eq!(rewrite("(f #{b a})", pattern, "x"), None);
+            assert_eq!(rewrite("(f #{(assert a)})", pattern, "x"), None);
             let refused = check(pattern);
             assert!(
-                matches!(&refused, Err(SetPatternError::PartAndRun { .. })),
+                matches!(&refused, Err(SetPatternError::VariablePart { .. })),
                 "{pattern}: {refused:?}"
             );
             let said = refused.unwrap_err().to_string();
-            assert!(said.contains("a set has no first member"), "{said}");
+            assert!(said.contains("collection/member"), "{said}");
         }
+        // Two runs that take any member.
+        assert_eq!(rewrite("(f #{b a})", "(f #{... ?p ... ?q})", "x"), None);
+        assert!(matches!(
+            check("(f #{... ?p ... ?q})"),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
         // Two open maps that one member can fit, neither holding the
         // other.
         for pattern in [
@@ -2558,7 +2594,9 @@ mod tests {
             );
         }
         // Two patterns no member fits both of are accepted.
-        assert_eq!(check("(f #{(assert ?a) (retract ?a)})"), Ok(()));
+        assert_eq!(check("(f #{... (assert ?a) ... (retract ?b)})"), Ok(()));
+        // Two records that differ by a key each has to hold are apart.
+        assert_eq!(check("(f #{... {:a ?x} ... {:b ?y}})"), Ok(()));
         assert_eq!(
             check("(f #{... (assert ?a) ... (?op ?x) ... ?others})"),
             Ok(())
@@ -2566,21 +2604,22 @@ mod tests {
         // A set nested in a pattern is checked too.
         assert!(matches!(
             check("(f [(g {:k #{?p ?q}})])"),
-            Err(SetPatternError::EqualSpecificity { .. })
+            Err(SetPatternError::VariablePart { .. })
         ));
     }
 
-    /// A key a map leaves out, or a named part a call leaves out,
-    /// matches a set or a list that is a rest alone, as the empty one:
-    /// one definition takes `(do {:effect …})` and `(do {:effect …
-    /// :when …})`. Anything else under it has to be there.
+    /// A key a pattern writes has to be in the map, and a named part in
+    /// the call, whatever the pattern under it is; one written
+    /// `(option PATTERN)` may be left out, and what `PATTERN` collects
+    /// under `...` is then nothing: one definition takes `(do {:effect
+    /// …})` and `(do {:effect … :when …})`.
     #[test]
-    fn it_matches_a_key_left_out_as_the_empty_set() {
+    fn it_matches_a_key_left_out_only_where_the_pattern_says_option() {
         let template = "(rule (all ... ?e) ... ?w)";
         for pattern in [
-            "(do {:effect #{... ?e} :when #{... ?w}})",
-            "(do effect: #{... ?e} when: #{... ?w})",
-            "(do effect: #{... ?e} when: [... ?w])",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
+            "(do effect: #{... ?e} when: (option #{... ?w}))",
+            "(do effect: #{... ?e} when: (option [... ?w]))",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x}})", pattern, template).as_deref(),
@@ -2589,23 +2628,56 @@ mod tests {
             );
         }
         for pattern in [
-            "(do {:effect #{... ?e} :when #{... ?w}})",
-            "(do effect: #{... ?e} when: #{... ?w})",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
+            "(do effect: #{... ?e} when: (option #{... ?w}))",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x} :when #{p}})", pattern, template).as_deref(),
                 Some("(rule (all x) p)"),
                 "{pattern}"
             );
+            // What is there has to fit the pattern.
+            assert_eq!(rewrite("(do {:effect #{x} :when 1})", pattern, "x"), None);
+        }
+        // Without the mark the key has to be there, whatever is under
+        // it: a variable, a set of one run, of several, a list.
+        for pattern in [
+            "(do {:effect #{... ?e} :when ?w})",
+            "(do {:effect #{... ?e} :when _})",
+            "(do {:effect #{... ?e} :when #{... ?w}})",
+            "(do {:effect #{... ?e} :when #{... (a ?w)}})",
+            "(do {:effect #{... ?e} :when #{... (a ?w) ... (b ?v)}})",
+            "(do effect: #{... ?e} when: #{... ?w})",
+            "(do effect: #{... ?e} when: [... ?w])",
+            "(do effect: #{... ?e} when: {?k ?v})",
+        ] {
+            assert_eq!(rewrite("(do {:effect #{x}})", pattern, "x"), None, "{pattern}");
+        }
+        // One run and several behave alike under the mark, and so does
+        // a map below the top of a form.
+        for pattern in [
+            "(do {:effect #{... ?e} :when (option #{... (a ?w)})})",
+            "(do {:effect #{... ?e} :when (option #{... (a ?w) ... (b ?v)})})",
+        ] {
+            assert_eq!(
+                rewrite("(do {:effect #{x}})", pattern, "(n [... ?w])").as_deref(),
+                Some("(n [])"),
+                "{pattern}"
+            );
         }
         assert_eq!(
             rewrite(
                 "(m 1 {:a 1})",
-                "(m ?x {:a ?a :b #{... ?b}})",
+                "(m ?x {:a ?a :b (option #{... ?b})})",
                 "(n ?a ... ?b)"
             )
             .as_deref(),
             Some("(n 1)")
+        );
+        assert_eq!(rewrite("(m 1 {:a 1})", "(m ?x {:a ?a :b ?b})", "x"), None);
+        assert_eq!(
+            rewrite("(m 1 {:a 1})", "(m ?x {:a ?a :b #{... ?b}})", "x"),
+            None
         );
         assert_eq!(
             rewrite("(do {:effect #{x}})", "(do effect: ?e when: #{p})", "x"),
@@ -2787,7 +2859,7 @@ mod tests {
         assert_eq!(
             written(
                 "(f #{(p 2) (unless (q 1)) (p 1)})",
-                "(f #{(unless ... ?u) ... ?w})",
+                "(f #{... (unless ?u) ... ?w})",
                 "(g #{... ?w} #{... ?u})"
             ),
             "(g #{(p 1) (p 2)} #{(q 1)})"
@@ -2795,7 +2867,7 @@ mod tests {
         assert_eq!(
             written(
                 "(f #{(p 1) (p 2) (unless (q 1))})",
-                "(f #{(unless ... ?u) ... ?w})",
+                "(f #{... (unless ?u) ... ?w})",
                 "(g #{... ?w} #{... ?u})"
             ),
             "(g #{(p 1) (p 2)} #{(q 1)})"
@@ -2841,10 +2913,10 @@ mod tests {
             "(app/other 1)",
         ];
         for pattern in [
-            "`(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})",
-            "`(app/do {:effect #{... ?others (assert ?fact)} ... ?keys})",
-            "`(app/do {:effect #{... (assert ?fact)} :when #{... ?premise}})",
-            "`(app/do {:effect #{(retract ?one) ...} ... ?keys})",
+            "`(app/do {:effect #{... (assert ?fact) ... ?others} ... ?keys})",
+            "`(app/do {:effect #{... ?others ... (assert ?fact)} ... ?keys})",
+            "`(app/do {:effect #{... (assert ?fact)} :when (option #{... ?premise})})",
+            "`(app/do {:effect #{... (retract ?one) ...} ... ?keys})",
             "`(app/do {:effect #{... ?all}})",
         ] {
             let written = held(pattern);
