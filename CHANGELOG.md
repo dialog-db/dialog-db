@@ -1310,6 +1310,24 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
 
+### A concept that gathers the keys of a collection has each of them
+
+[#1733](https://github.com/dialog-db/dialog-db/pull/1733), for [#1717](https://github.com/dialog-db/dialog-db/issues/1717).
+
+`(concept (?p :z/keys {:n (distinct ?k)}) (?p :z/log {?k ?m}))` left out a key
+where an entity stands under two: of the keys `a` and `b` of one entity it had
+`b` alone. A key that is itself what a field gathers now tells its rows apart.
+
+What this changes for you:
+
+- `(distinct ?k)` and `(count ?k)` of a collection's key, in a concept or a
+  view, have every key, whatever else the premises read. Some answers grow.
+- An entity gathered from the same rows is still there once, and a list a view
+  draws still shows it once.
+
+Why: a view draws an entity under two keys once, so its key does not tell two
+rows apart. Where the key is the value asked for, that dropped it.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
@@ -3293,6 +3311,31 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A cold read waits for fewer round trips: its scans set out at once
+
+[#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
+
+A read of a relation waited to learn whether a rule derives it before it read
+the facts stored for it, which it reads whatever the answer. The scan now sets
+out while that question is on its way. And the size of a range, which the plan
+goes by, is read along both its ends together.
+
+What this changes for you:
+
+- A read on a replica that has yet to fetch what it asks for waits for one or
+  two round trips fewer: 5 where it waited for 6 over three relations and one
+  layer, 2 where it waited for 3 when it reads ahead, and 3 where it waited
+  for 5 for the one entity with two values over three layers. It answers the
+  same.
+- Where no rule derives a relation it reads, it fetches the same blocks. Where
+  one does, the scan that set out may have asked for a few blocks the read
+  does not need: in 8 of 396 reads drawn at random.
+- A read that its reader lets go of no longer keeps the other reads of its
+  query from looking ahead: they held 16 rows ahead where they may hold 256.
+
+Why: the answer decides how the read goes on, and never whether the stored
+facts are read.
+
 ### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
 
 [#1140](https://github.com/dialog-db/dialog-db/pull/1140) (target notation
@@ -3529,6 +3572,27 @@ What this changes for you:
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
 
+### A rule on a cycle reads a concept whatever its fields are called
+
+[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
+
+A read of a concept of several fields answers the rows a stored rule concludes
+of it from itself. A rule is stored without its author's field names, so unless
+they happened to agree with the names asked, those rows were left out.
+
+What this changes for you:
+
+- Such a read answers the rows it left out. The relations of its fields, asked
+  one by one, had them.
+
+Why: a concept is its attributes, not what its fields are called.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
+
 ### Breaking: an attribute on a form that nothing reads is refused
 
 [#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
@@ -3597,27 +3661,6 @@ What this changes for you:
   `dialog.n.h.<hash>/max`, shows another hash.
 
 Why: an identity follows what a thing means, never how it is written.
-
-### A rule on a cycle reads a concept whatever its fields are called
-
-[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
-
-A read of a concept of several fields answers the rows a stored rule concludes
-of it from itself. A rule is stored without its author's field names, so unless
-they happened to agree with the names asked, those rows were left out.
-
-What this changes for you:
-
-- Such a read answers the rows it left out. The relations of its fields, asked
-  one by one, had them.
-
-Why: a concept is its attributes, not what its fields are called.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. Two replicas of
-  different releases may answer such a concept differently until both are
-  upgraded.
 
 ### Breaking: a rule that wraps its own answer again is refused where it is saved
 
