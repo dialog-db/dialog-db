@@ -2765,10 +2765,12 @@ mod tests {
         );
     }
 
-    /// In [`Order::Written`] a set's members are tried in the order
-    /// they stand, and a template's set holds its members in the order
-    /// it is filled, each once; [`Order::Ranked`] puts both in the
-    /// order a stored set is kept in.
+    /// In [`Order::Written`] a template's set holds its members in the
+    /// order it is filled, each once, where [`Order::Ranked`] puts them
+    /// in the order a stored set is kept in. What a run took of a set
+    /// is in the set's own order either way: a set has no order of
+    /// writing to keep, so the same set written another way fills the
+    /// same.
     #[test]
     fn it_keeps_a_set_as_written_in_written_order() {
         let written = |tree: &str, pattern: &str, template: &str| {
@@ -2793,7 +2795,15 @@ mod tests {
                 "(f #{(unless ... ?u) ... ?w})",
                 "(g #{... ?w} #{... ?u})"
             ),
-            "(g #{(p 2) (p 1)} #{(q 1)})"
+            "(g #{(p 1) (p 2)} #{(q 1)})"
+        );
+        assert_eq!(
+            written(
+                "(f #{(p 1) (p 2) (unless (q 1))})",
+                "(f #{(unless ... ?u) ... ?w})",
+                "(g #{... ?w} #{... ?u})"
+            ),
+            "(g #{(p 1) (p 2)} #{(q 1)})"
         );
     }
 

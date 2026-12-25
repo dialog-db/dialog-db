@@ -686,7 +686,6 @@ const GAPS: &[(&str, &str)] = &[
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
     ("own/same/sets/0", SAME_BY_VALUE),
-    ("own/parted/shared-variable-refused/rules", WORDING),
     ("own/parted/map-of-both", PART_HOLDS_A_MAP),
     (
         "own/accepted/call-of-named-parts-beside-a-run",
@@ -1031,6 +1030,20 @@ async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<(
                 "{name} by {eval:?}: {refused:?}"
             );
         }
+        // A variable a part written alone and a run both name.
+        let (_, rules, _) = OWN
+            .iter()
+            .find(|(own, _, _)| *own == "parted/shared-variable-refused")
+            .context("the case parted/shared-variable-refused")?;
+        let refused = Rules::of_by(&trees(rules)?, eval).map(|_| ());
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::SetPattern(_, SetPatternError::SharedVariable { name, .. }))
+                    if name == "a"
+            ),
+            "by {eval:?}: {refused:?}"
+        );
     }
     Ok(())
 }

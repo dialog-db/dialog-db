@@ -915,8 +915,9 @@ Branch `fix/set-pattern-review`, from `30bc2079`, against
   is, which is the order the engine reads a stored set in. A run still
   binds a list (the review's question C2 is the maintainer's). What a
   template makes of the members no part names, `#{... ?rest}` into a set,
-  is now in that order too under today's expander; no test's expectation
-  moved for it.
+  is now in that order too under today's expander; one unit test of the
+  matcher pinned the written order and now pins this one
+  (`it_keeps_a_set_as_written_in_written_order`).
 - **F4, the order of parts by how a value prints.** Parts that have no
   order between them were ordered by `Display` of the part, which writes a
   constant by `Debug`. They are ordered by `set::key`: bytes this module
@@ -950,9 +951,11 @@ Branch `fix/set-pattern-review`, from `30bc2079`, against
   pattern is made, `SetPatternError::SharedVariable`. Not read as "the
   same value in each": a set pattern parts by how its parts are written
   and joins nothing, and the part's value against the run's list held
-  only by accident. A rule about syntax was refused for it already, in
-  other words each way (listed as wording). Two runs that share a
-  variable are left as they were.
+  only by accident. The notation's own pattern refuses it the same
+  (`pattern/parts.rs`), so a rule about syntax is refused with that
+  reason both ways, where each way had words of its own, and a rule of
+  today's expander is refused where it matched nothing. Two runs that
+  share a variable are left as they were.
 - **F9, rules one way accepts and the other refuses.** Not mended. The
   four cases are now cases of `tests/syntax_differential.rs` (`accepted/…`
   and `parted/map-of-both`), listed in its table under reasons 14 and 15,

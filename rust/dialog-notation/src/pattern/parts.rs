@@ -201,6 +201,23 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
         }
     }
     let order = SetPattern::order(&open).map_err(refused)?;
+    // A part written alone binds a variable to what it took of its one
+    // member, a run to what it took of each: one name is not both.
+    for part in parts.iter().filter(|part| !part.run) {
+        let mut named = Vec::new();
+        part.pattern.variables(&mut named);
+        for run in parts.iter().filter(|part| part.run) {
+            let mut also = Vec::new();
+            run.pattern.variables(&mut also);
+            if let Some(name) = named.iter().find(|name| also.contains(name)) {
+                return Err(SetPatternError::SharedVariable {
+                    name: name.clone(),
+                    part: written(part),
+                    run: written(run),
+                });
+            }
+        }
+    }
     Ok(order.into_iter().map(|at| placed[at].0).collect())
 }
 
