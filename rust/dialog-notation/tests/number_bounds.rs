@@ -1,9 +1,10 @@
 //! A comparison meets the number that the claim's type reads, exactly: the
 //! bound `(?v <= 3)` holds of a stored `3.5` under `integer`, which reads
 //! it as `3`, and not under `float` or `any`, and `3.0` bounds as `3` does
-//! (#1174). In a select, a rule, a concept and an `unless`, with the
-//! comparison before and behind the read, under both cardinalities, asked
-//! anew and kept live.
+//! (#1174). In a select, a rule, a concept and an `unless`, under both
+//! cardinalities, asked anew and kept live. A rule is asked with the
+//! comparison before the read as well; the first form of a select may be
+//! its head, so none begins with a comparison.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -11,6 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
+use dialog_notation::live::Live;
 
 #[path = "support/session.rs"]
 mod session;
@@ -106,7 +108,6 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
             );
             for (select, expected) in [
                 (format!("(select {is} {test})"), &met),
-                (format!("(select {test} {is})"), &met),
                 (format!("(select {is} (unless {test}))"), &unmet),
                 (format!("(select (?p :o/r{name} true))"), &met),
                 (format!("(select (?p :o/s{name} true))"), &met),
@@ -121,12 +122,15 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
     let (_, said) = notebook.submit(&document).await.context("the rules")?;
     assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
 
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     let mut live = Vec::new();
     for (select, expected) in &asked {
         let query = notebook.select(select).with_context(|| select.clone())?;
-        let mut held = notebook.branch.subscribe(query.select.clone());
+        // Keeps the rule that a select of facts is reported by in place.
+        let standing = Live::over(stack.clone()).standing(&query)?;
+        let mut held = stack.subscription(query.select.clone());
         held.poll(&notebook.operator).await?;
-        live.push((select, expected, held));
+        live.push((select, expected, held, standing));
     }
     for (at, (number, _)) in STORED.iter().enumerate() {
         notebook
@@ -135,7 +139,7 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
     }
 
     let mut wrong = Vec::new();
-    for (select, expected, mut held) in live {
+    for (select, expected, mut held, _standing) in live {
         let found = entities(&notebook.submit(select).await?.0);
         if found != *expected {
             wrong.push(format!("{word}: {select}: {found:?}, not {expected:?}"));

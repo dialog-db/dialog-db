@@ -1488,8 +1488,9 @@ impl AttributeQueryAll {
                 // pushes nothing (the residual comparison filters every row
                 // of that type anyway).
                 //
-                // A kind reading its numbers through a sized float reads
-                // many stored numbers as one, so a bound on what it reads
+                // A kind reading its numbers through a float, sized or not,
+                // reads many stored numbers as one (`float` reads 2^53 + 1
+                // as 2^53), so a bound on what it reads
                 // is pushed as the range of stored numbers that read on
                 // its side of the bound ([`widened`]), and the row filter
                 // (the comparison, or the pin `admit` checks) decides.
@@ -1500,7 +1501,7 @@ impl AttributeQueryAll {
                     && let Some((data_type, across)) =
                         pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
-                    let view = kind.float_view();
+                    let view = kind.literal_reading();
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
                         let Some(value) =
@@ -1644,12 +1645,12 @@ fn pins(is: &Term<Any>) -> bool {
     } if kind.pinned().is_some())
 }
 
-/// The bound on stored numbers a bound on what `view`, a sized float,
-/// reads stands for: `bound` read as `view`'s nearest value `c`, then the
+/// The bound on stored numbers a bound on what `view`, a float, sized or
+/// not, reads stands for: `bound` read as `view`'s nearest value `c`, then the
 /// midpoint between `c` and its neighbour on the far side of the bound,
 /// admitted where it rounds to `c` (ties go to the even one). Every stored
 /// number reading on `c`'s side of the bound lies within it, and a number
-/// past it reads as the neighbour. `float:64` has no midpoint among the
+/// past it reads as the neighbour. A float of 64 bits has no midpoint among the
 /// stored numbers, so its neighbour bounds it, admitted. `None` where the
 /// bound is no finite number of `view`: nothing is pushed, and the row
 /// filter decides alone.
