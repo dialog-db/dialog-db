@@ -50,6 +50,7 @@ use futures_util::TryStreamExt as _;
 
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::query::fixpoint::bind_changed;
 use crate::concept::query::{ConceptQuery, read_within};
 use crate::corpus::{CorpusRelation, Fact};
 use crate::error::EvaluationError;
@@ -811,32 +812,14 @@ where
                 }
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    the.as_constant(),
-                    the.name(),
-                    attribute,
-                ) {
+                if !bind_changed(&mut matched, &mut scope, the, attribute) {
                     continue;
                 }
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    of.as_constant(),
-                    of.name(),
-                    Value::Entity(fact.of.clone()),
-                ) {
+                if !bind_changed(&mut matched, &mut scope, of, Value::Entity(fact.of.clone())) {
                     continue;
                 }
                 if matches!(bind, Bind::Exact { .. })
-                    && !bind_slot(
-                        &mut matched,
-                        &mut scope,
-                        is.as_constant(),
-                        is.name(),
-                        fact.is.clone(),
-                    )
+                    && !bind_changed(&mut matched, &mut scope, is, fact.is.clone())
                 {
                     continue;
                 }
@@ -870,11 +853,10 @@ where
                 for entity in entities {
                     let mut matched = Match::new();
                     let mut scope = Environment::new();
-                    if !bind_slot(
+                    if !bind_changed(
                         &mut matched,
                         &mut scope,
-                        this.as_constant(),
-                        this.name(),
+                        this,
                         Value::Entity(entity.clone()),
                     ) {
                         continue;
@@ -912,13 +894,7 @@ where
             for entity in entities {
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
-                if !bind_slot(
-                    &mut matched,
-                    &mut scope,
-                    of.as_constant(),
-                    of.name(),
-                    Value::Entity(entity.clone()),
-                ) {
+                if !bind_changed(&mut matched, &mut scope, of, Value::Entity(entity.clone())) {
                     continue;
                 }
                 for side in &sides {
@@ -1281,32 +1257,6 @@ fn reads_many(premise: &Premise) -> bool {
             query.query().cardinality() == Cardinality::Many
         }
         _ => false,
-    }
-}
-
-/// Bind one premise slot from a changed value. A constant slot
-/// filters (the fact must match it); a named variable binds; a
-/// blank slot matches anything. Returns `false` when the fact
-/// cannot match the slot.
-fn bind_slot(
-    matched: &mut Match,
-    scope: &mut Environment,
-    constant: Option<&Value>,
-    name: Option<&str>,
-    value: Value,
-) -> bool {
-    if let Some(expected) = constant {
-        return *expected == value;
-    }
-    match name {
-        Some(name) => {
-            if matched.bind(&Term::<Any>::var(name), value).is_err() {
-                return false;
-            }
-            scope.add(name);
-            true
-        }
-        None => true,
     }
 }
 

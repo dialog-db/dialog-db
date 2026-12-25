@@ -635,12 +635,27 @@ where
     }
 }
 
+// The bench env fetches nothing: all it reads is at hand.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Selector<Constrained>) -> bool {
+        true
+    }
+}
+
 // Preload hints have no listener in the bench env: refuse them so the
 // measured read counts stay exactly the demand reads.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::Preload> for JoinEnv<'_, Env> {
     async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
         false
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Lookahead> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+        dialog_corpus::Outlook::default()
     }
 }
 

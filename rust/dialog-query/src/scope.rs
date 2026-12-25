@@ -12,7 +12,7 @@
 //! content-addressed loads for resolver premises (tree nodes through
 //! [`archive::Load`], spilled values through [`blob::Load`]), and
 //! advisory replication hints ([`Preload`]) for ranges evaluation
-//! expects to need. It also holds what evaluation keeps between
+//! expects to need, taken as [`Lookahead`] says. It also holds what evaluation keeps between
 //! queries ([`Holds`]): the outputs of formulas that ask to be cached.
 //! `Scope` names that bundle once so premise evaluation signatures stay
 //! stable as effects are added.
@@ -20,7 +20,7 @@
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Estimate, Preload, Select, SelectIn};
+use dialog_corpus::{AtHand, Estimate, Lookahead, Preload, Select, SelectIn};
 use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
@@ -50,7 +50,9 @@ pub trait Scope<'a>:
     + ConditionalSync
     + Provider<blob::Load>
     + Provider<Preload>
+    + Provider<Lookahead>
     + Provider<Estimate>
+    + Provider<AtHand>
     + BodyMemo
     + Holds
     + ConditionalSync
@@ -73,7 +75,9 @@ impl<'a, T> Scope<'a> for T where
         + ConditionalSync
         + Provider<blob::Load>
         + Provider<Preload>
+        + Provider<Lookahead>
         + Provider<Estimate>
+        + Provider<AtHand>
         + BodyMemo
         + Holds
         + ConditionalSync
