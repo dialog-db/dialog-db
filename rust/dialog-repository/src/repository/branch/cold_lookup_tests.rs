@@ -410,3 +410,148 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
     }
     Ok(())
 }
+
+/// How a commit writes a number: itself, or by an effect of a command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    Commit,
+    Effect,
+}
+
+/// The round trips of a commit that writes `is` through an `integer` field
+/// into the cells of `writes` entities, each of which holds 4.3 in each of
+/// `layers` layers, into the last of them.
+async fn number_trips(
+    way: Way,
+    is: i64,
+    writes: usize,
+    layers: usize,
+    order: Order,
+) -> Result<Vec<usize>> {
+    let layers: Vec<Entity> = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?]
+        .into_iter()
+        .take(layers)
+        .collect();
+    let into = layers.last().context("a layer")?.clone();
+    let field = json!({ "with": { "score": {
+        "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
+    } } });
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let effect: InduceDescriptor = serde_json::from_value(json!({
+        "when": [
+            {
+                "assert": { "with": { "target": {
+                    "the": "cell.copy/target", "as": "entity:", "in": "channel:"
+                } } },
+                "where": { "this": { "?": {} }, "target": var("target") }
+            },
+            {
+                "assert": { "with": { "value": {
+                    "the": "cell/state", "as": "text:", "cardinality": "many"
+                } } },
+                "where": { "this": var("held"), "value": "held" }
+            },
+        ],
+        "induce": { "assert": [{
+            "attribute": {
+                "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
+            },
+            "of": var("held"),
+            "is": is
+        }] }
+    }))?;
+    let effect = effect.compile()?;
+    let (env, branch) = replica_of(async |upstream, operator| {
+        let declared = &layers[1..];
+        upstream
+            .transact(|mut transaction| {
+                for layer in declared {
+                    transaction =
+                        transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                }
+                async move { Ok::<_, CommitError>(transaction) }
+            })
+            .perform(operator)
+            .await?;
+        upstream.refresh(operator).await?;
+        let stack = upstream.stack().perform(operator).await?;
+        for layer in &layers {
+            let mut transaction = stack.transaction();
+            for at in 0..ENTITIES {
+                let of: Entity = entity(at).parse()?;
+                let score = the!("p/score")
+                    .of(of.clone())
+                    .is(4.3f64)
+                    .cardinality(dialog_query::Cardinality::One);
+                transaction = transaction.assert(score.at(layer.clone()));
+                if *layer == layers[0] && at < writes {
+                    transaction =
+                        transaction.assert(the!("cell/state").of(of).is("held".to_string()));
+                }
+            }
+            if *layer == layers[0] {
+                transaction = transaction.assert(&effect);
+            }
+            transaction.commit().publish().perform(operator).await?;
+        }
+        Ok(())
+    })
+    .await?;
+    let stack = branch.stack().perform(&env).await?;
+    let mut transaction = stack.transaction();
+    match way {
+        Way::Commit => {
+            let concept: ConceptDescriptor = serde_json::from_value(field)?;
+            for at in 0..writes {
+                let write = concept
+                    .edit(entity(at).parse()?)
+                    .with("score", is)
+                    .build()?;
+                transaction = transaction.assert(write);
+            }
+        }
+        Way::Effect => {
+            transaction = transaction.dispatch(AttributeStatement {
+                the: Relation::from("cell.copy/target".parse::<CorpusRelation>()?),
+                of: "id:command".parse()?,
+                is: Value::Entity("id:log".parse()?),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            });
+        }
+    }
+    let commit = transaction.commit().publish().perform(&env);
+    let (committed, rounds) = env.rounds(order, commit).await;
+    committed?;
+    Ok(rounds)
+}
+
+/// A number is compared through the type it is written through with the
+/// claims the write reads anyway. Replacing a 4.3 with a 5 takes the round
+/// trips it took when a write was compared by the number stored, and so did
+/// writing a 4, which now changes nothing and takes fewer.
+#[dialog_common::test]
+async fn it_writes_a_number_through_its_type_in_no_more_trips() -> Result<()> {
+    // The writes, the layers, and the trips of a 4 and of a 5.
+    for (way, writes, layers, held, replaced) in [
+        (Way::Commit, 1, 1, 2, 3),
+        (Way::Commit, HELD, 1, 2, 4),
+        (Way::Commit, 1, 3, 2, 6),
+        (Way::Commit, HELD, 3, 2, 8),
+        (Way::Effect, 1, 1, 3, 4),
+        (Way::Effect, HELD, 1, 5, 7),
+        (Way::Effect, 1, 3, 4, 7),
+        (Way::Effect, HELD, 3, 7, 12),
+    ] {
+        for (is, trips) in [(4, held), (5, replaced)] {
+            for order in Order::ALL {
+                let rounds = number_trips(way, is, writes, layers, order).await?;
+                assert_eq!(
+                    rounds.len(),
+                    trips,
+                    "{way:?} of {writes} {is}s in {layers} layers, {order:?}: {rounds:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
