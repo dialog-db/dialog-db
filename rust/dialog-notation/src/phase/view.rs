@@ -1587,6 +1587,45 @@ fn mixed(
             break;
         }
     }
+    // A quotient reads its operands as floats, so nothing it reads gives
+    // them a type: one no fact, formula or number written out types is read
+    // as `any`, whether or not its relation is claimed (#1719). One a
+    // premise types itself, `(natural ?n)`, is of that type.
+    let mut typed = BTreeSet::new();
+    for premise in premises {
+        typed_numbers(premise, &mut typed);
+    }
+    let typed: BTreeSet<String> = typed.iter().map(|name| class_of(&root, name)).collect();
+    let mut found = Vec::new();
+    for (formula, written) in formulas {
+        let Some((input, "math/quotient", _)) = formula_parts(formula) else {
+            continue;
+        };
+        let terms: Vec<&Syntax> = operands(input)
+            .into_iter()
+            .map(|(_, operand)| operand)
+            .collect();
+        for reads in choices(&terms, |variable| {
+            read(variable, &inferred)
+                .into_iter()
+                .map(|read| match read {
+                    Read::Open if !typed.contains(&class_of(&root, variable)) => {
+                        Read::Many(vec!["any".into()])
+                    }
+                    read => read,
+                })
+                .collect()
+        }) {
+            if let Err(mismatch) = shape(formula, &reads) {
+                found.push(((*written).clone(), mismatch));
+            }
+        }
+    }
+    if let Some((at, mismatch, quoted)) = refused(found, |mismatch| {
+        (mismatch.unnamed.clone(), mismatch.convert.clone())
+    }) {
+        return Some((at, mismatch.refusal(&quoted)));
+    }
     // What arithmetic makes, written into a field of a number type, is of
     // that type: a natural sum is no integer, and a `natural8` sum no
     // natural (the maintainer, 2026-12-16: "if it contradicts we raise it
@@ -1650,6 +1689,34 @@ fn mixed(
         )
     })?;
     Some((at, write.refusal(quoted.named)))
+}
+
+/// Into `found`, each variable `tree` writes a number type of, wherever in
+/// it, `{:k (natural ?n)}`.
+fn typed_numbers(tree: &Syntax, found: &mut BTreeSet<String>) {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if let (Syntax::Reference(word), [Syntax::Variable(name)]) =
+                (operator.as_ref(), operand.items.as_slice())
+                && super::claim::number(word)
+            {
+                found.insert(name.clone());
+            }
+            let terms = operand.terms.iter().map(|(_, term)| term);
+            for part in operand.items.iter().chain(terms) {
+                typed_numbers(part, found);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, held) in entries {
+                typed_numbers(key, found);
+                typed_numbers(held, found);
+            }
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|item| typed_numbers(item, found)),
+        Syntax::Said(form, _) => typed_numbers(form, found),
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+    }
 }
 
 /// What arithmetic makes that nothing reads ([`mixed`]).

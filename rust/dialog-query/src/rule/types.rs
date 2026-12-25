@@ -322,6 +322,8 @@ impl TypeEnv {
                 if let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is)
                     && let (Some(a), Some(b)) = (this.name(), is.name())
                     && a != b
+                    && !Self::reads_as_float(this)
+                    && !Self::reads_as_float(is)
                 {
                     let va = ctx.var_for_name(a);
                     let vb = ctx.var_for_name(b);
@@ -675,6 +677,12 @@ impl TypeEnv {
             Self::settle_signed(ctx, signed)?;
         }
         Ok(())
+    }
+
+    /// Whether `term` is a variable that reads the value it is set equal to
+    /// as a float ([`Primitive::FRACTIONAL`]).
+    fn reads_as_float(term: &Term<Any>) -> bool {
+        term.kind() == Some(Kind::Primitive(Primitive::FRACTIONAL))
     }
 
     /// What two variables set equal are both read as, or `None` where they

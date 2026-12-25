@@ -44,10 +44,9 @@ pub trait SchemeBound {
 ///
 /// Arithmetic is *fallible*: `None` means "no value of this type is
 /// the result" — a mixed-type pair (on [`Numeric`]), an integer
-/// overflow, or an integer division/remainder by zero. A formula
-/// computing over a `Number` turns `None` into zero output rows.
-/// Floating point follows IEEE-754 and is total (division by zero
-/// is infinity, not `None`).
+/// overflow, a division by zero, or an integer remainder by zero. A
+/// formula computing over a `Number` turns `None` into zero output rows.
+/// Other floating point follows IEEE-754 and is total.
 pub trait Number:
     SchemeBound
     + Scalar
@@ -80,7 +79,7 @@ pub trait Number:
     fn truncate(self) -> Option<i128>;
     /// Multiplication; `None` on overflow or mixed types.
     fn multiply(self, other: Self) -> Option<Self>;
-    /// Division; `None` on division by zero (integers), overflow, or
+    /// Division; `None` on division by zero, of any type, overflow, or
     /// mixed types.
     fn divide(self, other: Self) -> Option<Self>;
     /// Remainder; `None` on a zero divisor (integers), overflow, or
@@ -177,7 +176,7 @@ impl Number for f64 {
         Some(self * other)
     }
     fn divide(self, other: Self) -> Option<Self> {
-        Some(self / other)
+        (other != 0.0).then(|| self / other)
     }
     fn remainder(self, other: Self) -> Option<Self> {
         Some(self % other)
@@ -477,7 +476,7 @@ impl Number for Numeric {
     }
     fn divide(self, other: Self) -> Option<Self> {
         self.binary(other, u128::checked_div, i128::checked_div, |a, b| {
-            Some(a / b)
+            a.divide(b)
         })
     }
     fn remainder(self, other: Self) -> Option<Self> {
@@ -503,7 +502,8 @@ mod tests {
     }
 
     /// NaN is not a value, so a float operation whose IEEE result is
-    /// NaN has no result, where one producing an infinity has.
+    /// NaN has no result, where one producing an infinity has. A division
+    /// by zero has none, as one of whole numbers has none.
     #[dialog_common::test]
     fn it_yields_no_nan() {
         assert_eq!(Numeric::Float(0.0).divide(Numeric::Float(0.0)), None);
@@ -512,9 +512,18 @@ mod tests {
             None
         );
         assert_eq!(
-            Numeric::Float(1.0).divide(Numeric::Float(0.0)),
+            Numeric::Float(f64::MAX).add(Numeric::Float(f64::MAX)),
             Some(Numeric::Float(f64::INFINITY))
         );
+        for zero in [
+            Numeric::Float(0.0),
+            Numeric::Float(-0.0),
+            Numeric::UnsignedInt(0),
+            Numeric::SignedInt(0),
+        ] {
+            assert_eq!(Numeric::Float(1.0).divide(zero), None);
+            assert_eq!(Numeric::UnsignedInt(1).divide(zero), None);
+        }
     }
 
     /// A whole number and a float compute as floats, whichever side
