@@ -7,6 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Error, check};
 
 #[path = "support/session.rs"]
@@ -14,8 +15,7 @@ mod session;
 use session::{Notebook, renderers};
 
 /// `c:1` has six values, a text of six, a greatest number of six and each
-/// number six. `c:2` has two
-/// values, a text of two and each number three.
+/// number six. `c:2` has two values, a text of two and each number three.
 const FACTS: &str = r#"
 (claim (:c/n natural) :fm.c/n) (claim (:c/i integer) :fm.c/i)
 (claim (:c/j integer8) :fm.c/j) (claim (:c/f float) :fm.c/f)
@@ -174,9 +174,24 @@ async fn it_equals_a_stored_number_of_its_value() -> Result<()> {
     Ok(())
 }
 
+/// `answers` without the number type a refusal says the premises read.
+fn but_for_its_type(answers: &[String]) -> Vec<String> {
+    let refused = |answer: &String| {
+        let (before, after) = answer.split_once("which its premises read as ")?;
+        let (read, after) = after.split_once(", ")?;
+        let after = after.replace(&format!("no {read} is"), "no number is");
+        Some(format!("{before}{after}"))
+    };
+    let answers = answers.iter();
+    answers
+        .map(|answer| refused(answer).unwrap_or_else(|| answer.clone()))
+        .collect()
+}
+
 /// A number a premise makes and another reads is written as a natural read
-/// in its place is: by the same claims, as the same value, and refused in the
-/// same words.
+/// in its place is: by the same claims, as the same value, and refused for
+/// the same reason whatever the order. Read as two types, the refusal names
+/// one of them, which need not be the same.
 #[dialog_common::test]
 async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
     let mut wrong = Vec::new();
@@ -211,7 +226,8 @@ async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
             let expected = written(&["(?c :c/k %)"]).await?;
             for (made, makes) in MADE {
                 let found = written(makes).await?;
-                if found != expected {
+                // One answer in every order, words and all.
+                if found.len() != 1 || but_for_its_type(&found) != but_for_its_type(&expected) {
                     wrong.push(format!(
                         "{made} | {read} | {claim} | {found:?}, not {expected:?}"
                     ));
@@ -220,6 +236,52 @@ async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// A standing select, and one of what a rule derives, follow both numbers:
+/// a value more takes the count past the stored number, and the row away, and
+/// the stored number written anew brings it back.
+#[dialog_common::test]
+async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
+    for (read, seven) in [("n", "7"), ("i", "7"), ("f", "7.0"), ("a", "7")] {
+        let mut notebook = Notebook::open_with(renderers()).await?;
+        notebook.submit(FACTS).await?;
+        let premises = format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* (count ?n))");
+        notebook
+            .submit(&format!(
+                "(claim (:out/d text) :fm.out/d) (deduce (?c :out/d ?l) {premises})"
+            ))
+            .await?;
+        let live = Live::new(notebook.branch.clone());
+        let env = notebook.operator.clone();
+        for select in [
+            format!("(select {premises})"),
+            "(select (?c :out/d ?l))".into(),
+        ] {
+            let mut standing = live.standing(notebook.select(&select)?)?;
+            let mut rows = Vec::new();
+            let first = standing.poll(&env).await?;
+            rows.push(first.map(|rows| rows.len()));
+            for write in [
+                r#"(assert (c:1 :c/s* "more"))"#.to_string(),
+                format!("(assert (c:1 :c/{read} {seven}))"),
+                format!(
+                    r#"(retract (c:1 :c/s* "more")) (assert (c:1 :c/{read} {}))"#,
+                    seven.replace('7', "6")
+                ),
+            ] {
+                notebook.submit(&write).await?;
+                rows.push(standing.poll(&env).await?.map(|rows| rows.len()));
+            }
+            // What the last write leaves is one row, as before it.
+            assert_eq!(rows[..3], [Some(1), Some(0), Some(1)], "{read}: {select}");
+            assert!(
+                matches!(rows[3], None | Some(1)),
+                "{read}: {select}: {rows:?}"
+            );
+        }
+    }
     Ok(())
 }
 
