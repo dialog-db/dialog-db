@@ -39,6 +39,13 @@
 //!   isn't yet supported end-to-end through the index; the bytes are
 //!   opaque to the query layer either way.)
 //!
+//! A rule about syntax is stored under the same attributes, its
+//! `dialog.rule/source` a composite, the definition itself, under an entity
+//! `deduce:<version>:<reference>`, with `dialog.rule/operator` `is`
+//! `operator:<name>` for each operator it reads forms of
+//! (`dialog_query::definition::syntax`). No query runs one: a compile reads
+//! them ([`syntax`]).
+//!
 //! These names are a dialog-repository convention (like
 //! `dialog.session/*`).
 //!
@@ -60,6 +67,7 @@ pub(crate) mod error;
 pub(crate) mod graph;
 pub(crate) mod layer_names;
 pub(crate) mod source;
+pub(crate) mod syntax;
 
 use crate::report::Entry;
 
@@ -101,7 +109,7 @@ use graph::{RuleEdit, RuleGraph, RulesAt};
 // caches, and dispatch probing.
 pub(crate) use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
-    quarantined_attr, reads_attr, source_attr,
+    operator_attr, quarantined_attr, reads_attr, source_attr,
 };
 
 /// Whether facts of `the` are rule facts: every `dialog.rule/*` attribute
