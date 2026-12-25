@@ -4882,6 +4882,25 @@ What this changes for you:
 
 Why: a peer opened twice under one name has to act with one key.
 
+### A rule built in Rust has a primitive form
+
+[#1697](https://github.com/dialog-db/dialog-db/pull/1697), for
+[#1665](https://github.com/dialog-db/dialog-db/issues/1665).
+
+`Definition::try_from(&rule)` gives the primitive form of a `DeductiveRule` or
+an `InductiveRule`, whichever way it was built: `Query::rule`, the derive
+macros, premises and writes, or the notation.
+
+What this changes for you:
+
+- `dialog_query::definition` has two new errors, `BuildError` and `Unsayable`.
+  A rule that says what the grammar does not have is refused by a `BuildError`
+  that names the premise or the write.
+- No stored rule, identity or answer changes: nothing calls it yet.
+
+Why: a rule is to be stored in its primitive form, and one built in Rust needs
+the same form as one written in the notation.
+
 ### Fields over one relation each read every value a rule derives for it
 
 [#1290](https://github.com/dialog-db/dialog-db/pull/1290), which fixes
