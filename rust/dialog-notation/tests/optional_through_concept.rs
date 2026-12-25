@@ -539,3 +539,41 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
     }
     Ok(())
 }
+
+/// A rule that names a member that may be missing and concludes without it
+/// keeps the record that lacks it, as a select of the same read does, over a
+/// relation of one value and of many. A member of another type is no such
+/// record to either.
+#[dialog_common::test]
+async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<()> {
+    for relation in [":c/a", ":c/a*"] {
+        for members in [
+            "{:n ?v :m (option (text ?w))}",
+            "{:n ?v :m (option ?w)}",
+            "{:n (integer ?v) :m (option (text ?w))}",
+        ] {
+            let mut notebook = Notebook::open().await?;
+            let read = format!("(?x {relation} {members})");
+            notebook
+                .submit(&format!(
+                    "(claim (:c/a any) :xyz.c/a)
+                     (claim (:c/a* any) {{:the :xyz.c/many :cardinality :many}})
+                     (claim (:o/v* any) {{:the :xyz.o/v :cardinality :many}})
+                     (assert (c:1 {relation} {{:n 2}}))
+                     (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
+                     (assert (c:3 {relation} {{:n 4 :m :k}}))
+                     (deduce (?x :o/v* ?v) {read})"
+                ))
+                .await?;
+            let another = members.contains("(option ?w)");
+            let mut expected = vec!["(c:1 :o/v* 2)", "(c:2 :o/v* 3)"];
+            expected.extend(another.then_some("(c:3 :o/v* 4)"));
+            let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+            rows.sort();
+            assert_eq!(rows, expected, "{read}");
+            let selected = notebook.submit(&format!("(select {read})")).await?.0;
+            assert_eq!(selected.len(), expected.len(), "{read}: {selected:?}");
+        }
+    }
+    Ok(())
+}
