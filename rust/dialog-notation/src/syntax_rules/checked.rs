@@ -32,8 +32,8 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// for.
 ///
 /// 1. The rules about syntax of the text are told from its other forms.
-///    A `concept` is the `deduce` it stands for. A `deduce` is one where it holds syntax after a backtick or names
-///    one of the notation's relations of syntax, `:syntax/…`, and where
+///    A `concept` is the `deduce` it stands for. A `deduce` is one where
+///    it names one of the notation's relations of syntax, `:syntax/…`, and where
 ///    it concludes a relation that such a rule reads. A `claim` is
 ///    theirs where it claims a relation that one of them concludes.
 /// 2. The rules are lowered, checked and compiled ([`Rules`]), with

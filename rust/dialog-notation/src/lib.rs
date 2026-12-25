@@ -1073,7 +1073,15 @@ pub enum Error {
     /// Rules about syntax that are each fine cannot be evaluated together:
     /// the places of those rules among the forms they were read from, what
     /// each is called, and why. Without any one of them the others can be.
-    #[error("the rules {rules} cannot be evaluated together: {2}", rules = .1.join(" and "))]
+    #[error(
+        "the rules {rules} cannot be evaluated together: {2}",
+        rules = .0
+            .iter()
+            .zip(.1)
+            .map(|(place, rule)| format!("`{rule}` (form {})", place + 1))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )]
     Together(Vec<usize>, Vec<String>, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.

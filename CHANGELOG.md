@@ -85,10 +85,11 @@ What this changes for you:
   (`Error::Cycle`).
 - Once a written form is given several expansions, all it comes to is counted
   together at every step against the size it may grow to (`Error::Endless`).
-- New: rules that are each fine and cannot be evaluated together, one reading
-  under `unless` or gathering what another concludes and that one reading what
-  it concludes in turn, are refused where they are read, `Error::Together`,
-  with their places among the forms given. They were read, and every round a
+- New: rules that are each fine and cannot be evaluated together are refused
+  where they are read, `Error::Together`, with the places of no more rules
+  than it takes: rules that read what they conclude in a circle, one of them
+  under `unless` or by gathering it, or two of them giving one relation values
+  of different types. They were read, and every round a
   form of theirs started failed.
 - A rule about syntax may be written as a `concept`: it is the `deduce` the
   notation makes of it, and one rule with it.

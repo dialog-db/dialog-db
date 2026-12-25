@@ -350,6 +350,32 @@ fn compile(
     Ok(rules)
 }
 
+/// Whether the engine may leave one of `read` out where it takes them all
+/// ([`together`]): some of them read what they conclude in a circle, where
+/// the engine wants one type of each relation too. No other set has a rule
+/// left out of it, and asking the engine costs a good part of what reading
+/// the rules does.
+fn may_part(read: &[lower::Read], kept: &Kept) -> bool {
+    // A rule that reads nothing the rules left conclude is on no circle.
+    let mut left: Vec<&lower::Read> = read.iter().collect();
+    loop {
+        let concluded: BTreeSet<&str> = left
+            .iter()
+            .flat_map(|rule| &rule.concludes)
+            .flat_map(|relation| kept.attributes(relation))
+            .collect();
+        let before = left.len();
+        left.retain(|rule| {
+            rule.reads()
+                .flat_map(|relation| kept.attributes(relation))
+                .any(|the| concluded.contains(the))
+        });
+        if left.len() == before {
+            return !left.is_empty();
+        }
+    }
+}
+
 /// The rules about syntax, by their places in `read`, that the engine
 /// cannot evaluate together, and why; `None` where it can evaluate them
 /// all. `rules` are the ordinary rules they are compiled to.
@@ -367,58 +393,71 @@ fn together(
     kept: &Kept,
     laid: &Laid,
 ) -> Result<Option<(Vec<usize>, String)>, Error> {
-    let failed = |error| {
-        refused(
-            "the rules, asked whether they can be evaluated together",
-            error,
-        )
-    };
-    let mut registry = RuleRegistry::new();
-    for (_, rule) in rules {
-        registry.register(rule.clone()).map_err(failed)?;
+    if !may_part(read, kept) {
+        return Ok(None);
     }
-    let analysis = registry.analysis().map_err(failed)?;
-    let Some(aside) = analysis.quarantined().first() else {
+    // What the engine leaves out of the rules about syntax `of` alone.
+    let aside = |of: &dyn Fn(usize) -> bool| -> Result<Option<QuarantineReason>, Error> {
+        let failed = |error| {
+            refused(
+                "the rules, asked whether they can be evaluated together",
+                error,
+            )
+        };
+        let mut registry = RuleRegistry::new();
+        for (at, rule) in rules {
+            if laid.owners.get(at).is_none_or(|owner| of(*owner)) {
+                registry.register(rule.clone()).map_err(failed)?;
+            }
+        }
+        let analysis = registry.analysis().map_err(failed)?;
+        Ok(analysis
+            .quarantined()
+            .first()
+            .map(|aside| aside.reason.clone()))
+    };
+    let Some(reason) = aside(&|_| true)? else {
         return Ok(None);
     };
-    let owner = rules
-        .iter()
-        .find(|(_, rule)| rule.this() == aside.rule)
-        .and_then(|(at, _)| laid.owners.get(at).copied());
-    let (among, why) = match &aside.reason {
-        QuarantineReason::Cycle { cycle, .. } => {
-            let on = |relation: &String| {
-                kept.attributes(relation).into_iter().any(|the| {
-                    cycle
-                        .iter()
-                        .any(|node| node.as_str().strip_prefix("on:") == Some(the))
-                })
-            };
-            let among: Vec<usize> = (0..read.len())
-                .filter(|rule| {
-                    read[*rule].concludes.iter().any(on)
-                        && read[*rule]
-                            .reads()
-                            .any(|relation| on(&relation.to_string()))
-                })
-                .collect();
+    let (relations, why): (Vec<&str>, String) = match &reason {
+        QuarantineReason::Cycle { cycle, .. } => (
+            cycle
+                .iter()
+                .filter_map(|node| node.as_str().strip_prefix("on:"))
+                .collect(),
+            "each reads what another concludes, one of them to say it is not so or to gather all \
+             of it, which is settled only once every rule has answered"
+                .to_string(),
+        ),
+        QuarantineReason::TypedRecursion { relation, .. } => {
+            let relation = relation.as_str();
+            let relation = relation.strip_prefix("on:").unwrap_or(relation);
             (
-                among,
-                "each reads what another concludes, one of them to say it is not so or to \
-                 gather all of it, which is settled only once every rule has answered"
-                    .to_string(),
+                vec![relation],
+                format!("they give the values of :{relation} different types"),
             )
         }
-        QuarantineReason::TypedRecursion { relation, .. } => (
-            Vec::new(),
-            format!("they give the values of {relation} different types"),
-        ),
     };
-    let among = match among.is_empty() {
-        true => owner.into_iter().collect(),
-        false => among,
-    };
-    Ok(Some((among, why)))
+    // Of the rules that conclude one of those relations, no more than it
+    // takes: a rule the others fail without is not of the cause.
+    let mut among: BTreeSet<usize> = (0..read.len())
+        .filter(|rule| {
+            read[*rule]
+                .concludes
+                .iter()
+                .flat_map(|relation| kept.attributes(relation))
+                .any(|the| relations.contains(&the))
+        })
+        .collect();
+    if aside(&|rule| among.contains(&rule))?.is_none() {
+        among = (0..read.len()).collect();
+    }
+    for rule in among.clone() {
+        if aside(&|other| other != rule && among.contains(&other))?.is_some() {
+            among.remove(&rule);
+        }
+    }
+    Ok(Some((among.into_iter().collect(), why)))
 }
 
 /// Whether the notation made `rule` beside a rule it compiled, of a fold
@@ -1051,12 +1090,10 @@ impl Rules {
         }
 
         if let Some((aside, why)) = together(&rules, &read, kept, &laid)? {
-            let named = |rule: &usize| match &read[*rule].name {
-                Some(name) => format!("`{name}`"),
-                None => format!(
-                    "`{}`",
-                    read[*rule].concludes.first().map_or("rule", String::as_str)
-                ),
+            let named = |rule: &usize| {
+                let rule = &read[*rule];
+                let relation = || rule.concludes.first().cloned();
+                rule.name.clone().or_else(relation).unwrap_or_default()
             };
             return Err(Error::Together(
                 aside.iter().map(|rule| places[*rule]).collect(),

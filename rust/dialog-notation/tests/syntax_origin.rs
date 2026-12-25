@@ -1408,9 +1408,11 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
     let claims = "(claim (:app/a* any) :demo.app/a)\n(claim (:app/b* any) :demo.app/b)";
     let (mine, theirs) = (without("a", "b"), without("b", "a"));
     let reader = "(deduce (?f :syntax/warning* \"A\") (?f :app/a* _))";
+    // On the cycle's relation and no part of what is wrong with it.
+    let again = "(deduce (?f :app/a* 2) (?f :app/a* 1))";
     for eval in WAYS {
         let read = Rules::read_by(
-            &format!("{claims}\n{mine}\n{OVERDUE}\n{reader}\n{theirs}"),
+            &format!("{claims}\n{mine}\n{OVERDUE}\n{reader}\n{theirs}\n{again}"),
             eval,
         );
         assert!(
@@ -1425,6 +1427,34 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
                 .await?;
             assert!(matches!(expanded.as_slice(), [Ok(_)]), "{expanded:?}");
         }
+    }
+    Ok(())
+}
+
+/// Two rules on a circle that give one relation values of two types are
+/// refused where they are read, by their places, whatever the relation is
+/// claimed for: the engine types a relation of a circle once, and leaves out
+/// the second rule. Off a circle both take part.
+#[dialog_common::test]
+fn two_rules_of_a_circle_that_type_one_relation_apart_are_refused_where_they_are_read() -> Result<()>
+{
+    let text = "(claim (:app/a* any) :demo.app/a)
+(deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)) (?f :app/a* _))
+(deduce (?f :app/a* true) (?f :syntax/form `(app/overdue ?t)) (?f :app/a* _))
+(deduce (?f :syntax/warning* \"text\") (?f :app/a* 1))";
+    let apart = text.replace(" (?f :app/a* _)", "");
+    for eval in WAYS {
+        assert!(Rules::read_by(&apart, eval).is_ok(), "{eval:?}");
+        let read = Rules::read_by(text, eval);
+        assert!(
+            matches!(
+                &read,
+                Err(Error::Together(places, _, why))
+                    if places == &[1, 2] && why.contains("different types")
+            ),
+            "{eval:?}: {:?}",
+            read.as_ref().map(|_| "read").map_err(ToString::to_string)
+        );
     }
     Ok(())
 }
