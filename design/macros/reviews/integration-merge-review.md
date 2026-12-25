@@ -249,3 +249,44 @@ variable. Left:
 The handover's note that a rule's entity must not depend on how it is lowered is
 right, and it has to be settled before an approval is stored: this change moved
 every entity, and an approval made before it is lost with nothing said.
+
+## Storing joined, at `458ca0106`
+
+Z1 and the leftover beside it are fixed, and the 1,975 rules answer as before in
+both evaluators.
+
+`probes/written-and-stored.rs` takes the 1,975 rules twice, alone and beside
+two more that conclude another form and a warning. Of these 3,950 texts, 872
+can be both used as written and stored. Each is defined on a branch by
+`check_on` and `apply`, and then 25 forms are expanded by the text and by the
+branch, and a document of them is checked by `check`, by `check_on` with the
+rules in the branch, and by `check_on` with them in both. The expansions,
+warnings, errors, origins and entities are the same in all of them, but for:
+
+- **S1** (ran): a rule's `:name` is lost when it is stored. A warning that says
+  `` `my/named#At9w6Y` `` where the rule is in the text says
+  `` `syntax/expansion*#At9w6Y` `` once it is stored. The design says a name is
+  the caller's to write as a fact, but `apply` writes none and a warning reads
+  none. The approval in the warning is the same.
+- Small (ran): a rule refused for what a stored rule passes on is told by
+  names its author did not write, `(?1 = 1): ?1 is no part …` for `(?x = 1)`.
+  It is refused at the right place, whichever of the two comes first.
+- Small (ran): `stored()` by itself accepts rules that a text refuses, such as
+  `(unless (?x = ?y))` with `?y` nowhere else, since its variables are renumbered
+  before the driver reads it. `check_on` reads the text first and refuses them,
+  so only a caller of `stored()` can meet it.
+
+`probes/approvals-synced.rs` writes an approval of two rules in 14 ways, syncs,
+and checks the form on the writer's branch, on a cold replica and as one text.
+All three agree in each: turned round, before the rules, before each rule in a
+text of its own, in one text with them, by an alias, with a rule respelled and
+named afterwards, retracted, retracted and given again, for two or all pairs of
+three rules, of a rule with itself, and in the session, which does not count.
+
+`it_looks_up_the_forms_of_a_document_together` failed once in 100 runs: one
+form, four rounds of one block each, where it allows three. That looks like a
+tree one level higher and not a further lookup (from reading). The bound should
+not become four: compare with the rounds of one plain lookup on the same tree.
+
+Not run: the rest of the branch's suites, wasm, the filesystem store, an
+approval written on the second replica and pushed back.
