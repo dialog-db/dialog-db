@@ -738,10 +738,10 @@ What this changes for you:
 - A commit looks a rule up only for a write that would change nothing as
   stored, since only there can a rule's answer make it a change, or where a
   rule it fires reads what it wrote. What a write may need is read ahead, at
-  once with what it does need, so a commit of several values waits for one
-  chain of reads and not for one a value. Over a remote the first write of a
-  relation some rule concludes fetches those rules' blocks, needed or not. What
-  is read ahead in vain neither fails a commit nor holds it up.
+  once with what it does need: its cell, the rules that conclude its relation,
+  and what a new revision takes of the one before it. Over a remote the first
+  write of a relation some rule concludes fetches those rules' blocks, needed
+  or not. What is read ahead in vain neither fails a commit nor holds it up.
 - Writing again the value stored already, where a rule concludes another over
   it, is a change once. Written again after that it makes no revision, so
   replicas whose effects write back what they read come to rest.
