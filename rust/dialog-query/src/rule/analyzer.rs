@@ -98,8 +98,9 @@ pub struct PremiseVars {
 /// 1: text/length(?text, ?len)         // formula: needs ?text, binds ?len
 /// ```
 ///
-/// The attribute query's four slots (the constant attribute
-/// `note/body` plus `?this`/`?text`/`?cause`) form one choice group.
+/// The attribute query's lookup slots (the constant attribute
+/// `note/body` plus `?this`/`?text`) form one choice group,
+/// and `?cause` is bound by whatever satisfies it.
 /// The constant attribute satisfies the group, so every free
 /// variable in that premise is a *binding*, not a requirement:
 /// premise 0 binds `?this`, `?text`, and `?cause` and needs nothing.

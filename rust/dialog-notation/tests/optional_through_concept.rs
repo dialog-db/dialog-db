@@ -445,23 +445,23 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
     Ok(())
 }
 
-/// The rules of these concepts are the ones stored before the field was
-/// kept: only what they answer changed.
+/// The rules of these concepts are the ones stored without this change:
+/// only what they answer changed.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     for (concept, recorded) in [
         (
             "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))",
-            "rule:5jrJ56BczsWUvPUzjLhLVksitgCic4qVX9BR8o6Bk58i",
+            "rule:3GT5vPN8kXQpyd3vvPcr8CEBMQkytvygjnf5YudS8rXm",
         ),
         (
             "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))",
-            "rule:GNvRtBSb9yedFz7X62qKtopgJkmojdJFbFgk1MrmJYof",
+            "rule:9u2ftgLBxarMTdY1XBvFaC4ndBjPxNhxY8fJQe4hY6gj",
         ),
         (DIRECT, "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK"),
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{DEFINED}\n{concept}"));
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{DEFINED}\n{concept}"));
         let last = checked
             .steps()
             .iter()
@@ -475,12 +475,11 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     Ok(())
 }
 
-/// An effect installed over facts writes for each of them, and once it is
-/// woken it writes for every subject, not the one that woke it alone: a
-/// row that this change keeps is written for an old fact at the first
-/// commit that wakes the effect.
+/// An effect installed over facts writes for each of them, a row whose
+/// field is missing among them. Woken later it writes for the fact that
+/// woke it, and for none that was there.
 #[dialog_common::test]
-async fn it_writes_for_every_subject_once_an_effect_wakes() -> Result<()> {
+async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     const SECOND: &str = r#"(t:2 :todo/seen {:x "without"})"#;
     let mut notebook = Notebook::open().await?;
@@ -497,10 +496,7 @@ async fn it_writes_for_every_subject_once_an_effect_wakes() -> Result<()> {
         (installed, &[FIRST, SECOND][..]),
         (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
         (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
-        (
-            r#"(assert (t:3 :todo/title "new"))"#,
-            &[FIRST, SECOND, third],
-        ),
+        (r#"(assert (t:3 :todo/title "new"))"#, &[FIRST, third]),
     ] {
         notebook.submit(submitted).await?;
         let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
@@ -510,7 +506,7 @@ async fn it_writes_for_every_subject_once_an_effect_wakes() -> Result<()> {
     Ok(())
 }
 
-/// Who does not want the rows an effect now writes for old facts retracts
+/// Who does not want an effect to write where the field is missing retracts
 /// it, or installs in its place one whose body requires the field.
 #[dialog_common::test]
 async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Result<()> {

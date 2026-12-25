@@ -41,6 +41,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 use crate::error::EvaluationError;
+use crate::matching::reads_several;
 use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
@@ -402,10 +403,11 @@ impl Pattern {
     /// member), is left out of the map; absent anywhere else, a variable
     /// makes no value.
     ///
-    /// A variable read through a sized float type, a member of a
-    /// `float32` field, is built as its value read through the type, its
-    /// nearest value of the size: the record holds what the member's
-    /// type reads, however the variable was bound.
+    /// A variable of a refined type that reads some numbers as others
+    /// ([`reads_several`]), a member of a `float32` or a
+    /// `natural:8` field, is built as its value read through the type:
+    /// the nearest `float32`, the whole number below. The record holds
+    /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
         let leaf = |term: &Term<Any>| match term {
             Term::Constant(value) => Some(value.clone()),
@@ -413,7 +415,7 @@ impl Pattern {
                 name: Some(name), ..
             } => {
                 let value = row.value_of(name).cloned()?;
-                match sized_float(term) {
+                match reading_apart(term) {
                     Some(kind) => kind.view(value),
                     None => Some(value),
                 }
@@ -507,15 +509,15 @@ impl Pattern {
     /// after which the record is built and looked for, or the one that
     /// reads the record, after which it is taken apart.
     ///
-    /// A leaf read through a sized float type matches by the number the
-    /// type reads, as a scan of a sized float field does: the pattern
-    /// builds that number of what it binds ([`Self::build`]), and a pin
-    /// of a number written out (a blank) is never built.
+    /// A leaf of a refined type that reads some numbers as others
+    /// ([`reading_apart`]) matches by the number the type reads, as a scan
+    /// of such a field does: the pattern builds that number of what it
+    /// binds ([`Self::build`]), and a pin (a blank) is never built.
     fn take_apart(&self, value: &Value, row: &mut Match) -> Result<bool, EvaluationError> {
         let composite = match self {
             Pattern::Term(Term::Constant(constant)) => return Ok(value.same_number(constant)),
             Pattern::Term(term) => {
-                let read = sized_float(term).and_then(|kind| kind.view(value.clone()));
+                let read = reading_apart(term).and_then(|kind| kind.view(value.clone()));
                 let read = read.as_ref().unwrap_or(value);
                 return Ok(unify_leaf(term, value, row)
                     && term
@@ -619,18 +621,19 @@ impl Pattern {
     }
 }
 
-/// The type of `term` where it reads through a sized float, a member of
-/// a `float32` or `float64` field: `None` for every other term, which a
-/// pattern builds and matches as the value it is. Borrowed from the
-/// term, so a leaf of no type, or of a type with no refinement, costs
-/// one match and no call.
+/// The type of `term` where it is refined and reads some numbers as
+/// others ([`reads_several`]), a member of a `float32` or a
+/// `natural:8` field: `None` for every other term, which a pattern builds
+/// and matches as the value it is. Borrowed from the term, so a leaf of
+/// no type, or of a type with no refinement, costs one match and no
+/// call.
 #[inline]
-fn sized_float(term: &Term<Any>) -> Option<&Kind> {
+fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
     match term {
         Term::Variable {
             descriptor: Any(Some(kind @ Kind::Refined(..))),
             ..
-        } if kind.float_view().is_some() => Some(kind),
+        } if reads_several(kind) => Some(kind),
         _ => None,
     }
 }
@@ -642,10 +645,10 @@ fn sized_float(term: &Term<Any>) -> Option<&Kind> {
 /// it has one, reads, as a variable of that type does. Inside a map or a
 /// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
-    // A pin, a number written out read where a sized float stands,
-    // takes only the values that read as it: its type's interval is the
-    // scan's bound, which no type's view checks.
-    if let Some(kind) = sized_float(term)
+    // A pin, a number written out read where a sized float stands, takes
+    // only the values that read as it: its type's interval is the scan's
+    // bound, which no type's view checks.
+    if let Some(kind) = reading_apart(term)
         && let Some(pinned) = kind.pinned()
         && !kind
             .view(value.clone())

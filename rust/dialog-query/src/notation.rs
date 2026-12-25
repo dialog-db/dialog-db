@@ -15,6 +15,8 @@
 //! ([`is_laid_only`]). The notation checks that every family it names is
 //! one of these ([`STORED`], [`LAID`]).
 
+pub mod fold;
+
 /// The namespace the notation names its own relations under. Every name
 /// the notation gives a relation of its own is one of the constants
 /// below: the notation spells none of its own.
@@ -110,18 +112,26 @@ pub const LAID: &[&str] = &[
 ];
 
 /// Whether `attribute`, a relation as `domain/name`, is one of the
+/// notation's own: its domain is [`NAMESPACE`] or under it. What such a
+/// relation answers is derived, by a rule the notation stores or lays,
+/// so no fact stored under one says anything: a commit refuses one, and
+/// a read leaves out one a peer wrote.
+pub fn is_own(attribute: &str) -> bool {
+    attribute
+        .strip_prefix(NAMESPACE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('/'))
+}
+
+/// Whether `attribute`, a relation as `domain/name`, is one of the
 /// notation's that no stored rule may conclude: its domain is
 /// [`NAMESPACE`] or under it, and of no family in [`STORED`].
 pub fn is_laid_only(attribute: &str) -> bool {
+    if !is_own(attribute) {
+        return false;
+    }
     let domain = attribute
         .split_once('/')
         .map_or(attribute, |(domain, _)| domain);
-    let Some(rest) = domain.strip_prefix(NAMESPACE) else {
-        return false;
-    };
-    if !(rest.is_empty() || rest.starts_with('.')) {
-        return false;
-    }
     !STORED.iter().any(|stored| {
         domain
             .strip_prefix(stored)

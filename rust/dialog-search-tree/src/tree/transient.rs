@@ -1824,6 +1824,15 @@ where
         };
         let widened = piece_origins.is_some();
 
+        // A delete of a leaf's only entry takes the leaf out of the tree, and
+        // with it every index above that holds nothing else. What those
+        // buffer is moved off them first.
+        if let Edit::Delete(key) = &self
+            && let Some(stranded) = lift_stranded::<Key, Value>(&mut root, &path, key)?
+        {
+            return root_of_ops::<Key, Value, D, _>(stranded, &manifest, env, reading).await;
+        }
+
         // The frame ceiling's fast-path gate: a membership-changing edit
         // that leaves its segment over the ceiling must reach the regroup,
         // which force-splits the frame — the in-place fast path would let
@@ -2345,7 +2354,7 @@ where
         // Phase two: synchronous re-shape. The whole touched region is transient, so
         // the re-shape needs no further loads and runs without any borrow spanning
         // an await.
-        let replacement = match (&neighbor_path, lca_depth) {
+        let (replacement, lifted) = match (&neighbor_path, lca_depth) {
             (Some(neighbor_path), Some(lca_depth)) => {
                 // A rightward fusion: re-shape the shared prefix down to the
                 // LCA, where the two child subtrees fuse. A boundary delete
@@ -2417,8 +2426,91 @@ where
                 )?
             }
         };
+        // No node stands to the left of the root, so its first node also
+        // covers what lies below its edge.
+        let replacement = carry_novelty::<Key, Value>(replacement, lifted)?;
         seal_root::<Key, Value, D, _>(replacement, height, &manifest, env, reading).await
     }
+}
+
+/// Moves the ops buffered on the index nodes that a delete of `key` empties
+/// up to the nearest index above them that keeps a child, whose links cover
+/// their keys once the emptied nodes are gone. Does nothing unless `key` is
+/// the only entry of the leaf at `path`.
+///
+/// The ops come back when no index on the path keeps a child, which is when
+/// the delete takes the last stored entry of the tree: they are then all the
+/// tree holds. They are oldest first for each key.
+fn lift_stranded<Key, Value>(
+    root: &mut TransientNode<Key, Value>,
+    path: &[usize],
+    key: &Key,
+) -> Result<Option<Vec<NoveltyEntry<Value>>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let TransientNode::Segment(leaf) = follow(root, path)? else {
+        return Ok(None);
+    };
+    if !matches!(leaf.entries(), [only] if only.key == *key) {
+        return Ok(None);
+    }
+    let mut stranded: Vec<NoveltyEntry<Value>> = Vec::new();
+    for depth in (0..path.len()).rev() {
+        let index = follow(root, &path[..depth])?.as_index_mut()?;
+        let stays = index.children.len() > 1;
+        if stays && stranded.is_empty() {
+            return Ok(None);
+        }
+        // What was buffered deeper is older, so it goes before this node's.
+        stranded.extend(index.novelty.take_all::<Key>()?);
+        if stays {
+            let bounds = link_bounds(&index.children)?;
+            index.novelty.route::<Key>(&bounds, stranded)?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(stranded))
+}
+
+/// The root of a tree that holds what `ops` leave when they are applied in
+/// order to an empty tree, or `None` when that is nothing.
+async fn root_of_ops<Key, Value, D, Env>(
+    ops: Vec<NoveltyEntry<Value>>,
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<Option<TransientNode<Key, Value>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    D: Distribution,
+{
+    let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
+    for op in ops {
+        latest.insert(op.key, op.op);
+    }
+    let mut entries = Vec::with_capacity(latest.len());
+    for (key, op) in latest {
+        if let NoveltyOp::Assert(value) = op {
+            entries.push(Entry::new(Key::try_from_bytes(&key)?, value).into());
+        }
+    }
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let leaves = regroup_entries::<Key, Value, D>(entries, Vec::new(), manifest);
+    seal_root::<Key, Value, D, _>(leaves, 0, manifest, env, reading).await
 }
 
 /// Whether replacing a seam's separator dissolves an index-level cut the old
@@ -2585,6 +2677,11 @@ pub(crate) mod seam_moves {
 /// moved bound must be re-checked against it ([`Novelty`]'s reroute). A path
 /// on the tree's global leftmost edge moved no interior boundary and needs
 /// nothing.
+///
+/// The seam is the left edge of the nodes between that ancestor and the leaf
+/// too. A write one of them holds below the edge is read on the other side of
+/// the seam from then on, so it goes up to the ancestor, whose links cover
+/// both sides.
 fn reroute_moved_seam<Key, Value>(
     root: &mut TransientNode<Key, Value>,
     path: &[usize],
@@ -2604,10 +2701,21 @@ where
         return Ok(());
     }
     let at = path[depth - 1];
-    let ancestor = follow(root, &path[..depth - 1])?.as_index_mut()?;
     // The descended child's separator is the leaf's new separator, threaded
     // up through leftmost-first-child derivation.
-    let bound = ancestor.children[at].separator()?.to_vec();
+    let bound = follow(root, &path[..depth])?.separator()?.to_vec();
+    // The deeper a node, the older the writes it holds.
+    let mut lifted = Vec::new();
+    for below in (depth..path.len()).rev() {
+        let index = follow(root, &path[..below])?.as_index_mut()?;
+        lifted.extend(index.novelty.take_below::<Key>(&bound)?);
+    }
+    let ancestor = follow(root, &path[..depth - 1])?.as_index_mut()?;
+    if !lifted.is_empty() {
+        let held = older_first(lifted, ancestor.novelty.take_all::<Key>()?);
+        let bounds = link_bounds(&ancestor.children)?;
+        return ancestor.novelty.route::<Key>(&bounds, held);
+    }
     ancestor.novelty.reroute_boundary::<Key>(at, &bound)
 }
 
@@ -3997,7 +4105,7 @@ fn reshape_path<Key, Value, D>(
     origins: &[PieceOrigin],
     index_origins: &[(usize, Vec<IndexPieceOrigin>)],
     widened: bool,
-) -> Result<Vec<Node<Key, Value>>, DialogSearchTreeError>
+) -> Result<JoinedRun<Key, Value>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
@@ -4027,17 +4135,18 @@ where
             #[cfg(test)]
             run_work::recut();
             let floor = std::mem::take(&mut segment.separator).into_bytes();
-            Ok(regroup_entries_reusing::<Key, Value, D>(
+            let run = regroup_entries_reusing::<Key, Value, D>(
                 segment.take_entries(),
                 floor,
                 manifest,
                 &adjusted,
-            ))
+            );
+            Ok((run, Vec::new()))
         }
         Some((&at, rest)) => {
             let child = node.child_mut(at)?;
             let child_separator = child.separator()?.to_vec();
-            let replacement = reshape_path::<Key, Value, D>(
+            let (replacement, lifted) = reshape_path::<Key, Value, D>(
                 child,
                 rest,
                 edit,
@@ -4068,6 +4177,7 @@ where
             // regroup must run even when the child re-cut to itself.
             if !widened
                 && left_fuse != Some(0)
+                && lifted.is_empty()
                 && replacement.len() == 1
                 && replacement[0]
                     .separator()
@@ -4083,15 +4193,18 @@ where
                     node,
                     TransientNode::Segment(TransientSegment::new(Vec::new(), Vec::new())),
                 );
-                return Ok(vec![Node::Transient(kept)]);
+                return Ok((vec![Node::Transient(kept)], Vec::new()));
             }
             // Regrouping replaces `node` with a run of new nodes, so the ops
             // buffered here have nowhere to live unless they are carried over:
             // they are pending against this subtree, and the run covers exactly
             // that subtree.
-            let carried = node.as_index_mut()?.novelty.take_all::<Key>()?;
+            // The ops lifted off the child are deeper (older) than this
+            // node's own buffer, so they precede it; `carry_novelty`'s
+            // stable re-sort then keeps the newest op for a key last.
+            let lifted = older_first(lifted, node.as_index_mut()?.novelty.take_all::<Key>()?);
             let children = &mut node.as_index_mut()?.children;
-            let (run, mut lifted) = if left_fuse == Some(0) {
+            let (run, fused) = if left_fuse == Some(0) {
                 // The replacement's left-edge seam rank dropped: its head
                 // must merge into the left sibling. The edited child is
                 // consumed by its replacement either way.
@@ -4116,7 +4229,8 @@ where
                             replacement,
                             height,
                             manifest,
-                            &reuse,
+                            reuse,
+                            &lifted,
                         )?,
                         None => splice_and_regroup::<Key, Value, D>(
                             children,
@@ -4129,11 +4243,8 @@ where
                     Vec::new(),
                 )
             };
-            // Ops lifted off fused child-level nodes are deeper (older) than
-            // this node's own buffer, so they precede it; `carry_novelty`'s
-            // stable re-sort then keeps the newest op for a key last.
-            lifted.extend(carried);
-            carry_novelty::<Key, Value>(run, lifted)
+            // So are the ops a fusion lifts off the nodes it dismantles.
+            carry_covered::<Key, Value>(run, older_first(fused, lifted))
         }
     }
 }
@@ -4445,6 +4556,54 @@ where
     D::leaf_cut(last.hashed(), bank, manifest)
 }
 
+/// The ops of `older`, then those of `newer`. Mostly one of them is empty,
+/// and the other is handed on as it is.
+fn older_first<Value>(
+    mut older: Vec<NoveltyEntry<Value>>,
+    newer: Vec<NoveltyEntry<Value>>,
+) -> Vec<NoveltyEntry<Value>> {
+    if older.is_empty() {
+        return newer;
+    }
+    older.extend(newer);
+    older
+}
+
+/// Attaches to `run` the ops of `novelty` it covers, as [`carry_novelty`]
+/// does, and returns the rest: the ops below the run's left edge.
+///
+/// An edit can move that edge to the right: a delete of the first key of the
+/// run's first leaf, whose separator is then derived from the key after it. A
+/// key between the two edges is read in the node on the left from then on,
+/// so an op of it that stayed here would never be found there, and would
+/// still hide what is written there later. The caller hands such ops to the
+/// parent, whose links cover both nodes. They are older than the parent's own
+/// ops.
+fn carry_covered<Key, Value>(
+    run: Vec<Node<Key, Value>>,
+    novelty: Vec<NoveltyEntry<Value>>,
+) -> Result<JoinedRun<Key, Value>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let Some(first) = run.first() else {
+        return Ok((run, novelty));
+    };
+    let edge = first.separator()?;
+    // Few edits move the edge past an op, so the ops are split only then.
+    if novelty.iter().all(|entry| entry.key.as_slice() >= edge) {
+        return Ok((carry_novelty::<Key, Value>(run, novelty)?, Vec::new()));
+    }
+    let (below, covered): (Vec<_>, Vec<_>) = novelty
+        .into_iter()
+        .partition(|entry| entry.key.as_slice() < edge);
+    Ok((carry_novelty::<Key, Value>(run, covered)?, below))
+}
+
 /// Re-attaches ops to a run of nodes that replaced the node holding them.
 ///
 /// A node's `novelty` is pending against the subtree it roots, so when a
@@ -4457,8 +4616,10 @@ where
 /// leftmost node, matching how routing clamps. Within the chosen node the op is
 /// then routed to its link, keeping the per-link grouping fresh.
 ///
-/// A run of segments cannot hold ops at all, so those are wrapped in an index
-/// that can. Dropping them instead would lose pending writes.
+/// Every node of a run replaces an index, so it is one, and one that is to
+/// take ops is in memory (see [`splice_and_regroup_reusing`]). Any other node
+/// is refused: wrapped in an index of its own it would stand one level higher
+/// than its siblings, and the next edit to join them would fail (#1454).
 fn carry_novelty<Key, Value>(
     mut run: Vec<Node<Key, Value>>,
     novelty: Vec<NoveltyEntry<Value>>,
@@ -4501,21 +4662,10 @@ where
                 let bounds = link_bounds(&index.children)?;
                 index.novelty.route::<Key>(&bounds, bucket)?;
             }
-            // Leaves and persistent links cannot carry a buffer, so wrap the
-            // node in an index that can. The wrapper keeps the same key range,
-            // so routing is unchanged; its single link takes every op.
-            other => {
-                let placeholder = Node::Transient(TransientNode::Segment(TransientSegment::new(
-                    Vec::new(),
-                    Vec::new(),
-                )));
-                let wrapped = std::mem::replace(other, placeholder);
-                let mut novelty = Novelty::new();
-                novelty.route::<Key>(&[], bucket)?;
-                *other = Node::Transient(TransientNode::Index(TransientIndex {
-                    children: vec![wrapped],
-                    novelty,
-                }));
+            _ => {
+                return Err(DialogSearchTreeError::Node(
+                    "Buffered ops fell to a node that holds no buffer".into(),
+                ));
             }
         }
     }
@@ -4700,7 +4850,7 @@ fn reshape_fused<Key, Value, D>(
     height: Rank,
     left_fuse: Option<usize>,
     manifest: &Manifest,
-) -> Result<Vec<Node<Key, Value>>, DialogSearchTreeError>
+) -> Result<JoinedRun<Key, Value>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
@@ -4734,13 +4884,12 @@ where
         // The lifted ops came from child level or below, so they are older
         // than this node's own buffer and precede it; `carry_novelty`'s
         // stable re-sort keeps the newest op for a key last.
-        lifted.extend(carried);
-        return carry_novelty::<Key, Value>(run, lifted);
+        return carry_covered::<Key, Value>(run, older_first(lifted, carried));
     }
 
     // Above the LCA: recurse through the shared prefix, then splice and re-cut.
     let child = node.child_mut(at)?;
-    let replacement = reshape_fused::<Key, Value, D>(
+    let (replacement, lifted) = reshape_fused::<Key, Value, D>(
         child,
         &path[1..],
         &neighbor_path[1..],
@@ -4752,7 +4901,7 @@ where
     )?;
     let carried = node.as_index_mut()?.novelty.take_all::<Key>()?;
     let children = &mut node.as_index_mut()?.children;
-    let (run, mut lifted) = if left_fuse == Some(0) {
+    let (run, fused) = if left_fuse == Some(0) {
         children.remove(at);
         fuse_left_run::<Key, Value, D>(children, at, replacement, height, manifest)?
     } else {
@@ -4769,8 +4918,8 @@ where
     };
     // Lifted ops are deeper (older) than this node's own buffer; see the
     // ordering note in `reshape_path`.
-    lifted.extend(carried);
-    carry_novelty::<Key, Value>(run, lifted)
+    let lifted = older_first(older_first(lifted, fused), carried);
+    carry_covered::<Key, Value>(run, lifted)
 }
 
 /// Fuses the main subtree (whose rightmost leaf lost its boundary) with the
@@ -4919,13 +5068,19 @@ where
 /// [`splice_and_regroup`] that also carries index-piece provenance, so a
 /// re-cut group reproducing an untouched frame piece is passed through as its
 /// original persistent link rather than rebuilt (see [`IndexPieceOrigin`]).
+///
+/// `pending` is the buffered ops the caller seats on the run afterwards
+/// ([`carry_novelty`]). A link holds no buffer, so a piece one of them falls
+/// to is rebuilt, untouched as it is. That is the piece before a leaf a
+/// delete emptied: it takes over the leaf's range, and the ops with it.
 fn splice_and_regroup_reusing<Key, Value, D>(
     children: &mut Vec<Node<Key, Value>>,
     range: std::ops::Range<usize>,
     replacement: Vec<Node<Key, Value>>,
     height: Rank,
     manifest: &Manifest,
-    origins: &[IndexPieceOrigin],
+    mut origins: Vec<IndexPieceOrigin>,
+    pending: &[NoveltyEntry<Value>],
 ) -> Result<Vec<Node<Key, Value>>, DialogSearchTreeError>
 where
     Key: self::Key,
@@ -4939,7 +5094,30 @@ where
     if children.is_empty() {
         return Ok(vec![]);
     }
-    regroup_children_reusing::<Key, Value, D>(std::mem::take(children), height, manifest, origins)
+    if !pending.is_empty() {
+        // A piece covers the keys from its first child's separator to that of
+        // the child after it, and the first piece those below it too: the
+        // rule `carry_novelty` seats ops by.
+        let mut at = 0;
+        while let Some(origin) = origins.get(at) {
+            let separator = |at: usize| children.get(at).map(Node::separator).transpose();
+            let (start, end) = (separator(origin.start)?, separator(origin.end)?);
+            // A piece past the last child matches nothing, so no op falls to
+            // it.
+            let takes_ops = start.is_some_and(|start| {
+                pending.iter().any(|entry| {
+                    let key = entry.key.as_slice();
+                    (origin.start == 0 || start <= key) && end.is_none_or(|end| key < end)
+                })
+            });
+            if takes_ops {
+                origins.remove(at);
+            } else {
+                at += 1;
+            }
+        }
+    }
+    regroup_children_reusing::<Key, Value, D>(std::mem::take(children), height, manifest, &origins)
 }
 
 /// Adjusts index-piece origins to the child indices they occupy after the
@@ -14059,5 +14237,9 @@ mod frame_fusion_tests;
 #[cfg(test)]
 mod stitch_frame_tests;
 
+#[cfg(test)]
+mod emptied_node_tests;
+#[cfg(test)]
+mod lifted_index_tests;
 #[cfg(test)]
 mod stitch_buffer_tests;

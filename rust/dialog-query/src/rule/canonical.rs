@@ -43,6 +43,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
@@ -50,16 +51,19 @@ use std::mem;
 
 use crate::Entity;
 use crate::attribute::The;
+use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
+use crate::rule::RuleKind;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -205,6 +209,7 @@ pub(crate) fn canonicalize(
     reduce: &[(String, ReduceSpec)],
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
+    let premises = &*self::oriented(premises, true)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
@@ -322,6 +327,9 @@ pub(crate) fn canonicalize(
         };
         if let Some(classes) = classes {
             class_slots(&mut slots, classes);
+        }
+        if interchangeable(premise, true)? {
+            one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
     }
@@ -451,24 +459,24 @@ pub(crate) fn canonicalize(
 /// given, since an evaluation reads the head by those names, and renames
 /// the body's other locals.
 pub(crate) fn canonicalize_writes(
+    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
-    respell(writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
+    respell(kind, writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
 }
 
-/// The canonical spelling of a rule making `writes` from `premises`,
-/// encoded with each premise as it answers ([`Keyed::Exactly`]).
+/// The canonical spelling of a deductive rule making `writes` from
+/// `premises`, encoded with each premise as it answers ([`Keyed::Exactly`]).
 pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<u8>, TypeError> {
-    respell(writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
+    respell(RuleKind::Deductive, writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
 }
 
 /// What a premise is told apart by as a set of writes is labelled and
 /// spelled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Keyed {
-    /// As a rule's identity tells it: a number is the value it is, and an
-    /// equality has a first side and a second.
+    /// As a rule's identity tells it: a number is the value it is.
     Identity,
     /// As it answers: a number constant of one type is not the same as
     /// one of another, and the sides of an equality are a set. Two
@@ -480,6 +488,7 @@ enum Keyed {
 /// [`canonicalize_writes`], with each premise told apart as `keyed` says,
 /// beside the encoding the labelling chose the spelling by.
 fn respell(
+    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
     keyed: Keyed,
@@ -488,6 +497,11 @@ fn respell(
         .iter()
         .flat_map(|(_, write)| write.variables())
         .collect();
+    // The one entity of a concept's head is named `this` before it gets
+    // here, and keeps the name.
+    let subject = writes.subject().map(String::from);
+    let this = subject.as_deref() == Some("this");
+    let premises = &*self::oriented(premises, this)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling; a layered field
     // bound to a blank is left out, as `canonicalize` leaves it.
@@ -514,8 +528,15 @@ fn respell(
             break named;
         }
         // An optional field a blank now stands for is dropped, as
-        // `canonicalize` drops it.
-        let next = distinct(narrowed(blank_premises(current, &once)?))?;
+        // `canonicalize` drops it. No read is evaluated within a layer of
+        // an inductive rule, so a read of its across every layer is one
+        // that says none.
+        let blanked = blank_premises(current, &once)?;
+        let blanked = match kind {
+            RuleKind::Inductive => unlayered(blanked),
+            RuleKind::Deductive => blanked,
+        };
+        let next = distinct(narrowed(blanked))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
         let settled =
@@ -534,8 +555,7 @@ fn respell(
     // `compile_writes`), and structure tells it apart from every other
     // variable: it keeps its name and is not labelled, which spares the
     // labelling a variable that occurs in nearly every premise.
-    let subject = writes.subject().map(String::from);
-    if subject.as_deref() == Some("this") {
+    if this {
         locals.remove("this");
     }
     let locals: Vec<String> = locals.into_iter().collect();
@@ -586,11 +606,9 @@ fn respell(
         if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
             class_slots(&mut slots, classes);
         }
-        if keyed == Keyed::Exactly && sides(premise).is_some() {
-            for (key, _) in &mut slots {
-                *key = "side".to_string();
-            }
-            slots.sort();
+        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
+        {
+            one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
     }
@@ -742,6 +760,101 @@ impl Keyed {
         }
         Some(bytes)
     }
+}
+
+/// `premises` with the sides of each equality of two terms in one order,
+/// whichever is written first: `(1 = ?v)` is `(?v = 1)`, one premise and
+/// one rule. A variable stands before a constant. Two variables are in the
+/// order of their types and then of their names, which under the names a
+/// labelling gives is the order the identity spells. `this`, where it is
+/// the `subject` of the rule, is a name every spelling has, so it is told
+/// apart from the other variables as a constant is.
+///
+/// An equality with a map or a list of terms on a side is left as it is
+/// given: the identities that hold one are pinned with the pattern on
+/// either side, and the notation gives it one.
+fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
+    let mut turned: Option<Vec<Premise>> = None;
+    for (at, premise) in premises.iter().enumerate() {
+        if let Some(premise) = self::turned(premise, subject)? {
+            turned.get_or_insert_with(|| premises.to_vec())[at] = premise;
+        }
+    }
+    Ok(turned.map_or(Cow::Borrowed(premises), Cow::Owned))
+}
+
+/// [`oriented`], of premises already owned, in place.
+fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
+    for premise in premises {
+        if let Some(turned) = self::turned(premise, subject)? {
+            *premise = turned;
+        }
+    }
+    Ok(())
+}
+
+/// `premise` with its sides exchanged, where it is an equality whose
+/// second side comes first (see [`oriented`]).
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    let Some((this, is)) = sides(premise) else {
+        return Ok(None);
+    };
+    let constant = |side: &Term<Any>| matches!(side, Term::Constant(_));
+    let first = match (this.name(), is.name()) {
+        // The order their encodings are in, a name's length first.
+        (Some(one), Some(other)) if interchangeable(premise, subject)? => {
+            (one.len(), one).cmp(&(other.len(), other))
+        }
+        _ if constant(this) != constant(is) => constant(this).cmp(&constant(is)),
+        _ => nameless(this, subject)?.cmp(&nameless(is, subject)?),
+    };
+    if first != Ordering::Greater {
+        return Ok(None);
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: is.clone().into(),
+        is: this.clone().into(),
+    }));
+    Ok(Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    }))
+}
+
+/// Whether `premise` is an equality of two variables that only their names
+/// tell apart, so that no side is the first. Two of one type are, unless
+/// one is `this`, the `subject`: nothing is encoded to tell.
+fn interchangeable(premise: &Premise, subject: bool) -> Result<bool, TypeError> {
+    let Some((this, is)) = sides(premise) else {
+        return Ok(false);
+    };
+    let (Some(one), Some(other)) = (this.name(), is.name()) else {
+        return Ok(false);
+    };
+    if subject && (one == "this") != (other == "this") {
+        return Ok(false);
+    }
+    Ok(this.kind() == is.kind() || nameless(this, subject)? == nameless(is, subject)?)
+}
+
+/// `side`, a side of an equality, encoded with its variable's name held
+/// out, but for `this` where it is the `subject`.
+fn nameless(side: &Term<Any>, subject: bool) -> Result<Vec<u8>, TypeError> {
+    let holes: Rename = side
+        .name()
+        .filter(|name| !(subject && *name == "this"))
+        .map(|name| (name.to_string(), HOLE.to_string()))
+        .into_iter()
+        .collect();
+    encode(&rename_term(side, &holes))
+}
+
+/// `slots`, those of an equality, with neither side told from the other.
+fn one_side(slots: &mut [(String, String)]) {
+    for (key, _) in slots.iter_mut() {
+        *key = "side".to_string();
+    }
+    slots.sort();
 }
 
 /// The two sides of `premise`, an equality of two terms.
@@ -909,9 +1022,11 @@ fn spell_writes(
         dedup_in_step(&mut keys, &mut list);
         Ok((keys, list))
     };
+    let subject = renamed.subject().is_some();
     let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
     let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
     let mut premises = rename_premises(premises, names)?;
+    orient(&mut premises, subject)?;
     // Fields and slots only their variables told apart are told apart now
     // that the variables are named, as `spell` tells them apart.
     for (at, classes) in classes.iter().enumerate() {
@@ -1918,7 +2033,8 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
-    let renamed = rename_premises(rule.premises, names)?;
+    let mut renamed = rename_premises(rule.premises, names)?;
+    orient(&mut renamed, true)?;
     // Sized up front: collected through a `Result` the vector would grow
     // one push at a time, and every rule identity is spelled here.
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed.len());
@@ -2198,11 +2314,12 @@ fn narrowed(premises: Vec<Premise>) -> Vec<Premise> {
 }
 
 /// Whether `query` binds its required field `name`, read in a layer, to
-/// a blank.
+/// a blank. One typed by a listing is none: it says which values the
+/// field is read of, which no field left out says.
 fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescriptor) -> bool {
     !field.is_optional()
         && field.descriptor().layer().is_some()
-        && query.terms.get(name).is_some_and(Term::is_blank)
+        && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
 /// Whether a premise of `premises` reads a relation holding one value a
@@ -2225,6 +2342,12 @@ fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
             let query = query.query();
             query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
         }
+        Premise::Assert(Proposition::Shaped(shaped)) => match &**shaped {
+            Shaped::Read(read) => {
+                read.cardinality == crate::Cardinality::One && read.layer.name() == Some(name)
+            }
+            _ => false,
+        },
         _ => false,
     })
 }
@@ -2968,7 +3091,7 @@ mod tests {
     /// A one-valued attribute read in a layer variable it alone names
     /// reads one value a layer (R45): the variable is kept, so the rule is
     /// not the one reading the layer as a blank, which elects across
-    /// every layer. A many-valued read keeps spelling it as a blank. A
+    /// every layer. A many-valued read spells it as a blank. A
     /// body stored in the blank spelling, as
     /// every once-used layer was before, decodes under the identity it
     /// was stored under.
@@ -3000,6 +3123,40 @@ mod tests {
             many_blank.this(),
             "a many-valued read blanks it"
         );
+    }
+
+    /// A read saying nothing of its layer and one across every layer are
+    /// two rules, since a read within a layer fills the first alone
+    /// (#1139): two identities, each its own once stored and read back.
+    /// The first spells no `in`, as every body stored before did, so
+    /// those keep their identity. A layer variable a many-valued read
+    /// alone names reads each layer, so it is the second.
+    #[dialog_common::test]
+    fn it_tells_a_read_of_every_layer_from_one_naming_none() {
+        for cardinality in ["one", "many"] {
+            let read = |layer: Option<Value>| {
+                let mut read = json!({
+                    "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
+                    "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} } }
+                });
+                if let Some(layer) = layer {
+                    read["where"]["in"] = layer;
+                }
+                rule(vec![knows("this", "friend"), read])
+            };
+            let unsaid = read(None);
+            let every = read(Some(json!({ "?": {} })));
+            assert_ne!(unsaid.this(), every.this(), "{cardinality}");
+            for rule in [&unsaid, &every] {
+                let stored = DeductiveRule::decode(&rule.encode()).expect("decodes");
+                assert_eq!(stored.this(), rule.this(), "{cardinality}");
+                assert_eq!(stored.encode(), rule.encode(), "{cardinality}");
+            }
+            if cardinality == "many" {
+                let free = read(Some(json!({ "?": { "name": "layer" } })));
+                assert_eq!(free.this(), every.this());
+            }
+        }
     }
 
     /// An attribute premise written twice, under `when` or under

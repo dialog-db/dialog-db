@@ -39,7 +39,7 @@ fn declared(word: &str) -> AttributeDescriptor {
         "(claim (:reading/size {word}) :xyz.reading/size)\n\
          (concept (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
     );
-    let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
+    let checked = check(&Analyzer::new().expect("the prelude"), &text);
     assert!(
         checked.refusals().next().is_none(),
         "{text}\n{:?}",
@@ -106,7 +106,7 @@ fn it_tells_a_sized_attribute_from_its_unsized_one() {
 #[dialog_common::test]
 fn it_refuses_a_size_the_engine_has_no_type_for() {
     let text = "(claim (:reading/size float16) :xyz.reading/size)\n";
-    let checked = check(&mut Analyzer::new().expect("the prelude"), text);
+    let checked = check(&Analyzer::new().expect("the prelude"), text);
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|r| r.refusal.as_ref())

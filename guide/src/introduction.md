@@ -49,10 +49,13 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 3. [The Search Tree](./tree.md): how sorted keys are cut into nodes so that equal data gives equal trees.
 4. [Nodes](./nodes.md): the bytes of a single node, and how a node says how to read itself.
 5. [Blocks and Storage](./storage.md): content addressing, and where blocks live.
-6. [Commits and History](./history.md): versions, the log inside the tree, and signed heads.
-7. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
-8. [Sync](./sync.md): how Alice's and Bob's replicas converge.
-9. [Queries](./queries.md): how an app asks questions of all this.
+6. [One File per Space](./file.md): how a device keeps a space in one file.
+7. [Commits and History](./history.md): versions, the log inside the tree, and signed heads.
+8. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
+9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
+10. [Queries](./queries.md): how an app asks questions of all this.
+11. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
+12. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
 
 <div class="aside">
 

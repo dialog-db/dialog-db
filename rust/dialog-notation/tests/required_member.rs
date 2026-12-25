@@ -336,3 +336,57 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
     }
     Ok(())
 }
+
+/// The record is a concept's no claim is written for, whose member may be
+/// missing: a reader that asks for the member leaves the subject out, in
+/// every order of its premises and whichever concept is defined first.
+#[dialog_common::test]
+async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
+    let concept = "(concept (?t :c/oth {:x ?x :y (option ?y)})
+           (?t :todo/title ?x) (?t :todo/other (option ?y)))";
+    let premises = [
+        "(?t :todo/title ?x)",
+        "(?t :todo/flag (option ?y))",
+        "(?t :c/oth {:y ?y})",
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let when = order.map(|at: usize| premises[at]).join(" ");
+        let reader = format!("(concept (?t :c/read {{:x ?x :y ?y}}) {when})");
+        for documents in [
+            vec![format!("{concept} {reader}")],
+            vec![format!("{reader} {concept}")],
+            vec![concept.to_string(), reader.clone()],
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook
+                .submit(
+                    r#"(claim (:todo/title text) :xyz.todo/title)
+                       (claim (:todo/flag text) :xyz.todo/flag)
+                       (claim (:todo/other text) :xyz.todo/other)
+                       (assert (t:1 :todo/title "has both"))
+                       (assert (t:1 :todo/flag "f"))
+                       (assert (t:1 :todo/other "f"))
+                       (assert (t:2 :todo/title "has none"))
+                       (assert (t:3 :todo/title "has a flag"))
+                       (assert (t:3 :todo/flag "f"))"#,
+                )
+                .await?;
+            for document in &documents {
+                notebook.submit(document).await?;
+            }
+            assert_eq!(
+                notebook.submit("(select (?t :c/read ?v))").await?.0,
+                [r#"(t:1 :c/read {:x "has both" :y "f"})"#],
+                "{documents:?}"
+            );
+        }
+    }
+    Ok(())
+}

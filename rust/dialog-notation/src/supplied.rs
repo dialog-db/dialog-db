@@ -58,6 +58,8 @@ use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxAnalyze, SyntaxExpand, SyntaxRead};
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::analyze::Analyzer;
 use crate::data;
 use crate::diagnostic::{Diagnostic, Severity};
@@ -167,25 +169,39 @@ fn forms(text: &str) -> Vec<Output> {
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's check of what a document declares is asked, so
 /// a handler's command is not checked.
+///
+/// What is said of the form, `@name :app/greet`, is said of each form it
+/// expands to, as a check writes it of each definition.
 fn expansion(tree: &Value) -> Output {
     let refused = |code: &str, message: String, path: &[Segment]| {
         (Vec::new(), vec![refusal(code, message, path)])
     };
     let (expanded, said) = match Syntax::try_from(tree) {
         Err(error) => refused("read", format!("the value is not a form: {error}"), &[]),
-        Ok(form) => match Rules::prelude().expanded(&form) {
-            Ok(None) => (Vec::new(), Vec::new()),
-            Ok(Some((core, claim))) => match claim
-                .into_iter()
-                .chain([core.form()])
-                .map(|form| form.value())
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(forms) => (forms, Vec::new()),
-                Err(error) => refused(word(&error), error.to_string(), &[]),
-            },
-            Err((path, error)) => refused(word(&error), error.to_string(), &path),
-        },
+        Ok(form) => {
+            let mut forms = [form];
+            let (mut relations, misplaced) = crate::relate::take(&mut forms);
+            let relations = relations.remove(&0).unwrap_or_default();
+            let [form] = forms;
+            let told = |form: Syntax| match relations.is_empty() {
+                true => form.value(),
+                false => Syntax::Said(Box::new(form), relations.clone()).value(),
+            };
+            match (misplaced.first(), Rules::prelude().expanded(&form)) {
+                (Some(said), _) => refused(code(said), said.message.clone(), &said.path[1..]),
+                (_, Ok(None)) => (Vec::new(), Vec::new()),
+                (_, Ok(Some((core, claim)))) => match claim
+                    .into_iter()
+                    .chain([core.form()])
+                    .map(told)
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(forms) => (forms, Vec::new()),
+                    Err(error) => refused(word(&error), error.to_string(), &[]),
+                },
+                (_, Err((path, error))) => refused(word(&error), error.to_string(), &path),
+            }
+        }
     };
     // A form nested as deep as a composite holds is one level too deep
     // in a list: that is said, and nothing given.
@@ -220,6 +236,10 @@ fn refusal(code: &str, message: String, path: &[Segment]) -> Value {
 /// A row of `syntax/analyze` for each thing `analyzer` says of `forms`
 /// read together. A value that is no form is said to be one, as a read
 /// refusal at its place.
+///
+/// What is said of a form, `@name :app/greet`, is no part of what is
+/// analyzed. It is refused where a check refuses it, but for a form that
+/// gives no definition: which do is known once they are compiled.
 fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
     let mut rows = Vec::new();
     let mut trees = Vec::new();
@@ -239,8 +259,25 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             )),
         }
     }
-    let analysis = analyzer.clone().analyze(&trees);
-    for diagnostic in &analysis.diagnostics {
+    let (relations, mut diagnostics) = crate::relate::take(&mut trees);
+    // Its own copy: what is said of a form is judged by what the forms
+    // declare too.
+    let mut analyzer = analyzer.clone();
+    // As a check does: a relation in no place refuses the forms unread.
+    if diagnostics.is_empty() {
+        diagnostics.extend(analyzer.take(&trees).diagnostics);
+    }
+    if diagnostics.is_empty() && !relations.is_empty() {
+        // Any entity stands for the definitions: only what is said of
+        // them is judged.
+        let defined: BTreeMap<_, _> = relations
+            .keys()
+            .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
+            .collect();
+        let (_, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &analyzer);
+        diagnostics.extend(refused);
+    }
+    for diagnostic in &diagnostics {
         // The way to what is said starts at the tree, by its place among
         // the trees analyzed, which is its place among the forms given
         // once those that are no form are left out.
@@ -290,6 +327,7 @@ fn way(path: &[Segment]) -> Value {
         Segment::Term(label) => Value::String(format!("{label}:")),
         Segment::Key(at) => Value::String(format!("key {at}")),
         Segment::Value(at) => Value::String(format!("value {at}")),
+        Segment::Said(at, of) => Value::String(format!("said {at} {of}")),
     });
     // A list of naturals and text always encodes.
     Composite::list(segments).map_or(Value::String(String::new()), Value::Composite)
@@ -307,6 +345,12 @@ fn word(error: &Error) -> &str {
     match error {
         Error::Coded(code, _) => code,
         Error::Read(_) => "read",
+        Error::StrayComma => "stray-comma",
+        Error::Unsaid(_) => "unsaid",
+        Error::UnknownSaid(_) => "unknown-said",
+        Error::SaidType(..) => "said-type",
+        Error::SaidTwice(_) => "said-twice",
+        Error::MisplacedSaid(_) => "misplaced-said",
         Error::Unknown(_) => "unknown",
         Error::Undeclared(_) => "undeclared",
         Error::Unfitting(..) => "unfitting",
@@ -338,11 +382,14 @@ fn word(error: &Error) -> &str {
         Error::CollectionAttribute(..) => "collection-attribute",
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
+        Error::ElectsOne(..) => "elects-one",
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
-        Error::Unlike(..) => "unlike",
+        Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
+        Error::RetractedPart(..) => "retracted-part",
+        Error::ByName(..) => "by-name",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",
@@ -362,6 +409,7 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::Untriggered(_) => "untriggered",
+        Error::EntryTrigger(_) => "entry-trigger",
         Error::Unread(_) => "unread",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
@@ -497,6 +545,67 @@ mod tests {
                 (&natural(3), &Value::String("unknown".into())),
             ]
         );
+        Ok(())
+    }
+
+    /// What is said of a form is taken off it before it is analyzed or
+    /// expanded, as a check takes it: a form a check accepts is refused by
+    /// neither, and what it refuses is said at its place.
+    #[test]
+    fn it_reads_a_form_with_what_is_said_of_it() -> Result<(), Error> {
+        let analyzer = Analyzer::new()?;
+        let value = |text: &str| parse(text)?[0].value();
+        let rows = |text: &str| -> Result<Vec<(Value, Value)>, Error> {
+            Ok(said(
+                &analyzer,
+                &[
+                    value("(claim (:t/name text) :xyz.t/name)")?,
+                    value("(claim (:t/loud text) :xyz.t/loud)")?,
+                    value(text)?,
+                ],
+            )
+            .iter()
+            .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
+            .collect())
+        };
+        let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
+        let path = |of: &str| {
+            data::list(vec![Value::String(of.into())]).expect("a path of one segment encodes")
+        };
+        assert!(rows(&format!("{rule} @name :a/b @t/name \"it\")"))?.is_empty());
+        for (said, code) in [("@name 3", "said-type"), ("@t/nmae 1", "undeclared")] {
+            assert_eq!(
+                rows(&format!("{rule} {said})"))?,
+                [(Value::String(code.into()), path("said 0 0"))],
+                "{said}"
+            );
+        }
+        assert!(matches!(
+            rows("(deduce (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            [(Value::String(code), _)] if code == "misplaced-said"
+        ));
+
+        let bare = expansion(&value(&format!("{rule})"))?);
+        let told = expansion(&value(&format!("{rule} @name :a/b)"))?);
+        let forms = |row: &Output| -> Result<Vec<Syntax>, Error> {
+            data::items(cell(row, "expanded"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|form| Syntax::try_from(&form))
+                .collect()
+        };
+        assert_eq!(cell(&told, "said"), cell(&bare, "said"));
+        let told = forms(&told)?;
+        assert!(!told.is_empty());
+        assert_eq!(told.len(), forms(&bare)?.len());
+        for (told, bare) in told.into_iter().zip(forms(&bare)?) {
+            let Syntax::Said(form, said) = told else {
+                panic!("{told} has what was said");
+            };
+            assert_eq!(*form, bare);
+            assert_eq!(said[0].key, "name");
+        }
         Ok(())
     }
 
