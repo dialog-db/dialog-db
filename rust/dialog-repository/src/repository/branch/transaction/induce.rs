@@ -118,10 +118,11 @@ use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Outstanding, Rules};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
-use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
+use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, transient_attr,
+    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
+    source_selector, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge, on_entity};
 use crate::stack::effect::invoked;
@@ -190,33 +191,43 @@ struct Pass {
 
 impl Pass {
     /// The rules of `filed` this pass runs. One that a layer outside `skip`
-    /// holds too runs with that layer's.
+    /// holds too, or memory does, runs with that layer's.
     async fn runs<Env: RuleEnv>(
         &self,
-        filed: Vec<(Option<&Entity>, Entity)>,
-        view: &View<'_>,
+        filed: BTreeMap<Entity, Named>,
+        dispatch: &Dispatch<'_>,
+        overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<BTreeSet<Entity>, CommitError> {
-        let mut owned = Vec::new();
-        let mut elsewhere = BTreeSet::new();
-        for (holder, rule) in filed {
-            let mut skipped = false;
-            for asleep in self.skip.iter().filter(|it| Some(&it.layer) == holder) {
-                skipped = skipped || sleeps(asleep, &rule, view, env).await?;
+    ) -> Result<BTreeMap<Entity, Named>, CommitError> {
+        if self.skip.is_empty() && self.own.is_none() {
+            return Ok(filed);
+        }
+        let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
+        let mut runs = BTreeMap::new();
+        for (rule, named) in filed {
+            let held = [&dispatch.held, overlay];
+            let mut elsewhere =
+                named.is_empty() || held.iter().any(|slice| slice.sources.contains_key(&rule));
+            let mut owned = false;
+            for holder in named.iter().filter_map(|at| holders.get(*at)) {
+                let mut skipped = false;
+                for asleep in self.skip.iter().filter(|it| Some(&it.layer) == *holder) {
+                    skipped = skipped || sleeps(asleep, &rule, &dispatch.view, env).await?;
+                }
+                elsewhere = elsewhere || !skipped;
+                if let Some(own) = self.own.as_ref().filter(|it| Some(&it.layer) == *holder) {
+                    owned = owned || sleeps(own, &rule, &dispatch.view, env).await?;
+                }
             }
-            if !skipped {
-                elsewhere.insert(rule);
-            } else if let Some(own) = self.own.as_ref().filter(|it| Some(&it.layer) == holder)
-                && sleeps(own, &rule, view, env).await?
-            {
-                owned.push(rule);
+            let runs_here = match self.own {
+                None => elsewhere,
+                Some(_) => owned && !elsewhere,
+            };
+            if runs_here {
+                runs.insert(rule, named);
             }
         }
-        if self.own.is_none() {
-            return Ok(elsewhere);
-        }
-        let owned = owned.into_iter().filter(|rule| !elsewhere.contains(rule));
-        Ok(owned.collect())
+        Ok(runs)
     }
 
     fn skips(&self, layer: &Entity) -> bool {
@@ -269,9 +280,13 @@ async fn held_by<Env: RuleEnv>(
                 judge(error.into(), locally).await?
             }
         };
-        if held.is_err() || held.is_ok_and(|held| !held.is_empty()) {
-            return Ok(true);
+        // A body beside a rule's own is no rule.
+        let own =
+            |value: &Value| matches!(value, Value::Bytes(bytes) if judge_body(rule, bytes).is_ok());
+        if held.is_ok_and(|held| !held.iter().any(own)) {
+            continue;
         }
+        return Ok(true);
     }
     Ok(false)
 }
@@ -705,8 +720,10 @@ where
             // [`expand_through_deduction`](Dispatch::expand_through_deduction)).
             let mut derived: BTreeSet<Reach> = BTreeSet::new();
             let mut bodies = Vec::new();
+            let unnamed = Named::default();
             for entity in &installed_deductive {
-                bodies.extend(dispatch.deductive(entity, &overlay, env).await?);
+                let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
+                bodies.extend(deductive.await?);
             }
             // The body a retraction names is in the retraction.
             for (entity, bytes) in withdrawn {
@@ -742,8 +759,10 @@ where
                     env,
                 )
                 .await?;
-            let mut candidates = pass.runs(filed, &dispatch.view, env).await?;
-            candidates.extend(installed.iter().cloned());
+            let mut candidates = pass.runs(filed, &dispatch, &overlay, env).await?;
+            for entity in &installed {
+                candidates.entry(entity.clone()).or_default();
+            }
 
             // Attributes that changed derivedly: a candidate premised on
             // one is evaluated in full, since a row seeds only the facts
@@ -756,11 +775,11 @@ where
             let expanded = derived;
 
             let mut woken = Vec::new();
-            for entity in candidates {
+            for (entity, named) in candidates {
                 if unsettled.contains(&entity) {
                     continue;
                 }
-                let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
+                let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
                     continue;
                 };
                 // An effect fires on its trigger alone, whatever else its body
@@ -1129,6 +1148,11 @@ struct Dispatch<'a> {
     held: OverlayTriggers,
 }
 
+/// The [lines](Dispatch::lines) whose committed index names a rule, each by
+/// its place among them. Empty where only memory names it, or the round
+/// that installs it.
+type Named = BTreeSet<usize>;
+
 /// A slice of rule facts by holder: the transaction's, rules, markers
 /// and support edges staged (or derived) in this very commit and their
 /// retractions, re-scanned each round, or what the session layers hold.
@@ -1139,15 +1163,16 @@ struct OverlayTriggers {
     on: HashMap<Entity, Vec<(Holder, Entity)>>,
     /// `on:` entity → deductive-rule entities asserted, by holder.
     reads: HashMap<Entity, Vec<(Holder, Entity)>>,
-    /// Rule entity → its `dialog.rule/source` bytes.
-    sources: HashMap<Entity, Vec<u8>>,
+    /// Rule entity → every `dialog.rule/source` body asserted there.
+    sources: HashMap<Entity, Vec<Vec<u8>>>,
     /// Concepts marked transient.
     transient: BTreeSet<Entity>,
     /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose `dialog.rule/source` is retracted, each from
-    /// its holder: excluded from dispatch there, even if the committed
-    /// slice still lists them.
+    /// Rule entities whose own `dialog.rule/source` is retracted, each
+    /// from its holder: excluded from dispatch there, even if the
+    /// committed slice still lists them. Withdrawing another body from
+    /// beside a rule's own leaves the rule.
     removed: BTreeSet<(Holder, Entity)>,
 }
 
@@ -1233,9 +1258,12 @@ impl OverlayTriggers {
         } else if *attribute == *SOURCE {
             match change {
                 Change::Assert(Value::Bytes(bytes), _) => {
-                    self.sources.insert(entity.clone(), bytes.clone());
+                    let bodies = self.sources.entry(entity.clone()).or_default();
+                    if !bodies.contains(bytes) {
+                        bodies.push(bytes.clone());
+                    }
                 }
-                Change::Retract(_) => {
+                Change::Retract(Value::Bytes(bytes)) if judge_body(entity, bytes).is_ok() => {
                     self.removed.insert((holder.clone(), entity.clone()));
                 }
                 _ => {}
@@ -1466,7 +1494,8 @@ impl<'a> Dispatch<'a> {
     /// holder, none for the primary, a session layer or the commit: each committed
     /// slice's (footprint-gated, head-cached), what the session layers
     /// hold, and the overlay's, minus rules the overlay retracts from where
-    /// they are held.
+    /// they are held. Each comes with the lines whose committed index names
+    /// it, which are where its body is asked for ([`rule`](Self::rule)).
     ///
     /// What a line answers from its footprint or its cache is answered
     /// here, and only what is left is read: together, so none waits for
@@ -1477,8 +1506,8 @@ impl<'a> Dispatch<'a> {
         keys: impl Iterator<Item = Entity>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<(Option<&Entity>, Entity)>, CommitError> {
-        let mut entities = Vec::new();
+    ) -> Result<BTreeMap<Entity, Named>, CommitError> {
+        let mut entities: BTreeMap<Entity, Named> = BTreeMap::new();
         // Where no rule is filed at all, the keys are not computed.
         let filed = self.lines().any(|(_, line)| match index {
             Watch::On => !line.footprint.on.is_empty(),
@@ -1489,29 +1518,33 @@ impl<'a> Dispatch<'a> {
         }
         let mut unread = Vec::new();
         for key in keys {
-            for (holder, line) in self.lines() {
+            for (at, (holder, line)) in self.lines().enumerate() {
                 match line.known(index, &key) {
-                    Some(found) => entities.extend(
-                        found
-                            .into_iter()
-                            .filter(|entity| !overlay.removes(holder, entity))
-                            .map(|entity| (holder, entity)),
-                    ),
-                    None => unread.push((holder, line, key.clone())),
+                    Some(found) => {
+                        for entity in found {
+                            if !overlay.removes(holder, &entity) {
+                                entities.entry(entity).or_default().insert(at);
+                            }
+                        }
+                    }
+                    None => unread.push((at, holder, line, key.clone())),
                 }
             }
-            for slice in [index.of(&self.held), index.of(overlay)] {
-                let under = OverlayTriggers::under(slice, &key, overlay);
-                entities.extend(under.map(|entity| (None, entity)));
+            for slice in [&self.held, overlay] {
+                for entity in OverlayTriggers::under(index.of(slice), &key, overlay) {
+                    entities.entry(entity).or_default();
+                }
             }
         }
         let read = unread
             .iter()
-            .map(|(_, line, key)| line.committed_rules(index, key, env));
-        for ((holder, ..), found) in unread.iter().zip(together(read).await?) {
-            let stands = |entity: &Entity| !overlay.removes(*holder, entity);
-            let found = found.into_iter().filter(stands);
-            entities.extend(found.map(|entity| (*holder, entity)));
+            .map(|(_, _, line, key)| line.committed_rules(index, key, env));
+        for ((at, holder, ..), found) in unread.iter().zip(together(read).await?) {
+            for entity in found {
+                if !overlay.removes(*holder, &entity) {
+                    entities.entry(entity).or_default().insert(*at);
+                }
+            }
         }
         Ok(entities)
     }
@@ -1582,8 +1615,8 @@ impl<'a> Dispatch<'a> {
         while let Some(reach) = frontier.pop() {
             let probes = once(&reach).flat_map(Reach::probes);
             let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
-            for (_, reader) in readers {
-                let Some(body) = self.deductive(&reader, overlay, env).await? else {
+            for (reader, named) in readers {
+                let Some(body) = self.deductive(&reader, &named, overlay, env).await? else {
                     continue;
                 };
                 for (_, field) in body.conclusion().with().iter() {
@@ -1605,19 +1638,12 @@ impl<'a> Dispatch<'a> {
     async fn deductive<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<dialog_query::DeductiveRule>, CommitError> {
-        let Some(bytes) = self.body(entity, overlay, env).await? else {
-            return Ok(None);
-        };
-        // Judged once and remembered either way: forged bytes stored
-        // under a mismatching entity, and bytes that are no rule here,
-        // are inert, one concluding a relation only the notation lays
-        // among them, as where a read resolves a stored rule
-        // ([`RuleCache::stored`](crate::RuleCache::stored)).
-        Ok(match self.view.rule_cache().stored(entity, &bytes) {
-            Ok(Hydrated::Deductive(body)) => Some(body),
+        Ok(match self.rule(entity, named, overlay, env).await? {
+            Some(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
     }
@@ -1629,49 +1655,74 @@ impl<'a> Dispatch<'a> {
     async fn load<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<InductiveRule>, CommitError> {
-        let Some(bytes) = self.body(entity, overlay, env).await? else {
-            return Ok(None);
-        };
-        // Undecodable bytes, or bytes whose content address is not the
-        // entity they were stored under, are forged or corrupt entries
-        // in the carved-out namespace — inert, like any dangling index
-        // entry. This check is what makes the `dialog.rule/*`
-        // reserved-namespace carve-out safe. Judged once and remembered
-        // either way.
-        Ok(match self.view.rule_cache().judged(entity, &bytes) {
-            Ok(Hydrated::Inductive(rule)) => Some(rule),
+        Ok(match self.rule(entity, named, overlay, env).await? {
+            Some(Hydrated::Inductive(rule)) => Some(rule),
             _ => None,
         })
     }
 
-    /// The `dialog.rule/source` bytes of `entity`: staged in the
-    /// overlay, held in a session layer, or committed to the primary or
-    /// a durable layer, the first found. A rule is named by its content,
-    /// so any of them is the same rule.
-    async fn body<Env: RuleEnv>(
+    /// The rule of `entity`: staged in the overlay, held in a session
+    /// layer, or committed to the primary or a durable layer, the first
+    /// found. A rule is named by its content, so any of them is the same
+    /// rule.
+    ///
+    /// Undecodable bytes, or bytes whose content address is not the
+    /// entity they were stored under, are forged or corrupt entries in
+    /// the carved-out namespace: inert, like any dangling index entry,
+    /// and so is a rule concluding a relation only the notation lays, as
+    /// where a read resolves a stored rule
+    /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
+    /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
+    /// They hide no rule either: the body that hashes to the entity is
+    /// looked for beside them ([`own_body`]), and in the next place where
+    /// none here does. Each is judged once and remembered either way.
+    ///
+    /// Where a committed index names the rule, only the lines `named` are
+    /// asked: a body in a line that does not name it is what a withdrawal
+    /// left there. The first of them holds the rule but where something else
+    /// stands in its place, and the others are read together only then. A
+    /// rule no committed index names, one held in memory or installed by the
+    /// round, is looked for in every line.
+    async fn rule<Env: RuleEnv>(
         &self,
         entity: &Entity,
+        named: &Named,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<Vec<u8>>, CommitError> {
-        if let Some(bytes) = overlay.sources.get(entity) {
-            return Ok(Some(bytes.clone()));
-        }
-        if let Some(bytes) = self.held.sources.get(entity) {
-            return Ok(Some(bytes.clone()));
-        }
-        if let Some(bytes) = self.source_bytes(entity, env).await? {
-            return Ok(Some(bytes));
-        }
-        for (_, line) in &self.layers {
-            if let Some(bytes) = line.source_bytes(entity, env).await? {
-                return Ok(Some(bytes));
+    ) -> Result<Option<Hydrated>, CommitError> {
+        let cache = self.view.rule_cache();
+        let own = |bodies: Vec<Vec<u8>>| {
+            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
+        };
+        for held in [&overlay.sources, &self.held.sources] {
+            if let Some(rule) = held.get(entity).cloned().and_then(own) {
+                return Ok(Some(rule));
             }
         }
-        Ok(None)
+        let lines = self.lines().map(|(_, line)| line);
+        if named.is_empty() {
+            for line in lines {
+                if let Some(rule) = own(line.committed_bodies(entity, env).await?) {
+                    return Ok(Some(rule));
+                }
+            }
+            return Ok(None);
+        }
+        let mut naming = lines.enumerate().filter(|(at, _)| named.contains(at));
+        if let Some((_, first)) = naming.next()
+            && let Some(rule) = own(first.committed_bodies(entity, env).await?)
+        {
+            return Ok(Some(rule));
+        }
+        let rest: Vec<_> = naming.collect();
+        let read = rest
+            .iter()
+            .map(|(_, line)| line.committed_bodies(entity, env));
+        Ok(together(read).await?.into_iter().find_map(own))
     }
 
     /// Whether the concept at `concept` carries the
@@ -1868,12 +1919,12 @@ impl<'a> Dispatch<'a> {
         Ok(false)
     }
 
-    /// The committed `dialog.rule/source` bytes for a rule entity, if any.
-    async fn source_bytes<Env>(
+    /// Every committed `dialog.rule/source` body of a rule entity.
+    async fn committed_bodies<Env>(
         &self,
         entity: &Entity,
         env: &Env,
-    ) -> Result<Option<Vec<u8>>, CommitError>
+    ) -> Result<Vec<Vec<u8>>, CommitError>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -1894,16 +1945,10 @@ impl<'a> Dispatch<'a> {
             + 'static,
     {
         if self.view.revision().is_none() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let selector = Selector::new().the(source_attr()).of(entity.clone());
-        Ok(committed(&self.view, selector, env)
-            .await?
-            .into_iter()
-            .find_map(|claim| match claim.is {
-                Value::Bytes(bytes) => Some(bytes),
-                _ => None,
-            }))
+        let claims = committed(&self.view, source_selector(entity), env).await?;
+        Ok(source_bodies(claims))
     }
 }
 
