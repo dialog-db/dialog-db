@@ -2199,9 +2199,13 @@ one that everyone may read is narrowed when it is opened.
 
 What this changes for you:
 
-- Another user can no longer read a key or a site secret, unless it is their
-  group's and lies below a directory that this group may write to: a directory
-  shared on purpose keeps working.
+- Another user can no longer read a key or a site secret, unless they are in a
+  group that may write to a directory above it: a directory shared on purpose
+  keeps working. The file is given to that group where it is of another.
+- A file everyone may read is left so below a directory everyone may write to,
+  and below directories of two groups, since it cannot be told who shares it. A
+  shared directory without the setgid bit, used under umask 002, is such a
+  case.
 - A program that opens these files as another user needs to share a directory
   so, or to be given the right by hand. One case is a key that root made when
   something was installed, for a service that runs as a user of its own: once

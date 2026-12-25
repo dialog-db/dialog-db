@@ -191,6 +191,30 @@ async fn it_takes_a_secret_from_everyone_once_it_is_loaded() -> anyhow::Result<(
     Ok(())
 }
 
+/// The directory the app is given may be named by a symlink, which says
+/// nothing of what is above it.
+#[dialog_common::test]
+async fn it_shares_a_secret_below_a_directory_named_by_a_symlink() -> anyhow::Result<()> {
+    let kept = Kept::within(0o2775).await?;
+    fs::create_dir(kept.root.path().join("below"))?;
+    set_mode(&kept.root.path().join("below"), 0o2755);
+    let elsewhere = tempfile::tempdir()?;
+    let named = elsewhere.path().join("named");
+    std::os::unix::fs::symlink(kept.root.path().join("below"), &named)?;
+    let directory = Directory::At(named.to_string_lossy().into_owned());
+    let provider = FileSystem::open(&Location::new(directory, "space")).await?;
+    let key = unique_did().await.credential().key("app");
+    key.clone()
+        .save(test_credential().await)
+        .perform(&provider)
+        .await?;
+    let path = kept.root.path().join("below/space/credential/key/app");
+    set_mode(&path, 0o664);
+    key.load().perform(&provider).await?;
+    assert_eq!(mode(&path), 0o660);
+    Ok(())
+}
+
 /// What does not load as a credential is not touched.
 #[dialog_common::test]
 async fn it_leaves_a_file_that_is_no_credential() -> anyhow::Result<()> {
