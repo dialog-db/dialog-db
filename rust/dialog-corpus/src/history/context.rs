@@ -6,16 +6,15 @@ use dialog_search_tree::Cache;
 use crate::DialogCorpusError;
 
 use super::Context;
-use super::{History, Version};
+use super::{History, Version, Walked};
 
 /// Derive the [`Context`] of `head` by walking its ancestry through the
 /// history index's revision records.
 ///
-/// Every revision in the ancestry is folded in; a missing record
-/// surfaces as [`IncompleteHistory`](DialogCorpusError::IncompleteHistory)
-/// — a replica derives the context of its *own* head, whose ancestry
-/// records it holds by construction (they arrived with the merges that
-/// produced the head).
+/// Every revision in the ancestry is folded in, one with no record
+/// included, since the revision that names it descends from it. What only
+/// that one leads to is not reached: the answer names it as missing, and
+/// the context may then claim less than the head has seen, never more.
 ///
 /// The walk is O(ancestry). Callers on a hot path should memoize per
 /// head (the context of a fixed head never changes) or maintain the
@@ -24,7 +23,8 @@ use super::{History, Version};
 pub async fn context_of<H: History>(
     head: &Version,
     history: &H,
-) -> Result<Context, DialogCorpusError> {
+) -> Result<Walked<Context>, DialogCorpusError> {
+    let mut missing = Vec::new();
     let mut context = Context::new();
     let mut visited: HashSet<Version> = HashSet::new();
     let mut frontier: Vec<Version> = vec![*head];
@@ -37,7 +37,8 @@ pub async fn context_of<H: History>(
         // counting a revision reached below an already-raised watermark.
         context.tally(version);
         let Some(record) = history.revision_record(&version).await? else {
-            return Err(DialogCorpusError::IncompleteHistory(format!("{version}")));
+            missing.push(version);
+            continue;
         };
         for parent in record.parents {
             if visited.insert(parent) {
@@ -46,7 +47,7 @@ pub async fn context_of<H: History>(
         }
     }
 
-    Ok(context)
+    Ok(Walked::new(context, missing))
 }
 
 /// Memoized causal contexts, keyed by head version.
@@ -108,7 +109,9 @@ impl ContextCache {
 
     /// The context of `head`: answered from memory when possible,
     /// otherwise derived by the O(ancestry) [`context_of`] walk and
-    /// remembered.
+    /// remembered. A context derived past a revision with no record is
+    /// remembered too: a head's tree is fixed, so the record never comes to
+    /// be in it. The revisions missing are logged.
     pub async fn context_of<H: History>(
         &self,
         head: &Version,
@@ -117,7 +120,15 @@ impl ContextCache {
         Ok(self
             .contexts
             .get_or_fetch::<_, DialogCorpusError>(head, async |head| {
-                context_of(head, history).await.map(Arc::new).map(Some)
+                let (context, missing) = context_of(head, history).await?.into_parts();
+                if !missing.is_empty() {
+                    tracing::warn!(
+                        ?head,
+                        ?missing,
+                        "a history names revisions it holds no record of"
+                    );
+                }
+                Ok(Some(Arc::new(context)))
             })
             .await?
             .expect("the context fetcher always yields a context"))

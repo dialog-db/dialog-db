@@ -197,6 +197,7 @@ macro_rules! walkable {
         let head = $branch.revision().expect("the branch has a head");
         context_of(&head.version(), &$branch.history($env))
             .await
+            .and_then(|walked| walked.whole())
             .map(|_| ())
             .map_err(|error| error.to_string())
     }};
@@ -317,7 +318,7 @@ async fn rival_merges(greater_keeps: bool) -> Result<()> {
         .from(k)
         .prepare(ce)
         .await?;
-    prepared.novelty(ce).await?;
+    prepared.novelty(ce).await?.whole()?;
     prepared.commit(ce).await?;
     assert_eq!(walkable!(c, ce), Ok(()), "the committer's history is whole");
     assert_eq!(titles!(c, ce), expected, "the committer holds every fact");
@@ -1105,6 +1106,7 @@ async fn it_keeps_histories_whole_and_facts_kept_under_random_interleavings() ->
                             Some(own) => {
                                 !context_of(&target.version(), &lines[at].history(&envs[at]))
                                     .await?
+                                    .whole()?
                                     .observes(own)
                             }
                             None => false,

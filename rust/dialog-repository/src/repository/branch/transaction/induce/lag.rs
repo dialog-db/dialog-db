@@ -19,7 +19,6 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::Poll;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
@@ -32,8 +31,8 @@ use dialog_corpus::{
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
-use futures_util::future::{join, join_all, try_join, try_join_all};
-use futures_util::{TryStreamExt as _, poll};
+use futures_util::TryStreamExt as _;
+use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
 use crate::placement::{
@@ -49,7 +48,7 @@ use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, judge, on_entity, read_claim,
     read_failure, standing, tree_named, unreadable_claim,
 };
-use crate::{CommitError, Index, Revision, TreeEnv, TreeReference};
+use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
@@ -746,30 +745,39 @@ async fn layers<'a, Env: RuleEnv>(
         }
     };
     let received = {
-        let mut received = Box::pin(join(try_join_all(received), landing));
-        match poll!(&mut received) {
-            // Where the difference is held, so is the most of what the
-            // firing reads.
-            Poll::Ready((received, ())) => received,
-            Poll::Pending => {
-                let ahead = ahead(&reading, &rules, reads, changes, archive, env);
-                // What fails there is left to the firing, which reads it.
-                let ((received, ()), foreseen) = Box::pin(join(received, ahead)).await;
-                let foreseen = foreseen.unwrap_or_default();
-                if let Ok(received) = &received {
-                    let received = reading.iter().zip(received);
-                    let rest = received.filter_map(|(moved, received)| {
-                        let (rows, ..) = received.as_ref()?;
-                        Some((moved.durable.layer.clone(), rows))
-                    });
-                    let rest = beyond(rest, &foreseen);
-                    if !rest.is_empty() {
-                        let _ = Box::pin(foresee(&rules, reads, changes, rest, env)).await;
-                    }
-                }
-                received
+        let asked = Routes::of(env).asked();
+        let received = Box::pin(join(try_join_all(received), landing));
+        // Where the difference is held, so is the most of what the firing
+        // reads, and nothing is read ahead. What fails here is left to the
+        // firing, which reads it.
+        let begun = AtomicBool::new(false);
+        let foreseen = Box::pin(async {
+            asked.await;
+            begun.store(true, Ordering::Relaxed);
+            let ahead = ahead(&reading, &rules, reads, changes, archive, env);
+            ahead.await.unwrap_or_default()
+        });
+        // The difference is polled first, so the poll in which it asks
+        // starts the other.
+        let (received, foreseen) = match select(received, foreseen).await {
+            Either::Left(((received, ()), foreseen)) => match begun.load(Ordering::Relaxed) {
+                true => (received, Some(foreseen.await)),
+                false => (received, None),
+            },
+            Either::Right((foreseen, received)) => (received.await.0, Some(foreseen)),
+        };
+        if let (Ok(received), Some(foreseen)) = (&received, &foreseen) {
+            let received = reading.iter().zip(received);
+            let rest = received.filter_map(|(moved, received)| {
+                let (rows, ..) = received.as_ref()?;
+                Some((moved.durable.layer.clone(), rows))
+            });
+            let rest = beyond(rest, foreseen);
+            if !rest.is_empty() {
+                let _ = Box::pin(foresee(&rules, reads, changes, rest, env)).await;
             }
         }
+        received
     };
     for (moved, received) in reading.into_iter().zip(received?) {
         let caught_up = received.is_some();
