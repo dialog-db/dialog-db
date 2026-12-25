@@ -104,7 +104,7 @@ const READERS: [&[&str]; 4] = [
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) :name :app.k/fires
+        "(effect (_ :c/go ?y) @name :app.k/fires
            (?y :k/b* {:m ?v})
            (assert (?y :out/f* ?v)))",
     ],
@@ -422,7 +422,7 @@ const SHAPES: [&[&str]; 7] = [
     &[
         "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) :name :app.k/fires (?y :k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
+        "(effect (_ :c/go ?y) @name :app.k/fires (?y :k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
     ],
 ];
 
