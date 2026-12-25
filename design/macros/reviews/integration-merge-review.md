@@ -207,3 +207,26 @@ most of the rest are an `unless` that always held. What is left:
   backtick.
 
 Not run: the branch's own suites and wasm.
+
+## The fixes to X1–X3, at `d11b68aca`
+
+Ran the same 1,975 rules again by both evaluators and compared them with
+`0fa6d1772`. X1, X2, X3 and `(?x = _)` are fixed. No rule that told one form
+from another there is refused now. What is newly refused never held, or was an
+`unless` that always held.
+
+`probes/refused-constants-named.rs` names the constant by a variable, directly
+and through another: 30 premises by four patterns and five passed parts. No
+wrong answer, but for a computed constant:
+
+- **Y1** (ran, both evaluators, in `probes/refused-computed.rs`): a value a
+  formula computes from constants never equals a part under `unless`.
+  `(?f :syntax/form `(app/a ?x)) ({:of 1 :with 1} math/sum ?z) (unless (?x = ?z))`
+  holds of `(app/a 2)`. So does `("ab" text/length ?z)`, and a sum over a
+  `(?z = 1)`. The same premises in `when` are refused, as they are under
+  `unless` with `>` or `<`. A count of members, a sum over one, and a count or
+  part another rule passed on are refused both ways.
+- Small: `` (app/a [... ?x]) (?z = 1) (?x = ?z) `` is refused with
+  `(?z collection/member ?one)`, which names the constant and not the run `?x`.
+
+Not run: the branch's own suites and wasm.
