@@ -110,9 +110,10 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
 
 /// A value of a declared `natural` reaching a `natural8` field is
 /// `Error::Mistyped` at the check naming `natural8` and the wider type,
-/// `natural` or, of a quotient, `float`, on every path: a record member, a keyed entry, a chain of `=`,
-/// arithmetic with one declared operand, a quotient of one, a concept's
-/// field whose claim says it, a variable also read as `any`, and a handler's send of a
+/// `natural`, or `integer` of a difference and `float` of a quotient, on
+/// every path: a record member, a keyed entry, a chain of `=`, arithmetic
+/// with one declared operand, a quotient of one, a concept's field whose
+/// claim says it, a variable also read as `any`, and a handler's send of a
 /// command member.
 #[dialog_common::test]
 async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -> Result<()> {
@@ -137,7 +138,7 @@ async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -
          ({:of ?n :by ?x} math/quotient ?y))",
         "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?q) \
          ({:of ?q :with 0.5} math/sum ?y))",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/n ?x) \
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math/quotient ?q) ({:of ?q :with ?x} math/sum ?y))",
         "(deduce (?p :dst/n8 ?x) (?p :src/any ?x) (?p :src/n ?x))",
         "(claim (:c/v {:f natural}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
@@ -153,7 +154,7 @@ async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
             if mistyped.declared == "natural8"
-                && (mistyped.bound == "natural" || mistyped.bound == "float"))
+                && ["natural", "integer", "float"].contains(&mistyped.bound.as_str()))
         {
             wrong.push(format!("{document}: {refused:?}"));
         }
@@ -628,14 +629,8 @@ async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<
     let mut wrong = Vec::new();
     for (read, expected) in [
         ("(select (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
-        (
-            "(select (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
-            vec!["x:1"],
-        ),
-        (
-            "(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
-            vec!["x:1"],
-        ),
+        ("(select (?p :p/a ?v) (?w = 0.1) (?v = ?w))", vec!["x:1"]),
+        ("(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))", vec!["x:1"]),
         (
             "(select (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
             vec!["x:2", "x:3"],

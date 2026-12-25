@@ -88,23 +88,26 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 /// written in, of its nearest `float`, or of any number of which it is
 /// the nearest `float`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
-    ("(select (?p :dst/f2 9007199254740992))", ":dst/f2 9007199254740992)"),
-    ("(select (?p :dst/f2 9007199254740993))", ":dst/f2 9007199254740992.0)"),
-    ("(select (?p :dst/f2 9007199254740992.0))", ":dst/f2 9007199254740992.0)"),
+    (
+        "(select (?p :dst/f2 9007199254740992))",
+        ":dst/f2 9007199254740992)",
+    ),
+    (
+        "(select (?p :dst/f2 9007199254740993))",
+        ":dst/f2 9007199254740992.0)",
+    ),
+    (
+        "(select (?p :dst/f2 9007199254740992.0))",
+        ":dst/f2 9007199254740992.0)",
+    ),
     ("(select (?p :dst/f2 0.1))", ":dst/f2 0.1)"),
+    ("(select (?p :dst/f2 ?v) (?v <= 0.1))", ":dst/f2 0.1)"),
+    ("(select (?p :dst/f2 ?v) (0.1 >= ?v))", ":dst/f2 0.1)"),
+    ("(select (?p :dst/f2 ?v) (?v = 0.1))", ":dst/f2 0.1)"),
     (
-        "(select (?p :dst/f2 ?v) (?v <= 0.1))",
-        ":dst/f2 0.1)",
+        "(select (?p :dst/f2 ?v) (?v > 0.1))",
+        ":dst/f2 9007199254740992.0)",
     ),
-    (
-        "(select (?p :dst/f2 ?v) (0.1 >= ?v))",
-        ":dst/f2 0.1)",
-    ),
-    (
-        "(select (?p :dst/f2 ?v) (?v = 0.1))",
-        ":dst/f2 0.1)",
-    ),
-    ("(select (?p :dst/f2 ?v) (?v > 0.1))", ":dst/f2 9007199254740992.0)"),
     (
         "(select (?p :dst/f2 ?v) (?v >= 9007199254740993))",
         ":dst/f2 9007199254740992.0)",

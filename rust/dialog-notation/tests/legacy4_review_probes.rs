@@ -843,7 +843,10 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     }
     for (read, expected) in [
         ("(select (?p :dst/any ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/any ?v) (?v = 0.10000000149011612))", vec![]),
+        (
+            "(select (?p :dst/any ?v) (?v = 0.10000000149011612))",
+            vec![],
+        ),
     ] {
         let (rows, said) = notebook.submit(read).await?;
         let found: Vec<String> = subjects(&rows).into_iter().collect();

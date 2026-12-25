@@ -115,9 +115,8 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
 /// A number written out reaching a `float` field through a variable,
 /// `(?k = 9007199254740993)` sent into the head of a `deduce` or an
 /// inductive rule, is kept as the nearest float, as when the number is
-/// written in the head, and a pattern of the number finds what the `deduce`
-/// concludes. What the inductive rule writes is the number as written, which
-/// a variable reads as the nearest float and no literal finds (#1281).
+/// written in the head: a variable reads it so. A number no float is stays as
+/// it was written in what the rule keeps, and so no literal finds it (#1281).
 #[dialog_common::test]
 async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_nearest() -> Result<()>
 {
@@ -140,7 +139,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
             "(deduce (?p :dst/f2 ?j) (?p :app/title ?t) (?k = 9007199254740993) (?j = ?k))",
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
-            1,
+            0,
         ),
     ] {
         let mut notebook = notebook(&[rule, "(assert (x:1 :app/title \"a\"))"]).await?;

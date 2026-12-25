@@ -42,6 +42,9 @@ What this changes for you:
   one read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 0.1)`, is refused,
   `Error::Unsupported`, as for every other type. So is arithmetic of such a
   variable. `float32` was the one type both were taken under.
+- A number written with an exponent and no point, `1e300`, is read as a number
+  where no type stands beside it, `(?v < 1e300)` in a rule, as `1.0e300` is.
+  It was refused there.
 
 Why: a type that rounds what it reads makes two numbers equal in one place
 and not in another.

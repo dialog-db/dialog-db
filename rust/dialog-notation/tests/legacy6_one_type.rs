@@ -198,7 +198,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         "(?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 2} math/sum ?r)",
         "(?p :a/n ?x) (?p :r/f2 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
         "(?p :a/n ?x) (?p :r/f2 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
-        "(?p :a/n ?x) (?p :a/f2 ?y) ({:of ?x :with ?y} math/sum ?r)",
+        "(?p :a/n ?x) (?p :a/f2 ?y) ({:of ?x :by ?y} math/quotient ?r)",
         "(?p :a/n ?x) (?p :a/n8 ?y) ({:of ?x :with ?y} math/sum ?r)",
         "(?p :a/any ?x) (?p :r/any ?r) ({:of ?x :times 2} math/product ?r)",
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math/quotient ?r)",

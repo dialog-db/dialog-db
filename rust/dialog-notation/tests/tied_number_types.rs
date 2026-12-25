@@ -367,7 +367,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
 /// 2^53 too, where a `float` begins to round, by a select and by both kinds
 /// of rule, in either order and into either type.
 #[dialog_common::test]
-async fn it_never_writes_the_nearest_float() -> Result<()> {
+async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
