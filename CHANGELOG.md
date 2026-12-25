@@ -2278,7 +2278,7 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
-### A signing key on disk is readable by its owner only
+### A signing key on disk is not readable by other users of the machine
 
 [#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
 
