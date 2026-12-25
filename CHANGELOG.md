@@ -14,31 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A rule costs the same to run however it is written and whatever it is called
-
-[#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
-
-Of premises that cost the same, the planner takes the one after which the rest
-of the rule costs least. Where that is the same too, it goes by what the
-premises are. It took the one listed first: the first one written or, in a rule
-read back from storage, the one whose relation's name sorts first.
-
-What this changes for you:
-
-- The order you write premises in no longer changes what a rule costs. It did
-  for a rule in six of the fixtures, one of them by nearly two to one.
-- A concept electing in its head, `(concept (?x :k/c {:v (max ?v)}) (?x :k/m* ?v))`,
-  is read as fast whatever it is called. At 1,500 subjects one name in two or
-  three took seconds, and the others less than a tenth of one.
-- A live query over a recursive rule follows a change for less. It planned the
-  rule's body again for each row it holds, and now once for each round of what
-  the change derives.
-- Answers are the same, and so is what is stored. A query with no order of its
-  own may give its rows in another one than it did.
-
-Why: neither the order premises are listed in nor the name of what they read
-says anything of what they cost.
-
 ### A window over a keyed list reads the entries of the window, however it is written
 
 [#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
@@ -128,6 +103,32 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A rule costs the same to run however it is written and whatever it is called
+
+[#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
+
+Of premises that cost the same, the planner takes the one after which the rest
+of the rule costs least. Where that is the same too, it goes by what the
+premises are. It took the one listed first: the first one written or, in a rule
+read back from storage, the one whose relation's name sorts first.
+
+What this changes for you:
+
+- The order you write premises in no longer changes what a rule costs. It did
+  for a rule in six of the fixtures, one of them by nearly two to one, and for
+  one in five of random rules over a window of a keyed list.
+- A concept electing in its head, `(concept (?x :k/c {:v (max ?v)}) (?x :k/m* ?v))`,
+  is read as fast whatever it is called. At 1,500 subjects one name in two or
+  three took seconds, and the others less than a tenth of one.
+- A live query over a recursive rule follows a change for less. It planned the
+  rule's body again for each row it holds, and now once for each round of what
+  the change derives.
+- Answers are the same, and so is what is stored. A query with no order of its
+  own may give its rows in another one than it did.
+
+Why: neither the order premises are listed in nor the name of what they read
+says anything of what they cost.
 
 ### Breaking: a commit reads the cells it writes to together
 

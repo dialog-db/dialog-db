@@ -421,16 +421,29 @@ impl<'a> Order<'a> {
         }
     }
 
-    /// Which of two premises sorts first: by what it is called, by its
-    /// shape, then by where else the variables it holds occur. Two still
-    /// tied swap under a renaming that leaves the body what it is, so the
-    /// plans that go on from each read the same. Nothing asks what a variable
-    /// is called ([`places`](Self::places)).
+    /// Which of two premises sorts first: one that reads the relation it
+    /// names before one that reads [any](Self::any_relation), then by what
+    /// it is called, by its shape, then by where else the variables it holds
+    /// occur. Two still tied swap under a renaming that leaves the body what
+    /// it is, so the plans that go on from each read the same. Nothing asks
+    /// what a variable is called ([`places`](Self::places)).
     fn compare(&self, one: usize, other: usize) -> Ordering {
-        self.called(one)
-            .cmp(&self.called(other))
+        self.any_relation(one)
+            .cmp(&self.any_relation(other))
+            .then_with(|| self.called(one).cmp(&self.called(other)))
             .then_with(|| self.shape(one).cmp(self.shape(other)))
             .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
+    }
+
+    /// Whether the premise at `index` reads facts of whatever relation its
+    /// variable admits, as a read of a collection's entries does. It costs
+    /// what a read of one relation does, and reads each entry of its list for
+    /// each row it is made for, so it is made last, for the rows that are left.
+    fn any_relation(&self, index: usize) -> bool {
+        matches!(
+            &self.costs.premises[index],
+            Premise::Assert(Proposition::Attribute(query)) if query.the().as_constant().is_none()
+        )
     }
 
     /// Whether two premises are alike in all but the names of their
