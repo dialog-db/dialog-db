@@ -115,7 +115,7 @@ impl Fold {
         variables.count(&self.body);
         spell(&self.body, &mut variables, &mut body);
         let framed = ["fold rule", &body].map(|part| Value::String(part.to_string()));
-        let reference = Value::from(Composite::list(framed).ok()?).reference();
+        let reference = Value::from(Composite::tuple(framed).ok()?).reference();
         let domain = domain(FOLDED, reference.as_bytes().as_slice());
         Some(format!("{domain}/{}", self.word))
     }
