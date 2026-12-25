@@ -44,6 +44,12 @@ fn body(r: &mut R, shape: usize) -> (Vec<P>, usize, BTreeSet<usize>) {
   b.retain(|p| match p { P::Read(..) => true, P::Not(_, x, y) | P::Cmp(_, x, y) => held.contains(x) && held.contains(y) });
   let mut scope = BTreeSet::new(); if r.p(if shape == 4 { 100 } else { 35 }) { for _ in 0..1 + r.n(3) { scope.insert(r.n(nv)); } }
   (b, nv, scope) }
+/// Small rings with one variable bound: the distinct plans over every naming.
+fn show() { for n in [3usize, 4] { let b: Vec<P> = (0..n).map(|k| P::Read(0, k, (k + 1) % n)).collect(); let mut seen: BTreeMap<String, (Vec<usize>, Vec<String>)> = BTreeMap::new();
+  let mut names = vec![vec![0usize]]; for _ in 1..n { names = names.into_iter().flat_map(|p| (1..n).filter(|v| !p.contains(v)).map(|v| { let mut q = p.clone(); q.push(v); q }).collect::<Vec<_>>()).collect(); }
+  for name in names { let mut env = Environment::new(); env.add("v00_"); let back: BTreeMap<String, usize> = (0..n).map(|v| (format!("v{:02}_", name[v]), v)).collect(); let order: Vec<usize> = (0..n).collect(); let plan = Planner::from(premises(&b, &order, &name)).plan(&env).unwrap();
+    let steps: Vec<String> = plan.steps.iter().map(|s| format!("{} {}", s.cost(), canon(&s.as_premise().to_string(), &back, &BTreeSet::from([0]), &mut vec![], true))).collect(); seen.entry(steps.join("\n")).or_insert((name.clone(), steps)); }
+  println!("ring of {n}: {} plans", seen.len()); for (name, steps) in seen.values() { println!(" names {name:?}"); for s in steps { println!("   {s}") } } } }
 /// Bodies past the budget: one plan whatever the order, and what it takes to make.
 fn big(seed: u64) {
   for n in [12usize, 24, 48, 96, 192, 384, 768] { for shape in 0..6 { let (mut differ, mut bodies, mut best, mut worst, mut total) = (0, 0, f64::MAX, 0f64, 0u128);
@@ -63,7 +69,7 @@ fn big(seed: u64) {
         let Ok(plan) = plan else { plans.insert("none".to_string()); continue }; let mut t = String::new(); let mut c = 0u128; for s in &plan.steps { t += &s.as_premise().to_string(); t += ";"; c += s.cost() as u128 } plans.insert(t); costs.insert(c); if o == 0 { total += c } }
       bodies += 1; differ += (plans.len() > 1) as usize; if costs.len() > 1 { println!("  COST DIFFERS n {n} shape {shape} i {i} {costs:?}") } }
     println!("n {n} shape {shape} bodies {bodies} plan differs {differ} ms {best:.1} to {worst:.1} cost {total}"); } } }
-fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); if a[0] == "big" { return big(a[1].parse().unwrap()) } let seed: u64 = a[0].parse().unwrap(); let count: usize = a[1].parse().unwrap(); let max: usize = a.get(2).map_or(99, |m| m.parse().unwrap());
+fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); if a[0] == "show" { return show() } if a[0] == "big" { return big(a[1].parse().unwrap()) } let seed: u64 = a[0].parse().unwrap(); let count: usize = a[1].parse().unwrap(); let max: usize = a.get(2).map_or(99, |m| m.parse().unwrap());
   for shape in 0..5 { let mut tally = BTreeMap::new(); 
     for i in 0..count { let mut r = R((seed * 1_000_003 + (shape * 100_000 + i) as u64).wrapping_mul(0x9E3779B97F4A7C15) | 1); for _ in 0..5 { r.n(2); }
       let (b, nv, scope) = body(&mut r, shape); if b.len() > max { continue }
