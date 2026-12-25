@@ -15,11 +15,11 @@ const FILLER: usize = 1500;
 
 mod claims;
 
-/// An effect on `cmd/done` read in `on`, told from the others by `name`. It
+/// An effect on `cmd/done` read in `on`, one effect for each `on`. It
 /// adds the title the primary holds to `memory:log`: a firing that reads every
 /// layer, as one that writes into the primary or replaces a value does, fails
 /// its commit while one is away.
-fn named_effect(name: &str, on: &str) -> Result<Changes> {
+fn effect_on(on: &str) -> Result<Changes> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let seen = json!({
         "the": "log/seen",
@@ -42,7 +42,6 @@ fn named_effect(name: &str, on: &str) -> Result<Changes> {
     }))?;
     let mut changes = Changes::new();
     let label = Label {
-        name: Some(format!("app/{name}")),
         trigger: Some("cmd/done".into()),
     };
     rule.labeled(label)?.assert(&mut changes);
@@ -121,7 +120,7 @@ async fn commit_without<S: PeerSpace>(
 /// went is not lost either.
 async fn settled<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
-    let rule = mint_apart(&repo, &operator, "rule", named_effect("kept", NOTES)?).await?;
+    let rule = mint_apart(&repo, &operator, "rule", effect_on(NOTES)?).await?;
     let facts = mint_apart(&repo, &operator, "facts", done(&["doc:1"])?).await?;
     for (case, unrelated, before, own, fault) in [
         ("unrelated", true, false, false, Fault::Away),
@@ -135,7 +134,7 @@ async fn settled<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         point_at(&branch, &operator, OTHER, &rule).await?;
         stacked!(branch, &operator, note("doc:5")?);
         if unrelated {
-            stacked!(branch, &operator, named_effect("unrelated", THIRD)?);
+            stacked!(branch, &operator, effect_on(THIRD)?);
         }
         let mut fires = Vec::new();
         if !own {
@@ -174,8 +173,8 @@ async fn settled<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 /// fires once on what came while its layer was away, the other at once.
 async fn in_turn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
-    let one = mint_apart(&repo, &operator, "one", named_effect("one", NOTES)?).await?;
-    let two = mint_apart(&repo, &operator, "two", named_effect("two", PRIMARY)?).await?;
+    let one = mint_apart(&repo, &operator, "one", effect_on(NOTES)?).await?;
+    let two = mint_apart(&repo, &operator, "two", effect_on(PRIMARY)?).await?;
     let documents = ["doc:1", "doc:2", "doc:3", "doc:4", "doc:5", "doc:6"];
     let branch = layered(&repo, &operator, "main", &documents).await?;
     point_at(&branch, &operator, OTHER, &one).await?;
@@ -239,14 +238,14 @@ async fn in_turn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 /// came meanwhile, and one the primary holds too ran with the primary's.
 async fn moved_on<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
-    let rule = mint_apart(&repo, &operator, "rule", named_effect("kept", NOTES)?).await?;
+    let rule = mint_apart(&repo, &operator, "rule", effect_on(NOTES)?).await?;
     let bare = mint_apart(&repo, &operator, "bare", note("doc:30")?).await?;
     for (case, withdraw) in [("withdrawn", true), ("twice-held", false)] {
         let branch = layered(&repo, &operator, case, &["doc:1", "doc:2"]).await?;
         point_at(&branch, &operator, OTHER, &rule).await?;
         stacked!(branch, &operator, note("doc:5")?);
         if !withdraw {
-            stacked!(branch, &operator, named_effect("kept", NOTES)?);
+            stacked!(branch, &operator, effect_on(NOTES)?);
         }
         let away = [(root(&rule), Fault::Away)];
         let change = write(NOTES, "cmd/done", "doc:1", "a")?;
@@ -283,7 +282,7 @@ async fn moved_on<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
 /// is lost by it.
 async fn in_part<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
-    let mut rows = named_effect("kept", NOTES)?;
+    let mut rows = effect_on(NOTES)?;
     for at in 0..FILLER {
         let body = Value::String("a".into());
         let of = format!("doc:x{at}").parse()?;
@@ -382,9 +381,9 @@ async fn order<S: PeerSpace>(
     let kept = [NOTES, OTHER, PRIMARY][rng.below(3) as usize];
     // Read in the primary, it fires on what this replica writes itself.
     let on = if rng.coin() { PRIMARY } else { NOTES };
-    let rule = named_effect("kept", on)?;
+    let rule = effect_on(on)?;
     if rng.coin() {
-        stacked!(branch, operator, named_effect("unrelated", THIRD)?);
+        stacked!(branch, operator, effect_on(THIRD)?);
     }
     let mut trees: Vec<(&str, Revision)> = Vec::new();
     let (mut next, mut put) = (0, false);

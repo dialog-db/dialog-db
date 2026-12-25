@@ -403,7 +403,6 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
     alone!(branch, &operator, other);
     let on_other = effect(Some(OTHER), None)?.labeled(Label {
-        name: Some("app/other".into()),
         trigger: Some("cmd/done".into()),
     })?;
     stacked!(branch, &operator, on_other);
@@ -504,7 +503,6 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         }]
     }))?;
     let on = on.labeled(Label {
-        name: Some("app/derived".into()),
         trigger: Some("x/v".into()),
     })?;
     let mut first = None;

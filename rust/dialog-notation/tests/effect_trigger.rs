@@ -1010,7 +1010,7 @@ where
 {
     use dialog_corpus::Update as _;
     use dialog_repository::Download;
-    let rule = "(effect (?x :c/done ?k :in memory:a) :name :app/copy (?x :o/v* ?v)
+    let rule = "(effect (?x :c/done ?k :in memory:a) @name :app/copy (?x :o/v* ?v)
         (assert (?x :o/out* ?v)))";
     for alone in [0, 1, 2] {
         let case = format!("{alone} commits on the branch alone");

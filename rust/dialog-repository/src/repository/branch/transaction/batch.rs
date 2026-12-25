@@ -1922,6 +1922,7 @@ where
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
             asleep,
+            declarations: written.declarations(),
         },
         &mut changes,
         transients,
@@ -1930,7 +1931,6 @@ where
             creates: through_stack,
             durable: &durable,
         }),
-        written.declarations(),
         env,
     )
     .await?;

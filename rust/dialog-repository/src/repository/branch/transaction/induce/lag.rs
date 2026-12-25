@@ -43,7 +43,6 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
-use crate::repository::branch::session::Composite;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr};
 use crate::stack::durable::{
@@ -677,16 +676,17 @@ async fn left_owed(
 /// rather than all of it again, and the layer goes on from where it stands.
 async fn layers<'a, Env: RuleEnv>(
     view: &View<'a>,
-    Reads {
-        composite,
-        durables,
-        ..
-    }: Reads<'a>,
+    reads: Reads<'a>,
     changes: &Changes,
     since: Since<'_>,
     archive: &ArchiveScope,
     env: &Env,
 ) -> Result<Entered<'a>, CommitError> {
+    let Reads {
+        composite,
+        durables,
+        ..
+    } = reads;
     let mut arrivals = Entered::default();
     if durables.is_empty() {
         return Ok(arrivals);
@@ -751,9 +751,8 @@ async fn layers<'a, Env: RuleEnv>(
             // Where the difference is held, so is the most of what the
             // firing reads.
             Poll::Ready((received, ())) => received,
-            Poll::Pending if std::env::var("NOAHEAD").is_ok() => received.await.0,
             Poll::Pending => {
-                let ahead = ahead(&reading, &rules, composite, changes, archive, env);
+                let ahead = ahead(&reading, &rules, reads, changes, archive, env);
                 // What fails there is left to the firing, which reads it.
                 let ((received, ()), foreseen) = Box::pin(join(received, ahead)).await;
                 let foreseen = foreseen.unwrap_or_default();
@@ -765,7 +764,7 @@ async fn layers<'a, Env: RuleEnv>(
                     });
                     let rest = beyond(rest, &foreseen);
                     if !rest.is_empty() {
-                        let _ = Box::pin(foresee(&rules, composite, changes, rest, env)).await;
+                        let _ = Box::pin(foresee(&rules, reads, changes, rest, env)).await;
                     }
                 }
                 received
@@ -804,7 +803,7 @@ async fn layers<'a, Env: RuleEnv>(
 async fn ahead<Env: RuleEnv>(
     reading: &[Moved<'_>],
     rules: &Dispatch<'_>,
-    composite: &Composite,
+    reads: Reads<'_>,
     changes: &Changes,
     archive: &ArchiveScope,
     env: &Env,
@@ -841,7 +840,7 @@ async fn ahead<Env: RuleEnv>(
         }
     }
     if !arrived.is_empty() {
-        foresee(rules, composite, changes, arrived.clone(), env).await?;
+        foresee(rules, reads, changes, arrived.clone(), env).await?;
     }
     Ok(arrived)
 }

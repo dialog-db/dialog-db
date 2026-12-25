@@ -172,6 +172,8 @@ pub(crate) struct Reads<'a> {
     pub(crate) stacked: bool,
     /// The layers whose rules an earlier link of the chain left behind.
     pub(crate) asleep: &'a [Asleep],
+    /// What the commit declares, withdraws and revokes.
+    pub(crate) declarations: &'a Declarations,
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -267,7 +269,6 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
-    declarations: &Declarations,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
@@ -428,7 +429,7 @@ where
     };
     // Which effects sleep, their triggers revoked: read once a trigger,
     // and only for a rule that has one.
-    let mut dormancy = Dormancy::new(declarations);
+    let mut dormancy = Dormancy::new(reads.declarations);
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -2104,7 +2105,11 @@ impl Scratch {
 /// into nothing.
 async fn foresee<Env: RuleEnv>(
     dispatch: &Dispatch<'_>,
-    composite: &Composite,
+    Reads {
+        composite,
+        declarations,
+        ..
+    }: Reads<'_>,
     changes: &Changes,
     arrived: Vec<(Entity, Vec<Instruction>)>,
     env: &Env,
@@ -2135,21 +2140,27 @@ async fn foresee<Env: RuleEnv>(
     if woken.is_empty() {
         return Ok(());
     }
+    let loaded = woken.iter().map(async |(entity, named)| {
+        let rule = dispatch.load(entity, named, &overlay, env).await?;
+        Ok(rule.map(|rule| (entity, rule)))
+    });
+    let mut dormancy = Dormancy::new(declarations);
+    let mut firing = Vec::new();
+    for (entity, rule) in together(loaded).await?.into_iter().flatten() {
+        if let Some(trigger) = Trigger::of(&rule).filter(|trigger| trigger.wakes(&rows, &derived))
+            && !dormancy.sleeps(&rule, &dispatch.view, env).await?
+        {
+            firing.push((entity, rule, trigger));
+        }
+    }
     let (written, layered, shares) = staged(composite, changes);
     let view = QueryEnv::over(layered, Ephemeral::default(), env)
         .with_layers(once(written).chain(shares).collect())
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
-    let fired = woken.iter().map(async |(entity, named)| {
-        let Some(rule) = dispatch.load(entity, named, &overlay, env).await? else {
-            return Ok(());
-        };
-        let Some(trigger) = Trigger::of(&rule).filter(|trigger| trigger.wakes(&rows, &derived))
-        else {
-            return Ok(());
-        };
+    let fired = firing.iter().map(async |(entity, rule, trigger)| {
         // Each entity's rows apart, so none waits for another's.
         let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();
-        let full = trigger.in_full(&premise_reach(&rule).direct, &derived);
+        let full = trigger.in_full(&premise_reach(rule).direct, &derived);
         if !full {
             for row in trigger.rows(&stimulus) {
                 seeds.entry(row.of.clone()).or_default().push(row);
@@ -2157,7 +2168,7 @@ async fn foresee<Env: RuleEnv>(
         }
         let seeded = seeds.values().map(async |rows| {
             let mut scratch = Scratch::default();
-            fire_seeded(&rule, false, rows, &view, &mut scratch.emits(entity)).await
+            fire_seeded(rule, false, rows, &view, &mut scratch.emits(entity)).await
         });
         together(seeded).await?;
         if !full {
@@ -2168,12 +2179,12 @@ async fn foresee<Env: RuleEnv>(
             .then(|| arrivals_undone(&view, composite, stimulus.placed(&arrived), &[]));
         let before = before.as_ref();
         let aside = &mut Vec::new();
-        let matches = triggered_matches(&rule, &trigger, &stimulus, &view, before, aside);
+        let matches = triggered_matches(rule, trigger, &stimulus, &view, before, aside);
         // Each match apart too: what one writes is read beside another's.
         let emitted = Box::pin(matches).await?.into_iter().map(async |matched| {
             let mut scratch = Scratch::default();
             emit_matches(
-                &rule,
+                rule,
                 false,
                 vec![matched],
                 &view,
@@ -5746,11 +5757,11 @@ mod tests {
                 durables: &[],
                 stacked: false,
                 asleep: &[],
+                declarations: &super::Declarations::none(),
             },
             &mut changes,
             transients,
             None,
-            &super::Declarations::none(),
             &operator,
         )
         .await?;

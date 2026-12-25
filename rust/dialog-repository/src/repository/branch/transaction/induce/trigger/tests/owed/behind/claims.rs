@@ -60,7 +60,7 @@ async fn facts<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
                 format!("the newest reads: {newest_reads}, all do: {all}, written into: {writes}");
             let name = format!("facts-{newest_reads}-{writes}-{all}");
             let branch = layered(&repo, &operator, &name, &titled).await?;
-            stacked!(branch, &operator, named_effect("kept", NOTES)?);
+            stacked!(branch, &operator, effect_on(NOTES)?);
             let line = format!("{name}-line");
             let first = mint_apart(&repo, &operator, &line, done(&["doc:1"])?).await?;
             point(&branch, &operator, &first).await?;
@@ -111,7 +111,7 @@ async fn effects<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         let name = format!("effects-{newest_reads}-{all}");
         let branch = layered(&repo, &operator, &name, &titled).await?;
         let line = format!("{name}-line");
-        let rule = named_effect("kept", NOTES)?;
+        let rule = effect_on(NOTES)?;
         let first = mint_apart(&repo, &operator, &line, rule).await?;
         point_at(&branch, &operator, OTHER, &first).await?;
         let arriving = format!("{name}-notes");
@@ -164,7 +164,7 @@ async fn in_turn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     let repo = test_repo(&operator, &peer).await;
     let titled = ["doc:1", "doc:2", "doc:3"];
     let branch = layered(&repo, &operator, "in-turn", &titled).await?;
-    let first = mint_apart(&repo, &operator, "first", named_effect("kept", NOTES)?).await?;
+    let first = mint_apart(&repo, &operator, "first", effect_on(NOTES)?).await?;
     let second = mint_apart(&repo, &operator, "second", note("doc:7")?).await?;
     // The layer is read at the one it was pointed at last.
     point_at(&branch, &operator, OTHER, &second).await?;
@@ -192,7 +192,7 @@ async fn swapped<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     let repo = test_repo(&operator, &peer).await;
     let titled = ["doc:1", "doc:2"];
     let branch = layered(&repo, &operator, "swapped", &titled).await?;
-    let rule = mint_apart(&repo, &operator, "line", named_effect("kept", NOTES)?).await?;
+    let rule = mint_apart(&repo, &operator, "line", effect_on(NOTES)?).await?;
     point_at(&branch, &operator, OTHER, &rule).await?;
     stacked!(branch, &operator, note("doc:6")?);
 
@@ -234,7 +234,7 @@ async fn beside_one_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
                 let mint = async |line: &str, changes: Changes| {
                     mint_apart(&repo, &operator, &format!("{name}-{line}"), changes).await
                 };
-                let rule = named_effect("kept", on)?;
+                let rule = effect_on(on)?;
                 let (one, two) = match in_first {
                     true => (rule, note("doc:7")?),
                     false => (note("doc:7")?, rule),
@@ -332,7 +332,7 @@ async fn beside_one_gone<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
         let mint = async |line: &str, changes: Changes| {
             mint_apart(&repo, &operator, &format!("{name}-{line}"), changes).await
         };
-        let first = mint("first", named_effect("kept", PRIMARY)?).await?;
+        let first = mint("first", effect_on(PRIMARY)?).await?;
         let second = mint("second", note("doc:17")?).await?;
         let (mut half, mut whole) = (Vec::new(), vec![(root(&first), Fault::Away)]);
         if two {
@@ -343,7 +343,7 @@ async fn beside_one_gone<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
         } else {
             point_at(&branch, &operator, OTHER, &first).await?;
         }
-        stacked!(branch, &operator, named_effect("unrelated", NOTES)?);
+        stacked!(branch, &operator, effect_on(NOTES)?);
         let notes = mint("notes", note("doc:21")?).await?;
         point(&branch, &operator, &notes).await?;
         commit_without(&repo, &operator, &name, &half, done(&["doc:1"])?).await?;
@@ -383,7 +383,7 @@ async fn one_of_three<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -
     let titled = ["doc:1", "doc:2", "doc:3", "doc:4"];
     let branch = layered(&repo, &operator, "three", &titled).await?;
     let never = mint_apart(&repo, &operator, "never", note("doc:7")?).await?;
-    let rule = mint_apart(&repo, &operator, "rule", named_effect("kept", NOTES)?).await?;
+    let rule = mint_apart(&repo, &operator, "rule", effect_on(NOTES)?).await?;
     let last = mint_apart(&repo, &operator, "last", note("doc:8")?).await?;
     point_at(&branch, &operator, OTHER, &never).await?;
     point_beside(&branch, &operator, OTHER, &rule).await?;
