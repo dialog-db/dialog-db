@@ -137,10 +137,10 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
 
 ```clj
 (concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax/form `(app/greet ?who ?text) :in :meta))
+  (?form :syntax/form `(app/greet ?who ?text)))
 ```
 
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. The forms being compiled are facts in a [layer](./layers.md) of their own, `:meta`. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
 
 No order decides between rules about syntax. If two of them turn one form into two different definitions, the form is refused, and the error names both. Definitions that were compiled before stay as they are.
 
@@ -279,7 +279,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
 | An effect is named with `@name`, which is no part of it | An effect takes `:name`, and the name is part of its identity | [#1481](https://github.com/dialog-db/dialog-db/issues/1481) |
 | A concept is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
-| A rule about syntax reads `:syntax/form` in the layer `:meta`, and order decides nothing | It is written `(expand …)` and `(syntax …)`, and the first that matches is taken | [#1234](https://github.com/dialog-db/dialog-db/issues/1234), [#1235](https://github.com/dialog-db/dialog-db/issues/1235) |
+| A rule about syntax reads `:syntax/form`, and order decides nothing | It is written `(expand …)` and `(syntax …)`, and the first that matches is taken | [#1234](https://github.com/dialog-db/dialog-db/issues/1234), [#1235](https://github.com/dialog-db/dialog-db/issues/1235) |
 | Rules about syntax are stored and synced | They live as long as the program that read them | [#1189](https://github.com/dialog-db/dialog-db/issues/1189) |
 | Claims are stored, and names are looked up in the database | Names are looked up in the texts this program has read | [#1484](https://github.com/dialog-db/dialog-db/issues/1484) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1614](https://github.com/dialog-db/dialog-db/issues/1614) |
@@ -289,7 +289,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** Whether a premise tested for absence is a member of `:when`, `(unless …)`, or has a key `:unless` of its own in the rule. Whether `:syntax/expansion` takes many values, as its star says here. Whether the forms of a compile are in a layer of their own, `:meta`, as written here. In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
+**What is still open.** Whether a premise tested for absence is a member of `:when`, `(unless …)`, or has a key `:unless` of its own in the rule. Whether `:syntax/expansion` takes many values, as its star says here. In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
 
 </div>
 
