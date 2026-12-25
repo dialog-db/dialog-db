@@ -43,7 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-An app that never mentions a layer therefore works with the branch alone. A value that some other layer holds does not turn up in its reads by surprise.
+What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well.
+
+An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds does not turn up in its reads by surprise.
 
 ## Reading more than one layer
 
@@ -82,8 +84,6 @@ An **effect** receives it. Its first fact is its trigger. When a fact of the tri
   (?done boolean/not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
-
-(In the code today an effect's name is written `:name` and not yet `@name`.)
 
 The whole life of the command is one turn. It arrives, the effect fires, and its write goes to the branch in the same commit. Then the command is gone. Alice's laptop never sees it. What her laptop does see, after the next sync, is that the eggs are done.
 
