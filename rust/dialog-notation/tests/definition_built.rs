@@ -8,6 +8,7 @@
 //! their own way and nothing numbers them yet (#1614).
 
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 
 use dialog_corpus::Composite;
 use dialog_notation::{Analyzer, Step, Syntax, check, parse};
@@ -1186,6 +1187,39 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
         Definition::try_from(&rule),
         Err(BuildError::Rule(Unsayable::Needs(_)))
     ));
+    // No premise of it says that it needs this one.
+    let rule = DeductiveRule::new(out(), vec![named()])
+        .and_then(|rule| rule.needing(vec!["dialog.n.f.abc/count".into()]))
+        .expect("a rule");
+    assert_eq!(
+        Definition::try_from(&rule),
+        Err(BuildError::Rule(Unsayable::Needs(
+            "dialog.n.f.abc/count".into()
+        )))
+    );
+}
+
+/// The relation of a fold is derived by one rule, which its name is made of,
+/// so a rule that reads it needs it and the form has no more to say.
+#[dialog_common::test]
+fn it_builds_a_rule_that_needs_the_fold_it_reads() {
+    let count = read(
+        "dialog.n.f.abc/count".parse().expect("a relation"),
+        "this",
+        natural("count"),
+        Cardinality::One,
+    );
+    let rule = DeductiveRule::new(out(), vec![named(), count.into()]).expect("a rule");
+    let needing = rule.clone().needing(vec!["dialog.n.f.abc/count".into()]);
+    let form = form(&format!(
+        "(deduce {{:when #{{{NAMED}
+                          (_ claim/one {{:the :dialog.n.f.abc/count :of ?e
+                                         :is (natural ?count)}})}}
+                  :assert {OUT}}})"
+    ));
+    for rule in [rule, needing.expect("a rule")] {
+        agree(Definition::try_from(&rule), from_ref(&form));
+    }
 }
 
 /// A premise over a concept of one field, `score`, bound to `is`.

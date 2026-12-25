@@ -28,6 +28,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
@@ -54,7 +55,6 @@ impl TryFrom<&DeductiveRule> for Definition {
 
     /// The definition `rule` is, as it was written.
     fn try_from(rule: &DeductiveRule) -> Result<Self, BuildError> {
-        needing(rule.needs())?;
         let analysis = rule.analysis();
         let authored = analysis.authored.as_deref();
         let premises = authored.map_or(&analysis.premises, |authored| &authored.premises);
@@ -72,6 +72,7 @@ impl TryFrom<&DeductiveRule> for Definition {
         };
         let mut body = Body::new(premises, writes);
         let mut when = body.members(premises)?;
+        needing(rule.needs(), &when)?;
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
             Layer::Unsaid => Ok(layer),
             _ => Err(Unsayable::LayeredConclusion),
@@ -86,7 +87,6 @@ impl TryFrom<&InductiveRule> for Definition {
     /// The definition `rule` is, as it was written. The name an effect is
     /// found by is not part of it.
     fn try_from(rule: &InductiveRule) -> Result<Self, BuildError> {
-        needing(rule.needs())?;
         let analysis = rule.analysis();
         let authored = analysis.authored.as_deref();
         let premises = authored.map_or(&analysis.premises, |authored| &authored.premises);
@@ -95,6 +95,7 @@ impl TryFrom<&InductiveRule> for Definition {
             .unwrap_or(rule.writes());
         let mut body = Body::new(premises, writes);
         let mut when = body.members(premises)?;
+        needing(rule.needs(), &when)?;
         // A write that names no layer lands where `:memory` does.
         let stored = |layer| {
             Ok(match layer {
@@ -123,10 +124,23 @@ impl TryFrom<&InductiveRule> for Definition {
     }
 }
 
-fn needing(needs: &[String]) -> Result<(), BuildError> {
-    match needs {
+/// Refuses a rule that needs another to derive what no part of its form says.
+/// A fold's relation is derived by the rule its name is made of and by no
+/// other, so to read it is to need it.
+fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
+    let reads = |need: &str| {
+        when.iter().any(|member| {
+            let (Member::Holds(premise) | Member::Unless(premise)) = member;
+            matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
+                if the.to_string() == need)
+        })
+    };
+    let unsaid = needs
+        .iter()
+        .filter(|need| !(is_fold(need.as_str()) && reads(need.as_str())));
+    match unsaid.cloned().collect::<Vec<_>>().as_slice() {
         [] => Ok(()),
-        needs => Err(BuildError::Rule(Unsayable::Needs(needs.join(", ")))),
+        unsaid => Err(BuildError::Rule(Unsayable::Needs(unsaid.join(", ")))),
     }
 }
 
