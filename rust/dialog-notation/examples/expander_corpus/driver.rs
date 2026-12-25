@@ -17,6 +17,10 @@
 //!   --example expander_corpus -- driver --nocapture
 //! ```
 //!
+//! The test in `main.rs` fails there: the old expander of that branch reads
+//! the backtick spelling and refuses `(expand …)`. Its results are the ones
+//! kept in `expected.txt`.
+//!
 //! A macro with nothing in `waits` has to pass. One that waits is run
 //! too, and what the driver says of it is printed: when it passes, the
 //! wait is over and `corpus.rs` says so too late.
@@ -29,19 +33,10 @@ use dialog_peer::helpers::test_session_with_peer;
 use crate::compare::{Outcome, alike, expected, form, forms};
 use crate::corpus::{CORPUS, Case};
 
-/// `text` as the driver reads it today. Each step is a spelling the
-/// driver has yet to take up, to be deleted when it has: the starred
-/// relation of an expansion, a rule written with `concept`, and an error
-/// that says where it is as well as why.
+/// `text` as the driver reads it today. This is a spelling the
+/// driver has yet to take up, to be deleted when it has: an error that says
+/// where it is as well as why.
 fn today(text: &str) -> String {
-    let text = text
-        .replace(":syntax/expansion*", ":syntax/expansion")
-        .lines()
-        .map(|line| match line.strip_prefix("(concept (?") {
-            Some(rest) => format!("(deduce (?{rest}\n"),
-            None => format!("{line}\n"),
-        })
-        .collect::<String>();
     let mut parts = text.split(":syntax/error* {:at ");
     let mut read = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -138,7 +133,12 @@ async fn the_driver_gives_what_is_wanted() -> Result<()> {
             let written = form(case.respelled.unwrap_or(case.form))?;
             // One form a call, so a form refused does not hide another.
             let given = match rules.expand(&[written], &operator).await?.remove(0) {
-                Ok(expanded) => finished(&expanded.forms),
+                Ok(expanded) => {
+                    for warning in &expanded.warnings {
+                        println!("CORPUS {name}: warns: {warning}");
+                    }
+                    finished(&expanded.forms)
+                }
                 Err(error) => Err(error.to_string()),
             };
             let passed = same(&wanted, &given)?;

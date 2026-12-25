@@ -409,10 +409,7 @@ pub const CORPUS: &[Macro] = &[
   (?f :syntax/form `(app/greet ?who))
   (unless (keyword ?who))
   (unless (list ?who)))"#,
-        waits: Some(
-            "a type test that holds, `(keyword ?x)` and `(list ?x)`, and `{:at :reason}` as what an error says. The codes are \
-             dropped: the guide's error is `:at` and `:reason`",
-        ),
+        waits: Some("`{:at :reason}` as what an error says"),
         cases: &[
             same("a keyword", "(app/greet :someone)"),
             same("a list", "(app/greet [\"someone\"])"),
@@ -469,10 +466,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/fixtures/core-form.clj",
         old: include_str!("../../tests/fixtures/core-form.clj"),
         new: CORE_FORM,
-        waits: Some(
-            "`(option PATTERN)` (#1685) for the keys a form may leave out, and `(fact ?fact)` as \
-             a premise",
-        ),
+        waits: Some("`(option PATTERN)` (#1685), for the keys a form may leave out"),
         cases: CORE_FORM_CASES,
     },
     Macro {
@@ -480,10 +474,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/fixtures/core-form-keys.clj",
         old: include_str!("../../tests/fixtures/core-form-keys.clj"),
         new: CORE_FORM,
-        waits: Some(
-            "`(option PATTERN)` (#1685) for the keys a form may leave out, and `(fact ?fact)` as \
-             a premise",
-        ),
+        waits: Some("`(option PATTERN)` (#1685), for the keys a form may leave out"),
         cases: &[
             same(
                 "do of keys",
@@ -541,7 +532,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`concept`, three rules)",
         old: "",
         new: CONCEPT,
-        waits: Some("a type test that holds, `(keyword ?x)`"),
+        waits: None,
         cases: &[
             same(
                 "a short name",
@@ -576,7 +567,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`bound`, the formula `syntax/bound`)",
         old: "",
         new: CONCEPT,
-        waits: Some("a type test that holds, `(keyword ?x)`"),
+        waits: None,
         cases: &[Case {
             what: "markup bound by an equality",
             form: "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
