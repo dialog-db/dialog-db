@@ -604,11 +604,9 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
 /// out only those, and none of them runs.
 ///
 /// The concluder is a negation cycle on its own: its `unless` reads the
-/// entry under `"tag"`, which it concludes, so it is set aside in every
-/// order. The reader goes too only where it is the newer rule of the
-/// cycle the two close: installed first (or in one document with the
-/// concluder), `todo/tag` answers what the reader derives; installed
-/// second, it is set aside as well and only the stored tag answers.
+/// entry under `"tag"`, which it concludes. It is set aside in every order,
+/// and before the reader, which closes no cycle without it: `todo/tag`
+/// answers what the reader derives whichever was installed first.
 #[dialog_common::test]
 async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_end() -> Result<()> {
     const READER: &str = r#"(deduce (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
@@ -625,7 +623,7 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
     let [reader_first, concluder_first, one_document] = orders(READER, CONCLUDER);
     let cases: [(Vec<String>, &[&str], usize); 3] = [
         (reader_first, &[DERIVED, URGENT], 1),
-        (concluder_first, &[URGENT], 2),
+        (concluder_first, &[DERIVED, URGENT], 1),
         (one_document, &[DERIVED, URGENT], 1),
     ];
     for (order, tags, count) in cases {
