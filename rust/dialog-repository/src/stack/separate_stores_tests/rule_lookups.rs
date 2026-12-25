@@ -534,7 +534,7 @@ async fn it_refuses_a_derived_fact_beside_a_layer_that_does_not_read_on_the_file
 /// on, and the batch lands with both, once. The rule the layer holds that
 /// watches what the second link wrote fires on it once the layer reads.
 async fn later_link<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
-    let (mut a, mut b) = both_holding(replicas, &[notes()]).await?;
+    let (mut a, b) = both_holding(replicas, &[notes()]).await?;
     let owed = "held/owed";
     let mut rules = Changes::new();
     step(PING, owed, TAB)?.at(notes()).assert(&mut rules);
