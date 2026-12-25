@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a fallback is judged only in the rows it is given in
 
-Pull request pending, for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
+[#1668](https://github.com/dialog-db/dialog-db/pull/1668), for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
 
 A fallback read of a value of `any`, `({:source ?s :fallback ?d} coalesce ?t)`
 with `?t` written where the claim takes a text, was judged in every row or in
