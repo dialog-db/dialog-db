@@ -105,9 +105,10 @@ use dialog_query::{
     Premise, Proposition, Term,
 };
 use futures_util::future::try_join_all;
-use futures_util::{StreamExt as _, TryStreamExt};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
 
-use super::succession::{Deferred, Derives, replace};
+use super::batch::beside;
+use super::succession::{Deferred, Derives, cells_ahead, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
@@ -131,6 +132,7 @@ use lag::{Arrivals, arrivals};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
@@ -2548,12 +2550,43 @@ async fn emit_matches<'a>(
         }
     }
 
+    let heads: Vec<_> = heads
+        .into_iter()
+        .zip(first)
+        .filter_map(|(head, first)| first.then_some(head))
+        .collect();
+    if transient_head || !view.fetches() {
+        return emit_heads(rule, transient_head, heads, view, emits).await;
+    }
+    // Each match is settled after the one before it. Once that asks a remote
+    // for a block, the cells they all write in the primary are read beside it.
+    let cells = heads
+        .iter()
+        .flatten()
+        .flatten()
+        .filter(|(.., layer)| layer.is_none())
+        .map(|(_, of, the, ..)| (the.clone(), of.clone()))
+        .collect();
+    let mut ahead = cells_ahead(view, cells).fuse();
+    beside(
+        pin!(emit_heads(rule, transient_head, heads, view, emits)),
+        &mut ahead,
+    )
+    .await
+}
+
+/// Emit the writes of `heads`, one match each, in order (see
+/// [`emit_matches`]).
+async fn emit_heads(
+    rule: &InductiveRule,
+    transient_head: bool,
+    heads: Vec<Result<WrittenHead, CommitError>>,
+    view: &QueryEnv<'_>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
     let control = channel_layer();
     let this = emits.rule;
-    for (cells, first) in heads.into_iter().zip(first) {
-        if !first {
-            continue;
-        }
+    for cells in heads {
         // A head the data binds to no layer, or to a key that names no
         // attribute, is the data's: the match is set aside.
         let cells = match cells {

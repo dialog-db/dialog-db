@@ -520,6 +520,8 @@ impl Drop for InRound {
 /// until the work can go no further without one.
 #[derive(Debug, Default)]
 struct Waves {
+    /// What each read held back says a remote is asked on.
+    remote: Option<crate::Routes>,
     /// Whether reads are held back.
     held: bool,
     /// How many reads each wave answered.
@@ -701,11 +703,16 @@ impl<P> Counting<P> {
     ///
     /// Every read waits until `work` can go no further without one, and all
     /// that wait are answered together. So the count follows what depends on
-    /// what, never the time a read or a computation takes. The rounds of
+    /// what, never the time a read or a computation takes. Each read stands for
+    /// one of a remote, and says so ([`Routes::ask`]). The rounds of
     /// [`Counting::in_rounds`] are of what goes to a remote alone.
-    pub async fn in_waves<F: Future>(&self, work: F) -> (F::Output, Vec<usize>) {
+    pub async fn in_waves<F: Future>(&self, work: F) -> (F::Output, Vec<usize>)
+    where
+        P: dialog_common::Holds,
+    {
         *self.waves.lock() = Waves {
             held: true,
+            remote: Some(crate::Routes::of(&self.inner)),
             ..Waves::default()
         };
         let mut work = Box::pin(work);
@@ -754,6 +761,9 @@ impl<P> Counting<P> {
             }
             if issued.is_none() {
                 issued = Some(waves.answered.len());
+                if let Some(remote) = &waves.remote {
+                    remote.ask();
+                }
                 waves.waiting.push(context.waker().clone());
                 if let Some(driver) = &waves.driver {
                     driver.wake_by_ref();
@@ -1173,7 +1183,7 @@ pub struct Failing<P> {
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
-    slow: Arc<AtomicBool>,
+    slow: Arc<Mutex<Option<crate::Routes>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1206,7 +1216,7 @@ impl<P> Failing<P> {
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
-            slow: Arc::new(AtomicBool::new(false)),
+            slow: Arc::default(),
         }
     }
 
@@ -1216,10 +1226,13 @@ impl<P> Failing<P> {
     }
 
     /// Answer every read of a tree node no sooner than the second time it is
-    /// polled, from now: what reads one beside other work lets that go on, as
-    /// a read of a remote does.
-    pub fn slowly(&self) {
-        self.slow.store(true, Ordering::SeqCst);
+    /// polled, from now, and say a remote is asked: what reads one beside other
+    /// work lets that go on, as a read of a remote does.
+    pub fn slowly(&self)
+    where
+        P: dialog_common::Holds,
+    {
+        *self.slow.lock() = Some(crate::Routes::of(&self.inner));
     }
 
     /// Fail every read of the tree node `node` from now.
@@ -1310,8 +1323,10 @@ where
                 return Resume::now(*output);
             }
         }
-        if read && self.slow.load(Ordering::SeqCst) {
+        let slow = self.slow.lock().clone();
+        if let Some(remote) = slow.filter(|_| read) {
             return Resume::later(async move {
+                remote.ask();
                 yield_once().await;
                 self.inner.execute(input).await
             });

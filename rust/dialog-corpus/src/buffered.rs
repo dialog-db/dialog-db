@@ -520,49 +520,17 @@ impl BufferedBatch {
         .await
     }
 
-    /// [`apply_reusing`](Self::apply_reusing) amending `version`: `tree`
-    /// already carries writes under it (a commit being amended), and this
-    /// batch writes more under the same version.
+    /// [`apply_reusing`](Self::apply_reusing), putting what the batch finds of
+    /// the facts it writes in `told`. It reads each to write it, so nothing is
+    /// read for this.
     ///
-    /// Datums are tagged with `version` as in any versioned batch; the
-    /// history each instruction records folds into what `tree` already
-    /// records under `version` at the same history key, exactly as two
-    /// writes within one batch fold. So applying a stream in two amending
-    /// passes records what applying it in one pass records.
-    #[tracing::instrument(skip_all, name = "amend_batch_reusing")]
-    pub async fn amend_reusing<S, I>(
-        slot: &SpineSlot,
-        tree: &Corpus,
-        store: &S,
-        version: Version,
-        instructions: I,
-        scope: WriteScope,
-    ) -> Result<Self, DialogCorpusError>
-    where
-        S: Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + Provider<blob::Load>
-            + ConditionalSync
-            + Clone,
-        I: Stream<Item = Instruction> + ConditionalSend,
-    {
-        Self::open_batch(
-            tree,
-            store,
-            Stamp::Amend(version),
-            instructions,
-            scope,
-            Some(slot.clone()),
-            Told::default(),
-        )
-        .await
-    }
-
-    /// [`apply_reusing`](Self::apply_reusing), or for [`Stamp::Amend`]
-    /// [`amend_reusing`](Self::amend_reusing), putting each fact
-    /// `instructions` retract in `told`, in order, with whether the tree
-    /// held it when it was retracted. The batch reads a fact to take it
-    /// out, so nothing is read for this.
+    /// Under [`Stamp::Amend`], `tree` already carries writes under the version
+    /// (a commit being amended), and this batch writes more under it. Datums
+    /// are tagged with the version as in any versioned batch; the history each
+    /// instruction records folds into what `tree` already records under it at
+    /// the same history key, exactly as two writes within one batch fold. So
+    /// applying a stream in two amending passes records what applying it in
+    /// one pass records.
     #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
     pub async fn apply_telling<S, I>(
         slot: &SpineSlot,

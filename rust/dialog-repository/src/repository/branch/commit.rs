@@ -843,47 +843,21 @@ where
             Some(_) => Stamp::Amend(version),
             None => Stamp::Fresh(version),
         };
-        let batch = match (self.told, &self.amend) {
-            (told, _) if told.is_some() || self.deferred.is_some() => {
-                let told = dialog_corpus::tree::Told {
-                    retracted: told,
-                    unchanged: self.deferred.is_some().then_some(&mut unchanged),
-                    recorded: self.deferred.is_some().then_some(&mut recorded),
-                };
-                Box::pin(dialog_corpus::BufferedBatch::apply_telling(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    stamp,
-                    changes,
-                    self.scope,
-                    told,
-                ))
-                .await?
-            }
-            (_, Some(_)) => {
-                Box::pin(dialog_corpus::BufferedBatch::amend_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    version,
-                    changes,
-                    self.scope,
-                ))
-                .await?
-            }
-            (_, None) => {
-                Box::pin(dialog_corpus::BufferedBatch::apply_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    Some(version),
-                    changes,
-                    self.scope,
-                ))
-                .await?
-            }
-        };
+        let deferring = self.deferred.is_some();
+        let batch = dialog_corpus::BufferedBatch::apply_telling(
+            source.spine(),
+            &tree,
+            &store,
+            stamp,
+            changes,
+            self.scope,
+            dialog_corpus::tree::Told {
+                retracted: self.told,
+                unchanged: deferring.then_some(&mut unchanged),
+                recorded: deferring.then_some(&mut recorded),
+            },
+        )
+        .await?;
         // What the tree did nothing for is a change after all where a rule
         // concludes another value over the one stored: it lands in this
         // batch, under its version.

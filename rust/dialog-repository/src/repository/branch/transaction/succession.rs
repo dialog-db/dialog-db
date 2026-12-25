@@ -63,6 +63,7 @@ use std::cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::mem::take;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::Arc;
 
@@ -240,7 +241,7 @@ pub(crate) fn look_ahead<'a>(
                     let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
                     // Asked first: where the rules are held nothing is read.
                     beside(
-                        try_join_all(reads.iter().map(|read| rules_of(line, read))),
+                        pin!(try_join_all(reads.iter().map(|read| rules_of(line, read)))),
                         &mut ahead,
                     )
                     .await
@@ -279,6 +280,30 @@ pub(crate) fn look_ahead<'a>(
             }
         };
         join(cells, others).await;
+    })
+}
+
+/// Read `cells` in every layer once a block is asked of a remote, for work
+/// beside it that reads them one after the other. That work reads what is
+/// held here once; what is not arrives together. It answers nothing, and what
+/// fails here fails there.
+pub(crate) fn cells_ahead<'v>(
+    view: &'v QueryEnv<'_>,
+    cells: HashSet<(CorpusRelation, Entity)>,
+) -> Resume<'v, ()> {
+    let asked = view.routes().asked();
+    let mut reads = Vec::with_capacity(cells.len());
+    for (the, of) in cells {
+        reads.push(Resume::later(async move {
+            let _ = claims_of(view, &the, &of).await;
+        }));
+    }
+    Resume::later(async move {
+        asked.await;
+        stream::iter(reads)
+            .buffer_unordered(AHEAD)
+            .collect::<()>()
+            .await;
     })
 }
 
@@ -553,7 +578,9 @@ impl ReadSettlement {
                         Some(_) => Ok(Vec::new()),
                     }
                 };
-                let (rules, beside) = try_join(rules, beside).await?;
+                // Apart from the settling of every other write, which would
+                // carry its size.
+                let (rules, beside) = Box::pin(try_join(rules, beside)).await?;
                 concluded = rules;
                 concluded.candidates.extend(cell.beside(beside));
             }

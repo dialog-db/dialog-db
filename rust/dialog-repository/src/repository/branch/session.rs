@@ -1087,13 +1087,18 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Whether any line can fetch what it lacks.
-    fn fetches(&self) -> bool {
+    pub(crate) fn fetches(&self) -> bool {
         *self.ahead.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
+            let routes = self.routes();
             self.sources
                 .iter()
                 .any(|source| routes.fetches(source.as_view().subject().did()))
         })
+    }
+
+    /// The routes the lines fetch what they lack from.
+    pub(crate) fn routes(&self) -> crate::Routes {
+        crate::Routes::of(self.env)
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving

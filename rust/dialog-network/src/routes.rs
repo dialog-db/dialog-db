@@ -14,8 +14,10 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::task::Poll;
 
 use dialog_capability::Did;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Holds, held_key};
@@ -86,6 +88,8 @@ type Noted = Arc<Mutex<Vec<(NetworkAddress, Did, HashSet<Blake3Hash>)>>>;
 #[derive(Clone, Default)]
 pub struct Routes {
     inner: Arc<Mutex<Registry>>,
+    /// How many blocks were asked of a remote.
+    asked: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for Routes {
@@ -183,6 +187,24 @@ impl Routes {
             id,
             noted,
         }
+    }
+
+    /// Say that a block is asked of a remote: what a hydration says before
+    /// it asks.
+    pub fn ask(&self) {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Wait until a block is asked of a remote, from this call on: for work
+    /// that pays only beside a round trip. This wakes nobody, so it is polled
+    /// together with the work that asks, after it.
+    pub fn asked(&self) -> impl Future<Output = ()> + use<> {
+        let asked = self.asked.clone();
+        let before = asked.load(Ordering::Relaxed);
+        poll_fn(move |_| match asked.load(Ordering::Relaxed) == before {
+            true => Poll::Pending,
+            false => Poll::Ready(()),
+        })
     }
 
     /// Say that `subject`'s repository at `address` served `block`: what a

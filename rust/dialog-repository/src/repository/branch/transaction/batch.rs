@@ -54,7 +54,7 @@ use crate::stack::durable::{
 use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
 use crate::{
-    Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
+    Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision, Routes,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, TreeReference,
     origin_of,
 };
@@ -81,11 +81,12 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, select};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select};
 use futures_util::{FutureExt as _, StreamExt as _};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -1855,19 +1856,21 @@ where
     .await?;
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
-    // so once begun it is run on or dropped, never left standing.
+    // so once begun it is run on or dropped, never left standing. It begins
+    // when the commit first asks a remote: one that finds all it reads here
+    // reads nothing more.
     let parent = amend.is_none().then_some(line.1);
-    let looked = deferred
-        .is_some()
-        .then(|| shared_metadata(from_ref(&view), &operator));
-    let mut ahead = Box::pin(
-        async {
-            if let Some(overlay) = looked {
-                succession::look_ahead(composite.clone(), overlay, &written, parent, env).await;
-            }
-        }
-        .fuse(),
-    );
+    let mut ahead = OptionFuture::from(deferred.is_some().then(|| {
+        let overlay = shared_metadata(from_ref(&view), &operator);
+        let composite = composite.clone();
+        let fetching = Routes::of(env).asked();
+        let written = &written;
+        Box::pin(async move {
+            fetching.await;
+            succession::look_ahead(composite, overlay, written, parent, env).await;
+        })
+    }))
+    .fuse();
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
@@ -1888,7 +1891,7 @@ where
     // Twice at most: once the writes are settled they are not again.
     let mut stimulus = transients;
     let ran = loop {
-        let induction = Box::pin(induce(
+        let induction = pin!(induce(
             &view,
             Reads {
                 composite: &composite,
@@ -1950,7 +1953,12 @@ where
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
         beside(
-            withdraw::settle_retracted_rules(&view.to_source(), &retracted, &mut changes, env),
+            Box::pin(withdraw::settle_retracted_rules(
+                &view.to_source(),
+                &retracted,
+                &mut changes,
+                env,
+            )),
             &mut ahead,
         )
         .await?;
@@ -2016,7 +2024,7 @@ where
     let mut durables = match stack {
         Some(stack) => {
             beside(
-                mint_durables(
+                Box::pin(mint_durables(
                     &stack.state,
                     &stack.durables,
                     &mut ticks,
@@ -2026,7 +2034,7 @@ where
                     asked.as_mut(),
                     &operator,
                     env,
-                ),
+                )),
                 &mut ahead,
             )
             .await?
@@ -2039,7 +2047,11 @@ where
         ..
     } = machinery;
     let previous = view.revision().cloned();
-    let mut machinery = beside(store_assets(&view, changes.take_assets(), env), &mut ahead).await?;
+    let mut machinery = beside(
+        pin!(store_assets(&view, changes.take_assets(), env)),
+        &mut ahead,
+    )
+    .await?;
     if !pointers.is_empty() {
         machinery.extend(pointers.into_instructions());
     }
@@ -2058,7 +2070,13 @@ where
     if !written.declarations().is_empty() {
         let declarations = written.declarations().clone();
         let source = view.to_source();
-        machinery.extend(beside(declarations.instructions(&source, env), &mut ahead).await?);
+        machinery.extend(
+            beside(
+                Box::pin(declarations.instructions(&source, env)),
+                &mut ahead,
+            )
+            .await?,
+        );
     }
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
@@ -2077,7 +2095,8 @@ where
         WriteScope::Application
     };
     let rule_cache = view.rule_cache();
-    let overlay = view.to_source();
+    // Kept where something may be set aside: the view goes with the write.
+    let reporting = (deferred.is_some() || !aside.is_empty()).then(|| view.to_source());
     let rule_edits = if touches_rule_facts {
         RuleEdit::of(&changes, &rule_cache, own_rules.get_or_insert_default())
     } else {
@@ -2085,23 +2104,25 @@ where
     };
     let mut told = Vec::new();
     let outcome = beside(
-        Mint {
-            view,
-            changes: changes.into_stream(),
-            entries: Vec::new(),
-            machinery,
-            scope,
-            allow_empty,
-            canonicalize,
-            amend,
-            told: asked.is_some().then_some(&mut told),
-            deferred: deferred
-                .as_ref()
-                .filter(|deferred| deferred.is_open())
-                .map(|deferred| (deferred, &mut aside)),
-            rebuild: None,
-        }
-        .perform(env, |_, _| line.clone()),
+        pin!(
+            Mint {
+                view,
+                changes: changes.into_stream(),
+                entries: Vec::new(),
+                machinery,
+                scope,
+                allow_empty,
+                canonicalize,
+                amend,
+                told: asked.is_some().then_some(&mut told),
+                deferred: deferred
+                    .as_ref()
+                    .filter(|deferred| deferred.is_open())
+                    .map(|deferred| (deferred, &mut aside)),
+                rebuild: None,
+            }
+            .perform(env, |_, _| line)
+        ),
         &mut ahead,
     )
     .await?;
@@ -2112,10 +2133,10 @@ where
     // commit said of the rule: the stack's own layer, or a branch alone's
     // overlay. It lands with the commit, a query sees it once the commit
     // lands, and it is read by no rule of this commit.
-    if !aside.is_empty() {
+    if let Some(reporting) = reporting.filter(|_| !aside.is_empty()) {
         let session = match stack {
             Some(stack) => &stack.own,
-            None => overlay.overlay(),
+            None => reporting.overlay(),
         };
         let report = set_aside_report(aside, session);
         if !report.is_empty() {
@@ -2944,12 +2965,13 @@ async fn retracts_beside(
     Ok(())
 }
 
-/// What `work` answers, with `ahead` run while it waits.
+/// What `work` answers, with `ahead` run while it waits. `work` is pinned
+/// where it stands: a commit's is large, and is not moved for this.
 pub(super) async fn beside<T, A>(
-    work: impl Future<Output = T>,
+    work: impl Future<Output = T> + Unpin,
     ahead: &mut (impl FusedFuture<Output = A> + Unpin),
 ) -> T {
-    match select(Box::pin(work), ahead).await {
+    match select(work, ahead).await {
         Either::Left((answer, _)) => answer,
         Either::Right((_, work)) => work.await,
     }
