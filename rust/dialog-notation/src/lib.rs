@@ -820,6 +820,19 @@ fn dialog_owned(attribute: &str) -> String {
     )
 }
 
+/// How many claims or definitions a refusal lists: a peer may have written
+/// any number of them.
+const LISTED: usize = 8;
+
+/// `all` joined by `between`, the first [`LISTED`] of more with how many
+/// are left out.
+fn few(all: &[String], between: &str) -> String {
+    match all.len().checked_sub(LISTED) {
+        None | Some(0) => all.join(between),
+        Some(more) => format!("{}, and {more} more", all[..LISTED].join(between)),
+    }
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -895,7 +908,7 @@ pub enum Error {
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
-    #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
+    #[error("{0} fits no claim of its name: {claims}", claims = few(.1, ", "))]
     Unfitting(String, Vec<String>),
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
@@ -1062,7 +1075,7 @@ pub enum Error {
     /// heads, and what to write in the call to choose one. A query has
     /// one body, and one call ranging over several definitions, chosen
     /// per row, is not built (the maintainer, 2026-12-02: open).
-    #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
+    #[error("{0} fits more than one definition, {heads}: {2}", heads = few(.1, " and "))]
     Several(String, Vec<String>, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
@@ -1206,12 +1219,13 @@ pub enum Error {
     /// A name the document uses and does not claim, which the claims a
     /// database holds under it, with those the analyzer has been told,
     /// leave open: two of one type keep their facts under different
-    /// relations, or one relation is claimed both one value a subject and
-    /// many. The name as written, and those claims, each as the document
+    /// relations, one relation is claimed both one value a subject and
+    /// many, or the use fits two claims, `(text ?x)` one of `text` and one
+    /// of `any`. The name as written, and those claims, each as the document
     /// would write it to say which it means.
     #[error(
-        "{0} is claimed in more than one way that a use of it cannot tell apart, and this \
-         document claims none: write the claim it means in it, one of {claims}", claims = .1.join(" or ")
+        "{0} is claimed in more than one way, and nothing here tells which is meant: write the \
+         claim it means in this document, one of {claims}", claims = few(.1, " or ")
     )]
     Contested(String, Vec<String>),
     /// A relation no claim declares, the one given as written, where a

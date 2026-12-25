@@ -1,20 +1,26 @@
 //! A claim as it is stored, so that a document that does not write it can
 //! be read against the database that holds it.
 //!
-//! What is stored is one map of plain data, no form of the notation: the
-//! relation in full, whether it holds many values a subject, and the type
-//! of a value.
+//! What is stored is one map of plain data, no form of the notation, of
+//! three entries, each key a text:
+//!
+//! | key | value |
+//! |---|---|
+//! | `"the"` | the relation in full, a symbol: `app.todo/title`. A keyed collection is kept in a domain and has no name of its own: the symbol is the domain after a slash, `/app.todo.list` |
+//! | `"many"` | a boolean: whether a subject holds many values |
+//! | `"type"` | the type of a value, as data |
 //!
 //! | a type | as data |
 //! |---|---|
 //! | a word, `any`, `keyword` | its text, `"integer"` |
-//! | an enum, `[:todo :done]` | the set of its cases |
+//! | an enum, `[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
 //! | a keyed collection, `{text entity}` | `{"key" "text" "value" "entity"}` |
 //!
 //! The entity is `claim:` and the reference of that map, so a claim is one
 //! claim whatever it is called and in whatever order its members were
-//! written. Its short name is a fact beside it, `dialog.meta/name`, with
+//! written. `tests/claimed_names.rs` holds the entity of a claim of each
+//! type, spelled out. Its short name is a fact beside it, `dialog.meta/name`, with
 //! neither the star, which the map says, nor the `!` of the channel. A
 //! claim may have several, and one name may be several claims'.
 //!
@@ -152,7 +158,7 @@ pub(crate) fn called(name: &str) -> Option<Value> {
 }
 
 /// `kind` as plain data.
-fn data(kind: &Type) -> Result<Value, Error> {
+pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
     let text = |word: &str| Value::String(word.to_string());
     Ok(match kind {
         Type::Any => text("any"),

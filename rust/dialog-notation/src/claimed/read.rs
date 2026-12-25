@@ -19,8 +19,14 @@ pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, As
     let claim = form(name, value)
         .and_then(|form| Claim::read(&form).ok())
         .ok_or(Aside::Unread)?;
-    match StoredClaim::of(&claim) {
-        Ok(stored) if stored.this == *this => Ok(claim),
+    // It is offered to an author as a line to write, so it is one only where
+    // that line is read as the same claim: a member called `a b) c` is not.
+    let line = crate::parse(&claim.line()).map_err(|_| Aside::Unread)?;
+    let [line] = line.as_slice() else {
+        return Err(Aside::Unread);
+    };
+    match Claim::read(line).map(|claim| StoredClaim::of(&claim)) {
+        Ok(Ok(stored)) if stored.this == *this => Ok(claim),
         _ => Err(Aside::Unread),
     }
 }

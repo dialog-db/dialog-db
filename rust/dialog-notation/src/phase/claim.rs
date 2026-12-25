@@ -743,7 +743,6 @@ impl Claim {
 
     /// The claim as a document writes it, on one line: `(claim
     /// (:todo/title text) :app.todo/title)`.
-    #[cfg(feature = "repository")]
     pub(crate) fn line(&self) -> String {
         let head = head(&self.name, &self.value);
         super::apply("claim", vec![head, super::keyword(&self.the)]).to_string()
@@ -1250,6 +1249,25 @@ impl Claim {
             ..self.clone()
         }
     }
+}
+
+/// Whether writing its type in a use of `value`, which writes none, is
+/// enough to choose any one of `claims`: each is of a type of one word, and
+/// a variable of that type fits no other of them.
+fn told_apart(claims: &[&Claim], value: &Syntax) -> bool {
+    matches!(value, Syntax::Variable(_) | Syntax::Blank)
+        && claims.iter().all(|claim| {
+            let word = match &claim.value {
+                Type::Word(word) => word.as_str(),
+                Type::Keyword => "keyword",
+                _ => return false,
+            };
+            let typed = super::apply(word, vec![Syntax::Variable("x".into())]);
+            let mut fits = claims
+                .iter()
+                .filter(|claim| claim.value.misfit(&typed).is_none());
+            fits.next().is_some() && fits.next().is_none()
+        })
 }
 
 /// The listing of every case `kinds` list, sorted, so neither the order
@@ -2144,13 +2162,14 @@ impl Relations {
                 fresh.push(claim);
             }
         }
-        let cases = |kind: &Type| match kind {
-            Type::Enum(cases) => Some(cases.iter().cloned().collect::<BTreeSet<_>>()),
-            _ => None,
-        };
-        let alike = |one: &Type, other: &Type| match (cases(one), cases(other)) {
-            (Some(one), Some(other)) => one == other,
-            _ => one == other,
+        // One type is one whatever order its cases and members are in, at
+        // any depth, as the value it is stored as says.
+        let alike = |one: &Type, other: &Type| {
+            one == other
+                || matches!(
+                    (crate::claimed::data(one), crate::claimed::data(other)),
+                    (Ok(one), Ok(other)) if one == other
+                )
         };
         let open = all.values().enumerate().any(|(at, one)| {
             all.values().skip(at + 1).any(|other| {
@@ -2280,6 +2299,13 @@ impl Relations {
     /// it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
     ///
+    /// That choice by type is between claims the author wrote. Where one of
+    /// those the use fits came from the database ([`supply`](Self::supply)),
+    /// none is chosen: a peer may have written it since, and what the
+    /// document reads and writes would change with nothing said. It is
+    /// [`Error::Contested`], unless a type tells the claims apart and only
+    /// has to be written.
+    ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
@@ -2321,6 +2347,15 @@ impl Relations {
                 None,
                 Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
+            (several, _)
+                if several.iter().any(|claim| self.supplied.contains(claim))
+                    && !told_apart(several, value) =>
+            {
+                Err((
+                    None,
+                    Error::Contested(format!(":{name}"), listed(several, &Claim::line)),
+                ))
+            }
             (several, _) => {
                 // A type written is the claim's of exactly that type:
                 // `(text ?x)` is held by a claim of `any` too.

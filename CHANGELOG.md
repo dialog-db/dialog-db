@@ -3163,7 +3163,11 @@ What this changes for you:
   `Error::Contested`, with the claims to choose from: two of one type under
   different relations, or one relation claimed one value a subject and many.
   Write the one you mean in the document. Claims of different types stand
-  beside each other, told apart by a use as in one document.
+  beside each other, told apart by a use that fits one of them, `(text ?x)`
+  of a claim of `text` and one of `natural`. A use that fits two is refused
+  too, though it writes the type of one: `(text ?x)` where one is of `text`
+  and one of `any`. In one document the claim of that type is taken, as
+  before.
 - **A claim a peer syncs can make a name ambiguous.** That refuses text checked
   anew that uses the name without claiming it, a document you evaluated before
   included. No stored rule, open query or stored fact changes. A host that
@@ -3176,6 +3180,8 @@ What this changes for you:
   either. It takes neither a `*` nor a `!`. It and `@my/tag` on a claim are said
   of the claim's own entity, `claim:…`, no longer of the attribute's.
 - `(retract claim:…)` takes a claim back, with its names.
+- A claim that is stored is not written again, so a document of claims and
+  reads makes no revision when it is evaluated again.
 - `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
   `Claim::refers` gives the entity the claim is stored as.
 - What a concept declares for itself is not stored as a claim. To use a
