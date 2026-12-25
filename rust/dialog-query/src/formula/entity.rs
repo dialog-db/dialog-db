@@ -20,10 +20,11 @@
 //! a name, `memory:<name>`, where the name is one a layer can be given,
 //! so a rule can create a layer whose name a person typed.
 
+use dialog_corpus::ValueDataType;
 use dialog_effects::branch::invalid_name;
 use merkle_reference::{Reference, Type};
 
-use crate::corpus::{Entity, ValueDataType};
+use crate::corpus::Entity;
 use crate::{Formula, Value, formula::Input, identity};
 
 /// The type of derived entities, `id:`.
