@@ -1365,7 +1365,7 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
         .publish()
         .perform(&operator)
         .await?;
-    let sum_rule = |n_as: Option<&str>, f_as: Option<&str>| -> Result<DeductiveRule, TypeError> {
+    let ordered = |n_as: Option<&str>, f_as: Option<&str>, first: usize| {
         let mut n = serde_json::json!({ "the": "x/n" });
         let mut f = serde_json::json!({ "the": "x/f" });
         if let Some(declared) = n_as {
@@ -1374,7 +1374,7 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
         if let Some(declared) = f_as {
             f["as"] = serde_json::Value::String(declared.into());
         }
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        let mut rule = serde_json::json!({
             "deduce": { "with": { "sum": { "the": "x/sum", "as": "number:" } } },
             "when": [
                 {
@@ -1394,10 +1394,16 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
                     }
                 }
             ]
-        }))
-        .expect("a well-formed rule");
+        });
+        rule["when"]
+            .as_array_mut()
+            .expect("a list of premises")
+            .rotate_left(first);
+        let descriptor: DeductiveRuleDescriptor =
+            serde_json::from_value(rule).expect("a well-formed rule");
         descriptor.compile()
     };
+    let sum_rule = |n_as, f_as| ordered(n_as, f_as, 0);
     let sums = field_concept("x/sum", Some("number:"), Some("many"));
 
     let mut raw = RuleRegistry::new();
@@ -1410,11 +1416,14 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
     let source = TestEnv::new(&branch, &operator, floats);
     assert_eq!(field_values(&source, &sums).await?, vec![float(6.0)]);
 
-    let mixed = sum_rule(Some("natural:"), Some("float:"));
-    assert!(
-        matches!(&mixed, Err(TypeError::TypeInference { .. })),
-        "a natural and a float share no scheme type: {mixed:?}"
-    );
+    // Whichever of the reads and the sum is written first (#1718).
+    for first in 0..2 {
+        let mixed = ordered(Some("natural:"), Some("float:"), first);
+        assert!(
+            matches!(&mixed, Err(TypeError::TypeInference { .. })),
+            "a natural and a float share no scheme type: {mixed:?}"
+        );
+    }
     Ok(())
 }
 
