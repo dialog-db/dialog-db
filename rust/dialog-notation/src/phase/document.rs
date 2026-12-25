@@ -101,6 +101,7 @@ fn label(part: &Syntax) -> Option<&str> {
 fn notation_names(name: &str) -> bool {
     let name = name.strip_suffix(':').unwrap_or(name);
     matches!(crate::syntax::named(name), Named::Reserved | Named::Derived)
+        || super::fold::is_short(name)
         || PRELUDE_NAMES.contains(name)
 }
 
@@ -1323,6 +1324,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                                 continue;
                             }
                         }
+                    } else {
+                        for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                            relations.store_fold(read, stored);
+                        }
                     }
                     phased.folds.insert(at, laid);
                 }
@@ -1333,7 +1338,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
         if let Some(lowered) = asked {
-            phased.primitive.insert(at, vec![lowered]);
+            phased
+                .primitive
+                .insert(at, vec![relations.fold_as_stored(lowered)]);
             continue;
         }
         // A form may stand for several rules, each its primitive form,
@@ -1359,7 +1366,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                     at,
                     resolved
                         .iter()
-                        .map(|resolved| resolved.primitive.form())
+                        .map(|resolved| relations.fold_as_stored(resolved.primitive.form()))
                         .collect(),
                 );
             }

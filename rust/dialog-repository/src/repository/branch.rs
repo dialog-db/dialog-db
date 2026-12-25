@@ -135,6 +135,8 @@ mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod cycle_pick_tests;
+#[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
@@ -239,6 +241,8 @@ mod rule_type_name_tests;
 mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
+#[cfg(test)]
+mod second_body_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
