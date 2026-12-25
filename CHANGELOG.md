@@ -843,7 +843,7 @@ change an answer.
 
 ### Every link of a batch reads the session
 
-For [#1633](https://github.com/dialog-db/dialog-db/issues/1633).
+[#1683](https://github.com/dialog-db/dialog-db/pull/1683), for [#1633](https://github.com/dialog-db/dialog-db/issues/1633).
 
 A transaction batch of a branch without a stack read the session in its first
 link only. A rule that joins a session fact stored rows for that link and none
