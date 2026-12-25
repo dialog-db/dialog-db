@@ -499,7 +499,7 @@ fn it_refuses_a_variable_shared_by_a_part_and_a_run() {
         let error = SetPattern::new(parts).expect_err("refused");
         assert!(
             matches!(&error, SetPatternError::SharedVariable { name, part, run }
-                if name == "a" && part.contains("assert") && run.starts_with("...")),
+                if &**name == "a" && part.contains("assert") && run.starts_with("...")),
             "{error:?}"
         );
     }

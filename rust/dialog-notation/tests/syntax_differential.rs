@@ -1040,7 +1040,7 @@ async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<(
             matches!(
                 &refused,
                 Err(Error::SetPattern(_, SetPatternError::SharedVariable { name, .. }))
-                    if name == "a"
+                    if &**name == "a"
             ),
             "by {eval:?}: {refused:?}"
         );

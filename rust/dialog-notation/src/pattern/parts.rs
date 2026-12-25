@@ -211,9 +211,9 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
             run.pattern.variables(&mut also);
             if let Some(name) = named.iter().find(|name| also.contains(name)) {
                 return Err(SetPatternError::SharedVariable {
-                    name: name.clone(),
-                    part: written(part),
-                    run: written(run),
+                    name: name.as_str().into(),
+                    part: written(part).into(),
+                    run: written(run).into(),
                 });
             }
         }

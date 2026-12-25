@@ -181,11 +181,11 @@ pub enum SetPatternError {
     )]
     SharedVariable {
         /// The variable both name.
-        name: String,
+        name: Box<str>,
         /// The part written alone.
-        part: String,
+        part: Box<str>,
         /// The run.
-        run: String,
+        run: Box<str>,
     },
 }
 
@@ -670,9 +670,9 @@ impl SetPattern {
                     .find(|name| named.contains(name))
                 {
                     return Err(SetPatternError::SharedVariable {
-                        name: name.to_string(),
-                        part: part.to_string(),
-                        run: run.to_string(),
+                        name: name.to_string().into(),
+                        part: part.to_string().into(),
+                        run: run.to_string().into(),
                     });
                 }
             }
