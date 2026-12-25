@@ -408,7 +408,10 @@ fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
 }
 
 /// The rule of every order takes a form the same: the members of a set
-/// in the parts they fit, whichever part is written first.
+/// in the parts they fit, whichever part is written first and in
+/// whatever order the form writes its members. Neither form lists the
+/// members a run takes in the order the set keeps them, which is the
+/// order each run gives them in.
 #[dialog_common::test]
 async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Result<()> {
     for eval in WAYS {
@@ -422,19 +425,20 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
                 "(deduce (?f :syntax/expansion `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
                  :name :app/part\n  (?f :syntax/form `(app/part #{{{set}}})))"
             );
-            let taken = expanded(
-                &rule,
-                "(app/part #{(retract 4) 5 (assert 1) (first 0) (assert 3) :six})",
-                eval,
-            )
-            .await?
-            .map_err(|error| anyhow::anyhow!("{eval:?}: {set}: {error}"))?;
-            let forms: Vec<String> = taken.forms.iter().map(ToString::to_string).collect();
-            assert_eq!(
-                forms,
-                ["(app/parted 0 [1 3] [4] #{5 :six})"],
-                "{eval:?}: {set}"
-            );
+            for form in [
+                "(app/part #{(retract 4) :six (assert 3) (first 0) (assert 1) 5 (retract 2)})",
+                "(app/part #{(assert 3) (retract 2) 5 (retract 4) (first 0) :six (assert 1)})",
+            ] {
+                let taken = expanded(&rule, form, eval)
+                    .await?
+                    .map_err(|error| anyhow::anyhow!("{eval:?}: {set}: {error}"))?;
+                let forms: Vec<String> = taken.forms.iter().map(ToString::to_string).collect();
+                assert_eq!(
+                    forms,
+                    ["(app/parted 0 [1 3] [2 4] #{5 :six})"],
+                    "{eval:?}: {set}: {form}"
+                );
+            }
         }
     }
     Ok(())

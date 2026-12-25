@@ -305,6 +305,88 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?f :syntax/form `(app/part #{?p ?q})))",
         &["(app/part #{1 2})"],
     ),
+    // Two open maps written alike hold the same members, whichever is
+    // written first (the review's F1).
+    (
+        "parted/maps-alike-refused",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?x] [... ?y]))
+           (?f :syntax/form `(app/part #{... {:a ?x ... _} ... {:a ?y ... _}})))",
+        &["(app/part #{{:a 1 :b 2} {:a 3}})"],
+    ),
+    (
+        "parted/maps-alike-other-order-refused",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?x] [... ?y]))
+           (?f :syntax/form `(app/part #{... {:a ?y ... _} ... {:a ?x ... _}})))",
+        &["(app/part #{{:a 1 :b 2} {:a 3}})"],
+    ),
+    // A variable a part written alone and a run both name (F8).
+    (
+        "parted/shared-variable-refused",
+        "(deduce (?f :syntax/expansion `(app/one ?a))
+           (?f :syntax/form `(app/part #{(assert ?a) ... (retract ?a)})))",
+        &["(app/part #{(assert 1) (retract 1)})"],
+    ),
+    // What a run took is listed in the set's own order, in whatever
+    // order the set is written (F2): no form here lists its members in
+    // that order.
+    (
+        "parted/runs-any-order-of-members",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?r]))
+           (?f :syntax/form `(app/part #{... (assert ?a) ... (retract ?r)})))",
+        &[
+            "(app/part #{(retract 9) (assert 3) (assert 1) (retract 2)})",
+            "(app/part #{(assert 3) (retract 9) (retract 2) (assert 1)})",
+            "(app/part #{(retract 2) (assert 1) (retract 9) (assert 3)})",
+        ],
+    ),
+    (
+        "parted/others-into-a-list",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?rest]))
+           (?f :syntax/form `(app/part #{(first ?m) ... ?rest})))",
+        &["(app/part #{3 (first 0) 1})", "(app/part #{(first 0) 3 1})"],
+    ),
+    // A variable written twice in a run is one variable (F6).
+    (
+        "parted/variable-twice-in-a-run",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?k] [... ?p]))
+           (?f :syntax/form `(app/part #{... (?k ?k) ... (?p ?q)})))",
+        &["(app/part #{(b b) (a b) (a a)})"],
+    ),
+    // The way out the refusal of two open maps names (F7): the map of
+    // the entries of both as a part of its own.
+    (
+        "parted/map-of-both",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?x] [... ?y] [... ?p]))
+           (?f :syntax/form `(app/part #{... {:a (x ?x) ... _} ... {:b (y ?y) ... _}
+                                        ... {:a (x ?p) :b (y ?q) ... _}})))",
+        &["(app/part #{{:a (x 1) :b (y 2)} {:a (x 3)} {:b (y 4)}})"],
+    ),
+    // Rules one way accepts and the other refuses (F9), each listed in
+    // [`GAPS`].
+    (
+        "accepted/call-of-named-parts-beside-a-run",
+        "(deduce (?f :syntax/expansion `(app/parted ?t [... ?x]))
+           (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)})))",
+        &["(app/part #{(assert {:the 1}) (assert 2)})"],
+    ),
+    (
+        "accepted/run-where-one-form-stands",
+        "(deduce (?f :syntax/expansion `(app/parted ?a))
+           (?f :syntax/form `(app/part #{... (assert ?a)})))",
+        &["(app/part #{(assert 2) (assert 1)})"],
+    ),
+    (
+        "accepted/run-under-a-key",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a]))
+           (?f :syntax/form `(app/do {:effect #{... (assert ?a)} ... ?keys})))",
+        &["(app/do {:effect #{(assert 1)} :when 2})"],
+    ),
+    (
+        "accepted/run-inside-a-run",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a]))
+           (?f :syntax/form `(app/part #{... [?a ... ?r]})))",
+        &["(app/part #{[1 2 3] [4]})"],
+    ),
     (
         "keys/after-positional",
         "(deduce (?f :syntax/expansion `(app/list ?first ... ?rest))
@@ -564,6 +646,19 @@ const SAME_BY_VALUE: &str = "11. a repeated variable compares by value";
 /// read out.
 const PAIRS_BY_PATTERN: &str = "13. keyword pairs read from where the pattern says";
 
+/// A part of a set that holds a map or a set, beside other parts: the
+/// engine-alone lowering tells a part by one pattern over a member, and
+/// such a part is told by more than one.
+const PART_HOLDS_A_MAP: &str = "14. a part of a set that holds a map or a set";
+
+/// A rule one way accepts and the other refuses, found by the review of
+/// the set pattern (its F9): a call of named parts beside a run of the
+/// same word, a run's variable written where one form stands, and a
+/// set of one run under a key a form may leave out, which the
+/// engine-alone lowering does not say; and `...` inside a pattern
+/// written after `...`, which the notation's matcher does not.
+const ONE_WAY_ACCEPTS: &str = "15. a rule one way accepts and the other refuses";
+
 /// Both ways refuse the rule, in different words: the inversion says
 /// that no form could fit or nothing could be filled, the engine-alone
 /// lowering that it cannot say it yet, or each quotes the rule it
@@ -580,6 +675,15 @@ const GAPS: &[(&str, &str)] = &[
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
     ("own/same/sets/0", SAME_BY_VALUE),
+    ("own/parted/shared-variable-refused/rules", WORDING),
+    ("own/parted/map-of-both", PART_HOLDS_A_MAP),
+    (
+        "own/accepted/call-of-named-parts-beside-a-run",
+        ONE_WAY_ACCEPTS,
+    ),
+    ("own/accepted/run-where-one-form-stands", ONE_WAY_ACCEPTS),
+    ("own/accepted/run-under-a-key", ONE_WAY_ACCEPTS),
+    ("own/accepted/run-inside-a-run", ONE_WAY_ACCEPTS),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
     ("own/members/each-pair", GATHERED_AS_PARTS),
     (
@@ -817,6 +921,22 @@ const PARTED: &[(&str, &[Option<&str>])] = &[
             Some("(app/parted [] [] #{})"),
         ],
     ),
+    (
+        "parted/runs-any-order-of-members",
+        &[
+            Some("(app/parted [1 3] [2 9])"),
+            Some("(app/parted [1 3] [2 9])"),
+            Some("(app/parted [1 3] [2 9])"),
+        ],
+    ),
+    (
+        "parted/others-into-a-list",
+        &[Some("(app/parted [1 3])"), Some("(app/parted [1 3])")],
+    ),
+    (
+        "parted/variable-twice-in-a-run",
+        &[Some("(app/parted [a b] [a])")],
+    ),
 ];
 
 /// A set pattern parts a set, the same whichever way the rule is
@@ -873,6 +993,8 @@ async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<(
     for eval in [Eval::Inverted, Eval::Engine] {
         for (name, equal) in [
             ("parted/open-maps-refused", true),
+            ("parted/maps-alike-refused", true),
+            ("parted/maps-alike-other-order-refused", true),
             ("parted/equal-parts-refused", true),
             ("parted/first-and-rest-refused", false),
         ] {

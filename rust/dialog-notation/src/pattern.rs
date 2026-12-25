@@ -353,7 +353,11 @@ fn gather<'t, I>(
     if !repeated.walked() {
         return None;
     }
-    let names = repeated.names();
+    // A variable written twice in the pattern is one variable, and
+    // takes what it took of each item once.
+    let mut names = repeated.names();
+    names.sort();
+    names.dedup();
     let mut columns: BTreeMap<&str, Vec<Cow<'t, Syntax>>> = names
         .iter()
         .map(|name| (name.as_str(), Vec::new()))
@@ -480,8 +484,9 @@ pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
 /// both times. What is bound already is compared once the set is
 /// parted, and never moves a member to another part. Neither the order
 /// the parts are written in nor the order of the members changes which
-/// part a member is in; `order` is the order a run's variable holds
-/// its members in.
+/// part a member is in, and neither changes what a run holds: its
+/// members are listed in the set's own order ([`rank`]) whatever
+/// `order` is.
 ///
 /// A set pattern two of whose parts can hold one member, with neither
 /// the more specific, matches nothing: it is refused where a rule is
@@ -527,7 +532,17 @@ fn among<'t>(
         // A member no part holds.
         return None;
     }
-    for (part, held) in parts.iter().zip(held) {
+    for (part, mut held) in parts.iter().zip(held) {
+        // What a run holds is listed in the set's own order, by the
+        // bytes each member is kept as, in whatever order the set was
+        // written: a set written two ways is one set, and what is made
+        // of it is the same.
+        if part.run && order == Order::Written && held.len() > 1 {
+            if !burn_ranking(held.iter().copied()) {
+                return None;
+            }
+            held.sort_by_cached_key(|member| rank(member));
+        }
         bindings = match part.run {
             true => repeat(held.into_iter(), part.pattern, bindings, order)?,
             false => {
