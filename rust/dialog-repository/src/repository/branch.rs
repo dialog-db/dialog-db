@@ -205,6 +205,8 @@ mod missed_cycle_tests;
 #[cfg(test)]
 mod named_layer_tests;
 #[cfg(test)]
+pub(crate) mod nested_value_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;

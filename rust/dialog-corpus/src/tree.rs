@@ -67,6 +67,9 @@ use crate::{NUMBER_BAND, encode_key_value_owned};
 
 pub mod distribution;
 pub mod rekey;
+mod replaced;
+
+pub use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -1989,6 +1992,7 @@ where
         instructions,
         scope,
         None,
+        &mut Replaced::default(),
     )
     .await
 }
@@ -2179,6 +2183,7 @@ fn cell_read(
 /// [`write_instructions`], putting each fact it is told to retract in
 /// `told`, in the order it retracts them, with whether the fact was there.
 /// It reads the standing fact to take it out, so nothing is read for this.
+/// `replaced` is what the passes before replaced, and gets what this one does.
 #[tracing::instrument(skip_all, name = "write_instructions")]
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) async fn write_instructions_telling<W, S, I>(
@@ -2190,6 +2195,7 @@ pub(crate) async fn write_instructions_telling<W, S, I>(
     instructions: I,
     scope: WriteScope,
     mut told: Option<&mut Vec<(Fact, bool)>>,
+    replaced: &mut Replaced,
 ) -> Result<(W, bool), DialogCorpusError>
 where
     W: CorpusWriter + ConditionalSend + ConditionalSync,
@@ -2416,6 +2422,7 @@ where
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
                     // A claim this batch asserted carries the batch's own
@@ -2439,12 +2446,16 @@ where
                             cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
+                        replaced.withdraw(&key);
                     }
-                    superseded_versions = versions;
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some_and(|version| !versions.contains(&version)) {
+                        replaced.replace(written_key, key, &versions);
+                    }
+                    superseded_versions = versions;
                 }
                 // The claims this replica cannot read yet are evicted as the elected
                 // one is: erased by key, and superseded by the new claim,
@@ -2455,6 +2466,13 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some() {
+                        replaced.replace(
+                            EntityKey::from_fact(&fact, manifest).into_key(),
+                            key,
+                            &versions,
+                        );
+                    }
                     superseded_versions.extend(versions);
                 }
 
@@ -2541,6 +2559,9 @@ where
                         cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
+                    if standing.versions().any(|standing| standing == version) {
+                        replaced.withdraw(&entity_key);
+                    }
                 }
 
                 // Observed-remove semantics: retraction deletes the
@@ -2583,6 +2604,7 @@ where
                 },
                 Stamp::Fresh(_) | Stamp::Unversioned => record,
             };
+            let record = fold_record(&replaced.take(&key), record);
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }
@@ -2591,6 +2613,9 @@ where
             // it from the claim.
             let entry = record.into_datum(version);
             entries.push((key, entry));
+        }
+        if !replaced.is_settled() {
+            entries.extend(Box::pin(replaced.retractions(stamp, &transient, storage)).await?);
         }
         transient = transient.write_all(entries, storage).await?;
     }

@@ -685,10 +685,14 @@ fn value(written: &Syntax) -> Result<Json, Error> {
     }
 }
 
-/// A variable `name` of the type `word`.
+/// A variable `name` of the type `word`, a sized number type with its size.
 fn variable(name: &str, word: Option<&str>, _optional: bool) -> Result<Json, Error> {
     let name = name.to_string();
-    let term: Term<Any> = match word.map(|word| crate::primitive::sized(word).0) {
+    if let Some(kind) = word.and_then(crate::compile::sized_number) {
+        let term = Term::<Any>::typed_var(name, kind);
+        return serde_json::to_value(&term).map_err(|error| refused("the variable", error));
+    }
+    let term: Term<Any> = match word {
         None => Term::<Any>::var(name),
         Some("text") => Term::<String>::var(name).into(),
         Some("boolean") => Term::<bool>::var(name).into(),
@@ -839,7 +843,12 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
             false => typed,
         });
     }
-    let typed = match kind.required().as_value_type() {
+    // A sized number type is held as every number, seen through the size.
+    let sized = kind.refinement().and_then(|refined| {
+        let mut views = refined.views.iter();
+        views.next().filter(|_| views.next().is_none())
+    });
+    let typed = match sized.or_else(|| kind.required().as_value_type()) {
         Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
         None => bare,
     };
