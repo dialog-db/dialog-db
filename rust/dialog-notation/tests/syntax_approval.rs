@@ -143,7 +143,7 @@ async fn the_warning_says_the_approval_to_write() -> Result<()> {
     };
     let form = warning
         .split('`')
-        .find(|part| part.starts_with("(assert (rule:"))
+        .find(|part| part.starts_with("(assert (deduce:"))
         .context("a form to write")?;
     write(&branch, form, &operator).await?;
     let (_, pairs) = expanded(&rules, "(app/overdue todo:1)", &branch, &operator).await?;

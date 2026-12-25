@@ -10,7 +10,9 @@ use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
-use dialog_notation::syntax_rules::{Approvals, Rules, check_on, expand_stored, stored, told};
+use dialog_notation::syntax_rules::{
+    self, Approvals, Rules, check_on, expand_stored, stored, told,
+};
 use dialog_notation::{
     Analyzer, Applied, ApplyError, Checked, Did, Error, Segment, Step, Syntax, apply, check, read,
 };
@@ -453,6 +455,51 @@ async fn it_warns_of_two_stored_rules_until_they_are_approved() -> Result<()> {
     Ok(())
 }
 
+/// A rule has one name, the entity it is stored under: what the rules of a text
+/// are told by, what an origin says and what a warning of [`syntax_rules::check`]
+/// says, which knows no branch. An approval copied from that warning holds of
+/// the rules once they are stored and read back.
+#[dialog_common::test]
+async fn it_names_a_rule_one_way_before_and_after_it_is_stored() -> Result<()> {
+    let wave = GREET.replace(":app/greeting ?what", ":app/name ?what");
+    let rules = trees(&[GREET, &wave])?;
+    let entities = (rules.iter())
+        .map(|rule| Ok(stored(rule, &[])?.entity().clone()))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(Rules::of(&rules)?.told(), entities);
+
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let text = format!("{NAMES}\n{GREET}\n{wave}\n{}", FORMS[0]);
+    let alone = syntax_rules::check(&author, &text, &origin.writer).await?;
+    let by: BTreeSet<&Entity> = alone.origin().iter().map(|row| &row.rule).collect();
+    assert_eq!(by, entities.iter().collect());
+    let [said] = alone.diagnostics() else {
+        anyhow::bail!("one warning: {:?}", alone.diagnostics());
+    };
+    let start = said.message.find("(assert (deduce:").context("a form")?;
+    let rest = &said.message[start..];
+    let approval = &rest[..rest.find("))").context("a whole form")? + 2];
+    let defines = format!("{NAMES}\n{GREET}\n{wave}\n{approval}");
+    run(&mut author, &origin.branch, &defines, &origin.writer).await?;
+
+    let (reader, branch) = origin.replica().await?;
+    for entity in &entities {
+        let selector = Selector::new().of(entity.clone());
+        let kept = branch.claims().select(selector).perform(&reader).await?;
+        let kept: Vec<_> = kept.try_collect().await?;
+        assert!(!kept.is_empty(), "{entity}");
+    }
+    let uses = format!("{NAMES}\n{}", FORMS[0]);
+    let checked = check_on(&Analyzer::new()?, &branch, &uses, &reader).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(())
+}
+
 /// A rule that approves two rules is not stored, and one that does so by a name
 /// of the author's makes no approval either, whatever approval the form writes
 /// itself.
@@ -745,6 +792,7 @@ async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
         ("(?x > 1)", [false, true, false, false, false]),
         ("(?x = `(foo 1))", [false, false, false, true, false]),
         ("(unless (?x = `(foo 1)))", [true, true, true, false, true]),
+        ("(?x = `(foo ?y))", [false, false, false, true, false]),
         ("(?x = [1])", [false, false, false, false, true]),
         ("(?x = {:a 1})", [false; 5]),
     ] {
@@ -767,6 +815,55 @@ async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
     Ok(())
 }
 
+/// A rule reads what another gathers by a relation of one value, stored as
+/// written: a rule that needs a gathered set reads it so. Two relations whose
+/// domains differ in a `.` and a `-` alone stay two.
+#[dialog_common::test]
+async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
+    let claims = trees(&[
+        CLAIM,
+        "(claim (:do/all any) :app.do.form/all)",
+        "(claim (:do/other any) :app.do-form/all)",
+    ])?;
+    let all = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :app.do/part* ?p)}
+                  :assert #{(?f :do/all (distinct ?p))}})",
+    )?;
+    let reads = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :do/all ?all)}
+                  :assert #{(?f :syntax/expansion* `(app/out ?all))}})",
+    )?;
+    let other = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :do/other ?all)}
+                  :assert #{(?f :syntax/expansion* `(app/none ?all))}})",
+    )?;
+    let part = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?parts collection/member ?p)}
+                  :assert #{(?f :app.do/part* ?p)}})",
+    )?;
+    let written = [part, all, reads, other];
+    let kept = (written.iter())
+        .map(|rule| Ok(stored(rule, &claims)?))
+        .collect::<Result<Vec<_>>>()?;
+    let (reader, branch) = replica(kept).await?;
+    let forms = trees(&["(app/do 1 2)"])?;
+    let there = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::default(),
+        &reader,
+    )
+    .await?;
+    assert!(there.unread.is_empty(), "{:?}", there.unread);
+    let all: Vec<Syntax> = claims.into_iter().chain(written).collect();
+    let here = Rules::of(&all)?.expand(&forms, &reader).await?;
+    let here = here[0].as_ref().map_err(Clone::clone)?;
+    let there = there.forms[0].as_ref().map_err(Clone::clone)?;
+    assert_eq!(there.forms, here.forms);
+    assert_eq!(there.forms, trees(&["(app/out #{1 2})"])?);
+    Ok(())
+}
+
 /// What a rule asks of a part that has no stored form is refused where the rule
 /// is stored.
 #[dialog_common::test]
@@ -784,6 +881,15 @@ fn it_refuses_to_store_a_test_it_cannot_say() -> Result<()> {
             "{test}"
         );
     }
+    // The grammar has a word that gathers in what a rule concludes alone.
+    let gathers =
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... _)) (?f :app.do/part* (distinct ?p))}
+                             :assert #{(?f :syntax/expansion* `(app/all ?p))}})";
+    let refused = stored(&tree(gathers)?, &trees(&[CLAIM])?);
+    assert!(
+        matches!(&refused, Err(Error::Unsupported(why)) if why.contains("gathers")),
+        "{refused:?}"
+    );
     Ok(())
 }
 

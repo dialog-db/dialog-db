@@ -162,6 +162,18 @@ names is known when the rule is stored, and it stands in the value.
     every stored rule into the `Analyzer`, which a partial replica would have to
     fetch whole.
 
+17. **A rule is told by the entity it is stored under, everywhere. [the lead's]**
+    A warning, an origin, an approval and `Rules::told` give that one entity,
+    whether the rule is stored or not. It was the entity of the ordinary rule the
+    driver lowers a rule to, so a release that lowers one another way would have
+    undone every approval, which is a fact that syncs. A rule that has no stored
+    form is told by a reference of how it is written (`rule:…`). Where a later
+    release stores such a rule, its entity changes and its approvals lapse: the
+    warning is given again, with the approval to write. Nothing expands
+    otherwise, and `check_on` accepts no such rule, so only approvals taken from
+    a text checked with `check` can lapse. Not taken: keeping both names for such
+    a rule, which every reader of approvals would have to look up.
+
 ## What the review will test, answered first
 
 Asked by the review thread. The tests are in
@@ -220,6 +232,11 @@ Asked by the review thread. The tests are in
 - **A set that is all a conclusion says**, `` `#{... ?facts} ``: the grammar has a
   quasiquote over a list alone, so `stored` refuses it. Inside a list,
   `` `(app/all #{... ?facts}) ``, it is stored.
+- **A premise that gathers**, `(?f :app.do/assert* (distinct ?asserts))`: the
+  grammar has `distinct` and `count` in what a rule concludes and in no premise,
+  so `stored` refuses it. A rule of its own that concludes the set is stored,
+  and the rule reads that. The effect form of the old expander gathers so, and
+  needs one of the two before it is a stored rule.
 - **A test of what kind of node a part is**, `(list ?x)`, `(keyword ?x)`: the
   grammar has the types of values and no kinds of nodes, so `stored` refuses it.
   `(integer ?x)`, `(text ?x)` and a comparison with a constant, a list or a tuple
@@ -229,10 +246,6 @@ Asked by the review thread. The tests are in
   goes through, and does not wait. An embedder calls `check_on` (call 16) for a
   document it applies to a branch. Making it the one way is a step of replacing
   the old expander.
-  A warning of `check` names a rule by what the engine evaluates, and one of
-  `check_on` by the entity it is stored under. So an approval copied from a
-  warning of `check` does not approve the stored rules: `check_on` warns again,
-  with the names to write.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
 - **What a newer version does** (call 11) is the maintainer's to decide.

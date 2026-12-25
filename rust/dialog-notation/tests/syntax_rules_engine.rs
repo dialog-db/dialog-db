@@ -184,7 +184,7 @@ fn said(text: &str, name: &str) -> Result<String> {
         .position(|rule| rule.name.as_deref() == Some(name))
         .with_context(|| format!("a rule called {name}"))?;
     let entity = rules.told()[at].to_string();
-    let hash = entity.strip_prefix("rule:").context("a rule's entity")?;
+    let (_, hash) = entity.rsplit_once(':').context("a rule's entity")?;
     Ok(format!("`{name}#{}`", &hash[..6]))
 }
 

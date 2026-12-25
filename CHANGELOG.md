@@ -36,8 +36,9 @@ What this changes for you:
   either that names each needs it.
 - A stored rule that cannot be used takes no part, and each form that leads to it
   is warned of it. Two that give a form different expansions are warned of until
-  the branch or the text approves them together. A rule is withdrawn as any
-  rule is, `(retract deduce:1:…)`.
+  the branch or the text approves them together. An approval names the rules by
+  the entities they are stored under, so it holds in every release. A rule is
+  withdrawn as any rule is, `(retract deduce:1:…)`.
 - A document may be checked and applied again. A rule the branch holds is not
   written again, so it stays as old as it was, and a newer rule that is bad
   beside it is the one set aside.
@@ -59,7 +60,8 @@ What this changes for you:
 - `Definition` reads and writes sets and runs under a quasiquote.
 - A claim of a type other than `any`, a variable key in a map's pattern and a
   layer in a premise have no stored form yet, and `stored` refuses them, and so
-  a test of what kind of node a part is, `(list ?x)` or `(keyword ?x)`.
+  a test of what kind of node a part is, `(list ?x)` or `(keyword ?x)`, and a
+  premise that gathers, `(?f :app.do/assert* (distinct ?all))`.
 
 Why: a macro an author writes has to reach the replicas that use its forms, and
 one a peer writes must not stop them.
@@ -345,9 +347,10 @@ What this changes for you:
   the rules are evaluated. Before, a rule could conclude the relation the
   rows are read from and name another rule as the one that concluded.
 - `:rule` is the entity that tells a rule about syntax from another
-  (`Rules::told`), the same whichever way the rules are evaluated. One rule
-  written twice, or in two spellings, gives one row. A rule that only one
-  way of evaluating can run yet is told by an entity of the rule as it was
+  (`Rules::told`): the one it is stored under, `deduce:1:…`, the same
+  whichever way the rules are evaluated and in every release. One rule
+  written twice, or in two spellings, gives one row. A rule that has no
+  stored form yet is told by an entity of the rule as it was
   written, its relations by the attributes they are claimed at: the same
   whatever its variables and relations are called and whatever order its
   premises, or the members of a set in one, are in. A rule whose premises

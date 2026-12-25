@@ -552,7 +552,7 @@ const STARLESS: &str = "syntax/expansion";
 const MEMBER: &str = "collection/member";
 
 /// The words a premise gathers the values of a relation by.
-const FOLDS: [&str; 2] = ["distinct", "count"];
+pub(super) const FOLDS: [&str; 2] = ["distinct", "count"];
 
 /// A refusal of what the lowering cannot say yet.
 fn unsupported(what: impl std::fmt::Display) -> Error {

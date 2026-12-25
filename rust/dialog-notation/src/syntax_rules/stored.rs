@@ -6,7 +6,8 @@
 //! writes it, with the claims that say which attribute each relation is.
 //! [`told`] gives the forms [`Rules::of`](super::Rules::of) takes for
 //! rules that were read from a branch: each rule, and a claim for each
-//! relation of an author's that one of them names, called by its attribute.
+//! relation of an author's that one of them names, called by its attribute
+//! or by a spelling of it.
 //!
 //! ```clj
 //! (claim (:app.do/part* any) :app.do.form/part)
@@ -43,7 +44,7 @@ use dialog_repository::SyntaxRules;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
-use super::lower;
+use super::lower::{self, FOLDS};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
@@ -63,34 +64,56 @@ const WRITTEN: &str = "syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
-    let kept = attributes(claims);
     let read = lower::read(rule, &phase::Rules::prelude())?;
-    let core: &Core = &read.core;
-    if let Some((key, _)) = core.keys.iter().find(|(key, _)| key != "name") {
-        return Err(unsupported(rule, &format!("the key `:{key}`")));
-    }
-    let mut when = Vec::new();
-    for member in &core.when {
-        when.push(premise(&member.form, &kept)?);
-    }
-    for member in &core.unless {
-        when.push(list(vec![
-            symbol("unless")?,
-            premise(&member.form, &kept)?,
-        ])?);
-    }
-    let mut concluded = Vec::new();
-    for member in &core.assert {
-        concluded.push(premise(&member.form, &kept)?);
-    }
-    let body = map(vec![("when", set(when)?), ("assert", set(concluded)?)])?;
-    let value = list(vec![symbol("deduce")?, body])?;
-    let refused = |error: &dyn std::fmt::Display| Error::Refused(format!("{rule}: {error}"));
-    let definition = Definition::read(&value).map_err(|error| refused(&error))?;
-    let stored = SyntaxRule::new(&definition).map_err(|error| refused(&error))?;
+    let stored = defined(&read.core, &attributes(claims)).map_err(|error| match error {
+        Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
+        error => error,
+    })?;
     let forms = told([&stored])?;
     Rules::of(&forms)?;
     Ok(stored)
+}
+
+/// The entity each of `rules` is stored under, where `claims` say what the
+/// relations it names are kept under. `None` for one with no stored form.
+pub(super) fn entities(rules: &[lower::Read], claims: &[String]) -> Vec<Option<Entity>> {
+    let claims: Vec<Syntax> = claims.iter().filter_map(|claim| one(claim).ok()).collect();
+    let kept = attributes(&claims);
+    rules
+        .iter()
+        .map(|rule| Some(defined(&rule.core, &kept).ok()?.entity().clone()))
+        .collect()
+}
+
+/// The rule `core` says, as it is stored, and not whether the driver reads it.
+fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
+    if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != "name") {
+        return Err(unsupported(form, &format!("the key `:{key}`")));
+    }
+    let mut when = Vec::new();
+    for member in &core.when {
+        let read = phase::fact_parts(&member.form);
+        if read.is_some_and(|(_, _, value)| FOLDS.iter().any(|fold| value.applies() == Some(fold)))
+        {
+            return Err(unsupported(&member.form, "a premise that gathers values"));
+        }
+        when.push(premise(&member.form, kept)?);
+    }
+    for member in &core.unless {
+        when.push(list(vec![symbol("unless")?, premise(&member.form, kept)?])?);
+    }
+    let mut concluded = Vec::new();
+    for member in &core.assert {
+        concluded.push(premise(&member.form, kept)?);
+    }
+    let body = map(vec![("when", set(when)?), ("assert", set(concluded)?)])?;
+    let value = list(vec![symbol("deduce")?, body])?;
+    let definition = Definition::read(&value).map_err(refused)?;
+    SyntaxRule::new(&definition).map_err(refused)
+}
+
+fn refused(error: impl std::fmt::Display) -> Error {
+    Error::Refused(error.to_string())
 }
 
 /// The forms [`Rules::of`](super::Rules::of) takes for `rules`: the claims
@@ -101,8 +124,7 @@ pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<S
     for rule in rules {
         for (the, many) in named(rule.definition()) {
             if !the.starts_with(KEPT) {
-                let star = if many { "*" } else { "" };
-                claims.insert(format!("(claim (:{the}{star} any) :{the})"));
+                claims.insert(format!("(claim (:{} any) :{the})", called(&the, many)));
             }
         }
         told.push(form(rule)?);
@@ -630,7 +652,7 @@ fn word(value: &Value) -> Option<&str> {
 }
 
 /// A member of a stored rule as the driver reads one: a fact in short form,
-/// its relation called by its attribute. `None` for what has no such form.
+/// its relation called by its attribute, or a spelling of it. `None` for what has no such form.
 fn fact(value: &Value) -> Option<String> {
     let parts = items(value)?;
     if let [opens, held] = parts.as_slice()
@@ -638,18 +660,16 @@ fn fact(value: &Value) -> Option<String> {
     {
         return Some(format!("(unless {})", fact(held)?));
     }
-    let [_, pick, Value::Composite(body)] = parts.as_slice() else {
+    let [_, pick, held] = parts.as_slice() else {
         return text(value);
     };
-    // A formula or a constraint.
-    let compared = || {
-        let parts: Option<Vec<String>> = parts.iter().map(operand).collect();
-        Some(format!("({})", parts?.join(" ")))
+    let many = match word(pick) {
+        Some("claim/many") => true,
+        Some("claim/one") => false,
+        _ => return compared(&parts),
     };
-    let star = match word(pick) {
-        Some("claim/many") => "*",
-        Some("claim/one") => "",
-        _ => return compared(),
+    let Value::Composite(body) = held else {
+        return None;
     };
     let part = |key: &str| body.first(&Value::String(key.into()));
     let (Some(Value::Entity(the)), Some(of), Some(is), 3) =
@@ -661,11 +681,48 @@ fn fact(value: &Value) -> Option<String> {
         return None;
     }
     let the = keyword(&the)?;
-    let name = match the.strip_prefix(KEPT) {
-        Some(name) => format!("{WRITTEN}{name}"),
-        None => the.to_string(),
+    Some(format!(
+        "({} :{} {})",
+        text(&of)?,
+        called(the, many),
+        operand(&is)?
+    ))
+}
+
+/// The text of a formula or a constraint of three parts. An `=` is stored with
+/// its sides in an order of the grammar's, and the driver reads the variable it
+/// takes apart on the left.
+fn compared(parts: &[Value]) -> Option<String> {
+    let mut written = Vec::new();
+    for part in parts {
+        written.push(operand(part)?);
+    }
+    if let [left, sign, _] = parts
+        && word(sign) == Some("=")
+        && items(left).is_some()
+    {
+        written.swap(0, 2);
+    }
+    Some(format!("({})", written.join(" ")))
+}
+
+/// What the driver is given a relation kept under `the` as: one of syntax by the
+/// name it is written by, any other by its attribute. A claim of one value
+/// refuses an attribute for a name, so there the domain is written with no `.`,
+/// and in a way that tells every two apart.
+fn called(the: &str, many: bool) -> String {
+    let name = match (the.strip_prefix(KEPT), the.split_once('/')) {
+        (Some(name), _) => format!("{WRITTEN}{name}"),
+        (None, Some((domain, name))) if !many => {
+            let domain = domain.replace('-', "-0").replace('.', "-1");
+            format!("{domain}/{name}")
+        }
+        _ => the.to_string(),
     };
-    Some(format!("({} :{name}{star} {})", text(&of)?, operand(&is)?))
+    match many {
+        true => format!("{name}*"),
+        false => name,
+    }
 }
 
 /// The text of what a member names. A tree with no variable is stored as a
