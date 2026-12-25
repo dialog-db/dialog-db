@@ -10,7 +10,7 @@ use futures_util::join;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
-use crate::repository::branch::transaction::ahead::foretell_dispatch;
+use crate::repository::branch::transaction::ahead::{foretell_dispatch, foretell_pointer};
 use crate::repository::branch::transaction::{Reads, probe_lines};
 use crate::repository::source::{Live, View};
 use crate::stack::durable::{Durables, Pinned, merge};
@@ -157,59 +157,74 @@ impl SyncStack<'_> {
         // ask a remote for a tree whose root it served meanwhile. A sync
         // that pulls nothing notes nothing, and its push asks.
         let served = (!primary.pulls().is_empty()).then(|| primary.routes().note());
-        if served.is_some() {
-            let pulled = Box::pin(
-                primary
-                    .pull(self.download.clone())
-                    .pointing(layers.clone())
-                    .perform(env),
-            )
-            .await;
-            if let Err(error) = pulled {
-                // A pull that landed some upstreams and failed others
-                // moved the primary: the stack reads the layers where the
-                // head it left points them before the failure is
-                // reported, so the next dispatch does not build on layers
-                // read at a head that is gone. The pull's failure is the
-                // one reported: a repoint that fails as well is logged
-                // and leaves the stack reading the layers where it read
-                // them, marked to read them again, which the next
-                // dispatch does before it reads them, failing then with
-                // that error if it stands. A commit through a
-                // transaction checks the layers it pinned against its
-                // head before it writes, so none builds on them.
-                if primary.revision() != head {
-                    stack.schedule_poll();
-                    if let Err(repointing) = stack.repoint(env).await {
-                        tracing::warn!(
-                            error = %repointing,
-                            pulled = %error,
-                            "a sync whose pull failed in part could not read the layers where the pull left the primary"
-                        );
+        let arriving = async {
+            if served.is_some() {
+                let pulled = Box::pin(
+                    primary
+                        .pull(self.download.clone())
+                        .pointing(layers.clone())
+                        .perform(env),
+                )
+                .await;
+                if let Err(error) = pulled {
+                    // A pull that landed some upstreams and failed others
+                    // moved the primary: the stack reads the layers where the
+                    // head it left points them before the failure is
+                    // reported, so the next dispatch does not build on layers
+                    // read at a head that is gone. The pull's failure is the
+                    // one reported: a repoint that fails as well is logged
+                    // and leaves the stack reading the layers where it read
+                    // them, marked to read them again, which the next
+                    // dispatch does before it reads them, failing then with
+                    // that error if it stands. A commit through a
+                    // transaction checks the layers it pinned against its
+                    // head before it writes, so none builds on them.
+                    if primary.revision() != head {
+                        stack.schedule_poll();
+                        if let Err(repointing) = stack.repoint(env).await {
+                            tracing::warn!(
+                                error = %repointing,
+                                pulled = %error,
+                                "a sync whose pull failed in part could not read the layers where the pull left the primary"
+                            );
+                        }
                     }
+                    return Err(error.into());
                 }
-                return Err(error.into());
             }
-        }
-        // Where the primary points the layers now. A layer its claims
-        // contest is merged whether or not this pull moved the primary:
-        // a plain pull, or a sync that failed after its pull, leaves the
-        // claims standing with nothing new to pull.
-        let moved = primary.revision() != head;
-        let mut after = if moved {
-            // The pull moved the primary under the stack's subscriptions.
-            stack.schedule_poll();
-            durables.resolve(primary.revision().as_ref(), env).await?
-        } else {
-            // The claims were read again as the sync began, with the
-            // routes it resolved: a claim the stack could not fetch when
-            // it last read them, at this same head, may read now. The
-            // stack holds what this read found.
-            if durables.adopt(&before) {
+            // Where the primary points the layers now. A layer its claims
+            // contest is merged whether or not this pull moved the primary:
+            // a plain pull, or a sync that failed after its pull, leaves the
+            // claims standing with nothing new to pull.
+            let moved = primary.revision() != head;
+            let after = if moved {
+                // The pull moved the primary under the stack's subscriptions.
                 stack.schedule_poll();
-            }
-            before.clone()
+                durables.resolve(primary.revision().as_ref(), env).await?
+            } else {
+                // The claims were read again as the sync began, with the
+                // routes it resolved: a claim the stack could not fetch when
+                // it last read them, at this same head, may read now. The
+                // stack holds what this read found.
+                if durables.adopt(&before) {
+                    stack.schedule_poll();
+                }
+                before.clone()
+            };
+            Ok::<_, SyncError>((moved, after))
         };
+        // The dispatch below looks up the rules that watch a layer's
+        // pointer, which it can only do once the pull is done. The blocks
+        // that answer lie, most of them, in the trees held before it too,
+        // so they are asked for while the pull waits for its own.
+        let watching = async {
+            let lines = durables.lines(&before);
+            let view = View::at(Live::Branch(primary), head.as_ref());
+            let composite = stack.composite_over(view.to_source(), &lines);
+            Box::pin(foretell_pointer(view, &composite, env)).await;
+        };
+        let (moved, mut after) =
+            once_asked(&Routes::of(env), Box::pin(arriving), Box::pin(watching)).await?;
         // The rule triggers of each tree a layer now stands at are read
         // here, all of them, since a later commit may look up any: a tree that
         // does not read there is found before the layers are merged, so

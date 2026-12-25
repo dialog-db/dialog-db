@@ -33,6 +33,7 @@ use super::induce::{
 use crate::placement::{branch_revision_attr, is_channel, is_session};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
+use crate::repository::branch::session::Composite;
 use crate::repository::source::View;
 use crate::rules::{Watch, reads_attr};
 use crate::{Index, Routes, Staged};
@@ -183,6 +184,23 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
         let _ = dispatch.where_watched(looking, env).await;
     };
     join!(pointer, entered);
+}
+
+/// What every dispatch that closes a sync looks up, whatever the sync
+/// brings: the rules that watch the pointer of a layer, at `view` and in the
+/// layers of `composite` as they stood before the pull. A leaf the pull does
+/// not change is the same block in both trees, so a sync asks for these
+/// while the pull waits, and the dispatch finds them held.
+///
+/// For the blocks alone, as [`foretell_dispatch`] is.
+pub(crate) async fn foretell_pointer<Env: RuleEnv>(
+    view: View<'_>,
+    composite: &Composite,
+    env: &Env,
+) {
+    let dispatch = Dispatch::over(view, composite);
+    let moved = BTreeSet::from([Reach::Relation(branch_revision_attr())]);
+    let _ = watching(&dispatch, moved, &OverlayTriggers::default(), env).await;
 }
 
 /// Look up the rules that watch `touched`, or what a rule derives of it.
