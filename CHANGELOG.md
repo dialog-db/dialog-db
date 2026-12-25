@@ -947,7 +947,7 @@ stored rule hydrated, so its cost has to stay in proportion to the rule.
 
 [#1621](https://github.com/dialog-db/dialog-db/pull/1621), for [#1600](https://github.com/dialog-db/dialog-db/issues/1600) and [#1595](https://github.com/dialog-db/dialog-db/issues/1595).
 
-A rule's entity names one rule. Three things were wrong with that:
+A rule's entity names one rule. Five things were wrong with that:
 
 - A read by key, or one whose value is a pattern, left a constant `deduced`
   out. The rule reading written facts alone, the one reading deduced facts
@@ -957,6 +957,14 @@ A rule's entity names one rule. Three things were wrong with that:
 - What a conformed concept calls its fields decided how the rule's variables
   were numbered, so one rule written with two such names could have two
   entities.
+- A layer variable of a conformed concept named like one of its fields
+  (`in: ?a` beside a field `a`), or `this`, was joined with that field's
+  value. The entity said so by the field's attribute alone, so two rules that
+  differ in which of two fields they named had one entity.
+- A field of a premise's concept, or of one it conforms to, named `this`, or
+  `<field>/key` beside a collection field `<field>`, was joined with the entity
+  or with the key. The stored body does not say so, so the rule answered
+  otherwise once it was read back.
 
 What this changes for you:
 
@@ -965,6 +973,14 @@ What this changes for you:
 - A rule with a field that conforms to a concept may have another entity than
   a build of 0.6 gave it, also where that concept names no layer. Its body
   spells the concept's fields by what they read, `#0`, `#1`.
+- A layer variable of a conformed concept is a layer nothing else binds,
+  whatever it is called, as it is in a premise since #974. A concept that names
+  one like its field accepts an entity whose fact is in any layer, where it
+  asked for the layer the field's value names. A layer read from a field's
+  value is written as a premise of its own: `in: ?s` with `s: ?w` and `a: ?w`.
+- A rule reading a concept with a field named `this`, or `<field>/key` beside a
+  collection field `<field>`, is refused as it compiles, with
+  `TypeError::ReservedField`. Name the field otherwise.
 - Every other rule keeps its identity.
 
 Why: two rules under one entity answer differently on two replicas, and one

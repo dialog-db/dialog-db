@@ -573,6 +573,98 @@ async fn it_moves_rules_checking_a_target_in_a_layer_on_a_filesystem_branch() ->
     conformed_scenario(&session, &peer).await
 }
 
+/// `log/x(this) = x`, for the target `x` of `this`, where the target has
+/// `x/a`, and `x/b` in the layer the variable `layer` stands for.
+fn rule_checking_a_target_in(layer: &str) -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+        "when": [{
+            "assert": { "with": { "target": {
+                "the": "cmd.ping/target", "as": "entity:", "conforms": { "with": {
+                    "a": { "the": "x/a", "as": "entity:" },
+                    "b": { "the": "x/b", "as": "entity:", "in": var(layer) },
+                } }
+            } } },
+            "where": { "this": var("this"), "target": var("x") },
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A layer variable of a conformed concept named like a field of it, or
+/// like its entity, is a layer nothing binds, as any other name is: the
+/// rules are one rule, and it answers the same whichever of them is
+/// installed, and in whichever order. The first two read `x/b` in the layer
+/// `x/a` names, which is no layer, and answered nothing.
+async fn layer_named_like_a_field_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for order in [["a", "s"], ["s", "a"], ["this", "b"], ["b", "this"]] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let (this, target) = (Entity::new()?, Entity::new()?);
+        let claim = |the: &str, of: &Entity, is: &Entity| -> Result<AttributeStatement> {
+            Ok(AttributeStatement {
+                the: relation(the)?,
+                of: of.clone(),
+                is: Value::Entity(is.clone()),
+                cardinality: Some(Cardinality::One),
+            })
+        };
+        branch
+            .transaction()
+            .assert(claim("cmd.ping/target", &this, &target)?)
+            .assert(claim("x/a", &target, &this)?)
+            .assert(claim("x/b", &target, &this)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        for layer in order {
+            let rule = rule_checking_a_target_in(layer)?;
+            branch
+                .transaction()
+                .assert(rule.clone())
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            assert_eq!(
+                derived(&repo, session, &rule).await?,
+                vec![(this.clone(), Value::Entity(target.clone()))],
+                "{order:?}, once `{layer}` is installed"
+            );
+            assert_eq!(
+                sources(&repo, session, &rule.this()).await?,
+                vec![Value::Bytes(rule.encode())],
+                "{order:?}: one body"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_conformed_layer_named_like_a_field_as_its_own_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    layer_named_like_a_field_scenario(&session, &peer).await
+}
+
+/// Native only: there is no filesystem on the web, where
+/// `it_reads_a_conformed_layer_named_like_a_field_as_its_own_on_a_volatile_branch`
+/// pins the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_conformed_layer_named_like_a_field_as_its_own_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    layer_named_like_a_field_scenario(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_moves_a_rule_reading_written_entries_alone_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

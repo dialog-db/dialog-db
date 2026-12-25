@@ -607,7 +607,13 @@ fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> 
 /// layer, and which one it is read in is part of the rule that reads it.
 ///
 /// It is read by its entity alone, so it is a premise that binds nothing,
-/// and a variable layer it names is a slot left unbound.
+/// and a variable layer it names is a slot left unbound, one named like a
+/// field of it among them: the rule is spelled so before it is read here
+/// (`unjoined` in [`canonical`](crate::rule::canonical)).
+///
+/// Two bodies can share a reference where a concept reads one attribute
+/// twice and one of the reads names no layer: the fields are a set, and the
+/// concept's own reference counts no repeat. They read the same facts.
 fn conformed_reference(target: &ConceptDescriptor) -> Option<Reference> {
     if !names_layer(target) {
         return Some(target.reference());
@@ -1993,6 +1999,58 @@ mod tests {
             conforming(concept(Some(var("z")), Some(var("z")))).this(),
             "what an unbound layer is called is no part of the rule"
         );
+    }
+
+    /// A layer variable of a conformed concept that is named like a field of
+    /// it, or `this`, is a layer of its own, as it is in a premise. It was
+    /// read as the field's value and said by the field it names, without
+    /// that field's layer, so two rules with two bodies shared an entity and
+    /// answered by which was installed first.
+    #[dialog_common::test]
+    fn it_reads_a_layer_named_like_a_field_of_a_conformed_concept_as_its_own() {
+        use serde_json::{Value as Json, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let field = |the: &str, layer: Json| json!({ "the": the, "as": "entity:", "in": layer });
+        let (one, two) = (Json::from("session:one"), Json::from("session:two"));
+        let nested = |target: Json| {
+            json!({ "with": { "owner": {
+                "the": "doc/owner", "as": "entity:", "conforms": target
+            } } })
+        };
+        let fixed = |layer: &str| {
+            json!({ "with": {
+                "a": field("x/a", one.clone()), "b": field("x/a", two.clone()),
+                "c": field("x/b", var(layer)),
+            } })
+        };
+        let four = |last: &str| {
+            json!({ "with": {
+                "a": field("x/a", var("s")), "b": field("x/a", var("t")),
+                "c": field("x/b", var("a")), "d": field("x/c", var(last)),
+            } })
+        };
+        let pair = |a: &str, b: &str| json!({ "with": { "a": field("x/a", var(a)), "b": field("x/a", var(b)) } });
+        // Each is one rule, with one body, whatever its layers are called.
+        for spelled in [
+            vec![fixed("a"), fixed("b"), fixed("this"), fixed("s")],
+            vec![pair("a", "b"), pair("b", "a"), pair("s", "t")],
+            vec![four("b"), four("s2"), four("d")],
+            vec![nested(fixed("a")), nested(fixed("b")), nested(fixed("s"))],
+        ] {
+            let rules: Vec<_> = spelled.into_iter().map(conforming).collect();
+            for rule in &rules {
+                assert_eq!(rule.this(), rules[0].this());
+                assert_eq!(rule.encode(), rules[0].encode());
+                let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+                assert_eq!(back.this(), rule.this());
+            }
+        }
+        // Which fields share a layer is part of the rule still.
+        assert_ne!(
+            conforming(pair("a", "a")).this(),
+            conforming(pair("a", "b")).this()
+        );
+        assert_ne!(conforming(four("a")).this(), conforming(four("b")).this());
     }
 
     /// What a conformed concept calls its fields is no part of a rule, nor
