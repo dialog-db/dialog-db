@@ -10,6 +10,7 @@ use dialog_query::{Negation, Premise, Proposition};
 use serde_json::{Map, Value as Json, json};
 
 use super::cold_listing_tests::Upstream;
+use crate::helpers::Order;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -115,33 +116,22 @@ async fn cold(
     unless: &[Proposition],
 ) -> Result<(usize, u64)> {
     let (branch, env) = upstream.replica().await?;
-    let env = env.in_rounds();
     let env = if ahead { env } else { env.on_demand() };
     let go = format!("card/go{asked}");
     let mut premises = vec![Premise::Assert(read(&[(&go, json!(1))])?)];
     premises.extend(unless.iter().cloned().map(Negation).map(Premise::Unless));
     let query = PremiseQuery::new(premises, ["this"])?;
-    let rows = if layered {
+    let (rows, rounds) = if layered {
         let stack = branch.stack().perform(&env).await?;
-        env.reset();
-        stack
-            .query()
-            .select(query)
-            .perform(&env)
-            .try_vec()
-            .await?
-            .len()
+        let session = stack.query();
+        let rows = session.select(query).perform(&env).try_vec();
+        env.rounds(Order::Together, rows).await
     } else {
-        env.reset();
-        branch
-            .query()
-            .select(query)
-            .perform(&env)
-            .try_vec()
-            .await?
-            .len()
+        let session = branch.query();
+        let rows = session.select(query).perform(&env).try_vec();
+        env.rounds(Order::Together, rows).await
     };
-    Ok((rows, env.round_trips()))
+    Ok((rows?.len(), rounds.len() as u64))
 }
 
 /// What the two relations of the fact are asked for.
