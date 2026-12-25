@@ -26,6 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
+use super::beside::{Answered, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -442,18 +443,48 @@ impl DynamicAttributeQuery {
             },
         };
         Box::pin(try_stream! {
-            let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
-                let read = if name_blanks { self.with_blanks_named() } else { self };
-                // Boxed so the derived path's two-step lookup state does
-                // not bloat the stream allocated for every non-derived scan.
-                Box::pin(read.derived(env, selection, descent)).await?
-            } else {
-                self.scan(env, selection)
+            // The stored facts are read whatever the answer, so the scan
+            // sets out while a question that is not answered from memory
+            // is on its way.
+            let question = Provider::<DerivesRelation>::execute(env, reach);
+            let answered =
+                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+            let rows = match answered {
+                Answered::Read(rows) => rows,
+                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(true, selection) => {
+                    let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
+                    self.deduced_too(env, selection, name_blanks, descent).await?
+                }
+                Answered::Another(selection) => {
+                    self.deduced_too(env, selection, name_blanks, descent).await?
+                }
             };
             for await row in rows {
                 yield row?;
             }
         })
+    }
+
+    /// This read of a relation some rule derives: [`derived`](Self::derived),
+    /// boxed so its two-step lookup state does not bloat the stream
+    /// allocated for every scan of a relation none does.
+    async fn deduced_too<'a, Env>(
+        self,
+        env: &'a Env,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        name_blanks: bool,
+        descent: Descent<'a>,
+    ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let read = if name_blanks {
+            self.with_blanks_named()
+        } else {
+            self
+        };
+        Box::pin(read.derived(env, selection, descent)).await
     }
 
     /// This read with a blank entity bound under [`OF`] and a blank

@@ -1,5 +1,7 @@
 /// Base EAV scan query (Cardinality::Many).
 pub mod all;
+/// Reading on while a question about the read is on its way.
+mod beside;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
 /// Winner-selecting attribute query (Cardinality::One).

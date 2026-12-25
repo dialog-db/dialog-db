@@ -1163,7 +1163,11 @@ mod tests {
     /// branch's rule cache assembled and served while it ran.
     struct Cost {
         rows: usize,
+        /// The looks for a block in the local archive. A block that two of a
+        /// read's lookups want at once is looked for by each.
         gets: u64,
+        /// The blocks fetched from the remote. A block asked for while a
+        /// fetch of it is out is answered by that fetch.
         hydrations: u64,
         assembled: usize,
         reused: usize,
@@ -1173,7 +1177,7 @@ mod tests {
     async fn cost_of(env: &Replica, replica: &crate::Branch, read: AttributeQuery) -> Result<Cost> {
         let cache = replica.rule_cache();
         let gets = env.count("archive::Get");
-        let hydrations = env.count("hydrate::Hydrate");
+        let (hydrations, _) = env.fetched_blocks();
         let assembled = cache.assembled();
         let reused = cache.reused();
         let looked_up = cache.looked_up();
@@ -1181,7 +1185,7 @@ mod tests {
         Ok(Cost {
             rows: rows.len(),
             gets: env.count("archive::Get") - gets,
-            hydrations: env.count("hydrate::Hydrate") - hydrations,
+            hydrations: env.fetched_blocks().0 - hydrations,
             assembled: cache.assembled() - assembled,
             reused: cache.reused() - reused,
             looked_up: cache.looked_up() - looked_up,
@@ -1273,8 +1277,10 @@ mod tests {
     ///   asks nothing about rules, looks no key of theirs up and
     ///   assembles no rule set, cold or warm.
     /// - The first plain read costs the base and the lookups of two keys
-    ///   of the `derives` index: exactly what a replica that reads those
-    ///   two keys and then the base pays, block for block.
+    ///   of the `derives` index: it fetches exactly the blocks that a
+    ///   replica that reads those two keys and then the base does. The base
+    ///   is read beside the lookups, so one block both want is looked for in
+    ///   the archive twice.
     /// - The second plain read costs nothing: that no rule is filed under
     ///   either key is kept for the head, and the range is held.
     ///
@@ -1320,9 +1326,15 @@ mod tests {
             "the first read looks its two keys up and asks for no rules"
         );
         assert_eq!(
-            (first.gets, first.hydrations),
-            (index.0 + after_index.gets, index.1 + after_index.hydrations),
-            "the first read costs the base and the lookups of its two keys"
+            first.hydrations,
+            index.1 + after_index.hydrations,
+            "the first read fetches the base and the lookups of its two keys"
+        );
+        assert_eq!(
+            first.gets,
+            index.0 + after_index.gets + 1,
+            "and looks once more for the block its lookups and its scan, \
+             which sets out beside them, both want"
         );
         assert_eq!(
             (base.gets, base.hydrations, first.gets, first.hydrations),
@@ -1396,7 +1408,7 @@ mod tests {
 
     /// The base's block reads and fetches and the first plain read's, on
     /// the tree [`COLD_SEED`] writes.
-    const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 4, 4);
+    const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 5, 4);
 
     /// The block reads and fetches of [`look_up`].
     async fn cost_of_lookup(
@@ -1405,11 +1417,11 @@ mod tests {
         relation: &str,
     ) -> Result<(u64, u64)> {
         let gets = env.count("archive::Get");
-        let hydrations = env.count("hydrate::Hydrate");
+        let (hydrations, _) = env.fetched_blocks();
         look_up(env, replica, relation).await?;
         Ok((
             env.count("archive::Get") - gets,
-            env.count("hydrate::Hydrate") - hydrations,
+            env.fetched_blocks().0 - hydrations,
         ))
     }
 
@@ -1490,15 +1502,22 @@ mod tests {
             let read = cost_of(&env, &replica, attribute_query("b/name")).await?;
             assert_eq!(read.rows, 4 * 40);
             assert_eq!(
-                (read.gets, read.hydrations),
-                (lookups.0 + facts.gets, lookups.1 + facts.hydrations),
+                read.hydrations,
+                lookups.1 + facts.hydrations,
                 "a relation no rule derives: its two lookups and its facts, \
                  fetching ahead: {ahead}"
+            );
+            // The scan sets out beside the lookups, and a block both want is
+            // looked for by each.
+            assert!(
+                read.gets <= lookups.0 + facts.gets + 1,
+                "{} looks for a block, fetching ahead: {ahead}",
+                read.gets
             );
         }
 
         let (env, replica) = origin.replica().await?;
-        let hydrations = env.count("hydrate::Hydrate");
+        let (hydrations, _) = env.fetched_blocks();
         for relation in ["c/name", "a/name"] {
             look_up(&env, &replica, relation).await?;
             cost_of(&env, &replica, written(relation)).await?;
@@ -1512,7 +1531,7 @@ mod tests {
             .try_collect()
             .await?;
         assert_eq!(body.len(), 1, "fixture: the rule's body");
-        let concerned = env.count("hydrate::Hydrate") - hydrations;
+        let concerned = env.fetched_blocks().0 - hydrations;
         let query = || {
             AttributeQuery::new(
                 Term::from(
