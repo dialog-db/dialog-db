@@ -96,6 +96,19 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
                                          :is {:title (text ?title) :done (boolean _) ... _}})}
          :assert #{(:memory claim/one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
 
+/// A sized number type wherever a premise says one: a member of a record,
+/// one that may be missing, and a type alone, which must hold or must not.
+const SIZED: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+                                         :is {:count (natural8 ?count)
+                                              :rest (option (integer16 ?rest))}})}
+         :assert #{(:memory claim/one {:the :demo.grocery/pair :of ?item
+                                       :is {:count ?count :rest (option ?rest)}})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/count :of ?item :is ?count})
+                   (_ claim/many {:the :demo.grocery/price :of ?item :is ?price})
+                   (natural8 ?count)
+                   (unless (float32 ?price))}
+         :assert #{(:memory claim/one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
+
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
 const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
@@ -500,6 +513,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
         ("folded", FOLDED, 1),
+        ("sized", SIZED, 2),
         // Its view repeats, and is kept as a shape: no rule of it is stored.
         ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
         ("records", RECORDS, 2),
