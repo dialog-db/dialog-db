@@ -494,6 +494,8 @@ pub(crate) enum Hydrated {
 /// in a format older than the current reads when it decodes as it
 /// stands under its identity, and is otherwise left for the upgrade.
 pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
+    #[cfg(test)]
+    judged::note();
     // The stamp is read once and handed to both readers: reading it
     // skips the whole rule.
     let stamp = Stamp::of(bytes);
@@ -554,6 +556,27 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             Err(RuleError::IllTyped { reason })
         }
         (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
+    }
+}
+
+/// How many bodies this thread judged, so a test can tell what a read
+/// decoded and compiled from what it was served.
+#[cfg(test)]
+pub(crate) mod judged {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note one body judged.
+    pub(super) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The bodies judged since the last take.
+    pub(crate) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
     }
 }
 

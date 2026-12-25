@@ -163,6 +163,11 @@ async fn expanded(text: &str, forms: &[&str]) -> Result<Vec<Result<Expanded, Err
     Ok(rules.expand(&forms, &operator).await?)
 }
 
+/// What the rules of `text` that `expanded` went through are called.
+fn went(text: &str, expanded: &Expanded) -> Result<Vec<String>> {
+    Ok(Rules::read(text)?.names(&expanded.through))
+}
+
 /// The one form the rules `text` writes make of `form`.
 async fn one(text: &str, form: &str) -> Result<Syntax> {
     let mut expanded = expanded(text, &[form]).await?;
@@ -377,7 +382,11 @@ async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
         ({:name ?n} entity/from ?i))"#;
     let mut expanded = expanded(&each_rules(), &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app.each/do"], "one expansion");
+    assert_eq!(
+        went(&each_rules(), &expanded)?,
+        ["app.each/do"],
+        "one expansion"
+    );
     let [made] = expanded.forms.as_slice() else {
         bail!("{} forms", expanded.forms.len());
     };
@@ -1171,7 +1180,7 @@ async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
     let form = "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))";
     let mut expanded = expanded(OVERDUE, &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/overdue"]);
+    assert_eq!(went(OVERDUE, &expanded)?, ["app/overdue"]);
     let [made] = expanded.forms.as_slice() else {
         bail!("{} forms", expanded.forms.len());
     };
@@ -1212,7 +1221,7 @@ async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
                 (?t :todo/title ?x))";
     let mut expanded = expanded(badge, &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/badge", "app/badge"]);
+    assert_eq!(went(badge, &expanded)?, ["app/badge", "app/badge"]);
     let made = &expanded.forms[0];
     assert_eq!(
         sets(made)?[2],
@@ -1234,7 +1243,7 @@ async fn two_forms_inside_one_form_are_each_expanded() -> Result<()> {
     let form = "(deduce (?t :app/late ?x) (app/titled ?t ?x) (app/overdue ?t))";
     let mut expanded = expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/titled", "app/overdue"]);
+    assert_eq!(went(&rules, &expanded)?, ["app/titled", "app/overdue"]);
     let [when, ..] = sets(&expanded.forms[0])?;
     assert_eq!(when, ["(?t :todo/overdue true)", "(?t :todo/title ?x)"]);
     Ok(())
@@ -1256,7 +1265,7 @@ async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
     }
     // Beside a form that is expanded, the quoted one stays.
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/overdue"]);
+    assert_eq!(went(OVERDUE, &expanded)?, ["app/overdue"]);
     let [when, _, assert, _] = sets(&expanded.forms[0])?;
     assert_eq!(when, ["(?t :todo/overdue true)"]);
     assert_eq!(assert, ["(?t :app/code '(app/overdue ?t))"]);
@@ -1288,7 +1297,7 @@ async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
     let mut expanded = expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(
-        expanded.through,
+        went(&rules, &expanded)?,
         ["app/neither", "app/stale", "app/overdue"]
     );
     let made = &expanded.forms[0];
@@ -1321,7 +1330,7 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
     let premise = "(deduce (?x :app/known true) (app/total (app/price ?x)))";
     let mut expanded = expanded(rules, &[premise]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/price"]);
+    assert_eq!(went(rules, &expanded)?, ["app/price"]);
     assert_eq!(
         sets(&expanded.forms[0])?[0],
         ["(app/total (app/cost ?x 1))"]
@@ -1355,7 +1364,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     let form = "(app/outer (app/inner 1))";
     let mut expanded = expanded(rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/outer"]);
+    assert_eq!(went(rules, &expanded)?, ["app/outer"]);
     assert_eq!(sets(&expanded.forms[0])?[2], ["(thing:1 :app/seen 1)"]);
     assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
 
@@ -1372,7 +1381,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
     let mut expanded = self::expanded(&rules, &[form]).await?;
     let expanded = expanded.remove(0)?;
-    assert_eq!(expanded.through, ["app/when-late", "app/overdue"]);
+    assert_eq!(went(&rules, &expanded)?, ["app/when-late", "app/overdue"]);
     assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/overdue true)"]);
     assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
     Ok(())
@@ -2520,8 +2529,8 @@ async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
         let mut expanded = expanded(&rules, &["(app/greet :world)", "(app/greet ?p)"]).await?;
         let (world, anyone) = (expanded.remove(0)?, expanded.remove(0)?);
         assert!(world.warnings.is_empty(), "{:?}", world.warnings);
-        assert_eq!(world.through, ["greet/world"]);
-        assert_eq!(anyone.through, ["greet/anyone"]);
+        assert_eq!(went(&rules, &world)?, ["greet/world"]);
+        assert_eq!(went(&rules, &anyone)?, ["greet/anyone"]);
         assert_eq!(
             normal(&world.forms[0])?,
             normal(&tree(
@@ -2579,15 +2588,15 @@ async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
         expanded.remove(0)?,
         expanded.remove(0)?,
     );
-    assert_eq!(one.through, ["tag/one"]);
+    assert_eq!(went(rules, &one)?, ["tag/one"]);
     assert_eq!(sets(&one.forms[0])?[0], ["(?i :item/tag* \"new\")"]);
-    assert_eq!(two.through, ["tag/two"]);
+    assert_eq!(went(rules, &two)?, ["tag/two"]);
     assert_eq!(
         sets(&two.forms[0])?[0],
         ["(?i :item/tags [\"new\" \"old\"])"]
     );
     // A list of one is no list of two: the rule for one thing takes it.
-    assert_eq!(list.through, ["tag/one"]);
+    assert_eq!(went(rules, &list)?, ["tag/one"]);
     assert_eq!(sets(&list.forms[0])?[0], ["(?i :item/tag* [\"new\"])"]);
 
     // A variable of the pattern that the rule names elsewhere would join
@@ -3111,7 +3120,7 @@ async fn a_form_is_asked_by_the_rules_of_its_word_as_by_all() -> Result<()> {
         // The short form comes to the left one's result through its
         // expansion, asked about in a round of the left word alone.
         let short = together[2].clone()?;
-        assert_eq!(short.through, ["pair/short"]);
+        assert_eq!(went(&text, &short)?, ["pair/short"]);
         assert_eq!(normal(&short.forms[0])?, normal(&left.forms[0])?);
         // The shape the short word's rule leaves to another: no rule
         // says its meaning.
