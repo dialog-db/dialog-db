@@ -1557,6 +1557,41 @@ What this changes for you:
 
 Why: an answer that depends on which rule was read first is no answer.
 
+### A cold read or commit ends however few requests the transport carries at once
+
+[#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
+
+A block read in progress no longer depends on the reader that asked for it.
+Each peer's scheduler has a task that goes on with the requests whose readers
+are away, so they cannot hold every connection while other readers wait.
+
+What this changes for you:
+
+- A read or a commit over a replica that holds little could wait for ever
+  where the transport carries fewer requests at once than the 64 a peer asks a
+  site for, and moves them only while they are polled. It ends now.
+- `dialog_common::Scheduler` starts that task once two requests are under
+  way, on the tokio runtime of the caller that waits, or on the page's or
+  worker's own executor. It holds no request alive: one that nobody wants any
+  more is cancelled as before. Outside of both there is none, and a read is
+  driven as before. It gives readers a few turns first, so that a page that
+  ends early asks for no more blocks than it did.
+- A scan starts every read it makes ahead the first time it waits. It
+  started two at a time where the requests wake themselves in their first
+  poll.
+- `dialog_common::is_driven_for_another` tells a transport that a poll comes
+  from that task and not from the reader. In a browser the S3 transport asks
+  it, so what it fetches ahead of its readers stays bounded as it was.
+
+Why: a merge reads its inputs together and leaves one that has its row until
+the others have theirs. What that input had asked for ahead kept its
+connections meanwhile, and the others waited for one.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is stored and sent is the same. There is
+  nothing to run, and older releases read and sync as before.
+
 ### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139; taken
@@ -1711,6 +1746,30 @@ What this changes for you:
   read in a layer other than the primary (#1261).
 
 Why: a wrong answer nothing reports.
+
+### Breaking: a rule laid over a read that no commit would take fails the read at once
+
+[#1631](https://github.com/dialog-db/dialog-db/pull/1631), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
+
+A rule laid over a query (`QueryLayer::with`, `TransactionQuery::with_rule`) or
+a subscription (`Subscription::with`) that concludes into a channel, into
+another layer or an attribute Dialog-DB keeps was refused where the read
+reached what the rule concludes. It is now refused at the first select or poll,
+before anything is read, whatever the read reaches.
+
+What this changes for you:
+
+- A read that answered beside such a rule, since it did not reach it, fails
+  with `EvaluationError::RefusedRule`. Take the rule off the read. A read of
+  `dialog.rule/error` with the rule laid fails too: the error it answered is
+  the reason the refusal gives.
+- A rule that a peer synced no longer makes a query or a subscription that
+  answered fail for a rule laid over it.
+- A laid rule refused for the rules beside it, or for a relation it needs, is
+  left out and reported as before.
+
+Why: the rule's own text says whether it can be taken, so the caller learns it
+at once, and nothing a peer writes decides it.
 
 ### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
 
@@ -3865,6 +3924,35 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### Fields over one relation each read every value a rule derives for it
+
+[#1290](https://github.com/dialog-db/dialog-db/pull/1290), which fixes
+[#1254](https://github.com/dialog-db/dialog-db/issues/1254).
+
+A concept may read one relation in two of its fields, and a rule may
+conclude one relation from two of its fields. Beside a rule deriving the
+relation, such a read now answers what it answers where the same values
+are stored: each field takes a value of its own, so an entity with two
+values has a row for each pair of them.
+
+What this changes for you:
+
+- A read of a concept with two fields over one relation, `{p: x/v, q:
+  x/v}`, answers where one rule alone derives `x/v`. It failed before,
+  "covering rule: … does not bind variable", and with it every read that
+  reached a rule reading such a concept, `dialog.rule/error` and
+  `dialog.rule/quarantined` among them, also where the rules came from a
+  peer.
+- A read of a relation of many values that one rule concludes from two of
+  its fields has the values of both. It had those of one field only, with
+  no error.
+
+Why: while nothing is stored under a relation one rule derives, a read of
+it is answered by that rule's body directly. The body gives each field of
+the rule one value a row, which is the answer only where the fields of the
+two pair up one to one. Where they do not, each field is now read on its
+own, as it is beside a second rule.
 
 ### Breaking: an effect on an entry of a collection is refused as one
 
@@ -14020,6 +14108,10 @@ and names the rule.
   one wrote. Nothing to run.
 - A document writes no `dialog.rule/source`, and a commit writes no non-bytes value there: what a replica already holds under it, its own or a peer's, is not rewritten and is read as before: bytes that are no rule's body are set aside and reported under `dialog.rule/invalid`, and a value that is not bytes is skipped as no rule, as it was. An older release reads what this one writes. Nothing to run.
 - A stored rule may now hold a write folded by `distinct` (`"fold": {"apply": "distinct"}`), which `Aggregator::Distinct` reads back; before, it was never stored and was not read back. An older replica holds no such rule, and nothing it stored is rewritten. A release before this one cannot decode a rule a document with a premise's `(distinct ?s)` or a `deduce` head's `(distinct ?x)` stores: it sets that rule aside as a body it cannot read, and every other rule answers as before. Nothing to run.
+- Nothing a replica stores or syncs changes for a read of one relation in
+  two fields, and no rule's identity moves. A rule reading a relation so,
+  stored by an older release, answers as it is; an older release that
+  syncs it still fails the reads that reach it.
 - A handler under the key HTML gives its event, only in a view: nothing
   a replica stores or syncs is rewritten, and the wire contract is
   unchanged (a binding still carries the event's kind, `click`). A

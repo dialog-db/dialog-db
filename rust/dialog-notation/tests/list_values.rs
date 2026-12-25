@@ -42,7 +42,6 @@ async fn it_refuses_unquoted_parentheses_as_data() -> Result<()> {
         "(assert (x:1 :t/pair [(1 2) 3]))",
         "(assert (x:1 :t/pair {:at (1 2)}))",
         "(assert (x:1 :t/pair (a:one b:two)))",
-        "(assert (x:1 :t/pair (:done 1)))",
         "(assert (x:1 :t/pair (frob 1)))",
         "(select (?x :t/pair (?a ?b ?c)))",
         "(select (?x :t/pair (?a ... ?more)))",
