@@ -2,6 +2,7 @@
 pub mod adornment;
 /// Affected-entity discovery for incremental maintenance.
 pub mod affected;
+pub(crate) mod exit;
 /// Semi-naive fixpoint evaluation for recursive concepts.
 pub mod fixpoint;
 /// Which recursions end by themselves, and when one that may not is
@@ -50,6 +51,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
+use exit::{Exit, Exiting};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -1100,36 +1102,12 @@ impl ConceptQuery {
                 // these boxes that allocation would carry the fixpoint's two
                 // futures and the relation's stream, which a plain read
                 // never runs.
-                let table = match rules.continuation() {
-                    Some(continuation) => {
-                        Box::pin(continuation.rows(&app.predicate, analysis, env, &descent))
-                            .await?
-                    }
-                    None => {
-                        Box::pin(fixpoint::evaluate_within(&app.predicate, analysis, env, &descent))
-                            .await?
-                    }
+                let reading = Exiting::Elected {
+                    stored: ConceptNarrowing::reads_stored(narrowing.as_deref()),
                 };
-                // The component yields its candidates as a set; a read
-                // under cardinality one elects one of them at the exit,
-                // so a reader outside the component sees one value. Each
-                // row stands as the newest fact any of its derivations
-                // consumed, ranked past the values of its cell it
-                // displaced, so it competes as it would had its relation
-                // not been recursive.
-                let mut table = fixpoint::read_out(table, &app.predicate);
-                if let Some((name, field)) = app.predicate.attribute_field() {
-                    let election = Election::of(field);
-                    if election.elects() {
-                        fixpoint::rank_successions(&mut table, name);
-                        table = election.elect_rows(table, name)?;
-                    }
-                }
-                match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
-                    true => fixpoint::hold(&mut table),
-                    false => fixpoint::mark_repeats(&mut table),
-                }
-                let repeats = table.iter().any(|answer| answer.repeats);
+                let exit =
+                    Box::pin(Exit::of(&app, &rules, analysis, reading, env, &descent))
+                        .await?;
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1139,8 +1117,8 @@ impl ConceptQuery {
                     let written = fixpoint::written_in(&input, &app.terms);
                     // Two rows that read as one may both meet it, where a
                     // type reads by places: they are one answer.
-                    let mut answered = (repeats && !written.is_empty()).then(HashSet::new);
-                    for answer in table.iter() {
+                    let mut answered = (exit.repeats && !written.is_empty()).then(HashSet::new);
+                    for answer in exit.rows_for(&input, &app.terms) {
                         if let Some(merged) = fixpoint::met(answer, &input, &app.terms, &written)? {
                             if let Some(answered) = &mut answered
                                 && !answered.insert(fixpoint::row_key(&answer.row))
@@ -2188,26 +2166,10 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
-            let table = match rules.continuation() {
-                Some(continuation) => {
-                    Box::pin(continuation.rows(&self.predicate, analysis, env, &descent)).await?
-                }
-                None => {
-                    Box::pin(fixpoint::evaluate_within(&self.predicate, analysis, env, &descent))
-                        .await?
-                }
-            };
-            // What the type of the field or of the caller's variable does
-            // not read is a value of another attribute, and is no candidate.
-            let mut table = fixpoint::read_out(table, &self.predicate);
-            let lens = lens(&self.terms);
-            table.retain(|answer| {
-                answer.row.get(ConceptDescriptor::VALUE).is_some_and(|value| {
-                    lens.as_ref().is_none_or(|kind| kind.reads(value))
-                })
-            });
-            fixpoint::rank_successions(&mut table, ConceptDescriptor::VALUE);
-            let picked = pick_rows(table, &ranking, declared(&self.predicate).as_ref());
+            let reading = Exiting::Picked { ranking, lens: lens(&self.terms) };
+            let exit =
+                Box::pin(Exit::of(&self, &rules, analysis, reading, env, &descent))
+                    .await?;
             let widen = self.widens();
             let rows = stream::iter([Ok(first)]).chain(selection);
             for await input in rows {
@@ -2216,7 +2178,7 @@ impl ConceptQuery {
                 // A number written out is met by the number picked, any
                 // other by what that reads as.
                 let written = fixpoint::written_in(&input, &self.terms);
-                for answer in &picked {
+                for answer in exit.rows_for(&input, &self.terms) {
                     if let Some(merged) = fixpoint::met(answer, &input, &self.terms, &written)? {
                         matched = true;
                         yield merged;
