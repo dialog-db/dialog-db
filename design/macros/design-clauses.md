@@ -1,0 +1,449 @@
+# Macros: how matching clauses combine, where errors land, what a macro reads
+
+An implementation decision of the macros topic ([macros.md](../macros.md)). Phase: Designing.
+
+## Decided (Irakli, 2026-12-21)
+
+- **Everything is expressed as relations** (Irakli: "I also think everything expressed as relation is the coherent approach we should take"). A form is an entity with facts about it, and an expansion and a diagnostic are relations rules deduce; `(expand P)` and `(syntax T)`, if kept, are spellings of those relations. Builds on the forms already kept as `syntax.form` records (`design-forms.md`).
+- **Macros are to be aligned slowly, one question at a time** (Irakli: "I think we need to consider macros slowly and align, I feel like lot has just came without much deliberation and seems like a mess"). Much of today's prelude vocabulary, the shape tests such as `(:map ?m)` and `(:send ?s)` and the `send` rule among them, came with agent-written changes (last moved in #1097, 2026-12-19) and was not decided by him. The section "Can the prelude be written so?" below takes that vocabulary as given, and so is not an argument for anything until the vocabulary is reviewed.
+
+> I think perhaps we run all matches and if there are multiple conflicting expansions we raise it at the expansion and allow user to handle either by defining precedence or by retracting one of them.
+
+- Every clause that matches a form is applied. Written order decides nothing.
+- Expansions that are the same once variables are renamed are one expansion. Two different expansions of one form are a conflict, raised at that form with both clauses named, and the form is refused at the check.
+- The author resolves a conflict by retracting one of the clauses, or by declaring precedence between them. How precedence is spelled is not decided. It can come after the first release without changing any accepted document, since it only resolves conflicts that are refused until then.
+- Several forms from one use are written as one clause concluding several `(syntax …)`, as the prelude's `concept` already does, so no starred `syntax*` is needed.
+- Diagnostics are conclusions rules deduce: `fail` and `warn` (Irakli: "we could have fail and warn as conclusions rules can deduce to provide diagnostics, where fail prevents compilation"). A `fail` from any matching clause refuses the form, at the part it names; a `warn` is reported and blocks nothing. Today's `(refusal …)` is the `fail`.
+- Expansion happens at compile time, so a macro added or changed later, a peer's included, does not change forms already compiled (Irakli: "we expand at compile time so more macros or changes in them don't affect compiled forms").
+- The prelude has to be written under this rule. If it cannot be, cleanly, the decision is revisited (Irakli).
+
+## Working model, from source text (Irakli, 2026-12-21; being worked out)
+
+Decided by Irakli:
+- Relations about whole forms; a form stays one value, as decided 2026-11-11 (option 1, "I meant 1st").
+- "If form is in two places that is separate relation representing a location of the form and rest should be shared." A form is named by its content; where it was written is a relation of its own.
+- `:syntax/at` points into `source:H`, an entity named by the hash of the text ("a"). A span is exact for that text and never goes stale; an edit gives a new `source:` and new `at` facts, and every form not touched keeps its entity. The text is not stored: `source:H` only names it ("b"). The tree and the mapping decided 2026-11-12 stay the source of truth, a failing form is printed back from its tree, and storing the text can be added later without moving a name.
+
+The tree is the one decided 2026-11-11 (`design-forms.md`, "The syntax tree"). `(app/greet person:ada "Hello")` is
+
+```clj
+{type: :application
+ operator: {type: :reference name: app/greet}
+ operand: {type: :parameters
+           items: [{type: :constant value: person:ada} {type: :constant value: "Hello"}]}}
+```
+
+The pipeline, step by step (the agent's draft over the three phases decided 2026-11-12, `design-pipeline.md`):
+
+| Step | Takes | Gives, as relations | Done by |
+|---|---|---|---|
+| 1. read | text | each top-level form `form:F` with `:syntax/form` its tree, and `:syntax/at` where it was written | a formula: parsing text is not a rule |
+| 2. expand | `form:F` | `:syntax/expansion`, the tree it becomes (itself a form, expanded in turn until it is a core form); `:syntax/fail` and `:syntax/warn` at a path in the tree | rules: macros |
+| 3. verdict | the relations of step 2 | a form is refused where a `fail` holds, where two expansions differ, or where nothing applies | rules over step 2's relations |
+| 4. compile | a core form | what dialog runs, with its sites back to the form (#1185) | a formula; its result recorded, so later macros change nothing compiled |
+
+Irakli, on how a part is pointed at: "I think one thing I'm thinking about is how clojurescript reader and anlyzer work which I copied in https://github.com/wisp-lang/wisp specifically reading produced just lists but because clojure allows adding metadata to anything analysis where metadata I think in dialog we can do same as relations". Checked in wisp's `src/reader.wisp` and `src/analyzer.wisp` (master, 2026-12-21): `read-form` attaches `{:uri :start {:line :column} :end {:line :column}}` with `with-meta` to every form but booleans, nil and keywords; the analyzer reads `(meta form)` into its nodes (`analyze-special`, `analyze-identifier` and others) and `syntax-error` reads it for the error's line and column. So: data is plain, and where it was written rides beside it as metadata.
+
+Irakli, on how much of it is stored: "I think we don't need store all metadata but we could have it in :session or somewhere temporary during compilation and it can perhaps drop after compilation. That said (ii) could be ok if that is more visible." Taken: the metadata is one occurrence per top-level form, `occ:O :syntax/of form:F`, `:syntax/in source:H`, and `:syntax/written`, a value mapping each path in the form to where it sits (the "written" mapping of 2026-11-12); it is held in a temporary layer while the document is compiled, and dropped after.
+
+Irakli, reconciling: "Source maps should be retained. What I meant earlier is if add metadata to each from that could be done in temp layer. Like we need some info during analysis but probably not after just like wisp compiler needs some info during compilation but not after". So:
+- Kept after compilation: the source maps (#1185's names, and what printing back as written needs, decided 2026-11-12).
+- Held in a temporary layer while a document is analysed, then dropped: the occurrences and their metadata, and with them what analysis deduces about forms, `:syntax/expansion`, `:syntax/fail`, `:syntax/warn` and what macros read (types and the like). What compilation gives, with its source map, is kept. This also settles whether `:syntax/expansion` is live or recorded: it lives only while the document is analysed.
+- Irakli, refining it: "I guess they need to be deductions that way we compute as needed but don't retain". Expansions, diagnostics and what macros read are deduced, never asserted: computed when asked for, kept nowhere. Only what the reader gives, the forms and their occurrences, is asserted, into the temporary layer.
+
+How a macro is written. Irakli: "I think I'd do B as expanded version and have macro in prelude like we have view/html or something more like macros in lisp not sure". Read as three layers, the agent's reading to confirm:
+1. the relations, `(?f :syntax/form …)` and `(?f :syntax/expansion …)`, which a rule about syntax means;
+2. the rule about syntax as written today, `(deduce {:when #{(expand P)} :assert #{(syntax T)}})`, the form a macro definition expands to ("B as expanded version");
+3. a word of the prelude that defines a macro, as `concept` defines a relation over `claim` and `deduce`, in the manner of Lisp's macro definitions. Its spelling is not decided ("not sure").
+
+Irakli, next: "overall it seems like perhaps sugar could be deferred". Taken: the first build writes a macro as the relations, layer 1; `expand`/`syntax` and a defining word are spellings added later. Irakli, on writing syntax in a value position: the unquoted relations were "most obvious, just desugared version is base and we can define prelude macros so simple case stays simple":
+
+```clj
+(deduce (?f :syntax/expansion (assert (?who :app/greeting ?text)))
+  (?f :syntax/form (app/greet ?who ?text)))
+```
+
+Taken: no quote. What is written where `:syntax/form` or `:syntax/expansion` holds its value is read as a form, because the relation holds forms. A variable a premise binds is filled in; any other variable in an expansion is the expansion's own and is named apart at each use, as a template's are today (`primitive.md`). A form written there is syntax all the way down: `(max ?r)` or `(option ?n)` inside it is the form, not an election or an optional read. Prelude macros keep simple cases short.
+
+Then, asked whether "form" is a type a claim declares so that the compiler knows to read a value as a form, Irakli: "I'm onboard with backticks". The agent's reading, to confirm: the base spelling quotes syntax with the backtick decided 2026-11-26, so the quote, not the relation, says a value is a form, and no form type is needed to read it:
+
+```clj
+(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
+  (?f :syntax/form `(app/greet ~?who ~?text)))
+```
+
+This replaces the unquoted spelling above, if confirmed.
+
+Irakli, on narrowing: "It would be nice to have a way to narrow things in premises though something like `(text ?text)` … I'm not sure quasi quotes match here though but point is to be able to describe forms and add more constraints".
+
+```clj
+(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
+  (?f :syntax/form `(app/greet ~?who ~?text))
+  (text ?text))
+```
+
+Three kinds of narrowing, the agent's sorting:
+1. Inside the pattern: a constant written in it must be there, `(app/greet ~?who "Hello")`.
+2. What kind of thing a part is: `(text ?text)`. Today's prelude spells these `(:keyword ?k)`, `(:vector ?v)` and so on, nine of them, an agent's spelling Irakli did not decide.
+3. What other rules deduced about the form: `(?f :syntax/type …)` and the like, ordinary premises since `?f` is an entity.
+
+Decided, Irakli: "reuse type names, (text ?x) in any rule". The value types a claim declares (`text`, `natural`, `integer`, `float`, `boolean`, `entity`, `bytes`, `symbol`, the sized numbers) are tests usable in any rule's premises. Taken with it: a part of a form that is a constant binds its value, so `(text ?text)` tests it as any value; a part that is not a constant binds the form, tested by kinds forms add (a variable, an application, a list; spelling to settle). The backtick spelling is taken as confirmed by Irakli writing it in his example.
+
+Irakli: "We already use that spelling in type refinement like :foo/bar (text ?t)". Checked: a read refines the type of its value in place, `(select (?p :a/any (text ?x)) (?q :a/n ?x))` (`tests/joined_reads.rs`), and so does an `induce`'s premise (`tests/phases.rs`). The test is that spelling; Decided, Irakli ("A is fine"): it is written in place, in the form's pattern, as a read refines its value: `` (?f :syntax/form `(app/greet ~(entity ?who) ~(text ?text))) ``. Inside a backtick, `~( … )` marks the refinement as the rule's own, as `~?x` marks a variable.
+
+Spelling, settled with Irakli 2026-12-22, superseding the `~` marks above:
+- Inside a backtick a variable is written plainly, `?x`, as Racket's `syntax-parse` writes pattern variables. In a pattern every `?x` binds; in an expansion every `?x` is filled from what the premises bound. The rest of a run stays `... ?x`.
+- A variable the expansion introduces is bound by a premise too (Irakli: "?invocation could be actually got bound by some premise that assigns it new variable"): `(:invocation syntax/fresh ?invocation)`, as Racket's `generate-temporaries`. A variable in an expansion that no premise binds is refused at the check. The fresh name derives from the form's content and the hint, never from order or arrival (agent's, to confirm).
+- A part's type is a premise of its own beside the form (Irakli: "the type as its own premise, like (keyword ?r)"), replacing the in-place `~(text ?t)` taken earlier. With it the backtick holds no `~` at all: it says only that its value is syntax.
+
+```clj
+(deduce
+  (?f :syntax/expansion
+      `(deduce {:when   #{... ?premises}
+                :assert #{(?s ?r ?v)}
+                :name   ?r}))
+  (?f :syntax/form
+      `(concept (?s ?r ?v)
+         ... ?premises))
+  (keyword ?r)
+  (unless (relation ?r)))
+```
+
+One expansion or several (open; agent's analysis, 2026-12-22). (a) one `:syntax/expansion` per form, its value possibly a list, and two different values a conflict; (b) several, each one form, all kept.
+- Flaw of (b), a wrong answer with no error: `(concept (?p :app/latest {:at (max ?t)}) …)` matches the plain clause and the `:max-field` clause. Kept together they are two rules for `:app/latest`, one electing the latest `?t` and one asserting every `?t`; the union answers every timestamp. Under (a) the form is refused, naming both clauses. Under (b) each clause has to exclude the other by hand, with nothing telling the author when they forget.
+- Also of (b): any namespace adding a clause to a word changes what every form of it compiles to (question 5); a clause cannot replace another's output, only add to it.
+- Cinch is (b) plus keys: union by default, and a table that must be unique declares `#[check-conflicts]` or a `Const` lattice, so two different values for one key are `E-META-CONFLICT` (prior-art-metaprogramming.md, Q1). (b) without keys is Cinch with the coherence checks removed; Cinch with a key on every output is (a).
+- Shen is (a) plus order: a macro is a function returning one form, all macros are composed in definition order and applied to a fixpoint, the first to change a form wins, children before parents. (a) is Shen with the order replaced by a refusal.
+- Moving (a) to (b) later only accepts what (a) refused; the reverse refuses what was accepted.
+
+Minimal macros for 0.6. Irakli: "lets move things that can while we're figuring these out. We can also do minimal macros we need in a way that we'll be able to evolve". Checked: only the prelude defines macros (29 clauses in `phase/prelude.clj`, plus two test fixtures); tonk's library defines none. So 0.6 needs the prelude's words to work in every order, and nothing more. The plan, the agent's, to confirm:
+- Today's expander runs every clause that matches a form, expands each candidate fully, compares complete expansions by canonical rule identity, keeps one when they agree and refuses the form at the check naming both when they differ. That is the decided meaning; only where it runs (an expander, not rules over `:syntax/*`) differs, and moving it later changes no accepted document's meaning.
+- The prelude is rewritten so its clauses are disjoint or agree, with the three needs found above (complete expansions compared; a formula classifying a concept's head; a test for an absent labelled part), and the notation suite passes with the prelude's clauses reversed.
+- Deferred: the relational spelling and the backtick, the sugar. (Withdrawn 2026-12-22: this line also deferred stored macros, which the agent wrote without a decision; Irakli: "I expect the opposite". Rules about syntax are stored and synced in 0.6, milestone "0.6 · Macros as data", R33–R36. This whole minimal plan is superseded by the part-by-part design above.)
+
+Decided, Irakli, on #1179: "unnamespaced form are reserved for dialog itself", so a document's macro for a word with no namespace is refused (`Error::Unnamespaced`), kept; and "Drop refusal": two definitions of one word are not refused (`Error::Definitions` goes). Two clauses of one word are refused only when they expand the same form to different results.
+
+Calls the agent takes to unblock, to confirm:
+- Expansion that does not end (a macro whose expansion holds itself) is refused at the check by a bound on the work a form may take, the same in every order, as today's expander bounds it.
+- Two expansions of one form differ when what they compile to differs, compared by canonical rule identity, which already ignores names and order and closes a rule over its equalities.
+
+Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
+
+## Iterating: everything in Cinch's style, transformation included (2026-12-22, being worked out)
+
+Irakli: "I'm intrigued by Cinch style, I'm not sure I love it exactly but there is certain simplicity about it makes me also wonder if perhaps there is a way to express transformation also in the same style. Separately I was already thinking that two expansions one that derives claim and other that derives rule aren't really at conflict … this :syntax/word :syntax/head etc... makes me think of it also as in deriving different things. I think we need to iterate more on this."
+
+Sugar for authoring macros, Irakli's sketch (layer 3, a prelude word), reading like `deduce`, its head what is derived and `(source …)` the form matched:
+
+```clj
+(syntax (deduce {:when   #{... ?premise}
+                 :assert #{(?s ?r ?v)}
+                 :name   ?r})
+  (source (concept (?s ?r ?v) ... ?premise))
+  (keyword ?r)
+  (unless (relation ?r)))
+```
+
+The agent's sketch, to examine: a form's parts are facts, and every macro derives the parts of the form it means, part by part. The compiler builds a rule from `:rule/*` facts and a claim from `:claim/*` facts.
+
+```clj
+;; read: a deduce, one fact per part
+(form:R :syntax/word   :deduce)
+(form:R :deduce/when   (?i :grocery/item ?x))
+(form:R :deduce/when   (unless (?i :grocery/done true)))
+(form:R :deduce/assert (:grocery/toggle {:item ?i}))
+
+;; a plain premise
+(deduce (?f :rule/premise ?p)
+  (?f :deduce/when ?p)
+  (fact ?p))
+
+;; unless
+(deduce (?f :rule/negated ?n)
+  (?f :deduce/when (unless ?n)))
+
+;; a plain head
+(deduce (?f :rule/head (?s ?r ?v))
+  (?f :deduce/assert (?s ?r ?v)))
+
+;; a send in the head: a head and a premise
+(deduce (?f :rule/head (?invocation ?r ?v))
+  (?f :deduce/assert (?r ?v))
+  (keyword ?r)
+  (:invocation syntax/fresh ?invocation))
+
+(deduce (?f :rule/premise ({:relation ?r :payload ?v} entity/from ?invocation))
+  (?f :deduce/assert (?r ?v))
+  (keyword ?r)
+  (:invocation syntax/fresh ?invocation))
+```
+
+What follows from it:
+- Transformation is per part: each part is translated by the rule its shape matches. A plain head has three parts and a send two, so the rules are disjoint by shape, with no negation and no order. `unless` and `send` are independent rules, so gap 3 and the 2ⁿ intermediate forms are gone: nothing rewrites a whole form.
+- A macro composes by deriving another word's parts, so its output is translated by that word's rules (Silver's forwarding, attribute grammars):
+
+```clj
+(form:C :syntax/word     :concept)
+(form:C :concept/head    (?i :grocery/item {:name ?n}))
+(form:C :concept/premise (?i :grocery/name ?n))
+
+(deduce (?f :deduce/assert ?h)  (?f :concept/head ?h))
+(deduce (?f :deduce/when ?p)    (?f :concept/premise ?p))
+(deduce (?f :rule/name ?r)      (?f :concept/head (?s ?r ?v)))
+(deduce (?f :claim/declared {:the ?r :value ?v})
+  (?f :concept/head (?s ?r ?v))
+  (relation ?r))
+```
+
+- A claim and a rule from one concept are outputs into different relations, so they never conflict (Irakli's point). Gap 1 is gone with it: conflict is per output relation, as its claim's cardinality says, as Cinch's tables say.
+- Decided, Irakli, on 2026-11-11's "a form is a record": "My main point there was that I did not wanted a compiled rule to get mutated in place if someone asserted or retracted something about it. Here it seems that would be happening at compile time and doing it then is kind of the goal. Compiled form however should still be an atomic record". So while a document is compiled, its forms are facts, one per part, in the temporary layer, and rules derive them part by part. What compilation gives, a rule or a claim, is one atomic record, as stored today, and no fact about it changes it.
+- Irakli: "I do see a pitfall that two independent definitions may define some premises that then later will end up as an incoherent set." Agent's analysis: rewriting a whole form keeps each expansion coherent, since one clause wrote all of it, and overlap shows as two expansions; deriving part by part merges parts from different clauses silently, so the `max` overlap returns as one rule mixing two readings. Attribute grammars meet this with well-definedness: each attribute of a node is defined by exactly one equation for its production (Silver's modular well-definedness analysis checks it per extension). Proposal, to examine: a translation is one clause, which may conclude several parts (`send` concludes a head and a premise in one `deduce`); each part of the input is translated by one clause, and two clauses translating the same input part are a conflict unless they agree; every part of the output names the input part it came from, so a part no input part gives, a library's premise added to every rule, is not a translation (question 5).
+- Authoring, iterated with Irakli (2026-12-22). A clause is written with the `syntax` sugar: `(syntax OUTPUT (source PATTERN) premise…)`. Irakli: "I feel like unchanged parts should still be stated to distinguish between forms that have them and ones that don't." Taken, the agent's reading to confirm: a pattern is closed, so a key or member it does not write is absent, and the parts a clause does not change are taken by a rest, `... ?premises`, and written back. A part a pattern names is translated by that clause; a part taken by a rest and written back unchanged is carried. Two clauses translating one part differently conflict; carrying never does, so `send` and `unless` on one `deduce` merge part by part: each part takes the translation of the clause that named it, or is kept as carried.
+- Electors and aggregators (Irakli: "Sounds like we need to figure out aggregators / electors like (max ?t) or (distinct ?t)"): `design/notation-integration.md` §3 specifies `(distinct ?x)`, `(count ?x)`, `(max ?x)`, `(min ?x)`, `(last ?x)` and `(list ?x by: ?k)`. Today `(max ?t)` in a concept's head is lowered by a prelude macro (`syntax/max-field`), which is why the plain clause and the `max` clause compete. If electors and aggregators are terms of the compiled record, as they are of a read, no macro translates them and the conflict is gone. To decide in its own sitting.
+- Decided, Irakli ("Me too", to (b)): a concept's claim and its rule come from two clauses, and two clauses conflict only when they turn the same part into the same word. A `claim` and a `deduce` from one concept are two outputs, not alternatives.
+- Electors as terms of the compiled record: Irakli, "Seems like a good thing to do either way, are there tradeoffs to consider?" Agent's: an election spans every definition of a relation (A3, "across every candidate of every definition"), so it is the relation's, not one rule's; held in one rule's head, the engine has to gather every rule of that relation to elect. Rule identity and the stored rule encoding would carry it.
+- Irakli, sketch: `(?e :event/at* ?t*) (?t* max ?t)` in place of `{:at (max ?t)}`, a collection variable and an aggregation over it. Agent's notes: it would make `?t*` the distinct values, and `count`, `max`, `min` formulas over it, so electors and aggregators become one idea; but an aggregate groups by the head's other variables within one rule, while A3 elects across every definition, and `max` elects a whole record (A3), so the other fields need the match the maximum came from.
+- Electors belong to the relation's claim (Irakli: "Overall I agree with your points", spelling his): `(claim (:app/latest {:at (max ?t)}) :my.app/latest)`, today's claim spelling, `(claim (:short/name signature) :the.attribute)`, with the elector in the field's place. The election then applies across every definition of the relation (A3). A concept whose head holds `(max ?t)` gives it to its claim, and its rule's head holds `?t`: under (b) the claim clause keeps the elector and the rule clause leaves it out. In a hand-written claim the field holds a type, `(max integer)`; in a claim a concept gives, a variable whose type is inferred, as today.
+- The reader (Irakli, 2026-12-22): it gives one form, taken apart by patterns, not a fact per part ("Not sure if reader needs to produce that type of claims or a single form that you can then take apart"); in the tree, what follows the operator is the operand ("I would call it syntax/operand"). No declared shape of a form's parts: the clauses' patterns are the shape ("I'm not sure why our syntax rules from earlier aren't enough there"). A part, for the conflict rule, is a place in the form a pattern names; a part a rest takes is carried.
+- Names (Irakli): `:syntax/error` and `:syntax/warning`, in place of `:syntax/fail` and `:syntax/warn`; a diagnostic's text is `:reason`, in place of `:why`.
+- A form no clause handles (Irakli: "Something like that. Simpler alternative could even be saying that written form does not match any known `concept` forms and maybe even list ones that are known."). Taken for the first build: refused at the form, saying no known form of its operator matches and listing the known ones by their patterns, in an order of their own (their canonical forms), never as written. The furthest-progress message is an improvement that can follow without changing what is refused. A `:syntax/error` a clause writes, guarded by `(unless (?f :syntax/expansion ?_))`, gives its own reason in place of the listing.
+- What a macro may read. Decided, Irakli: "I think b seems like a right call and hopefully we can in the future get to c". A macro's premises read its form and the claims in force when it is compiled; types inferred from the same document's output are not read (c, later: expansion and inference run together to a fixpoint, bounded and stratified). Two replicas compiling one text with different claims in force may compile it differently; what is compiled is kept as it is.
+- Clauses from peers. Decided, Irakli (2026-12-22): "New syntax rules do not affect anything that was compiled prior. Next time you write something however may hit conflicting rules at expansion / compilation and error states: 1. That you have two conflicting syntax rules now 2. New rule that got added recently that causes conflict 3. Offers to disable / retract one of the rules." There is no owner of a namespace: "Members of the db can assert rules on their replicas and once synced all those rules exist in one replica and could lead to cases where multiple concurrent assertions defined conflicting rules." Rules about syntax are stored and synced (R33, R34). The agent's options (an owner per namespace; a peer's conflicting clause set aside; a document compiling only with clauses it chose) are withdrawn. The form is refused either way; which clause is the newer informs the message only, never the verdict. Irakli, settling the message: "I'm ok with b but a is fine also. And again nothing broke at a time of defining something you just have two syntax rules and it's ambiguous which one you need. Error suggests to rename one of them to avoid this in the future". Taken: (b), the message names both rules alike, with who asserted each, the same on every replica, and no recency. It says the form is ambiguous (two rules expand it differently), not that a definition broke; it offers to retract one of the rules and suggests renaming one of them so the two no longer meet.
+- Still hard: an election inside a head, `{:at (max ?t)}`. The plain-head rule copies every head; a `max` head needs different `:rule/*` parts, so the plain rule must not match it. The shape of the head has to tell them apart.
+- Open: what the reader asserts. `:deduce/when` and `:concept/head` are per word; a reader knows only the tree (operator, items, labelled terms). Either each word has rules naming its parts from the generic tree (parsing as deduction), or the reader is told each word's parts.
+
+## When two expansions conflict: compare what they end at
+
+Decided, Irakli (2026-12-22), on proposal 1 below: "Sure I assumed we'd be expanding all they way and then comparing". It replaces the one-step comparison the agent had written as option (b), and the merging of parts and carrying sketched above, which nothing needs now. A concept's claim and its rule still come from two clauses. 
+Decided, Irakli (2026-12-22), in place of proposal 2: a macro names the operator it is for, and may rewrite anything inside that form, but nothing outside it ("yes I agree with that rule"). He found the agent's proposal 2 wrong on sends: "if rule was for whale (deduce (:grocery/toggle ...) would that be not valid ?" It is valid: the head and the premises are both inside the `deduce`. The prelude's four clauses break the rule only by writing the operator as a variable, `(?core …)`; each is written once for `deduce` and once for `induce` instead. So a fact with no subject in a head stays a macro. Decided, Irakli (2026-12-22, "I'm fine with B"): a core form takes `(unless …)` as a premise, and the separate `:unless` key goes, so `unless` is no macro and several in one rule cost nothing to expand. How a stored rule keeps its negated premises is not changed by this. Open: a fact with no subject held in markup, which Rust handles today; and nothing else of this section.
+
+Irakli (2026-12-22), on the agent's example of an `(assert …)` inside an `effect`: "no assert there isn't meant to be a macro". It is part of the `effect`'s own form. Taken: a macro reads the parts of its form as written, and what it leaves in place is expanded afterwards, the outer form first.
+
+Decided, Irakli (2026-12-22): "yes keep assert and retract as core, drop the macros." A top-level `(assert FACT)` or `(retract FACT)` is a core form that writes once; no `induce` with an empty `:when` stands for it. The prelude's `assert`, `retract`, `assert*` and `retract*` go, and the starred forms with them. This completes his answer of 2026-12-16 (OQ8), "assert / retract meant to be prelude macros and I do think we could retire them", which had been recorded as retiring only the premised ones.
+
+On finding an entity and writing to it once, as tonk does to update a bug: "we just define effect and assert effects". A document defines an effect and asserts its trigger; premises on a top-level `assert` stay refused.
+
+Decided, Irakli (2026-12-22), "yes, commands only at top level, identical creates make one":
+
+- The compiler gives a fact written without a subject its entity, derived from its relation and value (`entity/from`), in every place one is written: a rule's head, a top-level `(assert …)`, a command at the top level, a handler in markup. No macro does it. His macro for `deduce` that adds the premise stays valid, and is not needed.
+- A bare form at the top level is allowed for a command only, a relation whose name ends in `!`: `(:bug/close! {:ident "BUG-15"})` sends it. A fact to store is written `(assert …)`, as he said on 2026-12-13 (R7). A bare fact there is refused.
+- Two sends of one command with one payload are one entity. In one submission they count once. In two submissions the command fires twice, so a toggle flips and flips back, and a create makes nothing new, since what it makes has the same entity. To make two, the payload has to differ.
+- The prelude's four `:send` clauses go: the one that takes a bare form by a pattern that is a variable, and the three that rewrite a rule around a send.
+
+`tests/commands.rs` pins the third point today (`it_runs_the_todo_list_each_todo_under_its_own_invocation`, `it_toggles_one_grocery_item_of_two`).
+
+Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either all applies or nothing does." The specification says "source text" for what is evaluated at once, not "document", which he found unclear.
+
+Decided, Irakli (2026-12-22, "yes"): a macro sees every claim written in the same source text, wherever it is, and an answer that depends on a claim another macro in that source produces is an error. Refined by the agent while writing it, to confirm: no error when the form that asked produces an equal claim itself. Without this, two `concept` forms for one relation, which are alternatives (R14), would refuse each other.
+
+Taken by the agent, 2026-12-22, to confirm. Specification 001 states each:
+
+- A tree is named by the hash of its composite value. Variable names are part of it, the written order of a map's or a set's members is not. A text that does not read is refused whole, which follows from evaluation being atomic.
+- The tests for kinds of node are premises, spelled as the type tests are: `(variable ?x)`, `(application ?x)`, `(map ?x)`, `(set ?x)`, `(list ?x)`, `(fact ?x)`. The prelude has these as `(:variable ?x)` and so on. `:vector` becomes `list`, and `:send` goes.
+- A fresh variable is named by the form, its path in the top-level form, and the hint. The path is needed: the same form written once as a premise and once under `unless` must not share a variable.
+- The bounds: 32 expansions in a chain and 16 times the nodes plus 1,024, both as the prelude has them today, and 4,096 matches in all, which is new because every matching rule now runs.
+
+Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
+
+The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
+
+- One member expands `acme/badge` to a `concept`, another to a `deduce`. The words differ, so nothing conflicts, and the form silently compiles to both rules: a claim and two `deduce`s.
+- The prelude's own `max` clause gives a `deduce*` and a `concept`, the plain clause a `claim` and a `deduce`. No word is shared, so both are kept: the wrong answer with no error that this rule was meant to prevent.
+
+Proposal 1. Compare what is left once everything is expanded. Each rule's output is expanded to core forms, and two rules conflict when both give core forms of one kind (`deduce`, `claim`, `induce`) and those differ. A concept's claim clause and rule clause still never conflict. Both cases above are refused. `unless` and a send rewriting one `deduce` agree, since either order ends at one form, so no merging part by part is needed.
+
+Proposal 2. A rule about syntax takes only forms of its own operator, never the form around it. Of the prelude's clauses, four do otherwise: `unless`, and the three for a send in a rule's head. Comparing finished forms makes them agree, but the forms visited double with each `unless` (12 premises, 4,096 forms). Both can be the compiler's own reading instead: `(unless P)` among the premises is already what a core form's `:unless` means, and a fact concluded with no subject is the fact of the entity its relation and value derive. With them gone, no rule needs parts, carrying or merging.
+
+What stays possible under both: a member's rule that adds a form of another kind, an `induce` beside a badge's `deduce`, is kept without an error.
+
+## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
+
+Each: what an author writes, what it expands to, and the macro written as the base spelling (relations, backtick, refinement in place). `~@?x` is the splice Irakli's 2026-11-26 decision allows "if it comes for free"; it stands for today's `... ?x`.
+
+### `concept`, short name
+
+```clj
+(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
+;; expands to
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :grocery/item {:name ?n})} :name :grocery/item})
+;; the macro
+(deduce (?f :syntax/expansion `(deduce {:when #{~@?premises} :assert #{(~?s ~?r ~?v)} :name ~?r}))
+  (?f :syntax/form `(concept (~?s ~(keyword ?r) ~?v) ~@?premises))
+  (unless (relation ?r)))
+```
+
+### `concept`, full relation: one form becomes two
+
+```clj
+(concept (?i :app.grocery/item {:name ?n}) (?i :grocery/name ?n))
+;; expands to two forms
+(claim (:app.grocery/item {:name ?n}) {:the :app.grocery/item :cardinality :one})
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :app.grocery/item {:name ?n})} :name :app.grocery/item})
+```
+
+Gap 1. Under "two different expansions of one form are a conflict", two `:syntax/expansion` facts for one form read as a conflict, not as one expansion of two forms. Either an expansion's value is a sequence of forms, `` `[(claim …) (deduce …)] ``, or a form may expand to several and "conflict" is defined otherwise.
+
+### `concept`, a head that is no concept: the fallback
+
+Today `(refusal ?head "is no head of a concept…")` matches every concept and is reached only because it is written last. Under "run every match" plus "a fail prevents compilation", it would refuse every valid concept.
+
+Gap 2. A fallback says so as a premise over the deduced relation, stratified negation, which `deduce` already has:
+
+```clj
+(deduce (?f :syntax/fail {:at ?head :why "is no head of a concept: one relation of one subject, `(?t :todo/card {:title ?x})`"})
+  (?f :syntax/form `(concept ~?head ~@?_))
+  (unless (?f :syntax/expansion ?_)))
+```
+
+The same holds for the four fallbacks of `effect` and one each of `assert*`, `retract*`, `deduce*`.
+
+### `unless` and `send` inside a rule
+
+```clj
+(deduce {:when #{(?i :grocery/item ?x) (unless (?i :grocery/done true))}
+         :assert #{(:grocery/toggle {:item ?i})}})
+```
+
+Both macros rewrite the whole `deduce`, by a pattern whose head is a variable, `(?core {…})`. Gap 3 is question 1 below: whether a macro may rewrite a form not headed by its word.
+
+### `effect`
+
+```clj
+(effect (?todo :todo/toggle! {}) :name :app.todo/flip
+  (?todo :todo/done false) (assert (?todo :todo/done true)))
+```
+
+Its clause leans on a formula over syntax, `syntax/effect`, which finds the `assert`/`retract` among the premises. That stays a formula premise; nothing new.
+
+### `view/html`
+
+```clj
+(view/html (app:main :app/page [:h1 ?t]) (app:main :app/title ?t))
+```
+
+It is no rule today: a Rust `phase::Macro` (`analyze.rs`, `with_macro`) that a host can add to (`view/tui`), checking markup against the renderer's policies. Gap 4. Under "everything is relations" it is a native formula that deduces `:syntax/expansion`, and its markup checks are `:syntax/warn` and `:syntax/fail` facts at a part of the markup. That is the place Cinch's editor-facing diagnostics fit.
+
+## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
+
+What a clause can say today: tests `(:keyword ?x)` and its kin in `:when` and `:unless`, formulas over syntax in `:when` that bind or give nothing (and may refuse), and patterns. `:unless` takes tests only: no formula, no pattern. `:name` is already optional: without it, a clause is named by its pattern's word (`Rule::from`).
+
+| Word | Overlap today (first match settles it) | Under the decision |
+|---|---|---|
+| `assert*`, `retract*`, `deduce*` | none: a list against a fact | disjoint as written |
+| `send` inside a core form | a record payload, a variable payload, any payload | the third clause gains `:unless #{(:map ?value) (:variable ?value)}`: existing tests |
+| `send` and `unless` on one core form | both rewrite the same form; today one step, then the other | **not alternatives but two steps toward one result.** Compared one step at a time they conflict. Compared once each candidate is fully expanded, they agree. Needs the decision's "different" to mean different complete expansions, compared by canonical rule identity. |
+| `concept`, `:bound` against the plain clause | both match a head whose field an `=` binds to a list | agree under canonical identity, which already closes a rule over its equalities (`closure.rs`) |
+| `concept`, `:max-field`/`:min-field` against the plain clause | the plain clause matches every keyword head | different results. Needs "the plain clause unless a max/min field", a negated formula `:unless` cannot say. Clean fix: one formula classifying a concept's head (`:max`, `:min`, `:plain`), each clause matching its constant, which makes them disjoint by a constant |
+| `concept` "no head of a concept" | matches every fact head | guard by tests on the head's relation; existing tests |
+| `effect`, "writes nothing" | matches every correct effect | `syntax/effect` fails itself when there is nothing to write (a formula can already refuse) |
+| `effect`, ":name is no keyword" | matches every correct effect | `:unless #{(:keyword ?name)}`: existing test |
+| `effect`, "no :name", "no head" | fallbacks, matching every effect | no clause applies, so the form is unhandled. Either the unhandled report names what each clause expected (syntax-parse's furthest progress, new work), or a test for a labelled part the form leaves out (small), so the two stay `fail` clauses |
+
+So the prelude needs three things beyond the decision as worded: (1) "different expansions" means different complete expansions by canonical rule identity; (2) a formula that classifies a concept's head; (3) a test for an absent labelled part, or the furthest-progress report. To be confirmed by a probe: the prelude rewritten so, and the notation suite passing with the prelude's clauses in reverse order.
+
+The proposal below is kept as the record of what was weighed.
+
+## The four questions
+
+- **What do we know?** Macros are rules about syntax (Irakli, 2026-11-11), and nothing about them may depend on written order, naming or arrival. Today several clauses of one word can match a form, and the clause written first wins. Five surveys of prior art are in [prior-art-metaprogramming.md](prior-art-metaprogramming.md).
+- **What do we need to know?** How several matching clauses combine, where an error lands and what it stops, what a macro may read, and who may add clauses to a word someone else owns.
+- **Where are we?** The approach below is a proposal assembled from the prior art. No part of it is decided.
+- **Where are we going?** Irakli answers the questions at the end, one at a time.
+
+## Description
+
+A macro is a rule whose premise is `(expand pattern)` and whose conclusion is `(syntax template)` or `(refusal part "why")`:
+
+```clj
+(deduce {:when   #{(expand (app/greet ?who ?text))}
+         :assert #{(syntax (assert (?who :app/greeting ?text)))}})
+
+(app/greet person:ada "Hello")   ; becomes (assert (person:ada :app/greeting "Hello"))
+```
+
+Add a clause that catches a mistake, and both clauses match `(app/greet :someone "Hello")`:
+
+```clj
+(deduce {:when   #{(expand (app/greet ?who ?text)) (:keyword ?who)}
+         :assert #{(refusal ?who "is a keyword, and a greeting names someone")}})
+```
+
+Today the clause written first wins (`phase/prelude.clj`: "The first rule written here that applies is the step"). The prelude depends on it. `effect` has one expanding clause and four refusals, and a correct effect matches all five, so the refusals are fallbacks only because they are written last. `concept` with a `(max ?rank)` field matches both `:max-field` and the plain `:concept` clause. The test `refusal_codes.rs` expects one refusal of three clauses that match.
+
+The first macro design said otherwise: "No answer and two different answers are both refused" (`design/macros/primitive.md`, 2026-11-11). First match came in with the implementation.
+
+On 2026-12-21 Irakli chose to keep every matching expansion (option U), and preferred variant ranks to `unless`. He then asked (this sitting):
+
+> It seems like it would make sense for error to prevent expansion, although as written it's unclear to me where would error even land. … sometimes we may have multiple successful expansions so how do they merge is an interesting question, for which I have no clear answer.
+
+He also asked how a macro such as `view/html` can know its own markup and give errors and warnings, as a language server does, without that knowledge in the core, and how a macro reads what inference knows, which in dialog is probably premises.
+
+## Problem (draft)
+
+A word's clauses cannot say how their results combine. Written order is the only place an author's intent ("this clause is a fallback", "this check overrides that expansion", "keep both") is recorded, and written order may not decide anything.
+
+## What the prior art says
+
+Two families answer "several rules match" without order:
+
+| | Choose one by specificity | Keep all, combine by a declared merge |
+|---|---|---|
+| Who | GHC instances, Julia methods, Rust impls and specialization | Cinch tables, Flix and Bloom^L lattices, IncA, Datalog generally |
+| Several match | the most specific wins; two where neither is more specific are an error ("rather than arbitrarily picking a method", Julia) | every result is kept, and the relation declares how results for one key combine: all, a join (max, set, or), or `Const`, where two different values are a conflict and an error |
+| The fix for a clash | write a clause for the intersection | declare the merge, or make the results agree |
+| Order | declared nowhere; computed from patterns | where order truly matters, declared as edges ("`wrap/outer-of` instead of a CSS-style magic priority number"), and an unordered pair or a cycle is an error |
+
+Specificity was considered and set aside on 2026-12-21 in favour of U. U is the second family. The second family has an answer to "how do they merge" that dialog does not have yet: the merge is declared on the relation, and one of the declared merges is "must agree".
+
+On errors:
+
+- **Cinch.** A diagnostic is a row, with its span chosen by the rule that writes it. A refusal is a separate rule's row, not a candidate that competes with an expansion. "No rule handled this" is its own error, raised after everything else settles (`E-META-UNHANDLED-DERIVE`).
+- **syntax-parse.** When nothing matches, it reports the failures that got furthest into the form. A failed check outranks a failed shape at the same node, and ties are reported together. The report does not depend on clause order.
+- **JastAdd.** Errors are contributions from the node that is wrong to an unordered set.
+
+On what a macro reads and says:
+
+- **Turnstile.** A type is a property on syntax, and a rule reads a subterm's type after the subterm expands.
+- **Lux.** A macro asks for the type of a name and for the type expected where it is used.
+- **Cinch.** Rules read the compiler's tables. They write diagnostics with fixes, declared vocabularies (`meta attr`) that drive completion and "did you mean", and inline badges. All of it is the same data the command line checks.
+- **jerd.** Its author stored inferred types in the program and abandoned it: "I tried implementing this, and was in fact a bad user experience." A stored inference depends on how the code got there. What held up was storing an author's decision, such as a pinned hash.
+
+Third parties:
+
+- **Rust's orphan rule** exists so "overlap cannot be created accidentally when linking crates together".
+- **Cinch** lets a dependency's rules write diagnostics or code only with a grant.
+
+## Proposal (the agent's, to examine)
+
+1. **A refusal is a check, not a candidate.** `(refusal ?part "why")` is a diagnostic about the node `?part`, and any refusal of a form refuses it, whatever else matched. This is the "error prevents expansion" Irakli expects. A refusal clause must then say exactly when the form is wrong. Fallback refusals, the prelude's "no head" and "no name", stop being clauses.
+2. **"Nothing applies" is the notation's, with syntax-parse's report.** A form whose word has clauses, none of which expands or refuses, is refused once, and the report names the furthest the clauses got into it. A failed premise outranks a failed shape, and ties are reported together. A word gets a description of its shapes, as syntax-parse's syntax classes do, so that the report is written in the author's terms.
+3. **How expansions combine is declared on the word, with the cardinality concepts already use.**
+   - An unstarred word: every expansion must be the same once variables are renamed. Two different expansions are a conflict, refused at the check where the author can act, and set aside and reported when they come from a peer. This is Cinch's `Const` and the 2026-11-11 rule. It elects nothing.
+   - A starred word keeps every expansion: several concepts with alternative bodies.
+   - A ranked word (A2's sentinel) keeps the expansion of the highest variant, as Cinch's `Priority` lattice does. A tie at the top between different expansions is the same conflict as above, which answers #1206's tie question by the same rule.
+4. **Warnings and fixes are conclusions beside `syntax`.** `(warning ?part "why")` reports without blocking. A fix, an edit offered at a part, is checked before it is offered. `view/html` keeps its vocabulary as facts, the elements and the attributes each allows, and its rules conclude warnings and refusals from them. The same facts can drive completion. Nothing about HTML is in the core.
+5. **A macro reads facts, never what it writes.** Premises read claims, concepts and facts about other syntax nodes, such as an inferred type, as ordinary premises. Those facts are computed and never stored as part of the program (jerd). A macro that reads facts about its own output is refused at the check, as an aggregation through a cycle is today.
+6. **Who may add clauses to a word is a rule of its own** (open). Rust allows only the owner. Cinch requires a grant. Julia lets anyone, and errors at the use.
+7. **`:name` is not part of a rule about syntax.** The word is in the `expand` pattern. A name to find or retract a rule by is the bookmark, `(deduce {…} :name :app/greet)` (Irakli, this sitting).
+
+What it costs. The prelude's refusal clauses are rewritten as checks, which is roughly five clauses. Every word with overlapping expanding clauses (`concept`, `send`) must make them agree or become ranked. Concepts elect among data by "newest", and unstarred macro words would refuse instead: a deliberate difference, because an expansion has no "newest" and because a peer's rule would otherwise change what a document means.
+
+## Questions for Irakli, in order
+
+1. For an unstarred word, when two clauses expand one form differently, should the form be refused (both must agree), or should one be elected?
+2. Should any refusal refuse the form (a refusal is a check), or should a refusal show only when nothing expands (syntax-parse)?
+3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
+
+## History
+
+- 2026-12-22. Irakli asked for this topic written as a specification. Decided with him: the corpus is `design/` (the older topics stay as they are); specification 000 states that input an implementation does not recognize is kept, passed on unchanged where data passes on, and otherwise set aside and reported, after the design principle "data never breaks a working system"; the reader's forms and the rules about syntax are one specification, 001. Each point the agent proposed and Irakli has not confirmed is an "Open:" note in specification 001.
+
+- 2026-12-21, night. The agent had written a made-up tree, `{head: … parts: …}`; replaced by the decided one. Irakli decided a form's location is a relation of its own and the rest shared, and asked for the pipeline from text to compiled, step by step, before more questions.
+
+- 2026-12-21, latest. Irakli did not recognise `(:map ?value)` or `send`, both from the prelude as agents wrote it, and asked to slow down and align. Decided: everything as relations. The probe of the prelude is dropped until the vocabulary it rests on is reviewed.
+
+- 2026-12-21, later still. Irakli confirmed compile-time expansion and `fail`/`warn` as conclusions, and made the decision conditional on the prelude being expressible under it. The agent's word-by-word check of the prelude is the section "Can the prelude be written so?".
+
+- 2026-12-21, later. Irakli found the per-word combining declarations and `syntax`/`syntax*` too complicated to ship, and decided: run all matches, raise conflicting expansions at the form, resolve by precedence or retraction (above). Supersedes the proposal's points 3 and 6 for now; #1206's tie question is answered by it, and the sentinel spelling is deferred with precedence.
+
+- 2026-12-21. Started from #1206. Irakli asked for prior art (Cinch part 2, Type Systems as Macros, Shen, "Type inference that sticks", Lux) and a coherent design. Five surveys written, key quotes checked. The agent withdrew two of its own earlier proposals: "a refusal applies only when no expansion does" (wrong for checks that override an expansion), and a `[:span.badge …]` template, which no rule about syntax can conclude.
