@@ -1877,10 +1877,10 @@ the engine alone.
 
 | | `f0957ec5` | `49581136` | this branch |
 | --- | --- | --- | --- |
-| inversion, port | 4,582 | 6,244 | 4,475 |
-| inversion, slice | 4,476 | 5,734 | 4,355 |
-| engine alone, port | 8,585 | not measured | 8,389 |
-| engine alone, slice | 7,386 | not measured | 6,986 |
+| inversion, port | 4,582 | 6,244 | 4,484 |
+| inversion, slice | 4,476 | 5,734 | 4,359 |
+| engine alone, port | 8,585 | not measured | 8,405 |
+| engine alone, slice | 7,386 | not measured | 7,000 |
 
 The rules measured are not written alike in the three columns: where the
 earlier ones named a member in the pattern, `#{(assert ?fact) ... ?rest}`,
@@ -1890,7 +1890,11 @@ columns were measured by the earlier sessions and not repeated here.
 
 ### What was run
 
-The counts are filled in at the last commit of this branch.
+At `f8b9c894`: all of `dialog-notation`, 1,598 pass, none fail, 8 are ignored;
+all of `dialog-query`, 1,608 pass, none fail, 3 are ignored; and on the engine
+alone, over the five syntax files, 84 pass and 1 is ignored. The 16 tests of a
+stored pattern rule in `dialog-repository` ran one code commit earlier, at
+`a5370523`'s code, and pass in memory and on the filesystem.
 
 ## What was run, and what was not
 
