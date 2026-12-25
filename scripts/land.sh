@@ -24,7 +24,12 @@ fail() { echo "not landed: $*" >&2; exit 1; }
 # `Deploy Site` runs on main only; every other check has to have succeeded.
 # Of several runs of one check on this head the newest counts: a label starts
 # `Baseline guard` again and cancels the run before it.
-newest='[.check_runs|group_by(.name)[]|max_by(.id)]'
+# A run cancelled before its tests started leaves one cancelled `Tests`, the
+# matrix not yet expanded. It is left out where a newer run has the expanded
+# ones, `Tests (test:…)`, each of which is counted by its own name.
+newest='[.check_runs|(map(select(.name|startswith("Tests ("))|.id)|max // 0) as $expanded
+  |map(select((.name=="Tests" and .conclusion=="cancelled" and .id<$expanded)|not))
+  |group_by(.name)[]|max_by(.id)]'
 checks="$repo/commits/$head/check-runs?per_page=100"
 runs=$(gh api "$checks" --jq "$newest|length")
 bad=$(gh api "$checks" --jq \
