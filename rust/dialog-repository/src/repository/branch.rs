@@ -186,6 +186,8 @@ mod laid_refusal_tests;
 #[cfg(test)]
 mod layer_rules_tests;
 #[cfg(test)]
+mod list_rule_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
@@ -252,6 +254,8 @@ mod rule_field_identity_tests;
 mod rule_fold_tests;
 #[cfg(test)]
 mod rule_layer_tests;
+#[cfg(test)]
+mod rule_report_tests;
 #[cfg(test)]
 mod rule_type_name_tests;
 #[cfg(test)]
