@@ -553,8 +553,37 @@ impl Pattern {
                     || list.after().iter().any(Pattern::holds_set)
                     || list.each().is_some_and(Pattern::holds_set)
             }
+            // The set of what its parts are parts nothing.
+            Pattern::Set(set) if set.is_built() => {
+                set.parts().iter().any(|part| part.pattern().holds_set())
+            }
             Pattern::Set(_) => !self.is_constant(),
         }
+    }
+
+    /// Whether this pattern is, or holds, the set of what its parts are
+    /// ([`SetPattern::of`]) with a variable in it: a value is built of
+    /// it, and no value is taken apart by it.
+    pub fn builds_only(&self) -> bool {
+        match self {
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => map.entries.iter().any(|(_, part)| part.builds_only()),
+            Pattern::List(list) => {
+                list.items.iter().any(Pattern::builds_only)
+                    || list.after().iter().any(Pattern::builds_only)
+                    || list.each().is_some_and(Pattern::builds_only)
+            }
+            Pattern::Set(set) => {
+                (set.is_built() && !self.is_constant())
+                    || set.parts().iter().any(|part| part.pattern().builds_only())
+            }
+        }
+    }
+
+    /// The set of what `parts` are ([`SetPattern::of`]): what a rule
+    /// concludes or writes. No part is checked against another.
+    pub fn set_of(parts: impl IntoIterator<Item = SetPart>) -> Self {
+        Pattern::Set(SetPattern::of(parts))
     }
 
     /// The value the leaf `term` is under `row`.
@@ -1164,6 +1193,11 @@ const SET: &str = "set";
 /// written without it.
 const RUNS: &str = "runs";
 
+/// The key the parts written alone of the set of what its parts are
+/// ([`SetPattern::of`]) are written under, in place of [`SET`]: what a
+/// rule concludes, which parts nothing.
+const MEMBERS: &str = "members";
+
 /// A pattern as it is written under `match`.
 struct Within<'a>(&'a Pattern);
 
@@ -1192,7 +1226,13 @@ impl serde::Serialize for Within<'_> {
                 let runs: Vec<Within<'_>> = set.runs().map(Within).collect();
                 let mut written =
                     serializer.serialize_map(Some(1 + usize::from(!runs.is_empty())))?;
-                written.serialize_entry(SET, &ones)?;
+                written.serialize_entry(
+                    match set.is_built() {
+                        true => MEMBERS,
+                        false => SET,
+                    },
+                    &ones,
+                )?;
                 if !runs.is_empty() {
                     written.serialize_entry(RUNS, &runs)?;
                 }
@@ -1321,12 +1361,20 @@ impl Pattern {
     /// can hold together is refused, as it is where a rule is written.
     fn parted(mut shape: serde_json::Map<String, serde_json::Value>) -> Result<Pattern, String> {
         let mut parts = Vec::new();
-        for (key, run) in [(SET, false), (RUNS, true)] {
+        let built = shape.contains_key(MEMBERS);
+        if built && shape.contains_key(SET) {
+            return Err(format!("`{SET}` and `{MEMBERS}` stand together"));
+        }
+        let ones = match built {
+            true => MEMBERS,
+            false => SET,
+        };
+        for (key, run) in [(ones, false), (RUNS, true)] {
             let written = match shape.remove(key) {
                 Some(serde_json::Value::Array(written)) => written,
                 None if run => continue,
                 Some(other) => return Err(format!("under `{key}` stands a list, not {other}")),
-                None => return Err(format!("a set pattern says its parts under `{SET}`")),
+                None => return Err(format!("a set pattern says its parts under `{ones}`")),
             };
             if run && written.is_empty() {
                 return Err(format!(
@@ -1342,9 +1390,12 @@ impl Pattern {
             }
         }
         if let Some(other) = shape.keys().next() {
-            return Err(format!("`{other}` stands beside `{SET}`"));
+            return Err(format!("`{other}` stands beside `{ones}`"));
         }
-        Pattern::set(parts).map_err(|error| error.to_string())
+        match built {
+            true => Ok(Pattern::set_of(parts)),
+            false => Pattern::set(parts).map_err(|error| error.to_string()),
+        }
     }
 
     /// What stands under `match`, at any depth: `{ "map": .. }`,
@@ -1354,7 +1405,7 @@ impl Pattern {
         let serde_json::Value::Object(mut shape) = raw else {
             return Pattern::term(raw).map(Pattern::Term);
         };
-        if shape.contains_key(SET) {
+        if shape.contains_key(SET) || shape.contains_key(MEMBERS) {
             return Pattern::parted(shape);
         }
         let kind = match (shape.contains_key(MAP), shape.contains_key(LIST)) {

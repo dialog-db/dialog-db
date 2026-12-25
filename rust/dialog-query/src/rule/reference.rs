@@ -398,7 +398,13 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
                     ),
                 )
             };
-            let mut shape = vec![(text("set:"), named(set.ones().collect())?)];
+            // The set of what its parts are is named apart from the
+            // pattern that parts a set by the same parts.
+            let ones = match set.is_built() {
+                true => "members:",
+                false => "set:",
+            };
+            let mut shape = vec![(text(ones), named(set.ones().collect())?)];
             let runs: Vec<&Pattern> = set.runs().collect();
             if !runs.is_empty() {
                 shape.push((text("runs"), named(runs)?));

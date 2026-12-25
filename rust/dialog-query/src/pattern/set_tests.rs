@@ -407,6 +407,291 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
     }
 }
 
+/// Two maps that take other entries and say the same key hold the same
+/// members: the map of the entries of both is what each of them is, and
+/// tells nothing apart. Found by the review of the set pattern, where
+/// the pair was accepted and the run written first took every member.
+#[test]
+fn it_refuses_two_open_maps_written_alike() {
+    let alike = [
+        SetPart::run(open_map(&[("a", var("x"))])),
+        SetPart::run(open_map(&[("a", var("y"))])),
+    ];
+    for parts in orders(&alike) {
+        let error = SetPattern::new(parts).expect_err("refused");
+        assert!(
+            matches!(
+                &error,
+                SetPatternError::EqualSpecificity { maps: false, .. }
+            ),
+            "{error:?}"
+        );
+        // Nothing is recommended that would not tell them apart.
+        assert!(!error.to_string().contains("entries of both"), "{error}");
+    }
+    // A third written like the two is no part that tells them apart.
+    let thrice = [
+        SetPart::run(open_map(&[("a", var("x"))])),
+        SetPart::run(open_map(&[("a", var("y"))])),
+        SetPart::run(open_map(&[("a", var("z"))])),
+    ];
+    for parts in orders(&thrice) {
+        assert!(matches!(
+            SetPattern::new(parts),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
+    }
+    // Two that each say a key the other does not are told what to
+    // write, and what they are told is accepted.
+    let error = SetPattern::new([
+        SetPart::run(open_map(&[("a", var("x"))])),
+        SetPart::run(open_map(&[("b", var("y"))])),
+    ])
+    .expect_err("refused");
+    assert!(
+        matches!(&error, SetPatternError::EqualSpecificity { maps: true, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("entries of both"), "{error}");
+}
+
+/// The way out holds where the two maps stand inside lists otherwise
+/// written alike, which is how the notation writes a part of a set
+/// pattern over forms for the engine.
+#[test]
+fn it_takes_the_map_of_both_inside_lists_written_alike() {
+    let wrapped = |map: Pattern| tagged("part", &[tagged("{", &[map])]);
+    let two = [
+        SetPart::run(wrapped(open_map(&[("a", constant(text("1")))]))),
+        SetPart::run(wrapped(open_map(&[("b", constant(text("2")))]))),
+    ];
+    for parts in orders(&two) {
+        assert!(matches!(
+            SetPattern::new(parts),
+            Err(SetPatternError::EqualSpecificity { maps: true, .. })
+        ));
+    }
+    let three = [
+        two[0].clone(),
+        two[1].clone(),
+        SetPart::run(wrapped(open_map(&[
+            ("a", constant(text("1"))),
+            ("b", constant(text("2"))),
+        ]))),
+    ];
+    for parts in orders(&three) {
+        SetPattern::new(parts).expect("accepted");
+    }
+}
+
+/// A variable in a part written alone is what the part took of its one
+/// member, and in a run the list of what the run took of each: one name
+/// cannot be both, so the pattern is refused where it is made and not
+/// accepted to match nothing.
+#[test]
+fn it_refuses_a_variable_shared_by_a_part_and_a_run() {
+    let shared = [
+        SetPart::one(tagged("assert", &[var("a")])),
+        SetPart::run(tagged("retract", &[var("a")])),
+    ];
+    for parts in orders(&shared) {
+        let error = SetPattern::new(parts).expect_err("refused");
+        assert!(
+            matches!(&error, SetPatternError::SharedVariable { name, part, run }
+                if name == "a" && part.contains("assert") && run.starts_with("...")),
+            "{error:?}"
+        );
+    }
+    // Also where the run is a variable alone, which holds a set.
+    assert!(matches!(
+        SetPattern::new([
+            SetPart::one(tagged("assert", &[var("rest")])),
+            SetPart::run(var("rest")),
+        ]),
+        Err(SetPatternError::SharedVariable { .. })
+    ));
+    // Two parts written alone may share one: each binds a value.
+    SetPattern::new([
+        SetPart::one(tagged("assert", &[var("a")])),
+        SetPart::one(tagged("retract", &[var("a")])),
+    ])
+    .expect("accepted");
+}
+
+/// The order of parts that have no order between them is by bytes that
+/// are part of the format, pinned here: a rule's reference is made of
+/// that order, so a change to these bytes gives one rule two entities.
+#[test]
+fn it_orders_its_parts_by_bytes_that_are_pinned() {
+    use super::set::{Names, key};
+    assert_eq!(key(&blank(), Names::Unnamed), [2]);
+    assert_eq!(key(&var("anything"), Names::Unnamed), [3, 0, 0, 0, 0]);
+    assert_eq!(key(&var("ab"), Names::Named), [3, 0, 0, 0, 2, b'a', b'b']);
+    assert_eq!(key(&optional("maybe"), Names::Unnamed), [4, 0, 0, 0, 0]);
+    // A list: its items, no run, no last items. A variable is called by
+    // the place it is first written at.
+    assert_eq!(
+        key(
+            &Pattern::list([var("x"), blank(), var("y"), var("x")]),
+            Names::Unnamed
+        ),
+        [
+            6, 0, 0, 0, 4, 3, 0, 0, 0, 0, 2, 3, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    // A constant is its reference, which is its identity wherever it is
+    // stored, and not how it prints.
+    let constant_key = key(&constant(text("assert")), Names::Unnamed);
+    assert_eq!(constant_key[0], 1);
+    assert_eq!(constant_key[1..], *text("assert").reference().as_bytes());
+    assert_eq!(hex(&constant_key[1..]), ASSERT_REFERENCE);
+    // An open map of one entry.
+    let map = key(&open_map(&[("a", blank())]), Names::Unnamed);
+    assert_eq!(map[..5], [5, 0, 0, 0, 1]);
+    assert_eq!(map[5..37], *text("a").reference().as_bytes());
+    assert_eq!(map[37..], [2, 1, 2]);
+    // A set: each part with whether it is a run.
+    assert_eq!(
+        key(
+            &Pattern::set([SetPart::run(var("m"))]).expect("a pattern"),
+            Names::Unnamed
+        ),
+        [7, 0, 0, 0, 1, 1, 3, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        key(&Pattern::set_of([SetPart::one(var("m"))]), Names::Unnamed),
+        [8, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0]
+    );
+
+    // And the order they give five parts no member fits two of.
+    let parts = [
+        SetPart::run(tagged("assert", &[var("a")])),
+        SetPart::run(tagged("retract", &[var("r")])),
+        SetPart::run(tagged("derive", &[var("d")])),
+        SetPart::one(constant(text("pinned"))),
+        SetPart::one(constant(Value::UnsignedInt(1))),
+    ];
+    for given in orders(&parts) {
+        let pattern = SetPattern::new(given).expect("a pattern");
+        // `1`, `"pinned"`, then the runs of `retract`, `assert` and
+        // `derive`: the order of the references of what tells them
+        // apart, and no order of how they print.
+        let pinned = [4, 3, 1, 0, 2].map(|at| parts[at].clone());
+        assert_eq!(pattern.parts(), pinned);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The reference of the text `assert`, as hexadecimal.
+const ASSERT_REFERENCE: &str = "83143ca5d3061608ec7da996083c95855836e9a803bc82f659f6f964f406b336";
+
+/// In what a rule concludes `#{…}` is the set of what its members are:
+/// nothing is parted, so no part is checked against another and two
+/// members that are one value are one member.
+#[test]
+fn it_builds_the_set_of_what_its_members_are() {
+    let bound = |pairs: &[(&str, Value)]| {
+        let mut row = Match::new();
+        for (name, value) in pairs {
+            row.bind(&Term::var(name.to_string()), value.clone())
+                .expect("binds");
+        }
+        row
+    };
+    // `#{"pinned", ?t}` with `?t` the text `pinned` is `#{"pinned"}`.
+    let tags = [
+        SetPart::one(constant(text("pinned"))),
+        SetPart::one(var("t")),
+    ];
+    for parts in orders(&tags) {
+        let pattern = Pattern::set_of(parts);
+        assert_eq!(
+            pattern.build(&bound(&[("t", text("pinned"))])),
+            Some(set(&[text("pinned")]))
+        );
+        assert_eq!(
+            pattern.build(&bound(&[("t", text("other"))])),
+            Some(set(&[text("other"), text("pinned")]))
+        );
+        // No value while a variable has none.
+        assert_eq!(pattern.build(&Match::new()), None);
+    }
+    // `#{?a, ?b}` is no pattern that parts a set, and is the set of the
+    // two.
+    assert!(matches!(
+        Pattern::set([SetPart::one(var("a")), SetPart::one(var("b"))]),
+        Err(SetPatternError::EqualSpecificity { .. })
+    ));
+    let pair = Pattern::set_of([SetPart::one(var("a")), SetPart::one(var("b"))]);
+    assert_eq!(
+        pair,
+        Pattern::set_of([SetPart::one(var("b")), SetPart::one(var("a"))])
+    );
+    let row = bound(&[("a", text("x")), ("b", text("y"))]);
+    assert_eq!(pair.build(&row), Some(set(&[text("x"), text("y")])));
+    // A run holds the members of a set, and the items of a list, which
+    // is what a run of a pattern binds.
+    let with_run = Pattern::set_of([SetPart::one(var("a")), SetPart::run(var("more"))]);
+    for more in [
+        set(&[text("y"), text("z")]),
+        list(&[text("z"), text("y"), text("y")]),
+    ] {
+        assert_eq!(
+            with_run.build(&bound(&[("a", text("x")), ("more", more)])),
+            Some(set(&[text("x"), text("y"), text("z")]))
+        );
+    }
+
+    // Matched against a value it is the value it builds, and binds
+    // nothing: which member a variable would be is nothing a set says.
+    assert!(pair.builds_only());
+    let mut row = bound(&[("a", text("x")), ("b", text("y"))]);
+    assert!(
+        pair.unify(&set(&[text("y"), text("x")]), &mut row)
+            .expect("matches or not")
+    );
+    assert!(
+        !pair
+            .unify(&set(&[text("x"), text("z")]), &mut row.clone())
+            .expect("matches or not")
+    );
+    assert!(unify(&pair, &set(&[text("x"), text("y")])).is_none());
+
+    // It is written under `members`, and read back as what it is.
+    let mut terms = Parameters::new();
+    terms.set("tags".into(), Pattern::set_of(tags.clone()));
+    let written = serde_json::to_value(&terms).expect("written");
+    assert_eq!(
+        written,
+        serde_json::json!({
+            "tags": { "match": {
+                "members": [{ "text:": "pinned" }, { "?": { "name": "t" } }],
+            } },
+        })
+    );
+    let read: Parameters = serde_json::from_value(written).expect("reads back");
+    assert_eq!(read, terms);
+    let bytes = serde_ipld_dagcbor::to_vec(&terms).expect("as dag-cbor too");
+    let read: Parameters = serde_ipld_dagcbor::from_slice(&bytes).expect("and read back");
+    assert_eq!(read, terms);
+    // It is another thing than the pattern of the same parts.
+    let parting = Pattern::set(tags).expect("a pattern");
+    assert_ne!(
+        Pattern::set_of(effects()),
+        Pattern::set(effects()).expect("a pattern")
+    );
+    assert_ne!(
+        crate::rule::reference::pattern(&parting),
+        crate::rule::reference::pattern(&Pattern::set_of([
+            SetPart::one(constant(text("pinned"))),
+            SetPart::one(var("t")),
+        ]))
+    );
+}
+
 /// The parts of the pattern the tests below take sets apart by:
 /// `#{"pinned", ...["assert", ?asserted], ...[?op, ?x], ...?others}`.
 fn effects() -> Vec<SetPart> {
