@@ -1032,8 +1032,11 @@ mod tests {
             tree.read_shared_route(&one, &other, &holding).await?;
             assert_eq!(storage.get_reads(), shared);
 
-            let (found, beside) =
-                try_join(tree.get(&one, &holding), tree.get(&other, &holding)).await?;
+            let (found, beside) = futures_util::future::try_join(
+                tree.get(&one, &holding),
+                tree.get(&other, &holding),
+            )
+            .await?;
             assert_eq!(found, Some(one.to_vec()));
             assert_eq!(beside, Some(other.to_vec()));
             let read = storage.get_reads();
