@@ -52,6 +52,8 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "cycle_pick.rs"]
+mod cycle_pick;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -80,6 +82,8 @@ mod engine_rules;
 mod equalities;
 #[path = "every_place.rs"]
 mod every_place;
+#[path = "fallback_types.rs"]
+mod fallback_types;
 #[path = "float32_boundaries.rs"]
 mod float32_boundaries;
 #[path = "float32_class.rs"]
@@ -194,12 +198,16 @@ mod optional;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "optional_reads.rs"]
+mod optional_reads;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
 mod pages;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_of_one_value.rs"]
+mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
 #[path = "policy.rs"]
@@ -252,10 +260,16 @@ mod review_port_a_4;
 mod review_port_a_5;
 #[path = "review_port_a_6.rs"]
 mod review_port_a_6;
+#[path = "revision_relations.rs"]
+mod revision_relations;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "said_of_definitions.rs"]
+mod said_of_definitions;
+#[path = "said_of_forms.rs"]
+mod said_of_forms;
 #[path = "send.rs"]
 mod send;
 #[path = "shaped.rs"]
@@ -296,10 +310,14 @@ mod view;
 mod view_shapes;
 #[path = "views.rs"]
 mod views;
+#[path = "whole_record.rs"]
+mod whole_record;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_number_heads.rs"]
+mod written_number_heads;
 #[path = "written_types.rs"]
 mod written_types;
 

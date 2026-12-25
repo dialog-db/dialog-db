@@ -62,6 +62,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod subject;
 pub(crate) mod view;
+pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile, compile_declared};
@@ -486,6 +487,8 @@ pub(crate) fn node_at<'a>(tree: &'a Syntax, path: &[Segment]) -> Option<&'a Synt
         return Some(tree);
     };
     let next = match (tree, first) {
+        (Syntax::Said(_, said), Segment::Said(at, of)) => said.get(*at)?.values.get(*of)?,
+        (Syntax::Said(form, _), _) => return node_at(form, path),
         (Syntax::Application(_, operand), Segment::Item(at)) => operand.items.get(*at)?,
         (Syntax::Application(_, operand), Segment::Term(name)) => operand.terms.get(name)?,
         (Syntax::Application(operator, _), Segment::Operator) => operator,

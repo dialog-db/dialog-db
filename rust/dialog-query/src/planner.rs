@@ -130,7 +130,7 @@ impl Planner {
             let before = waiting.len();
             waiting.retain(|premise| match premise.feasible(&bound) {
                 Ok(binds) => {
-                    bound.extend(&binds);
+                    bound.absorb(&binds);
                     false
                 }
                 Err(_) => true,
@@ -298,7 +298,7 @@ impl Planner {
             let step_env = bound.clone();
             // A premise with no estimate costs `usize::MAX`.
             cost = cost.saturating_add(step_cost);
-            bound.extend(&binds);
+            bound.absorb(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
