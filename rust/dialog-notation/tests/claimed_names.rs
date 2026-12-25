@@ -1421,3 +1421,202 @@ fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
     }
     Ok(())
 }
+
+const POINTS: &str = "(claim (:todo/points integer) :app.todo/points)
+     (claim (:todo/label text) :app.todo/label)";
+
+/// The ways two definitions come to a branch: written in one document, in a
+/// document each, and as a peer's.
+async fn defined<E: Writer>(desk: &Desk<'_, E>, way: usize, defines: [&str; 2]) -> Result<()> {
+    match way {
+        0 => {
+            desk.submit(&format!("{POINTS} {} {}", defines[0], defines[1]))
+                .await?;
+        }
+        1 => {
+            for text in defines {
+                desk.submit(&format!("{POINTS} {text}")).await?;
+            }
+        }
+        _ => {
+            for text in defines {
+                let theirs = check(&Analyzer::new()?, &format!("{POINTS} {text}"));
+                no_refusal(&theirs);
+                for step in theirs.steps() {
+                    if let Step::Deduce(rule) = step {
+                        let rule = (**rule).clone();
+                        desk.arrive(|changes| rule.assert(changes)).await?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Two concepts of one name and different types stand beside each other. A
+/// read that names a type, or whose form decides one, answers that concept
+/// alone, and one that names none answers both. It is so however the two came
+/// and in whichever order. A plain value of a relation of one value is elected
+/// among those of the type read; a member of a record is not yet, #1761, so
+/// no todo here has both cards.
+async fn two_types<E: Writer>(desk: Desk<'_, E>, way: usize, turned: bool) -> Result<()> {
+    desk.submit(&format!(
+        "{POINTS} (assert (todo:1 :todo/points 3)) (assert (todo:2 :todo/label \"L\"))
+         (assert (todo:3 :todo/points 5)) (assert (todo:3 :todo/label \"M\"))"
+    ))
+    .await?;
+    for (number, text) in [
+        (
+            "(concept (?t :todo/card {:v ?n}) (?t :todo/points ?n) (?n < 5))",
+            "(concept (?t :todo/card {:v ?l}) (?t :todo/label ?l) (unless (?t :todo/points 5)))",
+        ),
+        (
+            "(concept (?t :todo/rank* ?n) (?t :todo/points ?n))",
+            "(concept (?t :todo/rank* ?l) (?t :todo/label ?l))",
+        ),
+        (
+            "(concept (?t :todo/one ?n) (?t :todo/points ?n))",
+            "(concept (?t :todo/one ?l) (?t :todo/label ?l))",
+        ),
+    ] {
+        let defines = if turned {
+            [text, number]
+        } else {
+            [number, text]
+        };
+        defined(&desk, way, defines).await?;
+    }
+    let numbers = ["(todo:1 :todo/rank* 3)", "(todo:3 :todo/rank* 5)"];
+    let texts = ["(todo:2 :todo/rank* \"L\")", "(todo:3 :todo/rank* \"M\")"];
+    let both = [texts[0], texts[1], numbers[0], numbers[1]];
+    let one = |rows: &[&str]| -> Vec<String> {
+        rows.iter().map(|row| row.replace("rank*", "one")).collect()
+    };
+    let card = "(todo:1 :todo/card {:v 3})";
+    let label = "(todo:2 :todo/card {:v \"L\"})";
+    for (read, wanted) in [
+        (
+            "(?t :todo/card {:v ?x})",
+            vec![card.to_string(), label.into()],
+        ),
+        ("(?t :todo/card {:v (integer ?x)})", vec![card.into()]),
+        ("(?t :todo/card {:v (text ?x)})", vec![label.into()]),
+        ("(?t :todo/card {:v ?x}) (?x > 2)", vec![card.into()]),
+        (
+            "(?t :todo/card {:v ?x}) (?t :todo/label ?x)",
+            vec![label.into()],
+        ),
+        ("(?t :todo/card {:v \"L\"})", vec![label.into()]),
+        ("(?t :todo/rank* ?x)", both.map(String::from).to_vec()),
+        (
+            "(?t :todo/rank* (integer ?x))",
+            numbers.map(String::from).to_vec(),
+        ),
+        (
+            "(?t :todo/rank* (text ?x))",
+            texts.map(String::from).to_vec(),
+        ),
+        (
+            "(?t :todo/rank* ?x) (?x > 2)",
+            numbers.map(String::from).to_vec(),
+        ),
+        (
+            "(?t :todo/rank* ?x) (?t :todo/label ?x)",
+            texts.map(String::from).to_vec(),
+        ),
+        ("(?t :todo/one (integer ?x))", one(&numbers)),
+        ("(?t :todo/one (text ?x))", one(&texts)),
+        ("(?t :todo/one ?x) (?x > 2)", one(&numbers)),
+        ("(?t :todo/one ?x) (?t :todo/label ?x)", one(&texts)),
+        ("(?t :todo/one 5)", one(&numbers[1..])),
+        ("(?t :todo/one \"M\")", one(&texts[1..])),
+    ] {
+        let mut wanted = wanted;
+        wanted.sort();
+        let rows = desk
+            .submit(&format!("{POINTS} (select {read})"))
+            .await
+            .map_err(|error| anyhow!("{read}: {error}"))?;
+        assert_eq!(rows, wanted, "{read}, way {way}, turned {turned}");
+    }
+    let any = desk.submit("(select (?t :todo/one ?x))").await?;
+    assert_eq!(any.len(), 3, "one value a subject: {any:?}");
+    Ok(())
+}
+
+/// A rule that reads two concepts of one name is one rule, and answers both,
+/// in every order of the three, in one document, in three and after a pull;
+/// and it is that rule with one of them alone there. In three documents a
+/// rule that reads a name nothing has defined yet is refused.
+async fn one_reader<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let number = "(concept (?x :k/p* {:m ?v}) (?x :todo/points ?v))";
+    let text = "(concept (?x :k/p* {:m ?v}) (?x :todo/label ?v))";
+    let reader = "(concept (?x :k/q* ?v) (?x :k/p* {:m ?v}))";
+    for refused in [reader, "(select (?x :k/p* {:m ?v}))"] {
+        assert!(matches!(desk.refused(refused).await?, Error::Undeclared(_)));
+    }
+    let mut whole = Vec::new();
+    for order in [
+        [number, text, reader],
+        [number, reader, text],
+        [text, number, reader],
+        [text, reader, number],
+        [reader, number, text],
+        [reader, text, number],
+    ] {
+        let mut made = made(&desk, &format!("{POINTS} {}", order.join(" "))).await?;
+        made.sort_by_key(ToString::to_string);
+        assert_eq!(made.len(), 3);
+        whole.push(made);
+    }
+    assert!(whole.iter().all(|made| made == &whole[0]), "{whole:?}");
+    desk.submit(&format!(
+        "{POINTS} (assert (x:1 :todo/points 3)) (assert (x:1 :todo/label \"L\"))"
+    ))
+    .await?;
+    defined(&desk, 1, [number, number]).await?;
+    let alone = made(&desk, reader).await?;
+    assert_eq!(alone.len(), 1);
+    assert!(whole[0].contains(&alone[0]));
+    desk.submit(reader).await?;
+    defined(&desk, 2, [text, text]).await?;
+    assert_eq!(made(&desk, reader).await?, alone);
+    assert_eq!(
+        desk.submit("(select (?x :k/q* ?v))").await?,
+        ["(x:1 :k/q* \"L\")", "(x:1 :k/q* 3)"]
+    );
+    Ok(())
+}
+
+on_both!(
+    one_reader,
+    it_makes_one_reader_of_concepts_of_two_types_on_a_volatile_branch,
+    it_makes_one_reader_of_concepts_of_two_types_on_a_filesystem_branch
+);
+
+#[dialog_common::test]
+async fn it_keeps_concepts_of_two_types_apart_on_a_volatile_branch() -> Result<()> {
+    for way in 0..3 {
+        for turned in [false, true] {
+            let (operator, branch) = volatile().await?;
+            let (branch, operator) = (&branch, &operator);
+            two_types(Desk { branch, operator }, way, turned).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_concepts_of_two_types_apart_on_a_filesystem_branch() -> Result<()> {
+    for way in 0..3 {
+        for turned in [false, true] {
+            let root = tempfile::tempdir()?;
+            let (operator, branch) = filesystem::branch(root.path()).await?;
+            let (branch, operator) = (&branch, &operator);
+            two_types(Desk { branch, operator }, way, turned).await?;
+        }
+    }
+    Ok(())
+}
