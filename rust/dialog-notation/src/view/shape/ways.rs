@@ -50,6 +50,20 @@ struct Line {
     lent: BTreeSet<String>,
 }
 
+/// What a part and those inside it have to do with each other.
+#[derive(Clone, Default)]
+struct Inside {
+    /// What the parts inside it show.
+    shown: BTreeSet<String>,
+    /// What several of them go through and it determines, read once, here.
+    once: BTreeSet<String>,
+    /// What it leaves to one of them, though its own ways could go through
+    /// it as well.
+    left: BTreeSet<String>,
+    /// What it reads for them and none of them asks about.
+    kept: BTreeSet<String>,
+}
+
 /// Something a way goes through: a variable or a premise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Stop<'a> {
@@ -274,22 +288,18 @@ impl<'a> Ways<'a> {
         subject: &[String],
         once: &[BTreeSet<String>],
     ) -> Vec<Reads> {
-        // What the parts inside one show.
-        let inside: Vec<BTreeSet<&String>> = (0..parts.len())
-            .map(|at| {
-                (0..parts.len())
+        let mut inside: Vec<Inside> = (0..parts.len())
+            .map(|at| Inside {
+                shown: (0..parts.len())
                     .filter(|part| *part != at && above(parts, at, *part))
-                    .flat_map(|part| &shown[part])
-                    .collect()
+                    .flat_map(|part| shown[part].iter().cloned())
+                    .collect(),
+                once: once[at].clone(),
+                ..Inside::default()
             })
             .collect();
-        // What a part leaves to one inside it, though its own ways could go
-        // through it as well.
-        let mut left: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
-        // What a part reads for those inside and none of them asks about.
-        let mut kept: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
         loop {
-            let mut given = self.give_leaving(parts, shown, subject, once, &inside, &left, &kept);
+            let mut given = self.give_leaving(parts, shown, subject, &inside);
             // What the rows above each part are told apart by, and all that
             // determines.
             let lines: Vec<(BTreeSet<String>, BTreeSet<String>)> = parts
@@ -320,7 +330,7 @@ impl<'a> Ways<'a> {
                 let whole = self.tied(&ends, &begins, &BTreeSet::new());
                 let spare: BTreeSet<String> = both
                     .iter()
-                    .filter(|name| !left[at].contains(*name))
+                    .filter(|name| !inside[at].left.contains(*name))
                     .filter(|name| {
                         let without = BTreeSet::from([name.to_string()]);
                         self.tied(&ends, &begins, &without) == whole
@@ -328,7 +338,7 @@ impl<'a> Ways<'a> {
                     .cloned()
                     .collect();
                 if !spare.is_empty() {
-                    left[at].extend(spare);
+                    inside[at].left.extend(spare);
                     more = true;
                 }
             }
@@ -339,7 +349,7 @@ impl<'a> Ways<'a> {
                 let unasked = given[at].lends.iter().filter(|name| !asked.contains(name));
                 let unasked: Vec<String> = unasked.cloned().collect();
                 more |= !unasked.is_empty();
-                kept[at].extend(unasked);
+                inside[at].kept.extend(unasked);
             }
             if more {
                 continue;
@@ -347,7 +357,7 @@ impl<'a> Ways<'a> {
             // What is left is one for the two of them: a row for each thing
             // that a list inside hangs on.
             for (at, both) in both.into_iter().enumerate() {
-                let own = both.difference(&left[at]).cloned();
+                let own = both.difference(&inside[at].left).cloned();
                 given[at].tells.extend(own);
             }
             return given;
@@ -362,7 +372,7 @@ impl<'a> Ways<'a> {
     fn hung_on(
         &self,
         parts: &[Part],
-        inside: &[BTreeSet<&String>],
+        inside: &[Inside],
         given: &[Reads],
         at: usize,
         settled: &BTreeSet<String>,
@@ -394,7 +404,7 @@ impl<'a> Ways<'a> {
                 }
             }
         }
-        found.retain(|name| !inside[at].contains(name) && !given[at].tells.contains(name));
+        found.retain(|name| !inside[at].shown.contains(name) && !given[at].tells.contains(name));
         found
     }
 
@@ -426,10 +436,7 @@ impl<'a> Ways<'a> {
         parts: &[Part],
         shown: &[BTreeSet<String>],
         subject: &[String],
-        once: &[BTreeSet<String>],
-        inside: &[BTreeSet<&String>],
-        left: &[BTreeSet<String>],
-        kept: &[BTreeSet<String>],
+        inside: &[Inside],
     ) -> Vec<Reads> {
         let everywhere: BTreeSet<&String> = shown.iter().flatten().collect();
         let mut given: Vec<Reads> = Vec::new();
@@ -461,9 +468,12 @@ impl<'a> Ways<'a> {
                 // What a part inside this one shows is told apart there, so
                 // that things stand under the tag they have in common.
                 let held = self.holders(value, &mut BTreeSet::new());
-                shows.extend(held.into_iter().filter(|name| !inside[at].contains(name)));
+                shows.extend(
+                    held.into_iter()
+                        .filter(|name| !inside[at].shown.contains(name)),
+                );
             }
-            let mut tells: BTreeSet<String> = shows.union(&once[at]).cloned().collect();
+            let mut tells: BTreeSet<String> = shows.union(&inside[at].once).cloned().collect();
             // A row above may have as what holds its value what this row
             // shows: it is shown here all the same.
             known.retain(|name| !shown[at].contains(name));
@@ -480,16 +490,7 @@ impl<'a> Ways<'a> {
                 lent,
                 had: had.unwrap_or_default(),
             };
-            given.push(self.read(
-                at,
-                line,
-                tells,
-                others,
-                &shows,
-                &inside[at],
-                &left[at],
-                &kept[at],
-            ));
+            given.push(self.read(at, line, tells, others, &shows, &inside[at]));
         }
         given
     }
@@ -504,11 +505,8 @@ impl<'a> Ways<'a> {
         tells: BTreeSet<String>,
         mut others: BTreeSet<String>,
         shows: &BTreeSet<String>,
-        inside: &BTreeSet<&String>,
-        left: &BTreeSet<String>,
-        kept: &BTreeSet<String>,
+        inside: &Inside,
     ) -> Reads {
-        let inside: &BTreeSet<String> = &inside.iter().map(|name| name.to_string()).collect();
         let Line {
             known,
             taken,
@@ -532,14 +530,18 @@ impl<'a> Ways<'a> {
         // What the rows above determine is one value, whoever shows it, and
         // a way may go through it; but not where a part inside shows it,
         // whose it is, with none of it where there is none.
-        let one: BTreeSet<String> = settled.difference(inside).cloned().collect();
+        let one: BTreeSet<String> = settled.difference(&inside.shown).cloned().collect();
         let begins: BTreeSet<Stop<'a>> = above.difference(&ends).copied().collect();
         let open = BTreeSet::new();
-        let mut shut: BTreeSet<String> = others.difference(&one).chain(left).cloned().collect();
-        others.extend(left.iter().cloned());
+        let mut shut: BTreeSet<String> = others
+            .difference(&one)
+            .chain(&inside.left)
+            .cloned()
+            .collect();
+        others.extend(inside.left.iter().cloned());
         // Nor what it reads for those inside.
         let mut lends: BTreeSet<String> = tells.difference(&own).cloned().collect();
-        lends.retain(|name| !kept.contains(name));
+        lends.retain(|name| !inside.kept.contains(name));
         shut.extend(lends.iter().cloned());
         // What another part shows, or a part inside hangs on, is on no way
         // of this one, unless what this one shows would not hang together
@@ -756,39 +758,6 @@ impl<'a> Ways<'a> {
         self.read[at].iter().all(|name| settled.contains(name))
     }
 
-    /// What `known` and the variables among `stops` determine.
-    fn settled_by<'s>(
-        &self,
-        known: &BTreeSet<String>,
-        stops: impl Iterator<Item = &'s Stop<'a>>,
-    ) -> BTreeSet<Stop<'a>>
-    where
-        'a: 's,
-    {
-        let names = stops.filter_map(|stop| match stop {
-            Stop::Name(name) => Some(name.to_string()),
-            _ => None,
-        });
-        let from = names.chain(known.iter().cloned()).collect();
-        self.stops(&determined(&from, self.premises, self.functional))
-    }
-
-    /// Those of `tells` that the others and `known` determine. Of two that
-    /// determine each other neither is among them.
-    fn follow(&self, known: &BTreeSet<String>, tells: &BTreeSet<String>) -> BTreeSet<String> {
-        let settled = |from: BTreeSet<String>| determined(&from, self.premises, self.functional);
-        tells
-            .iter()
-            .filter(|name| {
-                let by: BTreeSet<String> = known.iter().chain([*name]).cloned().collect();
-                let after = settled(by);
-                let free = tells.iter().filter(|other| !after.contains(*other));
-                settled(known.iter().chain(free).cloned().collect()).contains(*name)
-            })
-            .cloned()
-            .collect()
-    }
-
     /// The premises that determine `names` from `from` in the fewest steps,
     /// all of them where several do, but none that names one of `others`
     /// where another does not, and what they go through.
@@ -839,12 +808,6 @@ impl<'a> Ways<'a> {
             }
         }
         (premises, through)
-    }
-
-    /// Whether a way leads from `from` to one of `ends`, going through none
-    /// that names one of `shut` but through the part's other ends.
-    fn leads(&self, from: Stop<'a>, ends: &BTreeSet<Stop<'a>>, shut: &BTreeSet<String>) -> bool {
-        self.way(from, ends, None, shut).is_some()
     }
 
     /// A variable that a condition needs, that the part it is about does not
