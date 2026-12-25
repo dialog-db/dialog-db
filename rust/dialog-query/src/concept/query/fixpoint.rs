@@ -903,6 +903,8 @@ where
     Env: crate::Scope<'a>,
 {
     let mut rounds = 0;
+    let all: usize = std::env::var("TRY_ALL").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
+    let mut spent = 0usize;
     while table.advance() {
         rounds += 1;
         if rounds > MAX_ROUNDS {
@@ -942,7 +944,16 @@ where
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
                 for answer in derived {
-                    table.insert(&node, answer);
+                    let bytes: usize = answer.row.values().map(|value| match value {
+                        Value::String(text) => text.len(),
+                        _ => 0,
+                    }).sum();
+                    if table.insert(&node, answer) {
+                        spent += bytes;
+                    }
+                    if spent > all {
+                        return Err(EvaluationError::FixpointDivergence { concept: root.to_string(), rounds });
+                    }
                 }
             }
         }
@@ -966,6 +977,9 @@ where
 {
     let leading = &split.occurrences[delta_index];
     let mut derived = Vec::new();
+    let all: usize = std::env::var("TRY_ALL").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
+    let writes = split.base.iter().any(|premise| format!("{premise:?}").contains("Concatenate"));
+    let mut fired = 0usize;
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut stages: Vec<Stage> = Vec::new();
@@ -996,11 +1010,15 @@ where
             env,
         )
         .await?;
-        derived.extend(
-            complete
-                .iter()
-                .filter_map(|complete| answer_complete(member, split, complete)),
-        );
+        for answer in complete.iter().filter_map(|complete| answer_complete(member, split, complete)) {
+            if writes {
+                fired += answer.row.values().map(|value| match value { Value::String(text) => text.len(), _ => 0 }).sum::<usize>();
+            }
+            if fired > all {
+                return Err(EvaluationError::FixpointDivergence { concept: ProgramAnalysis::node(&member.descriptor).to_string(), rounds: 0 });
+            }
+            derived.push(answer);
+        }
     }
     Ok(derived)
 }

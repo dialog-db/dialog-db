@@ -21,6 +21,10 @@ pub struct Concatenate {
 impl Concatenate {
     /// Concatenate `first` and `second` into `is`
     pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let one = std::env::var("TRY_ONE").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
+        if input.first.len().saturating_add(input.second.len()) > one {
+            return vec![];
+        }
         vec![Concatenate {
             first: input.first.clone(),
             second: input.second.clone(),
