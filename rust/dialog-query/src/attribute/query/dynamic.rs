@@ -4,6 +4,7 @@ use crate::attribute::Relation;
 use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
+use crate::matching::{by_places, reads_several};
 use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
@@ -12,9 +13,9 @@ use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
-use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
+use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
 use futures_util::stream;
 use serde::Serialize;
 use std::fmt::Display;
@@ -29,7 +30,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -161,19 +162,20 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::exact_numbers`].
-    pub(crate) fn exact_numbers(self) -> Self {
+    /// The value term as a row binds it: with no type where a number is
+    /// bound as it is stored.
+    pub(crate) fn bound_is(&self) -> Term<Any> {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+            DynamicAttributeQuery::All(query) => query.bound_is(),
+            DynamicAttributeQuery::Only(query) => query.bound_is(),
         }
     }
 
-    /// See [`AttributeQueryAll::is_exact`].
-    pub(crate) fn is_exact(&self) -> bool {
+    /// See [`AttributeQueryAll::holding_stored`].
+    pub(crate) fn holding_stored(self) -> Self {
         match self {
-            DynamicAttributeQuery::All(query) => query.is_exact(),
-            DynamicAttributeQuery::Only(query) => query.is_exact(),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.holding_stored()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.holding_stored()),
         }
     }
 
@@ -280,38 +282,44 @@ impl DynamicAttributeQuery {
     ) -> Result<Selector<Constrained>, EvaluationError> {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
-        let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => super::all::pinned_value(self.is(), value),
-            Err(_) => self.is().clone(),
-        };
+        let is = super::all::resolved_is(self.is(), source);
         let cause = self.cause().resolve(source);
         let layer = self.layer().resolve(source);
         let resolved = AttributeQueryAll::lookup(the, of, is, cause).with_layer(layer);
-        Selector::try_from(&resolved)
+        self.every().selecting(&resolved, source)
     }
 
-    /// Whether `source` binds this scan's value where the scan reads its
-    /// numbers through a sized float, so the scan reads the interval of
-    /// stored numbers that read as the bound one ([`super::all::pinned_value`]):
-    /// several stored values in value order, not sorted on the entity.
+    /// Whether this scan, its value bound by `source` or written in it,
+    /// reads a range of numbers: in value order then, not sorted on the
+    /// entity. A number another read bound is one where the scan's type reads
+    /// several stored numbers as it ([`reads_several`]), and so is any number
+    /// a sized float reads. A decimal written with its places is read through
+    /// them whatever type the scan has ([`by_places`]).
     pub(crate) fn pinned_by(&self, source: &Match) -> bool {
-        // Most scans read through no sized float: asked without a lookup.
-        if !self
-            .is()
-            .kind()
-            .is_some_and(|kind| kind.float_view().is_some())
-        {
+        let (name, kind) = match self.is() {
+            Term::Constant(value) => return by_places(value),
+            Term::Variable { name: None, .. } => return false,
+            Term::Variable {
+                name: Some(name),
+                descriptor: Any(kind),
+            } => (name, kind.as_ref()),
+        };
+        // Most scans read a type of no number: asked without a lookup.
+        if kind.is_some_and(|kind| {
+            kind.primitive_part()
+                .intersect(Primitive::NUMBERS)
+                .is_none()
+        }) {
             return false;
         }
-        source
-            .lookup(self.is())
-            .and_then(|binding| binding.content())
-            .is_ok_and(|value| {
-                matches!(
-                    super::all::pinned_value(self.is(), value),
-                    Term::Variable { .. }
-                )
-            })
+        let Some(value) = source.get(name).and_then(Binding::as_value) else {
+            return false;
+        };
+        value.data_type().is_number()
+            && (by_places(value)
+                || kind.is_some_and(|kind| {
+                    reads_several(kind) && (kind.float_view().is_some() || !source.written(name))
+                }))
     }
 
     /// Get the source term (internal claim handle).
@@ -507,22 +515,10 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        // A read the rule joins with a read of another number type
-        // ([`AttributeQueryAll::exact_numbers`]) reads the relation through
-        // its own type, and keeps the values that are the number the row
-        // already holds, as its scan does.
-        let exact = self.is_exact().then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(
-                    rules,
-                    ranking,
-                    selection,
-                    env,
-                    exact.clone(),
-                    descent,
-                ));
+                return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -532,7 +528,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
+                let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,

@@ -274,7 +274,7 @@ impl Value {
     }
 
     /// The view through which a constant or write observes stored numbers.
-    pub(crate) fn lens(&self) -> ValueDataType {
+    pub fn lens(&self) -> ValueDataType {
         match self {
             Self::Decimal(Decimal {
                 places: Some(n), ..
@@ -283,19 +283,23 @@ impl Value {
         }
     }
 
-    /// Whether a reader of `asserted`'s type observes this stored value as
-    /// `asserted`: a number is read through the lens of the asserted
-    /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
-    /// observes it as 4.3), any other value as it is. A query constant
-    /// matches the rows its type reads as the constant, and a
-    /// cardinality-one assertion of a value its cell already reads as is a
+    /// Whether this stored value is `asserted` as a reader of it observes
+    /// it: a number is the number it is, whatever type holds either (the
+    /// integer 4 is a stored 4.0 and not a stored 4.3, #1145), but read
+    /// through the places of a decimal written with them (a `decimal:2`
+    /// `4.36` observes a stored `4.369` as `4.36`, R69); any other value
+    /// as it is. A query constant matches the rows that are its number,
+    /// and a cardinality-one assertion of the number its cell holds is a
     /// no-op.
     pub fn reads_as(&self, asserted: &Value) -> bool {
         if self.data_type().is_number() && asserted.data_type().is_number() {
-            return self
-                .clone()
-                .viewed_as(asserted.lens())
-                .is_some_and(|viewed| viewed.same_number(asserted));
+            return match asserted.lens() {
+                lens @ ValueDataType::DecimalPlaces(_) => self
+                    .clone()
+                    .viewed_as(lens)
+                    .is_some_and(|viewed| viewed.same_number(asserted)),
+                _ => self.same_number(asserted),
+            };
         }
         self == asserted
     }
@@ -340,6 +344,7 @@ impl Value {
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
             (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ if !self.data_type().is_number() || !other.data_type().is_number() => self == other,
             _ => match (self.number(), other.number()) {
                 (Some(a), Some(b)) => a == b,
                 _ => self == other,
