@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use super::feasibility::Needs;
-use super::{Planner, RelativeBound};
+use super::{Planner, RelativeBound, compares_key_with};
 use super::{Waits, awaits_relative_bound, enabled_filters};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
@@ -54,13 +54,17 @@ struct Price {
 }
 
 impl Costs<'_> {
-    /// Whether a range moves the cost of premises that hold none of its
-    /// variables ([`Waits`]), at any point of the plan.
-    fn range(&self) -> bool {
+    /// How many reads a range moves, at any point of the plan. Where there
+    /// is one, it moves the cost of premises that hold none of its variables
+    /// too ([`Waits`]).
+    fn ranges(&self) -> usize {
         let nothing = Environment::new();
-        self.relative.is_some()
-            || self.proved.is_some_and(|proved| {
-                self.premises.iter().any(|premise| match premise {
+        let ranged = |premise: &&Premise| {
+            let relative = self.relative.unwrap_or(&[]);
+            relative
+                .iter()
+                .any(|range| compares_key_with(premise, range))
+                || self.proved.is_some_and(|proved| match premise {
                     Premise::Assert(Proposition::Attribute(query)) => {
                         query.takes_key_range(&nothing)
                     }
@@ -69,7 +73,8 @@ impl Costs<'_> {
                     }
                     _ => false,
                 })
-            })
+        };
+        self.premises.iter().filter(ranged).count()
     }
 
     /// What the premise at `index`, which needs `needs`, costs where
@@ -174,9 +179,10 @@ pub(super) struct Order<'a> {
     /// What is bound before the first of them.
     scope: &'a Environment,
     needs: Vec<Needs>,
-    /// Whether what is bound may move the cost of any premise, one that holds
-    /// nothing of it too ([`Costs::range`]).
-    ranging: bool,
+    /// The reads a range moves ([`Costs::ranges`]). Where there is one, what
+    /// is bound may move the cost of any premise, one that holds nothing of
+    /// it too.
+    ranges: usize,
     /// Each premise's shape ([`canonical::shape`]) and, of premises of one
     /// shape, their places ([`Place`]), read where a tie asks, so a plan
     /// with none pays for none.
@@ -197,7 +203,7 @@ impl<'a> Order<'a> {
     pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
         Order {
             needs: costs.premises.iter().map(Needs::of).collect(),
-            ranging: costs.range(),
+            ranges: costs.ranges(),
             costs,
             scope,
             shapes: OnceCell::new(),
@@ -281,7 +287,7 @@ impl<'a> Order<'a> {
                     // after any.
                     tied.dedup_by(|one, other| self.alike(*one, *other));
                 }
-                let steps = AHEAD / (tied.len() * self.needs.len());
+                let steps = AHEAD / (tied.len() * self.needs.len() * (1 + self.ranges));
                 let steps = steps.clamp(1, self.needs.len());
                 if tied.len() > 1 && self.afford(tied.len() * steps) {
                     keep_least(&mut tied, |at| self.rest(way, at, steps));
@@ -294,10 +300,17 @@ impl<'a> Order<'a> {
         Some((first, cost))
     }
 
+    /// Whether a range moves what a premise of the body costs.
+    fn ranging(&self) -> bool {
+        self.ranges > 0
+    }
+
     /// Whether the ties of this plan may look `times` more at every premise
-    /// of the body ([`ALTOGETHER`]), which is then taken as done.
+    /// of the body ([`ALTOGETHER`]), which is then taken as done. Each read
+    /// a range moves is looked for among them all once more.
     fn afford(&self, times: usize) -> bool {
         let looks = times.saturating_mul(self.needs.len());
+        let looks = looks.saturating_mul(1 + self.ranges);
         let left = self.left.get().checked_sub(looks);
         self.left.set(left.unwrap_or(self.left.get()));
         left.is_some()
@@ -341,7 +354,7 @@ impl<'a> Order<'a> {
     /// Where a range moves the costs of premises that hold none of its
     /// variables, all are kept.
     fn represent(&self, way: &Way, tied: &mut Vec<usize>) {
-        if self.ranging {
+        if self.ranging() {
             return;
         }
         // What each group binds for the others, and of the group the one
@@ -405,7 +418,7 @@ impl<'a> Order<'a> {
     /// Whether none of `tied` binds a variable another premise holds, so
     /// that the rest costs the same after any of them.
     fn idle(&self, way: &Way, tied: &[usize]) -> bool {
-        let reach = self.ranging || self.exhaustive();
+        let reach = self.ranging() || self.exhaustive();
         tied.iter().all(|at| match &way.offers[*at] {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
             Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
@@ -534,7 +547,7 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
-        self.ask(way, |needs| self.ranging || needs.holds(&binds));
+        self.ask(way, |needs| self.ranging() || needs.holds(&binds));
         binds
     }
 
@@ -553,7 +566,7 @@ impl<'a> Order<'a> {
         } = self.costs;
         // Where a range is, every premise still to plan is asked.
         let waits = self
-            .ranging
+            .ranging()
             .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
             .flatten();
         for at in open {
@@ -603,7 +616,7 @@ mod tests {
     use super::super::Planner;
     use super::exhaustive;
     use crate::rule::DeduceDescriptor;
-    use crate::{DeductiveRule, Environment, Premise};
+    use crate::{DeductiveRule, Environment, Premise, Proposition};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
     use std::collections::HashMap;
@@ -739,6 +752,35 @@ mod tests {
             }
         }
         assert!(compared > 1000, "{compared} compared");
+        Ok(())
+    }
+
+    /// Of a read of a collection's entries and one of a field, which cost the
+    /// same, the field is read first: each entry is read for each row there is.
+    #[dialog_common::test]
+    fn it_reads_the_entries_of_a_collection_after_a_field_that_costs_the_same() -> Result<()> {
+        let entries = json!({
+            "assert": {
+                "the": { "domain": "test.list", "keyed": "dictionary" },
+                "cardinality": "many"
+            },
+            "where": { "of": var("this"), "is": var("held"), "key": var("key") }
+        });
+        let mut when = field(1, 0, "this", "out");
+        when.push(entries);
+        for _ in 0..2 {
+            when.reverse();
+            let plans = planned(&when, &[]).expect("the body is a rule");
+            let (bound, _) = &plans[1];
+            let places = bound.steps.iter().map(|step| match step.as_premise() {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    Some(query.the().as_constant().is_some())
+                }
+                _ => None,
+            });
+            let reads: Vec<bool> = places.flatten().collect();
+            assert_eq!(reads, [true, false], "{:?}", bound.steps);
+        }
         Ok(())
     }
 
