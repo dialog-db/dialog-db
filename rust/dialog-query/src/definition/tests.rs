@@ -4,6 +4,8 @@ use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
+mod numbers;
+
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
