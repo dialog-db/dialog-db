@@ -72,8 +72,9 @@ impl Notebook {
     }
 
     async fn apply(&mut self, text: &str) -> Result<Applied, ApplyError> {
-        let checked = check(&mut self.analyzer, text);
-        apply(&self.branch, &checked, &self.operator).await
+        let checked = check(&self.analyzer, text);
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
+        Ok(applied)
     }
 
     /// Write `source` as the text of the cell `cell`.
@@ -98,7 +99,8 @@ impl Notebook {
     /// The query `select` compiles to, as the notebook's analyzer reads
     /// it.
     fn query(&mut self, select: &str) -> Result<Query> {
-        let checked = check(&mut self.analyzer, select);
+        let checked = check(&self.analyzer, select);
+        self.analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
@@ -226,7 +228,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     let mut terms = Parameters::new();
     terms.insert(
         "forms".into(),
-        Term::Constant(Value::Composite(Composite::list(forms)?)),
+        Term::Constant(Value::Composite(Composite::tuple(forms)?)),
     );
     for cell in ["at", "severity", "code", "message", "path"] {
         terms.insert(cell.into(), Term::var(cell));
@@ -277,7 +279,7 @@ async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
     let mut terms = Parameters::new();
     terms.insert(
         "forms".into(),
-        Term::Constant(Value::Composite(Composite::list(forms)?)),
+        Term::Constant(Value::Composite(Composite::tuple(forms)?)),
     );
     for cell in ["at", "severity", "code", "message", "path"] {
         terms.insert(cell.into(), Term::var(cell));
@@ -510,7 +512,7 @@ fn expand_of(tree: Option<Value>) -> Result<Premise> {
 /// The items of the list `row` holds under `cell`.
 fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
     match row.get(cell) {
-        Some(Value::Composite(list)) if list.is_list() => list.items().collect(),
+        Some(Value::Composite(list)) if list.is_tuple() => list.items().collect(),
         other => panic!("{cell} is {other:?}"),
     }
 }
@@ -620,7 +622,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
     );
     assert_eq!(
         field("path"),
-        Some(Value::Composite(Composite::list([Value::UnsignedInt(0)])?))
+        Some(Value::Composite(Composite::tuple([Value::UnsignedInt(0)])?))
     );
     assert_eq!(items(&rows[1], "expanded"), expanded_by_the_prelude(fact)?);
     assert!(items(&rows[1], "said").is_empty());

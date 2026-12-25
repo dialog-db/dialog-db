@@ -223,11 +223,13 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
         "KEYED fixtures: forms={tops} with_pairs={top_paired} calls={all} with_pairs={paired} \
          of_those_apply_a_word={worded} a_keyword_twice={twice}"
     );
-    // All but nine of the calls with pairs are facts, `(?e :name ?n)`:
-    // a keyword and its value after a subject that is no word.
+    // Every call with pairs is a fact, `(?e :name ?n)`: a keyword and its
+    // value after a subject that is no word. What is said of a form,
+    // `@name :app/flip`, is no part of the call. The `(option …)` around
+    // a key a form may leave out is a call too.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (377, 9, 1457, 538, 9, 0)
+        (379, 0, 1437, 507, 0, 0)
     );
     Ok(())
 }

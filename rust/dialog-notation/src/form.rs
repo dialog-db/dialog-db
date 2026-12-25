@@ -10,6 +10,7 @@
 //! call; a field name, the `:title` of `{:title "x"}`, names a key of a
 //! struct or a record.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
 use crate::Error;
@@ -47,6 +48,23 @@ pub enum Part {
     Bare(Form),
     /// `label: part`. The parameter name `:` alone is the empty parameter name.
     Named(String, Form),
+    /// A relation said of the form, `@name :app/greet`: its key as
+    /// written, without its `@`, and its values, one where the key has no
+    /// star. It is no part of the call: a pattern does not match it, and
+    /// what the call means does not depend on it.
+    Said(String, Vec<Form>),
+}
+
+/// The relation a key written `@key` names: one with no `/` is the
+/// notation's own, `@name` that of `dialog.meta/name`, and any other is
+/// named in full. The `*` of a key that holds several values is no part
+/// of the name.
+pub fn said_relation(key: &str) -> String {
+    let name = key.strip_suffix('*').unwrap_or(key);
+    match name.contains('/') {
+        true => name.to_string(),
+        false => format!("dialog.meta/{name}"),
+    }
 }
 
 /// What kind of thing a symbol names, told from its spelling alone.
@@ -124,7 +142,7 @@ impl Form {
             .take_while(|part| match part {
                 Part::Bare(Form::Symbol(name)) => name != REST,
                 Part::Bare(form) => form.as_rest().is_none(),
-                Part::Named(..) => true,
+                Part::Named(..) | Part::Said(..) => true,
             })
             .filter(|part| matches!(part, Part::Bare(_)));
         if bare.next().is_some() {
@@ -215,7 +233,7 @@ impl Form {
         self.parts()
             .iter()
             .filter_map(|part| match part {
-                Part::Named(..) => None,
+                Part::Named(..) | Part::Said(..) => None,
                 Part::Bare(form) => Some(form),
             })
             .collect()
@@ -230,7 +248,7 @@ impl Form {
             .filter_map(|part| match part {
                 Part::Named(label, _) if primary && label == "of" => None,
                 Part::Named(label, form) => Some((label.as_str(), form)),
-                Part::Bare(_) => None,
+                Part::Bare(_) | Part::Said(..) => None,
             })
             .collect()
     }
@@ -286,6 +304,9 @@ pub(crate) struct Mark {
     /// and reads as the call it says: where its parts are is where they
     /// were written, and a printer lays it out as the call.
     pub record: Option<Box<RecordArgument>>,
+    /// The commas inside the form that are blanks, or stand between the
+    /// values of a relation said of it.
+    pub commas: Vec<Point>,
 }
 
 /// The comments after the last form of a text, and where the text ends.
@@ -293,6 +314,8 @@ pub(crate) struct Mark {
 pub(crate) struct Tail {
     pub comments: Vec<Comment>,
     pub end: Point,
+    /// The commas after the last token.
+    commas: Vec<Span>,
 }
 
 /// Every form in `text`, in order, each with its mark, and everything
@@ -305,7 +328,7 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
     let mut misread = Vec::new();
     while at < tokens.len() {
         let start = at;
-        match form(&tokens, &mut at, 0, false) {
+        match no_comma(&tokens[at]).and_then(|()| form(&tokens, &mut at, 0, false)) {
             Ok(read) => forms.push(read),
             Err(not) => {
                 misread.push(not);
@@ -317,6 +340,8 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
                 at = tokens.len();
                 for (index, token) in tokens.iter().enumerate().skip(start) {
                     match token.text.as_str() {
+                        // What it quotes is the rest of the form.
+                        "'" => continue,
                         "(" | "[" | "{" | "#{" => depth += 1,
                         ")" | "]" | "}" => depth -= 1,
                         _ => {}
@@ -329,6 +354,7 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
             }
         }
     }
+    misread.extend(tail.commas.iter().map(|comma| stray(*comma)));
     misread.extend(unended);
     (forms, tail, misread)
 }
@@ -346,6 +372,21 @@ struct Token {
     comments: Vec<Comment>,
     /// The comment after it on its line, where the token ends a form.
     after: Option<Comment>,
+    /// The commas between the token before it and it.
+    commas: Vec<Span>,
+}
+
+/// The refusal of a comma where it is no blank and gives no value.
+fn stray(comma: Span) -> Misread {
+    (Error::StrayComma, comma)
+}
+
+/// Refuse a comma before `token`.
+fn no_comma(token: &Token) -> Result<(), Misread> {
+    match token.commas.first() {
+        Some(comma) => Err(stray(*comma)),
+        None => Ok(()),
+    }
 }
 
 /// The tokens of `text`, each with where it is. A `;` starts a comment
@@ -359,6 +400,7 @@ struct Token {
 fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
     let mut tokens = Vec::new();
     let mut comments = Vec::new();
+    let mut commas = Vec::new();
     let mut chars = text.chars().peekable();
     let mut here = Point::default();
     let step = |c: char, here: &mut Point| {
@@ -383,6 +425,13 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 take(&mut chars, &mut here);
                 continue;
             }
+            // A comma is no part of a word: what it is, a blank or what
+            // stands between two values, the form it is in says.
+            ',' => {
+                take(&mut chars, &mut here);
+                commas.push(Span { start, end: here });
+                continue;
+            }
             ';' => {
                 while chars.peek().is_some_and(|&c| c != '\n') {
                     take(&mut chars, &mut here);
@@ -391,15 +440,17 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                     text: raw.trim_end().to_string(),
                     at: start,
                 };
-                // A token that opens a form or parameter names a part ends no
-                // form, so a comment after it is about what is below.
+                // A token that opens a form, names a part or is the key of
+                // a relation ends no form, so a comment after it is about
+                // what is below.
                 match tokens.last_mut() {
                     Some(Token {
                         text, span, after, ..
                     }) if span.end.line == start.line
                         && after.is_none()
                         && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
-                        && label(text).is_none() =>
+                        && label(text).is_none()
+                        && !text.starts_with('@') =>
                     {
                         *after = Some(comment);
                     }
@@ -420,7 +471,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 } else {
                     while chars
                         .peek()
-                        .is_some_and(|&c| !c.is_whitespace() && !"()[]{};\"".contains(c))
+                        .is_some_and(|&c| !c.is_whitespace() && !"()[]{};,\"".contains(c))
                     {
                         take(&mut chars, &mut here);
                     }
@@ -464,6 +515,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                                         Tail {
                                             comments,
                                             end: here,
+                                            commas,
                                         },
                                         Some(unknown),
                                     );
@@ -484,6 +536,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                         Tail {
                             comments,
                             end: here,
+                            commas,
                         },
                         Some(unended),
                     );
@@ -493,7 +546,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
             _ => {
                 while chars
                     .peek()
-                    .is_some_and(|&c| !c.is_whitespace() && !"()[]{};\"".contains(c))
+                    .is_some_and(|&c| !c.is_whitespace() && !"()[]{};,\"".contains(c))
                 {
                     take(&mut chars, &mut here);
                 }
@@ -506,6 +559,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
             span: Span { start, end: here },
             comments: std::mem::take(&mut comments),
             after: None,
+            commas: std::mem::take(&mut commas),
         });
     }
     (
@@ -513,6 +567,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
         Tail {
             comments,
             end: here,
+            commas,
         },
         None,
     )
@@ -577,6 +632,21 @@ fn is_number(token: &str) -> bool {
         })
 }
 
+/// The relation the key `key` of `@key` names, or why it names none. Of
+/// those with no namespace, which are the notation's own, two are known.
+pub(crate) fn said_key(key: &str) -> Result<String, Error> {
+    let relation = said_relation(key);
+    if key.strip_suffix('*').unwrap_or(key).is_empty() {
+        return Err(Error::Unsaid(key.to_string()));
+    }
+    if !key.contains('/') && !matches!(key, "name" | "description") {
+        return Err(Error::UnknownSaid(key.to_string()));
+    }
+    dialog_query::Relation::validate(&relation)
+        .map_err(|invalid| Error::InvalidRelation(invalid.to_string()))?;
+    Ok(relation)
+}
+
 /// The form at `at`. `word` says it stands where a name is written, a
 /// map's key or the head of a call: there `...` is the word alone.
 /// Anywhere else it is read with the form it applies to, as one node
@@ -621,10 +691,20 @@ fn form(
         }
         *at += 1;
     };
+    // Inside `[…]`, `{…}` and `#{…}` a comma is a blank, as edn reads it.
+    let blanks = |mark: &mut Mark, token: &Token| {
+        mark.commas
+            .extend(token.commas.iter().map(|comma| comma.start));
+    };
     let read = match token.text.as_str() {
         "[" => {
             let mut items = Vec::new();
-            while tokens.get(*at).ok_or_else(ended)?.text != "]" {
+            loop {
+                let next = tokens.get(*at).ok_or_else(ended)?;
+                blanks(&mut mark, next);
+                if next.text == "]" {
+                    break;
+                }
                 let (item, inside) = form(tokens, at, depth + 1, false)?;
                 items.push(item);
                 mark.parts.push(inside);
@@ -636,6 +716,7 @@ fn form(
             let mut entries = Vec::new();
             loop {
                 let next = tokens.get(*at).ok_or_else(ended)?;
+                blanks(&mut mark, next);
                 if next.text == "}" {
                     break;
                 }
@@ -701,6 +782,7 @@ fn form(
                 // A key the struct ends on has `_` for its value:
                 // `{:author ?who ...}` is `{:author ?who ... _}`.
                 let closes = tokens.get(*at).ok_or_else(ended)?;
+                blanks(&mut mark, closes);
                 if closes.text == "}" {
                     mark.parts.push(Mark {
                         span: Span {
@@ -725,6 +807,7 @@ fn form(
         // that a rule about syntax holds, its pattern or its expansion
         // (specification 001, "Patterns and expansions").
         "'" | "`" => {
+            no_comma(tokens.get(*at).ok_or_else(ended)?)?;
             let (quoted, inside) = form(tokens, at, depth + 1, false)?;
             let word = match token.raw.as_str() {
                 "`" => crate::primitive::QUASIQUOTE,
@@ -745,20 +828,80 @@ fn form(
             Form::application(Form::symbol(word), vec![Part::Bare(quoted)])
         }
         "(" => {
+            no_comma(tokens.get(*at).ok_or_else(ended)?)?;
             // `(... form)` written out is the node `... form` is sugar
             // for: its head is the word, and takes nothing.
             let word = tokens.get(*at).is_some_and(|next| next.text == REST);
             let (head, inside) = form(tokens, at, depth + 1, word)?;
             mark.parts.push(inside);
             let mut parts = Vec::new();
+            // What is said of the form, each relation with the mark of its
+            // values: no part of the call, so kept after the parts.
+            let mut said: Vec<(Part, Mark, (Point, Vec<Comment>))> = Vec::new();
+            // The relations said of the form, and whether each with its star.
+            let mut relations = BTreeMap::new();
             loop {
                 let next = tokens.get(*at).ok_or_else(ended)?;
+                no_comma(next)?;
                 if next.text == ")" {
                     break;
+                }
+                if let Some(key) = next.text.strip_prefix('@') {
+                    let relation = said_key(key).map_err(|error| (error, next.span))?;
+                    let several = key.ends_with('*');
+                    // One relation is spelled one way on a form: both
+                    // with its star, or it is said once.
+                    let starred = relations.insert(relation, several);
+                    if starred.is_some_and(|starred| !(several && starred)) {
+                        let key = key.strip_suffix('*').unwrap_or(key);
+                        return Err((Error::SaidTwice(key.to_string()), next.span));
+                    }
+                    *at += 1;
+                    let mut values = Vec::new();
+                    let mut inner = Mark::default();
+                    loop {
+                        let value = tokens.get(*at).ok_or_else(ended)?;
+                        if matches!(value.text.as_str(), ")" | "]" | "}")
+                            || value.text.starts_with('@')
+                        {
+                            return Err((Error::Unsaid(key.to_string()), next.span));
+                        }
+                        // The comma before the first value gives none.
+                        if values.is_empty() {
+                            no_comma(value)?;
+                        }
+                        let (value, inside) = form(tokens, at, depth + 1, false)?;
+                        values.push(value);
+                        inner.parts.push(inside);
+                        let after = tokens.get(*at).ok_or_else(ended)?;
+                        match after.commas.as_slice() {
+                            [] => break,
+                            [comma] if !several => {
+                                return Err((Error::SaidTwice(key.to_string()), *comma));
+                            }
+                            [comma] => mark.commas.push(comma.start),
+                            [_, second, ..] => return Err(stray(*second)),
+                        }
+                        // A comma nothing comes after.
+                        if matches!(after.text.as_str(), ")" | "]" | "}")
+                            || after.text.starts_with('@')
+                        {
+                            return Err(stray(after.commas[0]));
+                        }
+                    }
+                    said.push((
+                        Part::Said(key.to_string(), values),
+                        inner,
+                        (next.span.start, next.comments.clone()),
+                    ));
+                    continue;
                 }
                 match label(&next.text) {
                     Some(name) => {
                         *at += 1;
+                        if let Some(part) = tokens.get(*at) {
+                            no_comma(part)?;
+                        }
                         let (part, inside) = form(tokens, at, depth + 1, false)?;
                         mark.parts.push(inside);
                         mark.labels
@@ -795,6 +938,7 @@ fn form(
                 let entries = entries.clone();
                 let written = mark.parts.pop().unwrap_or_default();
                 mark.labels.pop();
+                mark.commas.extend(written.commas);
                 mark.record = Some(Box::new(RecordArgument {
                     span: written.span,
                     comments: written.comments,
@@ -821,6 +965,11 @@ fn form(
                     parts.push(Part::Named(name, value));
                 }
             }
+            for (part, inside, label) in said {
+                parts.push(part);
+                mark.parts.push(inside);
+                mark.labels.push(Some(label));
+            }
             Form::application(head, parts)
         }
         // A set, `#{1 2}`: a map whose keys are each the empty name,
@@ -828,8 +977,13 @@ fn form(
         // the empty map `{}`. A blank is no member of a set otherwise.
         "#{" => {
             let mut entries = Vec::new();
-            while tokens.get(*at).ok_or_else(ended)?.text != "}" {
-                let start = tokens[*at].span;
+            loop {
+                let next = tokens.get(*at).ok_or_else(ended)?;
+                blanks(&mut mark, next);
+                if next.text == "}" {
+                    break;
+                }
+                let start = next.span;
                 let (member, inside) = form(tokens, at, depth + 1, false)?;
                 if member == Form::Blank {
                     return Err((
@@ -877,6 +1031,9 @@ fn form(
                 )),
                 token.span,
             ));
+        }
+        other if other.starts_with('@') => {
+            return Err((Error::MisplacedSaid(other.to_string()), token.span));
         }
         closer @ (")" | "]" | "}") => {
             return Err((
@@ -1010,6 +1167,12 @@ impl Display for Form {
                     match part {
                         Part::Bare(form) => write!(f, " {form}")?,
                         Part::Named(label, form) => write!(f, " {label}: {form}")?,
+                        Part::Said(key, values) => {
+                            write!(f, " @{key}")?;
+                            for (at, value) in values.iter().enumerate() {
+                                write!(f, "{} {value}", if at > 0 { "," } else { "" })?;
+                            }
+                        }
                     }
                 }
                 write!(f, ")")

@@ -49,11 +49,11 @@ impl<E: Writer> Replica<E> {
     /// `text` checked and applied: the rows each form answers, a list a
     /// form, each sorted.
     async fn write(&mut self, text: &str) -> Result<Vec<Vec<String>>> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         let mut forms = Vec::new();
         for form in applied.answers.forms {
             let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
@@ -66,11 +66,11 @@ impl<E: Writer> Replica<E> {
     /// The rows `select` answers, sorted; nothing of it is kept.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
         let mut analyzer = self.analyzer.clone();
-        let checked = check(&mut analyzer, select);
+        let checked = check(&analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             rows.extend(form.answered?.iter().map(ToString::to_string));
@@ -213,10 +213,10 @@ fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
     };
     for whole in [true, false] {
         let checking = |text: &str| -> Result<Checked> {
-            let mut analyzer = Analyzer::new()?;
+            let analyzer = Analyzer::new()?;
             let checked = match whole {
-                true => check(&mut analyzer, text),
-                false => check_forms(&mut analyzer, text),
+                true => check(&analyzer, text),
+                false => check_forms(&analyzer, text),
             };
             if let Some(refused) = checked.refusals().next() {
                 bail!("{text}: {}", refused.message);
@@ -343,7 +343,7 @@ async fn it_keeps_folds_of_two_claims_apart_on_a_filesystem_branch() -> Result<(
 /// The entity of the rule the notation stores for the fold `text`, a
 /// definition reading one, derives by: the first rule it installs.
 fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
-    let checked = check(&mut analyzer.clone(), text);
+    let checked = check(analyzer, text);
     checked
         .steps()
         .iter()
@@ -357,7 +357,7 @@ fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
 /// The rule the notation stores for the definition `text`, beside the
 /// rule of its fold, and the relation of the fold it needs derived.
 fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entity, String)> {
-    let checked = check(&mut analyzer.clone(), text);
+    let checked = check(analyzer, text);
     checked
         .steps()
         .iter()
@@ -372,7 +372,7 @@ fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entit
 
 /// The query `select` compiles to, to keep standing.
 fn kept(analyzer: &Analyzer, select: &str) -> Result<dialog_notation::Query> {
-    check(&mut analyzer.clone(), select)
+    check(analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -408,7 +408,7 @@ where
     for<'a> &'a S: Into<dialog_notation::live::Live>,
     E: dialog_notation::live::Reader,
 {
-    let checked = check(&mut analyzer.clone(), select);
+    let checked = check(analyzer, select);
     let answers = dialog_notation::apply::answer(store, &checked, operator).await;
     let mut rows = Vec::new();
     let mut left = Vec::new();
@@ -503,8 +503,8 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let rule = fold_rule(&here.analyzer, tally)?;
     here.write(tally).await?;
     let retract = format!("(retract {rule})");
-    let checked = check(&mut here.analyzer.clone(), &retract);
-    let refused = apply(&here.branch, &checked, &here.operator).await;
+    let checked = check(&here.analyzer, &retract);
+    let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == rule),
         "{refused:?}"
@@ -705,7 +705,8 @@ async fn it_keeps_a_view_reading_a_fold_a_peer_took_away_on_a_filesystem_branch(
 #[dialog_common::test]
 async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let scores = check(&mut analyzer, SCORES);
+    let scores = check(&analyzer, SCORES);
+    analyzer.applied(&scores);
     anyhow::ensure!(scores.refusals().next().is_none(), "the scores check");
     let view = "(claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
@@ -717,7 +718,7 @@ async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result
         format!("{view}\n(select (?b :p/page ?v))"),
         format!("{tally}\n{view}"),
     ] {
-        let checked = check(&mut analyzer.clone(), &text);
+        let checked = check(&analyzer, &text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -836,8 +837,8 @@ async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branc
         "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l))",
         "(concept (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
     ] {
-        let mut analyzer = replica.analyzer.clone();
-        let checked = check(&mut analyzer, text);
+        let analyzer = replica.analyzer.clone();
+        let checked = check(&analyzer, text);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -1089,7 +1090,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, flag)?;
-    let (induced, needed) = check(&mut here.analyzer.clone(), flag)
+    let (induced, needed) = check(&here.analyzer, flag)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -1408,11 +1409,12 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     ];
     for (select, expected) in cases {
         let mut analyzer = Analyzer::new()?;
-        let declared = check(&mut analyzer, &base);
+        let declared = check(&analyzer, &base);
+        analyzer.applied(&declared);
         if let Some(refused) = declared.refusals().next() {
             bail!("{}", refused.message);
         }
-        let checked = check(&mut analyzer, select);
+        let checked = check(&analyzer, select);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -1694,9 +1696,9 @@ async fn it_sets_aside_a_malformed_fold_rule_on_a_filesystem_branch() -> Result<
 /// borrowed, not copied.
 #[dialog_common::test]
 fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?s))"),
     );
     if let Some(refused) = checked.refusals().next() {
@@ -1712,5 +1714,422 @@ fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("a select"))?;
     assert!(query.laid.is_empty());
     assert!(matches!(query.rules(), std::borrow::Cow::Borrowed(_)));
+    Ok(())
+}
+
+/// `rule` with each `from` in it read as `to`: the same rule concluding
+/// or reading a fold by another name.
+fn spelled(
+    rule: &dialog_query::DeductiveRule,
+    from: &str,
+    to: &str,
+) -> Result<dialog_query::DeductiveRule> {
+    let definition = rule
+        .definition()
+        .ok_or_else(|| anyhow::anyhow!("a rule of writes"))?;
+    let text = serde_json::to_string(&definition)?.replace(from, to);
+    let definition: dialog_query::rule::DeduceDescriptor = serde_json::from_str(&text)?;
+    Ok(definition.compile()?)
+}
+
+/// The rules `text` stores: each fold's, and each that reads one.
+fn rules_of(analyzer: &Analyzer, text: &str) -> Result<Vec<dialog_query::DeductiveRule>> {
+    let checked = check(analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("{text}: {}", refused.message);
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The relation `rule` concludes.
+fn concludes(rule: &dialog_query::DeductiveRule) -> String {
+    rule.concluded()
+        .first()
+        .map(|field| field.the().to_string())
+        .unwrap_or_default()
+}
+
+/// A rule stored under a fold's name that is not that fold (#1055)
+/// changes nothing the fold's readers answer, and neither does a plain
+/// fact stored there. A commit refuses the rule,
+/// `CommitError::InvalidRule` by `RuleError::Reserved`, and writes
+/// nothing. A peer's arrives already written: the replica that pulls it
+/// answers every count as before, a select's, a stored concept's and a
+/// standing select's, and `dialog.rule/error` says it is set aside. It is
+/// no rule of the notation's, so `(retract rule:…)` takes it away, while
+/// the fold's own is refused still.
+async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let ones = "(select (?b :board/score* (count ?n)))";
+    let select = "(select (?b :p/tally ?v))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let own = fold_rule(&here.analyzer, tally)?;
+    let stored = rules_of(&here.analyzer, tally)?;
+    let laid = check(&here.analyzer, ones);
+    let laid = format!("{laid:?}");
+    here.write(tally).await?;
+    let counted = here.rows(ones).await?;
+
+    // The names of the concept's fold and of the select's, which reads
+    // the primary alone.
+    let mut names: Vec<String> = stored
+        .iter()
+        .map(concludes)
+        .filter(|the| the.starts_with("dialog.n.f."))
+        .collect();
+    let at = laid.find("dialog.n.f.").expect("the select lays its fold");
+    names.push(
+        laid[at..]
+            .chars()
+            .take_while(|letter| letter.is_ascii_alphanumeric() || ".-/".contains(*letter))
+            .collect(),
+    );
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_ne!(names[0], names[1]);
+
+    let live: dialog_notation::live::Live = (&here.branch).into();
+    let mut standing = live.standing(kept(&here.analyzer, select)?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &here.operator, &mut answered).await?,
+        TALLIES
+    );
+
+    // Every board counts 99, under each fold's name.
+    let made = "(claim (:p/made integer) :app.p/made) (deduce (?b :p/made 99) (?b :board/name _))";
+    let [plain] = rules_of(&here.analyzer, made)?
+        .try_into()
+        .expect("one rule");
+    let there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    let mut forged = Vec::new();
+    for name in &names {
+        let rule = spelled(&plain, "app.p/made", name)?;
+        let committed = there
+            .branch
+            .transaction()
+            .assert(rule.clone())
+            .commit()
+            .perform(&there.operator)
+            .await;
+        assert!(
+            matches!(
+                &committed,
+                Err(dialog_repository::CommitError::InvalidRule {
+                    rule: refused,
+                    reason: dialog_repository::RuleError::Reserved { attribute },
+                }) if *refused == rule.this() && attribute == name
+            ),
+            "{:?}",
+            committed.err()
+        );
+        let mut changes = dialog_corpus::Changes::new();
+        dialog_corpus::Statement::assert(rule.clone(), &mut changes);
+        // And a plain fact there, which no rule derived.
+        dialog_corpus::Statement::assert(
+            dialog_query::AttributeStatement {
+                the: name.parse()?,
+                of: "b:1".parse()?,
+                is: dialog_corpus::Value::UnsignedInt(99),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            },
+            &mut changes,
+        );
+        dialog_repository::arrive(&there.branch, &there.operator, changes).await?;
+        forged.push(rule.this());
+    }
+    there.branch.refresh(&there.operator).await?;
+    here.pull(&there).await?;
+
+    // This replica, and a session that opens it anew.
+    let mut fresh = Replica::new(here.operator.clone(), here.branch.clone())?;
+    fresh
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    for replica in [&here, &fresh] {
+        assert_eq!(replica.rows(select).await?, TALLIES);
+        assert_eq!(replica.rows(ones).await?, counted);
+    }
+    assert_eq!(
+        polled(&mut standing, &here.operator, &mut answered).await?,
+        TALLIES
+    );
+    let errors = here.rows(ERRORS).await?;
+    for rule in &forged {
+        assert!(
+            errors
+                .iter()
+                .any(|row| row.contains(&rule.to_string()) && row.contains("reserved")),
+            "{errors:?}"
+        );
+    }
+
+    let checked = check(&here.analyzer, &format!("(retract {own})"));
+    let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
+    assert!(
+        matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == own),
+        "{refused:?}"
+    );
+    for rule in &forged {
+        here.write(&format!("(retract {rule})")).await?;
+    }
+    let errors = here.rows(ERRORS).await?;
+    assert!(errors.is_empty(), "nothing is set aside: {errors:?}");
+    assert_eq!(here.rows(select).await?, TALLIES);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_no_rule_forged_under_a_fold_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    answers_no_rule_forged_under_a_fold(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_no_rule_forged_under_a_fold_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    answers_no_rule_forged_under_a_fold(operator, here, there).await
+}
+
+/// Two sessions that claim one attribute at two types each count what
+/// they claim, whichever stored its concept first: the type a fold reads
+/// is part of its name.
+#[dialog_common::test]
+async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
+    for text_first in [true, false] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("here").open().perform(&operator).await?;
+        let claims = |kind: &str| {
+            format!(
+                "(claim (:w/v* {kind}) :app.w/v)
+(claim (:w/{kind} {{:n any}}) :app.w/{kind})"
+            )
+        };
+        let concept =
+            |kind: &str| format!("(concept (?x :w/{kind} {{:n ?n}}) (?x :w/v* (count ?n)))");
+        let mut any = Replica::new(operator.clone(), branch.clone())?;
+        any.write(&claims("any")).await?;
+        any.write("(assert (x:1 :w/v* \"a\")) (assert (x:1 :w/v* 3))")
+            .await?;
+        let mut text = Replica::new(operator, branch)?;
+        text.write(&claims("text")).await?;
+        if text_first {
+            text.write(&concept("text")).await?;
+            any.write(&concept("any")).await?;
+        } else {
+            any.write(&concept("any")).await?;
+            text.write(&concept("text")).await?;
+        }
+        assert_eq!(
+            any.rows("(select (?x :w/any ?v))").await?,
+            ["(x:1 :w/any {:n 2})"],
+            "text first: {text_first}"
+        );
+        assert_eq!(
+            text.rows("(select (?x :w/text ?v))").await?,
+            ["(x:1 :w/text {:n 1})"],
+            "text first: {text_first}"
+        );
+    }
+    Ok(())
+}
+
+/// A document may not write the short name the notation reads a fold by,
+/// to conclude it, claim it or read it, and a name of its own that only
+/// looks like one is its own.
+#[dialog_common::test]
+fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    // The name is known to the analyzer once a document folds.
+    for text in [SCORES, "(select (?b :board/score* (count ?n)))"] {
+        let checked = check(&analyzer, text);
+        assert!(checked.refusals().next().is_none());
+        analyzer.applied(&checked);
+    }
+    let name = "fold-y64rgn5s25yjpl7c6upubsbnvq/count";
+    for text in [
+        format!("(deduce (?b :{name} 7) (?b :board/name _))"),
+        format!("(claim (:{name} integer) :app.z/z)"),
+        format!("(select (?b :{name} ?n))"),
+        format!("(concept (?b :{name} {{:n ?n}}) (?b :board/score* ?n))"),
+    ] {
+        let checked = check(&analyzer, &text);
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            refused
+                .iter()
+                .any(|refused| matches!(&refused.refusal, Some(Error::Reserved(found)) if found.contains(name))),
+            "{text}: {refused:?}"
+        );
+        assert!(checked.steps().is_empty(), "{text}");
+    }
+    let checked = check(
+        &analyzer,
+        "(claim (:fold-line/count integer) :app.fold/line) (assert (b:1 :fold-line/count 2))",
+    );
+    assert!(checked.refusals().next().is_none());
+    Ok(())
+}
+
+/// A fold under another name than its rule's, as builds before #1055
+/// stored it, is set aside with the definition that reads it, and both are
+/// reported. Storing the definition again repairs it, and the fold set
+/// aside can be retracted.
+#[dialog_common::test]
+async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("here").open().perform(&operator).await?;
+    let mut here = Replica::new(operator, branch)?;
+    here.write(SCORES).await?;
+    here.write("(claim (:p/tally {:n any}) :app.p/tally)")
+        .await?;
+    let text = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let rules = rules_of(&here.analyzer, text)?;
+    let now = rules
+        .iter()
+        .map(concludes)
+        .find(|the| the.starts_with("dialog.n.f."))
+        .expect("it stores a fold");
+    let earlier = "dialog.n.f.tqbu2drujmbvg5mza2vqcmfzfq/count";
+    let mut changes = dialog_corpus::Changes::new();
+    let mut fold = None;
+    for rule in &rules {
+        let rule = spelled(rule, &now, earlier)?;
+        if concludes(&rule) == earlier {
+            fold = Some(rule.this());
+        }
+        dialog_corpus::Statement::assert(rule, &mut changes);
+    }
+    let fold = fold.expect("the fold's rule");
+    dialog_repository::arrive(&here.branch, &here.operator, changes).await?;
+    here.branch.refresh(&here.operator).await?;
+
+    let select = "(select (?b :p/tally ?v))";
+    assert_eq!(here.rows(select).await?, Vec::<String>::new());
+    let errors = here.rows(ERRORS).await?;
+    assert_eq!(errors.len(), 2, "the fold and its reader: {errors:?}");
+    assert!(
+        errors.iter().any(|row| row.contains(&fold.to_string())),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|row| row.contains("needs:") && row.contains(earlier)),
+        "{errors:?}"
+    );
+    // `Branch::upgrade_rules` renames no fold.
+    here.branch.upgrade_rules().perform(&here.operator).await?;
+    assert_eq!(here.rows(select).await?, Vec::<String>::new());
+    here.write(text).await?;
+    assert_eq!(here.rows(select).await?, TALLIES);
+    here.write(&format!("(retract {fold})")).await?;
+    let errors = here.rows(ERRORS).await?;
+    assert!(
+        !errors.iter().any(|row| row.contains(&fold.to_string())),
+        "{errors:?}"
+    );
+    assert_eq!(here.rows(select).await?, TALLIES);
+    Ok(())
+}
+
+/// Whatever fold a document is taken with, its stored rule goes by the
+/// name made from the rule as it is read back, so none is set aside: of
+/// one attribute, of an entry of a collection and of every entry, in a
+/// layer and across them, by `count` and by `distinct`.
+#[dialog_common::test]
+async fn it_answers_every_fold_it_stores() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("here").open().perform(&operator).await?;
+    let mut here = Replica::new(operator, branch)?;
+    here.write(
+        r#"(claim (:nb/title* text) :app.nb/title)
+           (claim (:nb/rank integer) :app.nb/rank)
+           (claim (:nb/any* any) :app.nb/any)
+           (claim (:nb/blocks* {position text}) :app.nb.block)
+           (claim (:nb/tag {text text}) :app.nb.tag)
+           (claim (:nb/tags* {text text}) :app.nb.tags)
+           (assert (nb:1 :nb/title* "a")) (assert (nb:1 :nb/rank 1)) (assert (nb:1 :nb/any* "a"))
+           (assert (nb:1 :nb/blocks* {"N1" "a"})) (assert (nb:1 :nb/tag {"k" "a"}))
+           (assert (nb:1 :nb/tags* {"k" "a"}))"#,
+    )
+    .await?;
+    let reads = [
+        (":nb/title* (WORD ?v)", "\"a\""),
+        (":nb/title* (WORD ?v) :in _", "\"a\""),
+        (":nb/rank (WORD ?v)", "1"),
+        (":nb/any* (WORD ?v)", "\"a\""),
+        (":nb/blocks* {_ (WORD ?v)}", "\"a\""),
+        (":nb/blocks* {_ (WORD ?v)} :in _", "\"a\""),
+        (":nb/tag {_ (WORD ?v)}", "\"a\""),
+        (":nb/tag {\"k\" (WORD ?v)}", "\"a\""),
+        (":nb/tags* {_ (WORD ?v)}", "\"a\""),
+        (":nb/tags* {\"k\" (WORD ?v)}", "\"a\""),
+    ];
+    let mut names = std::collections::BTreeSet::new();
+    for (at, (read, value)) in reads.iter().enumerate() {
+        for word in ["count", "distinct"] {
+            let name = format!("nb/{word}-{at}");
+            let read = read.replace("WORD", word);
+            here.write(&format!("(claim (:{name} {{:v any}}) :app.{name})"))
+                .await?;
+            let text = format!("(concept (?n :{name} {{:v ?v}}) (?n :nb/rank _) (?n {read}))");
+            for rule in rules_of(&here.analyzer, &text)? {
+                let the = concludes(&rule);
+                if !the.starts_with("dialog.n.f.") {
+                    continue;
+                }
+                let stored = dialog_query::DeductiveRule::decode(&rule.encode())
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                assert!(dialog_query::notation::fold::names(&rule), "{read}");
+                assert!(dialog_query::notation::fold::names(&stored), "{read}");
+                assert!(names.insert(the), "{read}: a fold of its own");
+            }
+            here.write(&text).await?;
+            let errors = here.rows(ERRORS).await?;
+            assert!(errors.is_empty(), "{read}: {errors:?}");
+            let expected = match word {
+                "count" => "1".to_string(),
+                _ => format!("#{{{value}}}"),
+            };
+            assert_eq!(
+                here.rows(&format!("(select (?n :{name} {{:v ?v}}))"))
+                    .await?,
+                [format!("(nb:1 :{name} {{:v {expected}}})")],
+                "{read}"
+            );
+        }
+    }
+    assert_eq!(names.len(), 2 * reads.len());
     Ok(())
 }

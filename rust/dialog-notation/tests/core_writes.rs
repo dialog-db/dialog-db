@@ -26,11 +26,11 @@ const CLAIMS: &str = "
 (claim (:n/copy {:x text}) :xyz.n/copy)
 (claim (:n/go {:x text}) :xyz.n/go)
 (claim (:n/went* {:to entity}) :xyz.n/went)
-(effect (?task :n/go! {:x _}) :name :n/hear (assert (n:log :n/went* {:to ?task})))";
+(effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    Ok(check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"))
+    Ok(check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"))
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect())
@@ -38,7 +38,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 
 /// The identities of the rules `text` compiles to, after [`CLAIMS`].
 fn identities(text: &str) -> Result<Vec<String>> {
-    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     let refused: Vec<_> = checked.refusals().collect();
     anyhow::ensure!(refused.is_empty(), "{text}: {refused:?}");
     let effects = 1;
@@ -282,7 +282,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
 #[dialog_common::test]
 fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
     let steps = |text: &str| -> Result<usize> {
-        let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
         anyhow::ensure!(checked.refusals().next().is_none(), "{text}");
         Ok(checked.steps().len())
     };
@@ -312,7 +312,7 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
     const HEAR: &str = "(claim (:n/say text) :xyz.n/say) (claim (:n/heard* text) :xyz.n/heard)
-        (effect (?t :n/say! ?x) :name :n/h (assert (?t :n/heard* ?x)))";
+        (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
         |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),
@@ -406,7 +406,7 @@ async fn it_reads_what_must_not_hold_among_the_premises() -> Result<()> {
     );
 
     let text = "(induce {:when #{(?n :n/a ?x) (unless (?n :n/none _))} :assert #{(?n :n/b ?x)}})";
-    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     let refused: Vec<_> = checked
         .refusals()
         .map(|diagnostic| (diagnostic.path.clone(), diagnostic.refusal.clone()))
@@ -445,9 +445,9 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let text = format!("{CLAIMS} (deduce (?n :n/b ?x) (?n :n/a ?x) {unless})");
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
-            let mut analyzer = Analyzer::new()?;
+            let analyzer = Analyzer::new()?;
             let start = std::time::Instant::now();
-            let checked = check(&mut analyzer, &text);
+            let checked = check(&analyzer, &text);
             least = least.min(start.elapsed());
             anyhow::ensure!(checked.refusals().next().is_none(), "{count} refused");
         }

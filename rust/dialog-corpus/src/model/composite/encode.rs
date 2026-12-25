@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::ops::{Deref, Range};
 
-use super::layout::{LIST, MAP, SET, TABLE, head, varint};
+use super::layout::{LIST, MAP, SET, TABLE, TUPLE, head, varint};
 use super::{CompositeError, MAX_DEPTH, SCAN_LIMIT};
 use crate::{NUMBER_BAND, Value, ValueDataType, encode_key_value};
 
@@ -86,7 +86,9 @@ impl Debug for Atom {
 pub(super) enum Node {
     /// Entries, each a key's slot and a value, in any order and repeated.
     Map(Vec<(Atom, Node)>),
-    /// Items, in order.
+    /// Items in order, of a tuple.
+    Tuple(Vec<Node>),
+    /// Items in order, of a list.
     List(Vec<Node>),
     /// Members, in any order and repeated.
     Set(Vec<Node>),
@@ -141,7 +143,7 @@ impl Node {
         match self {
             Node::Slot(_) => 0,
             Node::Map(entries) => 1 + entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
-            Node::List(items) | Node::Set(items) => {
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
                 1 + items.iter().map(Node::depth).max().unwrap_or(0)
             }
         }
@@ -158,7 +160,7 @@ impl Node {
                     value.tokens(visit);
                 }
             }
-            Node::List(items) | Node::Set(items) => {
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
                 items.iter().for_each(|item| item.tokens(visit))
             }
             Node::Slot(bytes) => visit(bytes),
@@ -166,7 +168,7 @@ impl Node {
     }
 }
 
-/// The canonical bytes of `node`, a map, a list or a set, refusing one nested
+/// The canonical bytes of `node`, a map, a tuple, a list or a set, refusing one nested
 /// deeper than [`MAX_DEPTH`].
 pub(super) fn canonical(node: &Node) -> Result<Vec<u8>, CompositeError> {
     if node.depth() > MAX_DEPTH {
@@ -275,14 +277,18 @@ impl<'a, U: Iterator<Item = usize>> Writer<'a, U> {
             .expect("a use for every key and scalar the node holds")
     }
 
-    /// A map's, a list's or a set's sequence. Its items are written
+    /// A map's, a tuple's, a list's or a set's sequence. Its items are written
     /// where it starts, each as it is reached; a map's and a set's are
     /// then put in order, each once; and its head is put before them.
     fn body(&mut self, node: &'a Node) {
         let start = self.out.len();
         let first = self.parts.len();
         let kind = match node {
-            Node::Slot(_) => unreachable!("a composite is a map, a list or a set"),
+            Node::Slot(_) => unreachable!("a composite is a map, a tuple, a list or a set"),
+            Node::Tuple(items) => {
+                self.items(items);
+                TUPLE
+            }
             Node::List(items) => {
                 self.items(items);
                 LIST

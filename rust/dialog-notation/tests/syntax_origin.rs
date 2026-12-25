@@ -493,7 +493,8 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
         "(induce {:when #{(?f :app/name ?n)} :assert #{(?f :app/origin* ?n)}})",
     ] {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+        let checked = check(&analyzer, &format!("{claims}\n{text}"));
+        analyzer.applied(&checked);
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(
@@ -511,9 +512,9 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
         );
     }
     // A read of it is taken.
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{claims}\n(select (?f :app/origin* ?origin))"),
     );
     assert!(
@@ -541,7 +542,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     };
     for text in [select(""), deduce("")] {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{claims}{text}"));
+        let checked = check(&analyzer, &format!("{claims}{text}"));
+        analyzer.applied(&checked);
         assert!(
             checked.refusals().next().is_none(),
             "{text}: {:?}",
@@ -551,7 +553,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     // In a rule the fact is refused by what a fact says.
     let mut analyzer = Analyzer::new()?;
     let text = deduce(" :by ?rule");
-    let checked = check(&mut analyzer, &format!("{claims}{text}"));
+    let checked = check(&analyzer, &format!("{claims}{text}"));
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(
@@ -569,7 +572,8 @@ fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     // A `select` of it selects nothing the notation knows.
     let mut analyzer = Analyzer::new()?;
     let text = select(" :by ?rule");
-    let checked = check(&mut analyzer, &format!("{claims}{text}"));
+    let checked = check(&analyzer, &format!("{claims}{text}"));
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(
@@ -698,7 +702,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         ),
     ] {
         let mut analyzer = Analyzer::new()?;
-        let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+        let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+        analyzer.applied(&checked);
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(
@@ -715,7 +720,8 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
         assert!(checked.origin().is_empty(), "{text}: no row is given");
         // The analyzer kept nothing of it: the form the rule would have
         // expanded is still one nothing says the meaning of.
-        let after = check(&mut analyzer, "(select (?t :todo/overdue ?o))");
+        let after = check(&analyzer, "(select (?t :todo/overdue ?o))");
+        analyzer.applied(&after);
         assert!(after.refusals().next().is_some(), "{text}");
     }
     Ok(())
@@ -864,7 +870,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     let text = format!("{claims}\n{OVERDUE}\n(app/overdue todo:1)");
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     assert_eq!(
         shown(checked.origin()),
         BTreeSet::from([row("(todo:1 :todo/overdue true)", &told[0])]),
@@ -886,7 +893,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     );
     let told = Rules::read(both)?.told().to_vec();
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     let [warning] = checked.diagnostics() else {
         bail!("one warning and no refusal: {:?}", checked.diagnostics());
     };
@@ -915,7 +923,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 
     // A text with no rule about syntax has no row.
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, claims, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, claims, &operator).await?;
+    analyzer.applied(&checked);
     assert!(checked.origin().is_empty());
     Ok(())
 }
@@ -1244,8 +1253,7 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
   (?f :syntax/form `(app/overdue ?t))
   (?f :app/b* ?made))
 (app/overdue todo:1)"#;
-    let checked =
-        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&Analyzer::new()?, text, &operator).await?;
     let said: Vec<&str> = checked
         .diagnostics()
         .iter()
@@ -1422,24 +1430,26 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
     Ok(())
 }
 
-/// Two rules that give one relation values of two types are refused where
-/// they are read, by their places, whatever the relation is claimed for:
-/// the engine types a relation once, and leaves out the second rule.
+/// Rules that give one relation values of two types are used together: each
+/// answers. On a circle of rules a relation has one type, so there they are
+/// refused where they are read, by the places of the ones that differ.
 #[dialog_common::test]
-fn two_rules_that_type_one_relation_apart_are_refused_where_they_are_read() -> Result<()> {
+fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Result<()> {
     let text = "(claim (:app/a* any) :demo.app/a)
+(claim (:app/b* any) :demo.app/b)
 (deduce (?f :app/a* 1) (?f :syntax/form `(app/overdue ?t)))
-(deduce (?f :app/a* 2) (?f :syntax/form `(app/overdue ?t)))
 (deduce (?f :app/a* \"one\") (?f :syntax/form `(app/overdue ?t)))
 (deduce (?f :syntax/warning* \"text\") (?f :app/a* \"one\"))";
+    let circle = format!(
+        "{text}
+(deduce (?f :app/b* ?x) (?f :app/a* ?x))
+(deduce (?f :app/a* ?x) (?f :app/b* ?x))"
+    );
     for eval in WAYS {
-        let read = Rules::read_by(text, eval);
+        Rules::read_by(text, eval).with_context(|| format!("{eval:?}"))?;
+        let read = Rules::read_by(&circle, eval);
         assert!(
-            matches!(
-                &read,
-                Err(Error::Together(places, _, why))
-                    if places == &[2, 3] && why.contains("different types")
-            ),
+            matches!(&read, Err(Error::Together(_, _, why)) if why.contains("different types")),
             "{eval:?}: {:?}",
             read.as_ref().map(|_| "read").map_err(ToString::to_string)
         );

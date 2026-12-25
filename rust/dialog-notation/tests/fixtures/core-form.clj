@@ -21,8 +21,8 @@
 ; Then, as in the other shape: writing and deducing, the two forms. A
 ; set has no first member for a pattern to name, so that a kind holds a
 ; fact is a premise over what its run took.
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :deduce #{... ?deduce} :when #{... ?premise} ... _}))
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
                    (?assert collection/member _)
                    (?deduce collection/member _)}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
@@ -31,8 +31,8 @@
                    (?f :syntax/expansion* `(deduce {:when   #{... ?premise}
                                     :assert #{... ?deduce}}))}
          :name   :do/both})
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :deduce #{... ?deduce} :when #{... ?premise} ... _}))
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
                    (?retract collection/member _)
                    (?deduce collection/member _)}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
@@ -43,15 +43,15 @@
          :name   :do/both-retracting})
 
 ; Deducing alone.
-(deduce {:when   #{(?f :syntax/form `(app/do {:deduce #{... ?deduce} :when #{... ?premise} ... _}))
+(deduce {:when   #{(?f :syntax/form `(app/do {:deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
                    (?deduce collection/member _)}
          :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
                                     :assert #{... ?deduce}}))}
          :name   :do/deduce})
 
 ; Writing alone.
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :when #{... ?premise} ... _}))}
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :when (option #{... ?premise}) ... _}))}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}

@@ -950,10 +950,89 @@ fn joinable() -> Changes {
     data
 }
 
+/// Two rules a peer wrote. `probe/climb` of an entity is itself plus one,
+/// a recursion that never ends once some entity holds one. `probe/height`
+/// of an entity whose `probe/kind` is `spin` is its `probe/climb`, so a
+/// read of the height of such an entity fails, and of another reads no
+/// recursion.
+fn climbing() -> Result<[DeductiveRule; 2]> {
+    let climb = |value: &str| {
+        json!({
+            "assert": { "with": {
+                "n": { "the": "probe/climb", "as": "integer:", "cardinality": "many" }
+            } },
+            "where": { "this": var("this"), "n": var(value) }
+        })
+    };
+    let deduced = |the: &str, value: &str| {
+        let mut with = json!({});
+        with[value] = json!({ "the": the, "as": "integer:", "cardinality": "many" });
+        json!({ "with": with })
+    };
+    Ok([
+        serde_json::from_value(json!({
+            "deduce": deduced("probe/climb", "next"),
+            "when": [
+                climb("n"),
+                {
+                    "assert": "math/sum",
+                    "where": { "of": var("n"), "with": 1, "is": var("next") }
+                }
+            ]
+        }))?,
+        serde_json::from_value(json!({
+            "deduce": deduced("probe/height", "height"),
+            "when": [
+                {
+                    "assert": { "with": { "kind": { "the": "probe/kind", "as": "text:" } } },
+                    "where": { "this": var("this"), "kind": "spin" }
+                },
+                climb("height")
+            ]
+        }))?,
+    ])
+}
+
+/// `id:d`, which climbs for ever, and `id:e`, whose `probe/height` is
+/// written, in the primary.
+fn climbers() -> Changes {
+    let mut changes = text("probe/kind", "id:d", "spin");
+    for (the, of) in [("probe/climb", "id:d"), ("probe/height", "id:e")] {
+        changes.associate(
+            the.parse().expect("a relation"),
+            entity(of),
+            Value::UnsignedInt(1),
+            Cardinality::Many,
+        );
+    }
+    changes
+}
+
+/// The read of `probe/height` of `?this` as `?value`.
+fn climbed_read() -> Json {
+    json!({
+        "assert": { "with": {
+            "value": { "the": "probe/height", "as": "integer:", "cardinality": "many" }
+        } },
+        "where": { "this": var("this"), "value": var("value") }
+    })
+}
+
+/// The head writing `log/climbed`.
+fn climbed_head() -> Json {
+    json!({ "with": { "value": { "the": "log/climbed", "as": "integer:" } } })
+}
+
+/// A rule copying each `probe/height` into `log/climbed`.
+fn climbed() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": climbed_head(),
+        "when": [climbed_read()]
+    }))?)
+}
+
 /// An evaluation error a peer's rule meets, here
-/// `EvaluationError::UnorderedLayers` (its body binds the layer of a
-/// deduction whose premises name their own layers, citing facts of two
-/// session layers, which have no order),
+/// `EvaluationError::FixpointDivergence` (its body reads [`climbing`]),
 /// never fails the commit: the firing is set aside and reported, the
 /// commit lands with what it staged, the well-behaved rule derives, and
 /// the unrelated read answers as before. The rule's firing is evaluated
@@ -964,31 +1043,26 @@ async fn full_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let rule = joining()?;
+    let rule = climbed()?;
     let mut rules = Changes::new();
-    joined()?.assert(&mut rules);
+    for deduced in climbing()? {
+        deduced.assert(&mut rules);
+    }
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
     stack
         .transaction()
-        .assert(text_in("session:b", "probe/right", "id:d", "r"))
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    stack
-        .transaction()
-        .assert(text_in("session:a", "probe/left", "id:d", "l"))
+        .assert(climbers())
         .assert(ping("cmd:1", "doc:a"))
         .commit()
         .publish()
         .perform(session)
         .await?;
     assert_eq!(
-        held(&stack.session(&entity("session:a"))?, "probe/left"),
-        vec![format!("id:d {:?}", Value::String("l".into()))],
+        stored(&branch, session, "probe/climb").await?,
+        vec![format!("id:d {:?}", Value::UnsignedInt(1))],
         "what the commit staged lands"
     );
     assert_eq!(
@@ -996,55 +1070,57 @@ async fn full_evaluation_scenario<S: PeerSpace>(
         vec![seen("cmd:1", "doc:a")]
     );
     assert_eq!(
-        stored(&branch, session, "log/joined").await?,
+        stored(&branch, session, "log/climbed").await?,
         Vec::<String>::new()
     );
     let said = reasons(&own(&stack), &rule.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("in full") && said[0].contains("no order"),
+        said[0].contains("in full") && said[0].contains("did not converge"),
         "{said:?}"
     );
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
 
-/// A rule copying, for each ping, the `probe/joined` of its target into
-/// `log/joined`, with the layer the deduction lies in. A commit touching
-/// only pings fires it seeded, one ping at a time.
-fn joining_pinged() -> Result<InductiveRule> {
+/// A rule copying, for each ping, the `probe/height` of its target into
+/// `log/climbed`. A commit touching only pings fires it seeded, one ping
+/// at a time.
+fn climbed_pinged() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
-        "assert!": joined_head(),
+        "assert!": climbed_head(),
         "when": [
             {
                 "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
                 "where": { "this": var("cmd"), "target": var("this") }
             },
-            joined_read()?
+            climbed_read()
         ]
     }))?)
 }
 
 /// An evaluation error one seed of a firing meets sets aside that seed's
-/// matches alone: one commit pings two targets, one whose deduction cites
-/// facts of two session layers (`EvaluationError::UnorderedLayers` for a
-/// read binding its layer) and one whose deduction lies in the primary.
+/// matches alone: one commit pings two targets, one whose height climbs
+/// for ever (`EvaluationError::FixpointDivergence`) and one whose height is
+/// written.
 /// The second's match lands, the first's is reported, naming the row
 /// that seeded it, and the commit lands with both pings.
 async fn per_seed_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let rule = joining_pinged()?;
+    let rule = climbed_pinged()?;
     let mut rules = Changes::new();
-    joined()?.assert(&mut rules);
+    for deduced in climbing()? {
+        deduced.assert(&mut rules);
+    }
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
     stack
         .transaction()
-        .assert(joinable())
+        .assert(climbers())
         .commit()
         .publish()
         .perform(session)
@@ -1058,8 +1134,8 @@ async fn per_seed_evaluation_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     assert_eq!(
-        stored(&branch, session, "log/joined").await?,
-        vec![format!("id:e {:?}", Value::String("le".into()))],
+        stored(&branch, session, "log/climbed").await?,
+        vec![format!("id:e {:?}", Value::UnsignedInt(1))],
         "the good seed's match lands"
     );
     assert_eq!(
@@ -1069,21 +1145,28 @@ async fn per_seed_evaluation_scenario<S: PeerSpace>(
     let said = reasons(&own(&stack), &rule.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("cmd:1") && said[0].contains("no order") && !said[0].contains("cmd:2"),
+        said[0].contains("cmd:1")
+            && said[0].contains("did not converge")
+            && !said[0].contains("cmd:2"),
         "{said:?}"
     );
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
 
-/// A peer's deduction of `log/mark` of an entity: the layer its
-/// `probe/joined` lies in.
+/// A peer's deduction of `log/mark` of an entity, a command that pinged
+/// it, where it has a `probe/height`.
 fn marked() -> Result<DeductiveRule> {
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
-        "deduce": { "with": { "where": { "the": "log/mark", "as": "Entity" } } },
-        "when": [joined_read()?]
-    }))?;
-    Ok(descriptor.compile()?)
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "cmd": { "the": "log/mark", "as": "Entity" } } },
+        "when": [
+            climbed_read(),
+            {
+                "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+                "where": { "this": var("cmd"), "target": var("this") }
+            }
+        ]
+    }))?)
 }
 
 /// A rule marking each pinged target with the command, under `last`.
@@ -1101,16 +1184,17 @@ fn marking() -> Result<InductiveRule> {
 
 /// A head of cardinality one elects the claim it succeeds among what the
 /// rules deriving its cell derive: an evaluation error one of them raises
-/// for one target (a deduction binding the layer of one citing two
-/// session layers) sets aside
-/// that match alone, and the other target's mark lands.
+/// for one target (one whose height climbs for ever) sets aside that match
+/// alone, and the other target's mark lands.
 async fn succession_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     let rule = marking()?;
     let mut rules = Changes::new();
-    joined()?.assert(&mut rules);
+    for deduced in climbing()? {
+        deduced.assert(&mut rules);
+    }
     marked()?.assert(&mut rules);
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
@@ -1118,7 +1202,7 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     let stack = branch.stack().perform(session).await?;
     stack
         .transaction()
-        .assert(joinable())
+        .assert(climbers())
         .commit()
         .publish()
         .perform(session)
@@ -1143,9 +1227,112 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     let said = reasons(&own(&stack), &rule.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("succession") && said[0].contains("no order"),
+        said[0].contains("succession") && said[0].contains("did not converge"),
         "{said:?}"
     );
+    assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
+    Ok(())
+}
+
+/// A rule copying, for each ping, the `probe/joined` of its target into
+/// `log/pinged`, with the layer the deduction lies in: fired seeded, as
+/// [`climbed_pinged`] is.
+fn joining_pinged() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": {
+            "value": { "the": "log/pinged", "as": "text:" },
+            "where": { "the": "log/pinged-in", "as": "Entity" }
+        } },
+        "when": [
+            {
+                "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+                "where": { "this": var("cmd"), "target": var("this") }
+            },
+            joined_read()?
+        ]
+    }))?)
+}
+
+/// A peer's deduction of `log/mark` of an entity: the layer its
+/// `probe/joined` lies in.
+fn placing() -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "where": { "the": "log/mark", "as": "Entity" } } },
+        "when": [joined_read()?]
+    }))?)
+}
+
+/// A deduction citing facts of two session layers, which have no order,
+/// lies in no one layer, so a peer's rule binding its layer reads no row
+/// of it, and every other row it reads (#1139): the commit lands, `id:e`,
+/// joined in the primary, is copied by a rule fired in full and by one
+/// fired seeded, and each target's mark is written though the election of
+/// the claim it succeeds reads the same deduction. What was left out is
+/// reported once, of the rule that deduced it, under
+/// `dialog.rule/set-aside`, naming the two layers; nothing is said of the
+/// rules that read it, which fired.
+async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (deduced, full, seeded, mark) = (joined()?, joining()?, joining_pinged()?, marking()?);
+    let mut rules = Changes::new();
+    deduced.clone().assert(&mut rules);
+    placing()?.assert(&mut rules);
+    full.clone().assert(&mut rules);
+    mark.clone().assert(&mut rules);
+    let branch = planted(session, peer, rules).await?;
+    let unrelated = stored(&branch, session, "doc/note").await?;
+    let stack = branch.stack().perform(session).await?;
+    let reported = |stack: &Stack| -> Result<()> {
+        let said = reasons(&own(stack), &deduced.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("probe/joined")
+                && said[0].contains("session:a and session:b, which have no order"),
+            "{said:?}"
+        );
+        for rule in [&full, &seeded, &mark] {
+            assert_eq!(reasons(&own(stack), &rule.this()), Vec::<String>::new());
+        }
+        Ok(())
+    };
+    stack
+        .transaction()
+        .assert(joinable())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let copied = vec![format!("id:e {:?}", Value::String("le".into()))];
+    assert_eq!(stored(&branch, session, "log/joined").await?, copied);
+    reported(&stack)?;
+
+    // Installed with nothing pinged, it copies nothing until a ping seeds
+    // it.
+    stack
+        .transaction()
+        .assert(seeded.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    stack
+        .transaction()
+        .assert(ping("cmd:1", "id:d"))
+        .assert(ping("cmd:2", "id:e"))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(stored(&branch, session, "log/pinged").await?, copied);
+    assert_eq!(
+        stored(&branch, session, "log/mark").await?,
+        vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")],
+        "each target's mark lands"
+    );
+    assert_eq!(
+        stored(&branch, session, "log/seen").await?,
+        vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]
+    );
+    reported(&stack)?;
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
@@ -1359,6 +1546,14 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 succession_evaluation_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_leaves_out_and_reports_a_deduction_in_no_one_layer()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                unplaced_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

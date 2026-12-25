@@ -92,7 +92,7 @@ where
         S: Clone,
     {
         Self {
-            records: dialog_search_tree::Cache::new(),
+            records: dialog_search_tree::Cache::deferred(dialog_search_tree::CACHE_CAPACITY),
             tree,
             store: store.clone(),
             storage: store,

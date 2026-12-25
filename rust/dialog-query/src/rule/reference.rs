@@ -33,8 +33,9 @@
 //! slots, so the fields that share an unbound slot, and so read in one
 //! layer, share a key. A head field's variable layer is the head's
 //! variable, labelled with the body's. A field that names no layer is keyed as
-//! it always was, so a rule naming none keeps its identity. An attribute
-//! premise writes its layer in its wire form, under `in`, and so always
+//! it always was, so a rule naming none keeps its identity. The concept a
+//! field conforms to is read too, so the layers it names are beside its
+//! reference, under `conforms`. An attribute premise writes its layer in its wire form, under `in`, and so always
 //! had it in its reference.
 
 use crate::rule::canonical::Label;
@@ -50,8 +51,10 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
-use crate::identity::{NULL, RULE, field};
+use crate::corpus::Type as ValueType;
+use crate::identity::{NULL, RULE, field, type_name};
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -171,11 +174,8 @@ pub(crate) fn writes_rule(
             Type::SET.set(needs.iter().map(|need| text(need)).collect::<Vec<_>>()),
         ));
     }
-    // So is what it is called and what fires it, where it is written
-    // with them: a rule written without them has the reference it had.
-    if let Some(name) = &label.name {
-        entries.push((text("name"), text(name)));
-    }
+    // So is what fires it, where it is written with a trigger: a rule
+    // written without one has the reference it had.
     if let Some(trigger) = &label.trigger {
         entries.push((text("trigger"), text(trigger)));
     }
@@ -229,7 +229,7 @@ fn head_reference(conclusion: &ConceptDescriptor) -> Option<Reference> {
                 Some(layer) => Some(wire_reference(layer)?),
                 None => None,
             };
-            Some((field_reference(field, layer), text(name)))
+            Some((field_reference(field, layer)?, text(name)))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(Type::MAP.map([
@@ -295,12 +295,17 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
             if read.optional {
                 head.push((text("optional"), field::TRUE));
             }
+            // The read's parameters are what is renamed, so they leave out
+            // a `deduced` that is no variable.
+            if let Term::Constant(_) = &read.deduced {
+                head.push((text("deduced"), term_reference(&Term::from(&read.deduced))?));
+            }
             ("read", Type::MAP.map(head))
         }
         Shaped::Formula(cells) => ("formula", text(cells.formula().name())),
     };
     let parameters = shaped.parameters();
-    let terms = parameters
+    let mut terms = parameters
         .iter()
         .map(|(name, term)| {
             let reference = match parameters.shape(name) {
@@ -310,6 +315,17 @@ fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
             Some((text(name), reference))
         })
         .collect::<Option<Vec<_>>>()?;
+    // A read lists `deduced` among its parameters only where it is a
+    // variable. Written out, `true` or `false`, it says which facts are
+    // read, so it is part of the rule as it is of a read of no pattern.
+    if let Shaped::Read(read) = shaped
+        && read.deduced.is_constant()
+    {
+        terms.push((
+            text("deduced"),
+            term_reference(&Term::<Any>::from(&read.deduced))?,
+        ));
+    }
     Some(Type::MAP.map([
         (text("shaped"), text(kind)),
         (text("assert"), head),
@@ -359,7 +375,11 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
             Type::MAP.map(shape)
         }
         Pattern::List(list) => {
-            let mut shape = vec![(text("list:"), parts(list.items())?)];
+            let kind = match list.is_tuple() {
+                true => "list:",
+                false => "composite-list:",
+            };
+            let mut shape = vec![(text(kind), parts(list.items())?)];
             // A run that is a pattern is named by the pattern, in
             // place of the blank that stands for what it takes.
             match list.each() {
@@ -457,7 +477,7 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
             None if layer.is_some() => blank()?,
             None => continue,
         };
-        bindings.push((field_reference(field, layer), binding));
+        bindings.push((field_reference(field, layer)?, binding));
     }
     for name in query.terms.keys() {
         if !named.contains(name.as_str())
@@ -524,7 +544,7 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
         slots
             .entry(slot)
             .or_default()
-            .push((field_reference(field, None), binding));
+            .push((field_reference(field, None)?, binding));
     }
     let mut slots: Vec<(Vec<(Reference, Reference)>, &str)> = slots
         .into_iter()
@@ -573,7 +593,7 @@ fn layer_reference(
     // it is said by the field it names, never by its own name.
     let reference = match field_parameter(query, slot) {
         Some((target, keyed)) => {
-            let mut parts = vec![field::IN, text("field"), field_reference(target, None)];
+            let mut parts = vec![field::IN, text("field"), field_reference(target, None)?];
             if keyed {
                 parts.push(text("key"));
             }
@@ -617,19 +637,61 @@ fn field_parameter<'q>(
 
 /// A concept field, as a binding's key: its attribute's reference and its
 /// options, which together say what the field reads, with the layer it
-/// reads or writes in under `in` when it names one.
-fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> Reference {
+/// reads or writes in under `in` when it names one. `None` when a layer it
+/// names has no wire form.
+fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> Option<Reference> {
     let mut options = Vec::new();
     if field.is_optional() {
         options.push((field::OPTIONAL, field::TRUE));
     }
     if let Some(target) = field.conforms() {
-        options.push((field::CONFORMS, target.reference()));
+        options.push((field::CONFORMS, conformed_reference(target)?));
     }
     if let Some(layer) = layer {
         options.push((field::IN, layer));
     }
-    Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)])
+    Some(Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)]))
+}
+
+/// The concept a field's value conforms to: its reference, and, where it
+/// or a concept it conforms to names a layer, beside it the set of its
+/// fields that do, each with the layer. A concept's own reference holds no
+/// layer, and which one it is read in is part of the rule that reads it.
+///
+/// It is read by its entity alone, so it is a premise that binds nothing,
+/// and a variable layer it names is a slot left unbound, one named like a
+/// field of it among them: the rule is spelled so before it is read here
+/// (`unjoined` in [`canonical`](crate::rule::canonical)).
+///
+/// Two bodies can share a reference where a concept reads one attribute
+/// twice and one of the reads names no layer: the fields are a set, and the
+/// concept's own reference counts no repeat. They read the same facts.
+fn conformed_reference(target: &ConceptDescriptor) -> Option<Reference> {
+    if !names_layer(target) {
+        return Some(target.reference());
+    }
+    let query = ConceptQuery {
+        terms: Parameters::new(),
+        predicate: target.clone(),
+    };
+    let collections = target.collections().map(|(name, _)| name).collect();
+    let slots = unbound_slots(&query, &collections)?;
+    let mut layered = Vec::new();
+    for (_, field) in target.with().iter() {
+        let layer = layer_reference(&query, field, &slots)?;
+        if layer.is_some() || field.conforms().is_some_and(names_layer) {
+            layered.push(field_reference(field, layer)?);
+        }
+    }
+    Some(Type::LIST.list([target.reference(), Type::SET.set(layered)]))
+}
+
+/// Whether a field of `concept`, or of a concept one conforms to, names
+/// the layer it is read in.
+fn names_layer(concept: &ConceptDescriptor) -> bool {
+    concept.with().iter().any(|(_, field)| {
+        field.descriptor().layer().is_some() || field.conforms().is_some_and(names_layer)
+    })
 }
 
 /// A blank term, as a binding of a field a premise does not bind.
@@ -684,7 +746,7 @@ impl Node {
                 Type::MAP.map(
                     entries
                         .iter()
-                        .map(|(key, value)| (key.reference(), value.reference())),
+                        .map(|(key, value)| (keyed(key, value), value.reference())),
                 )
             }
             Node::List(items) => Type::LIST.list(items.iter().map(Node::reference)),
@@ -694,6 +756,24 @@ impl Node {
             Node::Bytes(bytes) => Reference::hash(bytes),
             Node::Unit => NULL.reference_of(&[]),
         }
+    }
+}
+
+/// The reference of a map's `key`, over `value`. A tuple and a list, as a
+/// member of a type and as the tag of a constant, go by the names they are
+/// identified by (see [`type_name`]) and not by the wire's words.
+/// Nothing else a wire form holds writes `tuple` or `list` over an empty map.
+fn keyed(key: &Node, value: &Node) -> Reference {
+    let Node::Text(word) = key else {
+        return key.reference();
+    };
+    let member = matches!(value, Node::Map(entries) if entries.is_empty());
+    match word.as_str() {
+        "tuple" if member => text("list"),
+        "list" if member => text("composite-list"),
+        "composite:tuple" => text(&type_name(ValueType::Tuple)),
+        "composite:list" => text(&type_name(ValueType::List)),
+        word => text(word),
     }
 }
 
@@ -1741,6 +1821,47 @@ mod tests {
         assert_eq!(read(Some("control:")), read(Some("control:")));
     }
 
+    /// A read whose value is a pattern lists `deduced` among its
+    /// parameters only where it is a variable; written out, it is part
+    /// of its rule's identity all the same: left out, `true` and `false`
+    /// are three rules, and two alike are one.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_whether_a_pattern_read_asks_for_deduced_facts() {
+        use crate::proposition::shaped::{Read, Selected, Shaped};
+        use crate::{Cardinality, ConceptDescriptor, Pattern, Term, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |deduced: Term<bool>| {
+            let read = Shaped::read(Read {
+                the: Selected::Relation(Term::from(the!("probe.source/out"))),
+                cardinality: Cardinality::Many,
+                pick: None,
+                optional: false,
+                of: Term::<Entity>::var("this"),
+                is: Pattern::map([("map".to_string(), Term::<Any>::var("out"))])
+                    .expect("a map pattern"),
+                key: None,
+                cause: Term::blank(),
+                layer: Term::blank(),
+                deduced,
+            })
+            .expect("a read");
+            DeductiveRule::new(head.clone(), vec![Premise::Assert(read)])
+                .expect("the rule compiles")
+                .this()
+        };
+        let both = read(Term::blank());
+        let deduced = read(Term::from(true));
+        let written = read(Term::from(false));
+        assert_ne!(deduced, both, "fixing it to true is another rule");
+        assert_ne!(written, both, "fixing it to false is another rule");
+        assert_ne!(deduced, written, "true and false are two rules");
+        assert_eq!(read(Term::from(true)), deduced, "alike, one rule");
+        assert_eq!(read(Term::blank()), both, "alike, one rule");
+    }
+
     /// Whether an attribute premise asks for deduced facts is part of
     /// its rule's identity: a rule that fixes `deduced` is another rule
     /// than one that leaves it out, `true` another than `false`, and two
@@ -1786,6 +1907,300 @@ mod tests {
             both,
             "a variable nothing else reads is the blank"
         );
+    }
+
+    /// Every operand of a read whose value is a pattern, or that reads by
+    /// key, is part of its rule's identity: changing any one of them is
+    /// another rule, and the rule is read back as itself. A constant
+    /// `deduced` was left out, so two rules answering differently shared
+    /// an entity.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_every_operand_of_a_read_of_a_pattern() {
+        use crate::{ConceptDescriptor, Premise};
+        use serde_json::{Value as Json, json};
+        use std::collections::HashMap;
+        let head: ConceptDescriptor = serde_json::from_value(json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        // Binds what the head takes, whatever the read under test binds.
+        let bound = || -> Premise {
+            let read = serde_json::from_value::<Proposition>(json!({
+                "assert": { "the": { "symbol:": "probe/bound" }, "cardinality": "many" },
+                "where": {
+                    "of": { "?": { "name": "this" } },
+                    "is": { "?": { "name": "out" } },
+                },
+            }));
+            Premise::Assert(read.expect("a read"))
+        };
+        let pattern = |key: &str| json!({ "match": { "map": [[{ "text:": key }, { "?": { "name": "out" } }]] } });
+        let relation = json!({
+            "assert": { "the": { "symbol:": "probe.source/out" }, "cardinality": "one" },
+            "where": { "of": { "?": { "name": "this" } }, "is": pattern("a") },
+        });
+        let keyed = json!({
+            "assert": {
+                "the": { "domain": "probe.source", "keyed": "dictionary" },
+                "cardinality": "one",
+            },
+            "where": {
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "out" } },
+                "key": { "text:": "a" },
+            },
+        });
+        type Change = (&'static str, &'static str, Json);
+        let spelled: Vec<(&str, Json, Vec<Change>)> = vec![
+            (
+                "a pattern",
+                relation,
+                vec![
+                    ("assert", "the", json!({ "symbol:": "probe.source/other" })),
+                    ("assert", "cardinality", json!("many")),
+                    ("where", "of", json!({ "entity:": "id:one" })),
+                    ("where", "is", pattern("b")),
+                    ("where", "cause", json!({ "?": { "name": "out" } })),
+                    ("where", "in", json!({ "?": {} })),
+                    ("where", "in", json!({ "entity:": "memory:" })),
+                    ("where", "in", json!({ "?": { "name": "this" } })),
+                    ("where", "deduced", json!(true)),
+                    ("where", "deduced", json!(false)),
+                ],
+            ),
+            (
+                "an entry",
+                keyed,
+                vec![
+                    (
+                        "assert",
+                        "the",
+                        json!({ "domain": "probe.other", "keyed": "dictionary" }),
+                    ),
+                    ("assert", "cardinality", json!("many")),
+                    ("assert", "optional", json!(true)),
+                    ("where", "key", json!({ "text:": "b" })),
+                    ("where", "key", json!({ "?": {} })),
+                    ("where", "in", json!({ "?": {} })),
+                    ("where", "in", json!({ "entity:": "memory:" })),
+                    ("where", "deduced", json!(true)),
+                    ("where", "deduced", json!(false)),
+                ],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (what, plain, changes) in spelled {
+            let mut seen: HashMap<String, String> = HashMap::new();
+            let changed = changes.into_iter().map(|(part, slot, value)| {
+                let mut read = plain.clone();
+                read[part][slot] = value.clone();
+                (format!("{slot}: {value}"), read)
+            });
+            for (change, read) in [("as it is".to_string(), plain.clone())]
+                .into_iter()
+                .chain(changed)
+            {
+                let premise = match serde_json::from_value::<Proposition>(read) {
+                    Ok(read) => Premise::Assert(read),
+                    Err(error) => {
+                        wrong.push(format!("{what}, {change}: {error}"));
+                        continue;
+                    }
+                };
+                let rule = match DeductiveRule::new(head.clone(), vec![bound(), premise]) {
+                    Ok(rule) => rule,
+                    Err(error) => {
+                        wrong.push(format!("{what}, {change}: {error}"));
+                        continue;
+                    }
+                };
+                let entity = rule.this().to_string();
+                let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+                assert_eq!(back.this(), rule.this(), "{what}, {change}");
+                if let Some(other) = seen.insert(entity, change.clone()) {
+                    wrong.push(format!("{what}: `{change}` and `{other}` are one rule"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `probe/out(this) = o`, for the target `o` of `this`, where the target
+    /// conforms to `conforms`.
+    fn conforming(conforms: serde_json::Value) -> DeductiveRule {
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "o": { "the": "probe/out", "as": "entity:" } } },
+            "when": [{
+                "assert": { "with": { "target": {
+                    "the": "cmd.ping/target", "as": "entity:", "conforms": conforms
+                } } },
+                "where": { "this": var("this"), "target": var("o") }
+            }]
+        }))
+        .expect("descriptor parses");
+        descriptor.compile().expect("rule compiles")
+    }
+
+    /// The layer a concept is read in is part of the rule where a field's
+    /// value conforms to the concept too, at any depth: five such rules
+    /// shared one entity. Which of its fields share a layer the rule leaves
+    /// unbound is part of it, and what that layer is called is not.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_the_layer_a_conformed_concept_reads() {
+        use serde_json::{Value as Json, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let concept = |title: Option<Json>, body: Option<Json>| {
+            let field = |the: &str, layer: Option<Json>| {
+                let mut field = json!({ "the": the, "as": "text:" });
+                if let Some(layer) = layer {
+                    field["in"] = layer;
+                }
+                field
+            };
+            json!({ "with": {
+                "title": field("doc/title", title), "body": field("doc/body", body)
+            } })
+        };
+        let nested = |layer: Option<&str>| {
+            json!({ "with": { "owner": {
+                "the": "doc/owner", "as": "entity:",
+                "conforms": concept(layer.map(Json::from), None),
+            } } })
+        };
+        let spelled = [
+            ("none", concept(None, None)),
+            ("memory", concept(Some("memory:".into()), None)),
+            ("session", concept(Some("session:tab".into()), None)),
+            ("channel", concept(Some("channel:mail".into()), None)),
+            ("memory, body", concept(None, Some("memory:".into()))),
+            ("one variable", concept(Some(var("a")), Some(var("a")))),
+            ("two variables", concept(Some(var("a")), Some(var("b")))),
+            ("nested, none", nested(None)),
+            ("nested, memory", nested(Some("memory:"))),
+            ("nested, session", nested(Some("session:tab"))),
+        ];
+        let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+        for (what, conforms) in spelled {
+            let rule = conforming(conforms);
+            let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+            assert_eq!(back.this(), rule.this(), "{what}: reads back as itself");
+            let other = seen.insert(rule.this().to_string(), what);
+            assert_eq!(other, None, "{what}: one rule with another");
+        }
+        // The same command read by an inductive rule, its target checked in
+        // two layers.
+        let induced = |layer: &str| {
+            let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
+                "assert!": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+                "when": [{
+                    "assert": { "with": { "target": {
+                        "the": "cmd.ping/target", "as": "entity:", "in": "channel:",
+                        "conforms": concept(Some(layer.into()), None)
+                    } } },
+                    "where": { "this": var("this"), "target": var("seen") }
+                }]
+            }))
+            .expect("descriptor parses");
+            descriptor.compile().expect("rule compiles").this()
+        };
+        assert_ne!(induced("memory:"), induced("session:tab"));
+        assert_eq!(
+            conforming(concept(Some(var("a")), Some(var("a")))).this(),
+            conforming(concept(Some(var("z")), Some(var("z")))).this(),
+            "what an unbound layer is called is no part of the rule"
+        );
+    }
+
+    /// A layer variable of a conformed concept that is named like a field of
+    /// it, or `this`, is a layer of its own, as it is in a premise. It was
+    /// read as the field's value and said by the field it names, without
+    /// that field's layer, so two rules with two bodies shared an entity and
+    /// answered by which was installed first.
+    #[dialog_common::test]
+    fn it_reads_a_layer_named_like_a_field_of_a_conformed_concept_as_its_own() {
+        use serde_json::{Value as Json, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let field = |the: &str, layer: Json| json!({ "the": the, "as": "entity:", "in": layer });
+        let (one, two) = (Json::from("session:one"), Json::from("session:two"));
+        let nested = |target: Json| {
+            json!({ "with": { "owner": {
+                "the": "doc/owner", "as": "entity:", "conforms": target
+            } } })
+        };
+        let fixed = |layer: &str| {
+            json!({ "with": {
+                "a": field("x/a", one.clone()), "b": field("x/a", two.clone()),
+                "c": field("x/b", var(layer)),
+            } })
+        };
+        let four = |last: &str| {
+            json!({ "with": {
+                "a": field("x/a", var("s")), "b": field("x/a", var("t")),
+                "c": field("x/b", var("a")), "d": field("x/c", var(last)),
+            } })
+        };
+        let pair = |a: &str, b: &str| json!({ "with": { "a": field("x/a", var(a)), "b": field("x/a", var(b)) } });
+        // Each is one rule, with one body, whatever its layers are called.
+        for spelled in [
+            vec![fixed("a"), fixed("b"), fixed("this"), fixed("s")],
+            vec![pair("a", "b"), pair("b", "a"), pair("s", "t")],
+            vec![four("b"), four("s2"), four("d")],
+            vec![nested(fixed("a")), nested(fixed("b")), nested(fixed("s"))],
+        ] {
+            let rules: Vec<_> = spelled.into_iter().map(conforming).collect();
+            for rule in &rules {
+                assert_eq!(rule.this(), rules[0].this());
+                assert_eq!(rule.encode(), rules[0].encode());
+                let back = DeductiveRule::decode(&rule.encode()).expect("reads back");
+                assert_eq!(back.this(), rule.this());
+            }
+        }
+        // Which fields share a layer is part of the rule still.
+        assert_ne!(
+            conforming(pair("a", "a")).this(),
+            conforming(pair("a", "b")).this()
+        );
+        assert_ne!(conforming(four("a")).this(), conforming(four("b")).this());
+    }
+
+    /// What a conformed concept calls its fields is no part of a rule, nor
+    /// of how its variables are numbered.
+    #[dialog_common::test]
+    fn it_identifies_one_rule_however_a_conformed_concept_names_its_fields() {
+        use serde_json::json;
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let rule = |names: [&str; 2]| {
+            let read = |the: &str, name: &str, of: &str, is: &str| {
+                json!({
+                    "assert": { "with": { "target": {
+                        "the": the, "as": "entity:",
+                        "conforms": { "with": { name: { "the": "doc/title", "as": "text:" } } }
+                    } } },
+                    "where": { "this": var(of), "target": var(is) }
+                })
+            };
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": { "o": { "the": "probe/out", "as": "entity:" } } },
+                "when": [
+                    read("cmd/a", names[0], "this", "x"),
+                    read("cmd/b", names[1], "x", "y"),
+                    read("cmd/c", names[0], "y", "z"),
+                    read("cmd/d", names[1], "z", "o"),
+                ]
+            }))
+            .expect("descriptor parses");
+            descriptor.compile().expect("rule compiles")
+        };
+        let first = rule(["title", "title"]);
+        for names in [
+            ["name", "name"],
+            ["a", "b"],
+            ["zz", "q"],
+            ["label", "title"],
+        ] {
+            assert_eq!(rule(names).this(), first.this(), "{names:?}");
+        }
     }
 
     /// Captured when a rule's head became a set of writes. At e0c35af,

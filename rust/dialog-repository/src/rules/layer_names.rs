@@ -629,7 +629,8 @@ fn equated(terms: &mut Map<String, Json>, pair: &mut dyn FnMut(&mut Json, &mut J
 enum Context {
     /// Where a parameter stands: a term, or a pattern under `match`.
     Parameter,
-    /// Inside a pattern: `{"list": ..}` or `{"map": ..}` with no `match`.
+    /// Inside a pattern: `{"tuple": ..}`, `{"list": ..}` or `{"map": ..}`
+    /// with no `match`.
     Pattern,
     /// An item or a value of a constant map or list.
     Value,
@@ -638,7 +639,8 @@ enum Context {
 /// A term taken apart as far as it is a map or a list.
 enum Shape<'a> {
     Leaf(&'a mut Json),
-    List(Vec<Shape<'a>>),
+    /// A tuple's items, or a list's, by the key they are written under.
+    Items(&'static str, Vec<Shape<'a>>),
     Map(Vec<(Option<Value>, Shape<'a>)>),
 }
 
@@ -669,20 +671,19 @@ fn shape(term: &mut Json, context: Context) -> Shape<'_> {
     }
 }
 
-/// The items or entries `body`, `{"list": [..]}` or `{"map": [[k, v],
-/// ..]}`, holds, each read where `within` says; anything else a leaf.
+/// The items or entries `body`, `{"tuple": [..]}`, `{"list": [..]}` or
+/// `{"map": [[k, v], ..]}`, holds, each read where `within` says; anything else a leaf.
 fn parts(body: &mut Json, within: Context) -> Shape<'_> {
-    let list = body.get("list").is_some_and(Json::is_array);
-    let key = match (list, body.get("map").is_some_and(Json::is_array)) {
-        (true, _) => "list",
-        (false, true) => "map",
-        (false, false) => return Shape::Leaf(body),
+    let written = |key: &&str| body.get(*key).is_some_and(Json::is_array);
+    let Some(key) = ["tuple", "list", "map"].into_iter().find(written) else {
+        return Shape::Leaf(body);
     };
     let Some(Json::Array(items)) = body.get_mut(key) else {
-        return Shape::List(Vec::new());
+        return Shape::Map(Vec::new());
     };
-    if list {
-        return Shape::List(items.iter_mut().map(|item| shape(item, within)).collect());
+    if key != "map" {
+        let items = items.iter_mut().map(|item| shape(item, within)).collect();
+        return Shape::Items(key, items);
     }
     Shape::Map(
         items
@@ -702,7 +703,7 @@ fn parts(body: &mut Json, within: Context) -> Shape<'_> {
 fn unify(this: Shape<'_>, is: Shape<'_>, pair: &mut dyn FnMut(&mut Json, &mut Json)) {
     match (this, is) {
         (Shape::Leaf(this), Shape::Leaf(is)) => pair(this, is),
-        (Shape::List(these), Shape::List(those)) => {
+        (Shape::Items(this, these), Shape::Items(is, those)) if this == is => {
             for (this, is) in these.into_iter().zip(those) {
                 unify(this, is, pair);
             }
@@ -1246,7 +1247,8 @@ enum Part<'a> {
     Variable(&'a str),
     Constant(Cow<'a, Value>),
     Blank,
-    List(Vec<Part<'a>>),
+    /// The items of a tuple or of a list, whichever the kind is.
+    Items(CompositeKind, Vec<Part<'a>>),
     Map(Vec<(Value, Part<'a>)>),
 }
 
@@ -1257,7 +1259,7 @@ fn part(pattern: &Pattern) -> Part<'_> {
             Term::Constant(value) => Part::Constant(Cow::Borrowed(value)),
             variable => variable.name().map_or(Part::Blank, Part::Variable),
         },
-        Pattern::List(list) => Part::List(list.items().iter().map(part).collect()),
+        Pattern::List(list) => Part::Items(list.kind(), list.items().iter().map(part).collect()),
         Pattern::Map(map) => Part::Map(
             map.entries()
                 .iter()
@@ -1281,7 +1283,9 @@ fn composite_part(composite: &Composite) -> Part<'static> {
         value => Part::Constant(Cow::Owned(value)),
     };
     match composite.kind() {
-        CompositeKind::List => Part::List(composite.items().map(value).collect()),
+        kind @ (CompositeKind::Tuple | CompositeKind::List) => {
+            Part::Items(kind, composite.items().map(value).collect())
+        }
         // A set has no place a member stands at to unify by: it is one
         // constant.
         CompositeKind::Set => Part::Constant(Cow::Owned(Value::Composite(composite.clone()))),
@@ -1297,7 +1301,7 @@ fn composite_part(composite: &Composite) -> Part<'static> {
 /// [`unify`] over compiled sides.
 fn compiled_unify<'a>(this: Part<'a>, is: Part<'a>, pair: &mut dyn FnMut(&Part<'a>, &Part<'a>)) {
     match (this, is) {
-        (Part::List(these), Part::List(those)) => {
+        (Part::Items(this, these), Part::Items(is, those)) if this == is => {
             for (this, is) in these.into_iter().zip(those) {
                 compiled_unify(this, is, pair);
             }
@@ -1313,7 +1317,7 @@ fn compiled_unify<'a>(this: Part<'a>, is: Part<'a>, pair: &mut dyn FnMut(&Part<'
                 }
             }
         }
-        (Part::List(_) | Part::Map(_), _) | (_, Part::List(_) | Part::Map(_)) => {}
+        (Part::Items(..) | Part::Map(_), _) | (_, Part::Items(..) | Part::Map(_)) => {}
         (this, is) => pair(&this, &is),
     }
 }
@@ -1446,8 +1450,8 @@ mod tests {
                         { "assert": "==", "where": { "this": var("at"), "is": var("alias") } },
                         { "assert": "==", "where": { "this": var("alias"), "is": "aliased:x" } },
                         { "assert": "==", "where": {
-                            "this": { "match": { "list": [ var("at") ] } },
-                            "is": { "match": { "list": [ { "entity:": "listed:x" } ] } }
+                            "this": { "match": { "tuple": [ var("at") ] } },
+                            "is": { "match": { "tuple": [ { "entity:": "listed:x" } ] } }
                         } }
                     ]
                 }),
@@ -1806,8 +1810,8 @@ mod tests {
                 { "assert": "==", "where": { "this": var("dest"), "is": var("alias") } },
                 { "assert": "==", "where": { "this": var("alias"), "is": "aliased:" } },
                 { "assert": "==", "where": {
-                    "this": { "match": { "list": [ var("dest"), { "map": [[ { "text:": "k" }, var("read") ]] } ] } },
-                    "is": { "match": { "list": [ { "entity:": "listed:" }, { "map": [[ { "text:": "k" }, { "entity:": "mapped:" } ]] } ] } }
+                    "this": { "match": { "tuple": [ var("dest"), { "map": [[ { "text:": "k" }, var("read") ]] } ] } },
+                    "is": { "match": { "tuple": [ { "entity:": "listed:" }, { "map": [[ { "text:": "k" }, { "entity:": "mapped:" } ]] } ] } }
                 } },
                 { "assert": "coalesce", "where": { "source": var("o"), "fallback": "fallback:", "is": var("dest") } },
                 { "assert": "starts-with", "where": { "of": var("read"), "prefix": "prefix:" } },

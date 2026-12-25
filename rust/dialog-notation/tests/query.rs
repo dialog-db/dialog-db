@@ -106,10 +106,11 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
 }
 
 /// A set of constants is stored as a set, and is found and answered as
-/// one whatever order it is written in. A set with a variable among its
-/// members is a pattern where it is matched, which parts the members of
-/// the set it meets, whichever part is written first; one whose parts
-/// do not say which of them holds a member is refused. Where a rule
+/// one whatever order it is written in. A set with a part after `...` is
+/// a pattern where it is matched, which parts the members of the set it
+/// meets, whichever part is written first; one that takes a member by a
+/// variable without `...` is refused, and so is one whose parts do not
+/// say which of them holds a member. Where a rule
 /// concludes a set with a variable among its members, it concludes the
 /// set of what they are.
 #[dialog_common::test]
@@ -126,15 +127,18 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         report(&mut notebook, "(select (?e :s/v #{1 5}))").await?,
         vec!["(s:1 :s/v #{1 5})"]
     );
-    for text in ["(select (?e :s/v #{?a 5}))", "(select (?e :s/v #{5 ?a}))"] {
+    for text in [
+        "(select (?e :s/v #{... ?a 5}))",
+        "(select (?e :s/v #{5 ... ?a}))",
+    ] {
         assert_eq!(
             report(&mut notebook, text).await?,
             vec!["(s:1 :s/v #{1 5})"],
             "{text}"
         );
     }
-    // No member of the set is 6, and the pattern says no other.
-    for text in ["(select (?e :s/v #{?a 6}))", "(select (?e :s/v #{?a}))"] {
+    // No member of the set is 6, and a set of 5 alone is another set.
+    for text in ["(select (?e :s/v #{... ?a 6}))", "(select (?e :s/v #{5}))"] {
         assert_eq!(
             report(&mut notebook, text).await?,
             Vec::<String>::new(),
@@ -142,15 +146,17 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         );
     }
     for text in [
-        "(select (?e :s/v #{?a ?b}))",
+        "(select (?e :s/v #{?a}))",
+        "(select (?e :s/v #{?a 5}))",
         "(select (?e :s/v #{?a ... ?b}))",
+        "(select (?e :s/v #{... ?a ... ?b}))",
     ] {
         assert!(
             matches!(
                 refused(&mut notebook, text).await,
                 Error::SetPattern(
                     _,
-                    SetPatternError::EqualSpecificity { .. } | SetPatternError::PartAndRun { .. }
+                    SetPatternError::EqualSpecificity { .. } | SetPatternError::VariablePart { .. }
                 )
             ),
             "{text}"
@@ -188,8 +194,8 @@ struct Watched {
 
 impl Watched {
     fn of(notebook: &Notebook, definitions: &str, select: &str) -> Result<Self> {
-        let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = dialog_notation::check(&mut analyzer, &format!("{definitions}\n{select}"));
+        let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = dialog_notation::check(&analyzer, &format!("{definitions}\n{select}"));
         let subscription = checked
             .steps()
             .iter()

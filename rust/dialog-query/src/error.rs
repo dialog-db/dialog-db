@@ -8,9 +8,11 @@ use std::fmt;
 use crate::attribute::Keyed;
 use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
 pub use crate::environment::Environment;
+use crate::premise::Premise;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
+use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
 use crate::selective::Selective;
 use crate::term::Term;
@@ -400,6 +402,12 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// A rule reads what a run of a set pattern took of each member
+    /// anywhere but under a run of a set in what it concludes: see
+    /// [`CollectedError`].
+    #[error(transparent)]
+    Collected(#[from] CollectedError),
+
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
     /// or a constant of another type. A commit wakes an inductive rule
@@ -423,8 +431,12 @@ pub enum TypeError {
     },
 
     /// A concept's field is named `this`, the name its entity has in
-    /// every query and rule: the field and the entity would be one.
-    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    /// every query and rule, or `<field>/key`, the name the key of its
+    /// collection field `<field>` has: the two would be one.
+    #[error(
+        "A concept field cannot be named \"{field}\": that is the name of the entity, or of a \
+         collection field's key"
+    )]
     ReservedField {
         /// The field.
         field: String,
@@ -558,6 +570,15 @@ pub enum TypeError {
     EmptyInterval {
         /// The bounds, as written.
         bounds: String,
+    },
+
+    /// A premise reads facts by nothing: its relation, entity and value are
+    /// all blank, so no other premise can bind what to look up by, in any
+    /// order.
+    #[error("The premise {premise} can never run: nothing in it can be looked up by")]
+    UnconstrainedRead {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
@@ -896,23 +917,6 @@ pub enum EvaluationError {
         value_type: String,
     },
 
-    /// A read binds or narrows the layer of a deduction that cites facts
-    /// of two layers with no order between them: two layers of a stack
-    /// above its primary, or of lines no stack orders. The deduction
-    /// holds only where both are visible, and no one layer says where.
-    #[error(
-        "A deduction of {relation} cites facts in {first} and in {second}, which have no order, \
-         so it lies in no one layer"
-    )]
-    UnorderedLayers {
-        /// The relation read.
-        relation: String,
-        /// One layer cited.
-        first: String,
-        /// The other.
-        second: String,
-    },
-
     /// A constraint was violated during evaluation.
     #[error("Constraint violation: {constraint}")]
     ConstraintViolation {
@@ -1094,11 +1098,11 @@ pub enum EvaluationError {
         cycle: Vec<crate::Entity>,
     },
 
-    /// A recursive concept's semi-naive fixpoint did not converge
-    /// within the round cap. A round derives at least one new row,
-    /// so purely fact-driven recursion terminates well under the
-    /// cap; hitting it means the rule set generates fresh values
-    /// every round (e.g. through a formula) and would spin forever.
+    /// A recursion that makes new values, through a formula say, went on
+    /// making them about the same things, and would do so without end or
+    /// past the bound its rules compare them with
+    /// ([`growth`](crate::concept::query::growth)). One that only passes on
+    /// the values facts hold ends by itself, and is never refused.
     #[error("Fixpoint for {concept} did not converge after {rounds} rounds")]
     FixpointDivergence {
         /// The queried recursive concept.
@@ -1111,7 +1115,8 @@ pub enum EvaluationError {
     /// caller (`query().with(rule)`), is no rule the store reads: one
     /// concluding into a channel, say, since a deduced fact is in no
     /// layer. A rule a peer synced is set aside and reported; one the
-    /// caller lays is refused here, where the caller can act.
+    /// caller lays is refused, where the caller can act: at the first
+    /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]
     RefusedRule {
         /// The rule's entity.

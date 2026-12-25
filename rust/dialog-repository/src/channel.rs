@@ -144,6 +144,15 @@ impl Channel {
         }
     }
 
+    /// A channel of its own standing where this one does, with nothing
+    /// sent and no reader: what lands on it moves its revision as it would
+    /// this one's, and is read by nothing.
+    pub(crate) fn apart(&self) -> Self {
+        let apart = Self::new(self.entity().clone());
+        apart.shared.state.lock().sequence = self.sequence();
+        apart
+    }
+
     /// The entity naming this channel: what a descriptor's `in:` names.
     pub fn entity(&self) -> &Entity {
         &self.shared.entity

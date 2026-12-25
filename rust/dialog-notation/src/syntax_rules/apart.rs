@@ -77,8 +77,8 @@ pub(super) fn apart() -> Result<&'static Apart, Error> {
 }
 
 fn compiled() -> Result<Apart, Error> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{READ_CLAIMS}{RULES}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{READ_CLAIMS}{RULES}"));
     if let Some(refusal) = checked.refusals().next() {
         return Err(Error::Refused(format!(
             "the rules that tell two rules apart are refused: {}",

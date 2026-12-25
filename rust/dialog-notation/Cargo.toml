@@ -5,6 +5,8 @@ edition = "2024"
 authors.workspace = true
 description = "A notation for Dialog-DB: a small set of primitive forms, and the core forms defined in them as rules"
 license.workspace = true
+# The files of `tests` are modules of one program, `tests/suite.rs`.
+autotests = false
 
 [features]
 default = ["repository"]
@@ -46,6 +48,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The integration tests look into the driver and a view's layers.
 dialog-notation = { path = ".", features = ["inspect"] }
+# They bound the rows a read of many layers builds.
+dialog-query = { workspace = true, features = ["count-rows"] }
 # A `ui` view is read only under its renderer's policy: the tests check
 # and draw views under the HTML renderer's, and draw markup on its wire
 # host to take the event a page would send back.
@@ -79,6 +83,10 @@ tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.
 tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -254,7 +254,10 @@ fn read(
     let is = cell("is")?;
     Ok(vec![Premise::Fact(Box::new(Fact {
         layer: match cells.get("in") {
-            Some(layer) => term(layer)?,
+            Some(layer) => match term(layer)? {
+                Syntax::Blank => super::primitive::every(),
+                layer => layer,
+            },
             None => Syntax::Blank,
         },
         selector: selector(
@@ -559,7 +562,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             let mut cells = Map::new();
             cells.insert("of".into(), value(&fact.of)?);
             cells.insert("is".into(), value(is)?);
-            if fact.layer != Syntax::Blank {
+            if fact.layer == super::primitive::every() {
+                cells.insert("in".into(), value(&Syntax::Blank)?);
+            } else if fact.layer != Syntax::Blank {
                 cells.insert("in".into(), value(&fact.layer)?);
             }
             if let Some(deduced) = &fact.deduced {
@@ -655,6 +660,14 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
 /// The engine's term for a primitive term: a variable, typed where it
 /// is written so, `(boolean ?x)`, `_`, or a constant.
 fn value(written: &Syntax) -> Result<Json, Error> {
+    if let Some((cases, inner)) = super::listing(written) {
+        let kind = crate::compile::among(crate::compile::entity_kind(), &cases)?;
+        let term = match inner {
+            Syntax::Variable(name) => Term::<Any>::typed_var(name.clone(), kind),
+            _ => Term::<Any>::blank().with_kind(kind),
+        };
+        return serde_json::to_value(&term).map_err(|error| refused("the variable", error));
+    }
     if let Some((word, inner)) = typed(written) {
         return match inner {
             Syntax::Variable(name) => variable(name, Some(word), false),
@@ -716,7 +729,7 @@ pub const SHOW_OPEN_MARKER: bool = true;
 
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
-/// ([`SHOW_OPEN_MARKER`]), a list its items.
+/// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
     let rest = |term: Option<&Term<Any>>| -> Result<Option<Syntax>, Error> {
@@ -750,7 +763,7 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
-            // Among a list's items `...` and what takes the items
+            // Among a tuple's items `...` and what takes the items
             // after them are one node.
             match list.each() {
                 // A run that is a pattern: the pattern after `...`.
@@ -760,6 +773,12 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
             // The last items stand after what takes the ones between.
             for last in list.after() {
                 items.push(shape(last)?);
+            }
+            if !list.is_tuple() {
+                return Err(Error::Unsupported(format!(
+                    "the list {pattern}: parentheses are not data without a quote, so a \
+                     pattern of a list has no written form"
+                )));
             }
             Ok(Syntax::Tuple(items))
         }
@@ -800,6 +819,26 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
         return Ok(bare);
     };
     let optional = kind.is_optional();
+    // A listing is shown with its cases, in the order the engine holds
+    // them; an entity that is no keyword, as a peer may list, as it is.
+    let cases = kind.refinement().and_then(|refined| refined.among.as_ref());
+    if let Some(cases) = cases {
+        let cases = cases
+            .iter()
+            .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))
+            .collect();
+        let typed = Syntax::Application(
+            Box::new(Syntax::Tuple(cases)),
+            crate::syntax::Parameters {
+                items: vec![bare],
+                terms: BTreeMap::new(),
+            },
+        );
+        return Ok(match optional {
+            true => super::apply("option", vec![typed]),
+            false => typed,
+        });
+    }
     let typed = match kind.required().as_value_type() {
         Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
         None => bare,

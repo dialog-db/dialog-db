@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase::{self, Rule};
-use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, lower};
+use dialog_notation::syntax_rules::{Eval, Expanded, Outcome, Rules, lower};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -52,14 +52,16 @@ const DO_CLAIMS: &str = r#"
 /// it retracts, and the one `induce` that pulls them.
 const DO_RULES: [&str; 3] = [
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
 ];
@@ -323,7 +325,8 @@ async fn a_form_that_leaves_a_key_out() -> Result<()> {
 async fn the_result_compiles() -> Result<()> {
     let made = one(&do_rules(false), RETAG).await?;
     let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{ITEMS}\n{made}"));
+    let checked = check(&analyzer, &format!("{ITEMS}\n{made}"));
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("{made} is refused: {}", refused.message);
     }
@@ -389,7 +392,8 @@ async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
     let todays = todays(&expander()?, &tree(form)?)?;
     assert_eq!(normal(made)?, normal(&todays)?, "{made} and {todays}");
     let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{ITEMS}\n{made}"));
+    let checked = check(&analyzer, &format!("{ITEMS}\n{made}"));
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("{made} is refused: {}", refused.message);
     }
@@ -676,7 +680,8 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
 
     let refused = |text: &str| -> Result<Option<Error>> {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         Ok(checked
             .refusals()
             .next()
@@ -861,6 +866,13 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
   (?f :syntax/form `(app/p ?x ... ?x)))"#,
             "a variable is one thing wherever it stands",
         ),
+        // A pattern no form fits: one variable the rest of a list and
+        // the rest of a set, which are never the same.
+        (
+            r#"(deduce (?f :syntax/expansion* `(out [... ?r]))
+  (?f :syntax/form `(app/t [... ?r] #{... ?r})))"#,
+            "a variable is one thing wherever it stands",
+        ),
         // A pattern after `...` among the entries of a struct, which the
         // matcher never looks at.
         (
@@ -888,7 +900,7 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
 /// What the lowering refused while the engine's own patterns had to say
 /// a pattern, each with a form and what the rule makes of it now that
 /// the notation's matcher reads the pattern.
-const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
+const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 12] = [
     (
         "a part after `... rest`, and a template for each part",
         r#"(deduce (?f :syntax/expansion* `(out [... (assert ?fact)] [... ?key] [... ?value] [... ?premise])) :name :r
@@ -905,24 +917,24 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
     ),
     (
         "a set's rest read elsewhere",
-        r#"(deduce (?f :syntax/expansion* `(out ?fact [... ?effect])) :name :r
-  (?f :syntax/form `(app/c #{(assert ?fact) ... ?effect})))"#,
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?fact} [... ?effect])) :name :r
+  (?f :syntax/form `(app/c #{... (assert ?fact) ... ?effect})))"#,
         "(app/c #{(assert 1) (retract 2)})",
-        &["(out 1 [(retract 2)])"],
+        &["(out #{1} [(retract 2)])"],
     ),
     (
-        "several named members of one set",
-        r#"(deduce (?f :syntax/expansion* `(out ?a ?b)) :name :r
-  (?f :syntax/form `(app/d #{(assert ?a) (retract ?b) ... ?others})))"#,
+        "several kinds of member of one set",
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?a} #{... ?b})) :name :r
+  (?f :syntax/form `(app/d #{... (assert ?a) ... (retract ?b) ... ?others})))"#,
         "(app/d #{(retract 2) (assert 1) (keep 3)})",
-        &["(out 1 2)"],
+        &["(out #{1} #{2})"],
     ),
     (
-        "a set of several members with a variable among them and no `...`",
-        r#"(deduce (?f :syntax/claim* `(claim (?a ?b))) :name :r
-  (?f :syntax/form `(app/o #{(left ?a) ?b})))"#,
-        "(app/o #{2 (left 1)})",
-        &["(claim (1 2))"],
+        "a set of a member written out and a kind of member, and no others",
+        r#"(deduce (?f :syntax/expansion* `(out #{... ?a})) :name :r
+  (?f :syntax/form `(app/o #{... (left ?a) :kept})))"#,
+        "(app/o #{(left 1) :kept (left 2)})",
+        &["(out #{1 2})"],
     ),
     (
         "a variable map key",
@@ -934,14 +946,14 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
     (
         "an all-rest key nested inside the form",
         r#"(deduce (?f :syntax/expansion* `(out [... ?w])) :name :r
-  (?f :syntax/form `(app/k (inner {:when #{... ?w} ... _}))))"#,
+  (?f :syntax/form `(app/k (inner {:when (option #{... ?w}) ... _}))))"#,
         "(app/k (inner {:other 1}))",
         &["(out [])"],
     ),
     (
         "more than 3 optional keys",
         r#"(deduce (?f :syntax/expansion* `(out [... ?a] [... ?b] [... ?c] [... ?d])) :name :r
-  (?f :syntax/form `(app/l {:a #{... ?a} :b #{... ?b} :c #{... ?c} :d #{... ?d}})))"#,
+  (?f :syntax/form `(app/l {:a (option #{... ?a}) :b (option #{... ?b}) :c (option #{... ?c}) :d (option #{... ?d})})))"#,
         "(app/l {:a #{1}})",
         &["(out [1] [] [] [])"],
     ),
@@ -969,19 +981,12 @@ const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
         &[],
     ),
     (
-        "one variable taking the parts not named in two places of different kinds",
-        r#"(deduce (?f :syntax/expansion* `(out [... ?r])) :name :r
-  (?f :syntax/form `(app/t [... ?r] #{... ?r})))"#,
-        "(app/t [1 2] #{1 2})",
-        &["(out [1 2])"],
-    ),
-    (
         "a key left out whose members a premise reads",
         r#"(deduce (?f :syntax/expansion* `(out ?premises)) :name :r
-  (?f :syntax/form `(app/s {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/s {:when (option #{... ?premises}) ... ?keys}))
   (?premises = ?premises))"#,
         "(app/s {:name :n})",
-        &["(out [])"],
+        &["(out #{})"],
     ),
 ];
 
@@ -1013,10 +1018,10 @@ async fn what_the_engine_could_not_say_is_said() -> Result<()> {
 
 /// A set pattern whose parts do not say which of them holds a member
 /// is refused where the rule is read, by the engine's own reason, and
-/// no form is asked of it: five members named alike, which matched one
-/// set of twelve in 95040 ways while a set pattern meant every way of
-/// choosing its members; two parts that say the same of a member; a first member beside the rest, which a set
-/// has none of; and two open maps one member can fit.
+/// no form is asked of it: a part of variables written without `...`,
+/// alone, beside others alike and beside the rest, which reads as a
+/// first member a set has none of; two runs that say the same of a
+/// member; and two open maps one member can fit.
 #[dialog_common::test]
 async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_read() -> Result<()> {
     use dialog_notation::syntax_rules::{Eval, lower_by};
@@ -1028,8 +1033,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
     };
     for eval in [Eval::Inverted, Eval::Engine] {
         for pattern in [
-            "#{?a ?b ?c ?d ?e}",
-            "#{(a ?a) (a ?b) (z ?z)}",
+            "#{... (a ?a) ... (a ?b) ... (z ?z)}",
             "#{... {:a 1 ... _} ... {:b 2 ... _}}",
         ] {
             let refused = lower_by(&tree(&rule(pattern))?, eval);
@@ -1049,16 +1053,26 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
                 ))
             ));
         }
-        for pattern in ["#{?first ... ?rest}", "#{... ?rest ?first}"] {
+        for pattern in [
+            "#{?a}",
+            "#{?a ?b ?c ?d ?e}",
+            "#{(a ?a) (z 1)}",
+            "#{(a _) ...}",
+            "#{?first ... ?rest}",
+            "#{... ?rest ?first}",
+        ] {
             let refused = lower_by(&tree(&rule(pattern))?, eval);
-            let Err(Error::SetPattern(_, why @ SetPatternError::PartAndRun { .. })) = &refused
+            let Err(Error::SetPattern(written, why @ SetPatternError::VariablePart { .. })) =
+                &refused
             else {
                 bail!("{pattern} by {eval:?}: {refused:?}");
             };
+            assert!(written.contains("app/w"), "{written}");
             // It says what to write instead.
             let said = why.to_string();
             assert!(
-                said.contains("a set has no first member") && said.contains("premise"),
+                said.contains("to take every member that fits")
+                    && said.contains("collection/member"),
                 "{said}"
             );
         }
@@ -1073,14 +1087,14 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
 /// that holds a member no part takes is left alone.
 #[dialog_common::test]
 async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
-    let rule = r#"(deduce (?f :syntax/expansion* `(out ?z [... ?a])) :name :app/v
-  (?f :syntax/form `(app/v #{... (a ?a) (z ?z)})))"#;
+    let rule = r#"(deduce (?f :syntax/expansion* `(out #{... ?a})) :name :app/v
+  (?f :syntax/form `(app/v #{... (a ?a) :z})))"#;
     let members: Vec<String> = (10..50).map(|at| format!("(a {at})")).collect();
-    let many = format!("(app/v #{{{} (z 9)}})", members.join(" "));
+    let many = format!("(app/v #{{{} :z}})", members.join(" "));
     let none = format!("(app/v #{{{}}})", members.join(" "));
     let mut expanded = expanded(
         rule,
-        &[&many, &none, "(app/v #{(z 9)})", "(app/v #{(z 9) (b 1)})"],
+        &[&many, &none, "(app/v #{:z})", "(app/v #{:z (b 1)})"],
     )
     .await?;
     let (many, none, alone, other) = (
@@ -1092,10 +1106,10 @@ async fn a_set_of_many_members_is_parted_in_one_pass() -> Result<()> {
     let taken: Vec<String> = (10..50).map(|at| at.to_string()).collect();
     assert_eq!(
         many?.forms,
-        [tree(&format!("(out 9 [{}])", taken.join(" ")))?]
+        [tree(&format!("(out #{{{}}})", taken.join(" ")))?]
     );
     assert!(matches!(none, Err(Error::Unknown(_))), "{none:?}");
-    assert_eq!(alone?.forms, [tree("(out 9 [])")?]);
+    assert_eq!(alone?.forms, [tree("(out #{})")?]);
     assert!(matches!(other, Err(Error::Unknown(_))), "{other:?}");
     Ok(())
 }
@@ -1637,7 +1651,8 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
 (claim (:due/late boolean) :xyz.due/late)"#;
     let mut trees = dialog_notation::parse(claims)?;
     trees.push(made.clone());
-    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    let checked = dialog_notation::check_trees(&analyzer, trees);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("{made} is refused: {}", refused.message);
     }
@@ -1674,14 +1689,17 @@ const CORE_CLAIMS: &str = r#"
 const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
-  (?f :syntax/form `(app/do {:effect #{... (derive ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
     r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-asserts
   (?f :app.do/assert* ?fact))"#,
@@ -1693,13 +1711,13 @@ const CORE_RULES: [&str; 14] = [
     // both stands for the two.
     r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
     r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   :name :app.do/deduce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
   (?f :app.do/derive* (distinct ?derives)))"#,
     // The effect each fact of a form over `do` stands for.
@@ -1866,20 +1884,23 @@ const PORT_DO: [(&str, &str); 11] = [
     (
         "app.do/assert",
         r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
         r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... (retract ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
         r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
-  (?f :syntax/form `(app/do {:effect #{... (derive ?facts) ...} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection/member ?effect)
+  (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
@@ -1918,7 +1939,7 @@ const PORT_DO: [(&str, &str); 11] = [
         "app.do/induce",
         r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/writes* true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#,
@@ -1927,7 +1948,7 @@ const PORT_DO: [(&str, &str); 11] = [
         "app.do/deduce",
         r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   :name :app.do/deduce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax/form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :app.do/derives* true)
   (?f :app.do/derive* (distinct ?derives)))"#,
     ),
@@ -2147,7 +2168,8 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
         trees.extend(expanded?.forms);
     }
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    let checked = dialog_notation::check_trees(&analyzer, trees);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -2213,12 +2235,14 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
          :assert #{{(?i :item/name ?n)}}}})"#
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &defined, &operator).await?;
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
     let mut todays = Analyzer::new()?;
-    let expected = check(&mut todays, &by_hand);
+    let expected = check(&todays, &by_hand);
+    todays.applied(&expected);
     if let Some(refused) = expected.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -2237,9 +2261,9 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
     );
     // The comparison tells rules apart: the same text with one fact of
     // one `induce` written otherwise compiles to other steps.
-    let mut another = Analyzer::new()?;
+    let another = Analyzer::new()?;
     let other = check(
-        &mut another,
+        &another,
         &by_hand.replace(
             ":retract #{(?i :item/tag* ?a)}",
             ":retract #{(?i :item/tag* ?b)}",
@@ -2266,7 +2290,8 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
 
     // The analyzer keeps what the text defines, as it does after
     // `check`: a later text reads its relations.
-    let later = check(&mut analyzer, "(select (?i :item/name ?n))");
+    let later = check(&analyzer, "(select (?i :item/name ?n))");
+    analyzer.applied(&later);
     assert!(
         later.refusals().next().is_none(),
         "{:?}",
@@ -2282,7 +2307,8 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let text = format!("{ITEMS}\n{}\n{RETAG}\n(app/nothing 1)", do_rules(false));
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
     assert_eq!(
@@ -2292,7 +2318,8 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
     // It is what `check` says of the form, said at the form in this
     // text.
     let mut todays = Analyzer::new()?;
-    let expected = check(&mut todays, "(app/nothing 1)");
+    let expected = check(&todays, "(app/nothing 1)");
+    todays.applied(&expected);
     assert_eq!(
         expected
             .refusals()
@@ -2307,7 +2334,8 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
 
     // A text that defines no rule about syntax is checked as it is.
     let plain = format!("{ITEMS}\n(app/nothing 1)");
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &plain, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &plain, &operator).await?;
+    analyzer.applied(&checked);
     assert_eq!(
         checked
             .refusals()
@@ -2331,7 +2359,8 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     let unguarded = r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#;
     let text = format!("{ITEMS}\n{}\n{warns}\n{unguarded}", do_rules(false));
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -2359,7 +2388,8 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
         rule(":greet/hello", "hello")
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -2386,7 +2416,8 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
         "{ITEMS}\n(deduce (?f :syntax/error* \"greet nobody\") (?f :syntax/form `(app/greet ?p)))\n(app/greet ?p)"
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &text, &operator).await?;
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
     let span = refusals[0].span.context("said where it is written")?;
@@ -2398,7 +2429,7 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     let text = format!(
         "{ITEMS}\n(deduce (?f :syntax/expansion `(app/do {{:effect #{{(assert ?x)}}}})) (?f :syntax/form `(app/one ?x)))"
     );
-    let error = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator)
+    let error = dialog_notation::syntax_rules::check(&analyzer, &text, &operator)
         .await
         .err()
         .context("refused")?;
@@ -2435,12 +2466,14 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
   (unless (?t :todo/done true)))"#
     );
     let mut analyzer = Analyzer::new()?;
-    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    let checked = dialog_notation::syntax_rules::check(&analyzer, &defined, &operator).await?;
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
     let mut todays = Analyzer::new()?;
-    let expected = check(&mut todays, &by_hand);
+    let expected = check(&todays, &by_hand);
+    todays.applied(&expected);
     assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
     assert_eq!(compiled(&checked), compiled(&expected));
     assert_eq!(checked.declarations().len(), expected.declarations().len());
@@ -3007,11 +3040,12 @@ fn two_words(reversed: bool) -> String {
         let named = word.replace('/', ".");
         format!(
             r#"(deduce (?f :pair/assert* ?fact) :name :{named}/assert
-  (?f :syntax/form `({word} {{:effect #{{... (assert ?facts) ...}} ... ?keys}}))
-  (?facts collection/member ?fact))
+  (?f :syntax/form `({word} {{:effect #{{... ?effects}} ... ?keys}}))
+  (?effects collection/member ?effect)
+  (?effect = `(assert ?fact)))
 (deduce (?f :syntax/induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}}))
   :name :{named}/induce
-  (?f :syntax/form `({word} {{:when #{{... ?premises}} ... ?keys}}))
+  (?f :syntax/form `({word} {{:when (option #{{... ?premises}}) ... ?keys}}))
   (?f :pair/assert* (distinct ?asserts)))"#
         )
     };
@@ -3094,6 +3128,360 @@ async fn a_form_is_asked_by_the_rules_of_its_word_as_by_all() -> Result<()> {
             assert_eq!(alone[0], together[at], "reversed={reversed} {tree}");
         }
         assert_eq!(rules.expand(&trees, &operator).await?, together);
+    }
+    Ok(())
+}
+
+/// Rules that read a part by `test`, as it holds and under `unless`. A
+/// part follows the one read, since a struct written last is the form's
+/// named parts.
+fn testing(test: &str) -> String {
+    format!(
+        "(deduce (?f :syntax/expansion* `(app/is ?w 0)) (?f :syntax/form `(app/ask ?w 0)) ({test} ?w))
+         (deduce (?f :syntax/expansion* `(app/not ?w 0)) (?f :syntax/form `(app/ask ?w 0))
+           (unless ({test} ?w)))"
+    )
+}
+
+/// A test beside the pattern says what a part of the form is, and its
+/// negation holds of every part it does not hold of: a type, of the
+/// constants it reads, and a kind of node, as it is written.
+#[dialog_common::test]
+async fn a_test_beside_the_pattern_says_what_a_part_is() -> Result<()> {
+    const PARTS: [&str; 11] = [
+        ":urgent",
+        "person:ada",
+        "\"text\"",
+        "4",
+        "true",
+        "[1 2]",
+        "#{1 2}",
+        "{:a 1}",
+        "?x",
+        "(app/call 1)",
+        "4.5",
+    ];
+    let holds: [(&str, &[usize]); 13] = [
+        ("keyword", &[0]),
+        // A keyword names an entity.
+        ("entity", &[0, 1]),
+        ("text", &[2]),
+        ("integer", &[3]),
+        ("natural", &[3]),
+        ("float", &[3, 10]),
+        ("boolean", &[4]),
+        ("list", &[5]),
+        ("set", &[6]),
+        ("map", &[7]),
+        ("variable", &[8]),
+        ("application", &[9]),
+        ("relation", &[]),
+    ];
+    let (operator, _profile) = test_session_with_peer().await;
+    let forms: Vec<Syntax> = PARTS
+        .iter()
+        .map(|part| tree(&format!("(app/ask {part} 0)")))
+        .collect::<Result<_>>()?;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        for (test, of) in holds {
+            let rules = Rules::read_by(&testing(test), eval).context(test)?;
+            for (at, made) in rules.expand(&forms, &operator).await?.iter().enumerate() {
+                let made = made
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{eval:?} ({test} {}): {error}", PARTS[at]))?;
+                let word = match of.contains(&at) {
+                    true => "app/is",
+                    false => "app/not",
+                };
+                assert_eq!(
+                    made.forms
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    [tree(&format!("({word} {} 0)", PARTS[at]))?.to_string()],
+                    "{eval:?} ({test} {})",
+                    PARTS[at]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A test is of one part: a variable that takes several is refused where
+/// the rule is read, and a member of what it takes is tested alone.
+#[dialog_common::test]
+async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        let several =
+            "(deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `(app/ask ... ?w))
+             (keyword ?w))";
+        let refused = Rules::read_by(several, eval).expect_err("a test of several parts");
+        assert!(
+            matches!(refused, Error::Refused(_)),
+            "{eval:?}: {refused:?}"
+        );
+
+        let rules = Rules::read_by(
+            "(claim (:app/key* any) :app.form/key)
+             (deduce (?f :app/key* ?one) (?f :syntax/form `(app/ask #{... ?w}))
+               (?w collection/member ?one) (keyword ?one))
+             (deduce (?f :syntax/expansion* `(app/keys #{... ?keys}))
+               (?f :syntax/form `(app/ask #{... ?w})) (?f :app/key* (distinct ?keys)))",
+            eval,
+        )?;
+        let made = rules
+            .expand(&[tree("(app/ask #{:a 1 :b \"c\"})")?], &operator)
+            .await?
+            .remove(0)?;
+        assert_eq!(
+            made.forms
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [tree("(app/keys #{:a :b})")?.to_string()],
+            "{eval:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What is said of a form is no part of what a rule takes: the form is
+/// expanded as it is without it.
+#[dialog_common::test]
+async fn a_form_that_says_something_of_itself_is_expanded_without_it() -> Result<()> {
+    let rules = "(deduce (?f :syntax/expansion* `(app/is ?w)) (?f :syntax/form `(app/ask ?w)))";
+    assert_eq!(
+        one(rules, "(app/ask 1 @name :add)").await?,
+        tree("(app/is 1)")?
+    );
+    Ok(())
+}
+
+/// A rule, a form and what the form comes to: the text of its forms in
+/// order, or a part of its refusal.
+type Case<'a> = (&'a str, &'a str, Result<&'a [&'a str], &'a str>);
+
+/// Both ways of evaluating rules about syntax.
+const BOTH: [Eval; 2] = [Eval::Inverted, Eval::Engine];
+
+/// What each of `cases`, a rule and a form, comes to by each of
+/// `ways` of evaluating rules: the text of its forms, or a part of its refusal.
+async fn comes_to(ways: &[Eval], cases: &[Case<'_>]) -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    for (rules, form, expected) in cases {
+        for eval in ways.iter().copied() {
+            let rules = Rules::read_by(rules, eval).with_context(|| rules.to_string())?;
+            let form = tree(form)?;
+            let mut made = rules
+                .expand(std::slice::from_ref(&form), &operator)
+                .await
+                .with_context(|| format!("{eval:?} {form}"))?;
+            match (made.remove(0), expected) {
+                (Ok(made), Ok(expected)) => {
+                    let expected: Vec<String> = expected
+                        .iter()
+                        .map(|text| Ok(tree(text)?.to_string()))
+                        .collect::<Result<_>>()?;
+                    let mut made: Vec<String> =
+                        made.forms.iter().map(ToString::to_string).collect();
+                    made.sort();
+                    assert_eq!(made, expected, "{eval:?} {form}");
+                }
+                (Err(error), Err(expected)) => {
+                    assert!(
+                        matches!(&error, Error::Refused(_) | Error::Unknown(_))
+                            && error.to_string().contains(expected),
+                        "{eval:?} {form}: {error}"
+                    );
+                }
+                (made, _) => bail!("{eval:?} {form} came to {made:?}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A test is of a part wherever the rule has it from: another name for
+/// it, a part of a part, and the key of a map, which is a keyword.
+#[dialog_common::test]
+async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
+    let renamed = "(deduce (?f :syntax/expansion* `(app/is ?z))
+         (?f :syntax/form `(app/ask ?x)) (?z = ?x) (keyword ?z))
+         (deduce (?f :syntax/expansion* `(app/not ?x))
+         (?f :syntax/form `(app/ask ?x)) (?z = ?x) (unless (keyword ?z)))";
+    let inner = "(deduce (?f :syntax/expansion* `(app/is))
+         (?f :syntax/form `(app/ask #{... ?all})) (?all collection/member ?one)
+         (?one = `(assert ?x)) (keyword ?x))
+         (deduce (?f :syntax/expansion* `(app/not))
+         (?f :syntax/form `(app/ask #{... ?all})) (?all collection/member ?one)
+         (?one = `(assert ?x)) (unless (keyword ?x)))";
+    let keys = "(deduce (?f :syntax/expansion* `(app/is ?v))
+         (?f :syntax/form `(app/ask {?k ?v} 0)) (keyword ?k))
+         (deduce (?f :syntax/expansion* `(app/not ?v))
+         (?f :syntax/form `(app/ask {?k ?v} 0)) (unless (keyword ?k)))";
+    comes_to(
+        &BOTH,
+        &[
+            (renamed, "(app/ask :k)", Ok(&["(app/is :k)"])),
+            (renamed, "(app/ask 1)", Ok(&["(app/not 1)"])),
+            (inner, "(app/ask #{(assert :k) 2})", Ok(&["(app/is)"])),
+            (inner, "(app/ask #{(assert 1) 2})", Ok(&["(app/not)"])),
+        ],
+    )
+    .await?;
+    // The engine alone does not read a key that is a variable yet.
+    comes_to(
+        &[Eval::Inverted],
+        &[(keys, "(app/ask {:k 1} 0)", Ok(&["(app/is 1)"]))],
+    )
+    .await
+}
+
+/// A variable that is no part a pattern of the rule takes holds a tree
+/// another rule passed on, of which a test would never hold: the rule is
+/// refused where it is read, under `unless` too.
+#[dialog_common::test]
+fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
+    for test in ["(keyword ?x)", "(unless (keyword ?x))"] {
+        let rules = format!(
+            "(claim (:my/part* any) :my.form/part)
+             (deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))
+             (deduce (?f :syntax/expansion* `(app/is))
+               (?f :syntax/form `(app/a _)) (?f :my/part* ?x) {test})"
+        );
+        for eval in [Eval::Inverted, Eval::Engine] {
+            let refused = Rules::read_by(&rules, eval).err().context("refused")?;
+            assert!(
+                matches!(&refused, Error::Refused(why) if why.contains("?x is no part")),
+                "{eval:?}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A premise that reads a member of the rest of a call reads its parts,
+/// whether or not the rule writes the rest too, and none of its named
+/// parts.
+#[dialog_common::test]
+async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
+    let each = "(deduce (?f :syntax/expansion* `(app/one ?x))
+         (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
+    let both = "(deduce (?f :syntax/expansion* `(app/one ?x ... ?all))
+         (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
+    let without = "(deduce (?f :syntax/expansion* `(app/one ... ?all))
+         (?f :syntax/form `(app/ask ... ?all)) (unless (?all collection/member 1)))";
+    comes_to(
+        &BOTH,
+        &[
+            (each, "(app/ask 1 :k)", Ok(&["(app/one 1)", "(app/one :k)"])),
+            (
+                both,
+                "(app/ask 1 :k)",
+                Ok(&["(app/one 1 1 :k)", "(app/one :k 1 :k)"]),
+            ),
+            (without, "(app/ask 2 :k)", Ok(&["(app/one 2 :k)"])),
+        ],
+    )
+    .await?;
+    // The engine alone fits a form with named parts to no pattern that
+    // says none (`design/macros/engine-gaps.md`).
+    comes_to(
+        &[Eval::Inverted],
+        &[(each, "(app/ask 1 b: 3)", Ok(&["(app/one 1)"]))],
+    )
+    .await
+}
+
+/// A part with something said of it, `(foo 1 @name :add)`, is taken and
+/// written like any other.
+#[dialog_common::test]
+async fn a_part_that_something_is_said_of_is_a_part() -> Result<()> {
+    let rule = "(deduce (?f :syntax/expansion* `(app/one ?x)) (?f :syntax/form `(app/ask ?x))
+         (unless (keyword ?x)))";
+    comes_to(
+        &BOTH,
+        &[(
+            rule,
+            "(app/ask (foo 1 @name :add))",
+            Ok(&["(app/one (foo 1 @name :add))"]),
+        )],
+    )
+    .await
+}
+
+/// A form that nests deeper than a value can is refused, that form
+/// alone, naming it; so is one a rule makes too deep. The reader takes
+/// a form 64 deep, which some values are not.
+#[dialog_common::test]
+async fn a_form_that_nests_too_deep_is_refused_alone() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = "(deduce (?f :syntax/expansion* `(assert ?w)) (?f :syntax/form `(app/ask ?w)))";
+    let nested = |deep: usize| {
+        tree(&format!(
+            "(app/ask {}1{})",
+            "[".repeat(deep),
+            "]".repeat(deep)
+        ))
+    };
+    for eval in [Eval::Inverted, Eval::Engine] {
+        let rules = Rules::read_by(rules, eval)?;
+        let mut refusals = 0;
+        for deep in 55..=63 {
+            let forms = [nested(3)?, nested(deep)?, nested(4)?];
+            let made = rules.expand(&forms, &operator).await?;
+            assert!(made[0].is_ok() && made[2].is_ok(), "{eval:?} {deep}");
+            let Err(refused) = &made[1] else {
+                assert!(deep < 63, "{eval:?} {deep}");
+                continue;
+            };
+            refusals += 1;
+            let said = refused.to_string();
+            assert!(
+                matches!(refused, Error::Refused(_))
+                    && said.contains("128 deep")
+                    && said.contains("app/ask"),
+                "{eval:?} {deep}: {said}"
+            );
+        }
+        assert!(refusals >= 1, "{eval:?}: {refusals}");
+    }
+    Ok(())
+}
+
+/// An error that says the part it is of, `{:at ?part :reason "…"}`, is
+/// told by its reason and the part, and a warning the same.
+#[dialog_common::test]
+async fn an_error_says_its_reason_of_its_part() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let error = r#"(deduce (?f :syntax/error* {:at ?w :reason "a greeting is text"})
+         (?f :syntax/form `(app/ask ?w)) (integer ?w))"#;
+    comes_to(
+        &BOTH,
+        &[(
+            error,
+            "(app/ask 4)",
+            Err("(app/ask 4): 4: a greeting is text"),
+        )],
+    )
+    .await?;
+    let warning = r#"(deduce (?f :syntax/warning* {:at ?w :reason "a greeting is text"})
+         (?f :syntax/form `(app/ask ?w)))
+         (deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `(app/ask _)))"#;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        let rules = Rules::read_by(warning, eval)?;
+        let made = rules.expand(&[tree("(app/ask :k)")?], &operator).await?;
+        let made = made[0]
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        assert_eq!(made.warnings.len(), 1, "{:?}", made.warnings);
+        assert!(
+            made.warnings[0].contains(":k: a greeting is text"),
+            "{:?}",
+            made.warnings
+        );
     }
     Ok(())
 }

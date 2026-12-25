@@ -140,7 +140,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<(Vec<String>, Vec<Vec<Did>>), ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -183,6 +183,7 @@ impl Page {
         text: &str,
     ) -> Result<Self> {
         let checked = check(analyzer, text);
+        analyzer.applied(&checked);
         let subscription: Subscription = checked
             .steps()
             .iter()
@@ -610,14 +611,14 @@ async fn it_keeps_the_view_as_a_shape_and_defined_again_as_the_new_one_on_a_file
 /// The entities of the rules `text` compiles to after the todo list,
 /// in order.
 fn identities(text: &str) -> Result<Vec<Entity>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{TODO}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{TODO}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         bail!("{}", refused.message);
     }
     let before = {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        check(&mut analyzer, TODO).steps().len()
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        check(&analyzer, TODO).steps().len()
     };
     Ok(checked.steps()[before..]
         .iter()
@@ -721,8 +722,8 @@ async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()>
 /// What `text` meets after the todo list: the refusal of each form
 /// refused.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{TODO}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{TODO}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -804,8 +805,8 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                    (?todo :todo/title ?name)
                    (?view = [:section [:h1 ?name] [:ul ... #{[:li ?todo]}]]))";
     for (text, parts) in [(other, 2), (two, 3)] {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &format!("{TODO}\n{claim}\n{text}"));
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{TODO}\n{claim}\n{text}"));
         ensure!(
             checked.refusals().next().is_none(),
             "{text}: {:?}",
@@ -975,7 +976,8 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
     let twice = format!("{page}\n{other}");
     for text in [filtered, own, twice.as_str()] {
         let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{BOARD_LISTS}\n{text}"));
+        let checked = check(&analyzer, &format!("{BOARD_LISTS}\n{text}"));
+        analyzer.applied(&checked);
         let refused: Vec<Error> = checked
             .refusals()
             .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1016,7 +1018,8 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
     // rule supersedes the first, as a document defined again does, with
     // a warning that says so.
     let mut analyzer = Analyzer::new()?;
-    let first = check(&mut analyzer, &format!("{BOARD_LISTS}\n{page}"));
+    let first = check(&analyzer, &format!("{BOARD_LISTS}\n{page}"));
+    analyzer.applied(&first);
     ensure!(
         first.refusals().next().is_none(),
         "{:?}",
@@ -1029,13 +1032,14 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
             .filter(|said| said.message.contains("supersedes"))
             .count()
     };
-    let again = check(&mut analyzer, page);
+    let again = check(&analyzer, page);
+    analyzer.applied(&again);
     ensure!(
         again.refusals().next().is_none() && warned(&again) == 0,
         "{:?}",
         again.diagnostics()
     );
-    let superseding = check(&mut analyzer, other);
+    let superseding = check(&analyzer, other);
     ensure!(
         superseding.refusals().next().is_none() && warned(&superseding) == 1,
         "{:?}",

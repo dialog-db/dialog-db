@@ -72,11 +72,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// engine, a query that failed. A text that does not parse, and one
 /// that defines no rule about syntax, is given to [`crate::check`] as
 /// it is.
-pub async fn check<E: Reader>(
-    analyzer: &mut Analyzer,
-    text: &str,
-    env: &E,
-) -> Result<Checked, Error> {
+pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Result<Checked, Error> {
     let Parsed {
         trees,
         written,
@@ -130,7 +126,7 @@ pub async fn check<E: Reader>(
         }
     }
     if !owned.is_empty() {
-        let mut checked = check_trees(&mut analyzer.clone(), Vec::new());
+        let mut checked = check_trees(analyzer, Vec::new());
         checked.diagnostics = owned;
         placed(&mut checked, written);
         return Ok(checked);
@@ -265,7 +261,7 @@ pub async fn check<E: Reader>(
         .any(|diagnostic| diagnostic.severity() == Severity::Error);
     let mut checked = match refused {
         // A refusal refuses the text whole: nothing of it is compiled.
-        true => check_trees(&mut analyzer.clone(), Vec::new()),
+        true => check_trees(analyzer, Vec::new()),
         false => check_trees(analyzer, made),
     };
 

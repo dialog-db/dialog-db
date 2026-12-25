@@ -18,20 +18,25 @@
 //!   union of multiple sources. It preserves the "as-if merged into a
 //!   single physical tree" order via [`sort_key`](dialog_corpus::sort_key)
 //!   and dedupes identical `(the, of, is)` facts within each
-//!   `(the, of)` run.
+//!   `(the, of)` run; [`merge_grouped_in`] dedupes them within each layer.
 //! - [`Hidden`] + [`filter_hidden`] apply the tombstones an overlay
 //!   holds, with a transaction's staged retracts, to a source stream as
 //!   a filter — the mechanism that lets a
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::pin::Pin;
+use std::future::poll_fn;
+use std::hash::Hash;
 use std::sync::Arc;
+use std::task::Poll;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{DialogCorpusError, FactStream, FactView, Selector, SortKey, sort_key};
+use dialog_corpus::{
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+};
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
 
@@ -95,8 +100,20 @@ use futures_util::{Stream, StreamExt, stream};
 /// Every input runs in `order`. Under [`Order::Descending`] each input runs
 /// from its greatest sort key down, as a reverse scan reads, and the merge
 /// takes the greatest head first. It dedupes within each `(the, of)` run as
-/// the ascending merge does, and on a tie it takes the head of the first
-/// stream, so the precedence of the streams is the same in each order.
+/// the ascending merge does, and it takes the same copy of a claim.
+///
+/// # Copies
+///
+/// Of a claim several inputs hold, the copy that stands highest comes out,
+/// whatever the order of the inputs: an election over the rows weighs the
+/// claim at its newest version. Among copies that stand equal it is the one
+/// of the first input.
+///
+/// This holds where the inputs order a run alike, as inputs under one
+/// manifest do. Under [`MergeKeys::Fields`] an input may order the values of
+/// a run otherwise, and copies are compared only while each stands at the
+/// head of its input: a copy that comes to the head later is dropped,
+/// however high it stands.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,
@@ -115,8 +132,24 @@ pub(crate) fn merge_grouped<'a>(
         return streams.into_iter().next().expect("len == 1");
     }
     match order {
-        Order::Ascending => Box::pin(merged(streams, manifest, keys, |view, _| view, before)),
-        Order::Descending => Box::pin(merged(streams, manifest, keys, |view, _| view, after)),
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            newer,
+            before,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            newer,
+            after,
+        )),
     }
 }
 
@@ -130,82 +163,85 @@ pub(crate) enum Order {
     Descending,
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in an
-/// ascending merge.
-fn before(key: &SortKey, best: &SortKey) -> bool {
-    key < best
+/// How a head of key `key` goes beside the head of key `best` in an
+/// ascending merge: `Less` before it.
+fn before(key: &SortKey, best: &SortKey) -> Ordering {
+    key.cmp(best)
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in a
-/// descending merge.
-fn after(key: &SortKey, best: &SortKey) -> bool {
-    key > best
+/// How a head of key `key` goes beside the head of key `best` in a
+/// descending merge: `Less` before it.
+fn after(key: &SortKey, best: &SortKey) -> Ordering {
+    best.cmp(key)
 }
 
-/// [`merge_grouped`], with each row paired with the index of the input
-/// it came from: what a read that binds each row's layer merges by,
-/// each input being one layer's rows. A claim held by more than one
-/// input comes out once, from the first input holding it.
+/// Whether `copy` of a claim stands higher than `kept`, another copy of it,
+/// as an election compares them.
+fn newer(copy: &FactView, kept: &FactView) -> bool {
+    copy.standing() > kept.standing()
+}
+
+/// [`merge_grouped`], with each row paired with the layer it was read
+/// from, `layers` naming each input's: what a read that binds each row's
+/// layer merges by. A claim is one a layer: held in two layers it comes
+/// out once for each, and held by two inputs of one layer (a line and its
+/// session overlay) once, from the first of them.
 pub(crate) fn merge_grouped_in<'a>(
     streams: Vec<FactStream<'a>>,
+    layers: Vec<LayerIndex>,
     manifest: Manifest,
     keys: MergeKeys,
     order: Order,
-) -> IndexedStream<'a> {
+) -> LayeredStream<'a> {
     if streams.is_empty() {
         return Box::pin(stream::empty());
     }
     if streams.len() == 1 {
         let rows = streams.into_iter().next().expect("len == 1");
-        return Box::pin(rows.map(|row| row.map(|view| (view, 0))));
+        let layer = layers[0];
+        return Box::pin(rows.map(move |row| row.map(|view| (view, layer))));
     }
+    let named = layers.clone();
+    let emit = move |view: FactView, index: usize| (view, layers[index]);
+    let identify = move |tail: Vec<u8>, index: usize| (tail, named[index]);
+    // The copies of a claim in two layers are each a row, and the inputs of
+    // one layer run from the highest standing down.
+    let first = |_: &FactView, _: &FactView| false;
     match order {
         Order::Ascending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            before,
+            streams, manifest, keys, emit, identify, first, before,
         )),
         Order::Descending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            after,
+            streams, manifest, keys, emit, identify, first, after,
         )),
     }
 }
 
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + Send + 'a>>;
-
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(target_arch = "wasm32")]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + 'a>>;
-
 /// The k-way merge behind [`merge_grouped`] and [`merge_grouped_in`],
 /// over two or more inputs; `emit` makes each yielded row from the
-/// winning head and the index of the input it was read from, and `goes`
-/// says whether one head goes before another: [`before`] for an ascending
-/// merge, [`after`] for a descending one. Generic over it, so each order
-/// compiles to its own merge and neither pays for the other.
-fn merged<'a, Row, Emit, Goes>(
+/// winning head and the index of the input it was read from; `identify`
+/// makes, from its value tail and that index, what tells its claim apart
+/// from the others of its `(the, of)` run; `newer` says whether a copy of a
+/// claim is yielded in place of the copy of an earlier input; and `goes`
+/// says how one head goes beside another: [`before`] for an ascending merge,
+/// [`after`] for a descending one. Generic over them, so each merge compiles to its
+/// own and none pays for another.
+fn merged<'a, Row, Emit, Claim, Identify, Newer, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
+    identify: Identify,
+    newer: Newer,
     goes: Goes,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
-    Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
+    Claim: Eq + Hash + ConditionalSend + 'a,
+    Identify: Fn(Vec<u8>, usize) -> Claim + ConditionalSend + 'a,
+    Newer: Fn(&FactView, &FactView) -> bool + ConditionalSend + 'a,
+    Goes: Fn(&SortKey, &SortKey) -> Ordering + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
         // One head slot per input: the stream's current front row paired
@@ -215,31 +251,25 @@ where
         // (the pre-view code re-encoded each head's value once per
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
-        let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
-        for stream in &mut streams {
-            heads.push(match stream.next().await {
-                None => None,
-                Some(row) => {
-                    let view = row?;
-                    let key = keys.of(&view, &manifest)?;
-                    Some((key, view))
-                }
-            });
-        }
+        let mut heads = first_heads(&mut streams, keys, &manifest).await?;
 
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
         let mut current_group: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut seen: HashSet<Claim> = HashSet::new();
 
         loop {
             let mut min_idx: Option<usize> = None;
             for (i, slot) in heads.iter().enumerate() {
-                if let Some((key, _)) = slot {
+                if let Some((key, view)) = slot {
                     let beats = match min_idx {
                         Some(min) => {
-                            let (min_key, _) = heads[min].as_ref().expect("min slot filled");
-                            goes(key, min_key)
+                            let (min_key, kept) = heads[min].as_ref().expect("min slot filled");
+                            match goes(key, min_key) {
+                                Ordering::Less => true,
+                                Ordering::Equal => newer(view, kept),
+                                Ordering::Greater => false,
+                            }
                         }
                         None => true,
                     };
@@ -268,11 +298,79 @@ where
                 seen.clear();
             }
             // Within the (the, of) run the value tail identifies the claim,
-            // so the fingerprint needs only that.
-            if seen.insert(tail) {
+            // so the fingerprint needs only that, and the layer where a
+            // claim is one a layer.
+            if seen.insert(identify(tail, idx)) {
                 yield emit(view, idx);
             }
         }
+    }
+}
+
+/// The first row of each of `streams`, with its sort key, `None` for one
+/// that has none. A merge yields nothing before it holds all of them, so
+/// they are asked for together: over layers that are not local, the merge
+/// waits as long as the slowest of them takes, not for one after another.
+///
+/// When some fail, the error is that of the earliest of them in the order
+/// of `streams`, whichever arrives first.
+async fn first_heads(
+    streams: &mut [FactStream<'_>],
+    keys: MergeKeys,
+    manifest: &Manifest,
+) -> Result<Vec<Option<(SortKey, FactView)>>, DialogCorpusError> {
+    let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
+    // The streams that have not answered yet, in order. Empty, and never
+    // allocated, where every one is local.
+    let mut waiting: Vec<usize> = Vec::new();
+    let mut failed: Option<(usize, DialogCorpusError)> = None;
+    let mut asked = false;
+    let count = streams.len();
+    poll_fn(|context| {
+        let mut ask = |index: usize, heads: &mut Vec<Option<(SortKey, FactView)>>| {
+            let Poll::Ready(row) = streams[index].poll_next_unpin(context) else {
+                return false;
+            };
+            let head = row.transpose().and_then(|row| {
+                row.map(|view| Ok((keys.of(&view, manifest)?, view)))
+                    .transpose()
+            });
+            match head {
+                Ok(head) => heads[index] = head,
+                Err(error) if failed.as_ref().is_none_or(|(first, _)| index < *first) => {
+                    failed = Some((index, error));
+                }
+                Err(_) => {}
+            }
+            true
+        };
+        if asked {
+            waiting.retain(|index| !ask(*index, &mut heads));
+        } else {
+            asked = true;
+            for index in 0..count {
+                heads.push(None);
+                if !ask(index, &mut heads) {
+                    waiting.push(index);
+                }
+            }
+        }
+        // An error is the answer once no earlier stream can still fail.
+        let settled = match (&failed, waiting.first()) {
+            (_, None) => true,
+            (Some((first, _)), Some(earliest)) => first < earliest,
+            (None, Some(_)) => false,
+        };
+        if settled {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    match failed {
+        Some((_, error)) => Err(error),
+        None => Ok(heads),
     }
 }
 
@@ -390,11 +488,13 @@ mod tests {
     use super::*;
     use crate::Ephemeral;
     use dialog_corpus::ArchiveDelta;
+    use dialog_corpus::history::Edition;
     use dialog_corpus::tree::Corpus;
     use dialog_corpus::{
         Changes, DialogCorpusError, Entity, Fact, Instruction, Update as _, Value,
     };
     use dialog_search_tree::helpers::Blocks;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     fn fact(of: &str, the: &str, is: &str) -> Fact {
         Fact {
@@ -420,6 +520,42 @@ mod tests {
             .collect::<Result<_, _>>()?)
     }
 
+    /// A stream that fails with `reason`, once it has been polled `waits`
+    /// times.
+    fn failing(reason: &'static str, waits: usize) -> FactStream<'static> {
+        let mut waits = waits;
+        Box::pin(stream::poll_fn(move |context| {
+            if waits > 0 {
+                waits -= 1;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Some(Err(DialogCorpusError::InvalidValue(reason.into()))))
+        }))
+    }
+
+    /// Where several of the merged streams fail, the merge fails with the
+    /// error of the earliest of them in their order, whichever arrives
+    /// first and whatever a stream before them answers.
+    #[dialog_common::test]
+    async fn it_fails_with_the_earliest_streams_error() -> anyhow::Result<()> {
+        let row = || stream_of(vec![fact("id:a", "test/name", "Alice")]);
+        for (one, two) in [(0, 0), (0, 3), (3, 0), (2, 3), (3, 2)] {
+            let merged = merge_grouped(
+                vec![row(), failing("one", one), failing("two", two)],
+                Manifest::default(),
+                MergeKeys::Stored,
+                Order::Ascending,
+            );
+            let failed = merged.map(|row| row.map(|_| ())).next().await;
+            assert!(
+                matches!(&failed, Some(Err(DialogCorpusError::InvalidValue(reason))) if reason == "one"),
+                "the first failing after {one} polls and the second after {two}: {failed:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_yields_empty_stream_when_no_inputs() -> anyhow::Result<()> {
         let merged = merge_grouped(
@@ -430,6 +566,43 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert!(items.is_empty());
+        Ok(())
+    }
+
+    /// The first rows are asked for together: an input that waits does not
+    /// keep the ones after it from being asked.
+    #[dialog_common::test]
+    async fn it_asks_every_input_for_its_first_row_together() -> anyhow::Result<()> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        // Answers once it was asked `polls` times and all three were asked.
+        let waiting = |polls: usize, row: Result<Fact, DialogCorpusError>| -> FactStream<'static> {
+            let asked = asked.clone();
+            let (mut polled, mut row) = (0, Some(row));
+            Box::pin(stream::poll_fn(move |context| {
+                polled += 1;
+                if polled == 1 {
+                    asked.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                if polled <= polls {
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                assert_eq!(asked.load(AtomicOrdering::Relaxed), 3);
+                Poll::Ready(row.take().map(|row| row.map(FactView::from)))
+            }))
+        };
+        let of = |name: &str| fact(name, "test/name", "Alice");
+        let merge = |streams| {
+            let order = Order::Ascending;
+            merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order)
+        };
+        let rows = collect(merge(vec![
+            waiting(3, Ok(of("id:c"))),
+            waiting(1, Ok(of("id:a"))),
+            waiting(2, Ok(of("id:b"))),
+        ]))
+        .await?;
+        assert_eq!(rows, [of("id:a"), of("id:b"), of("id:c")]);
         Ok(())
     }
 
@@ -463,6 +636,49 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert_eq!(items.len(), 1);
+        Ok(())
+    }
+
+    /// Of a claim two streams hold, the copy that stands highest comes out
+    /// whole: the layer it says it was read from is the one whose version
+    /// it carries, whichever stream is first and in either order.
+    #[dialog_common::test]
+    async fn it_keeps_the_copy_that_stands_highest() -> anyhow::Result<()> {
+        let copy = |edition: u64, layer: &str| {
+            FactView::pending(fact("id:a", "test/name", "Alice"), Edition::new(edition))
+                .in_layer(layer.parse().expect("a layer"))
+        };
+        for order in [Order::Ascending, Order::Descending] {
+            for [first, second] in [
+                [(1, "memory:a"), (3, "memory:z")],
+                [(3, "memory:z"), (1, "memory:a")],
+            ] {
+                let streams = [first, second]
+                    .map(|(edition, layer)| -> FactStream<'static> {
+                        Box::pin(stream::iter([Ok(copy(edition, layer))]))
+                    })
+                    .into();
+                let merged = merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order);
+                let rows: Vec<FactView> = merged
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .collect::<Result<_, _>>()?;
+                let kept: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.standing().map(|(edition, _)| edition),
+                            row.layer().map(ToString::to_string),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    kept,
+                    [(Some(Edition::new(3)), Some("memory:z".to_string()))]
+                );
+            }
+        }
         Ok(())
     }
 

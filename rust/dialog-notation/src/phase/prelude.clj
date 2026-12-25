@@ -53,19 +53,20 @@
 ; entity its relation and value derive (`phase/subject.rs`).
 
 ; An effect: what is written when a fact of its trigger comes to hold,
-; `(effect (?todo :todo/toggle! {}) :name :app.todo/flip premise…
+; `(effect (?todo :todo/toggle! {}) @name :app.todo/flip premise…
 ; (assert (?todo :todo/status ?next)))`. Its head is a premise and its
 ; relation the trigger, `:on`, which the check resolves to the attribute
-; its claim keeps; `:name` follows the head, then any other attribute;
+; its claim keeps; an attribute, `:description "…"`, follows the head;
 ; what it writes is each `(assert FACT)` and `(retract FACT)` among its
 ; premises (`syntax/effect`), one fact each, its layer inside the fact,
 ; `(assert (?todo :todo/status ?next :in :session))`. What must not hold
 ; is written among its premises too, `(unless (?todo :todo/done true))`.
-; Its name and trigger are part of what the rule is, and it is revoked by
-; them, `(retract (effect :todo/toggle! :name :app.todo/flip))`, every
-; effect on the trigger by `:name _`.
-(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... {?key ?value} ... ?body))
-                   (fact ?head) (keyword ?name)
+; Its trigger is part of what the rule is. Its name is not: `@name` is
+; said of the rule and is no part of the form (`relate.rs`). It is revoked
+; by both, `(retract (effect :todo/toggle! @name :app.todo/flip))`, every
+; effect on the trigger by `@name _`.
+(deduce {:when   #{(?form :syntax/form `(effect ?head ... {?key ?value} ... ?body))
+                   (fact ?head)
                    ({:head ?head :body [... ?body]} syntax/effect
                     {:on ?on :when [... ?premise] :assert [... ?asserted]
                      :retract [... ?retracted]})}
@@ -73,26 +74,17 @@
                                     :assert  #{... ?asserted}
                                     :retract #{... ?retracted}
                                     :on      ?on
-                                    :name    ?name
                                     ... {?key ?value}}))}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head) (keyword ?name)
+(deduce {:when   #{(?form :syntax/form `(effect ?head ... _)) (fact ?head)
                    (unless (?form :syntax/expansion* _))}
          :assert #{(refusal ?head "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`")}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head)
-                   (unless (keyword ?name))}
-         :assert #{(refusal ?name "names an effect, and is no keyword: an effect is called by a relation's name, `:name :app.todo/flip`")}
-         :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head ... _)) (fact ?head)
-                   (unless (?form :syntax/form `(effect _ :name _ ... _)))}
-         :assert #{(refusal ?head "is the head of an effect with no name: `:name` follows its head, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
-         :name   :effect})
 (deduce {:when   #{(?form :syntax/form `(effect ?head ... ?parts)) (unless (fact ?head))}
-         :assert #{(refusal (effect ?head ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+         :assert #{(refusal (effect ?head ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`")}
          :name   :effect})
 (deduce {:when   #{(?form :syntax/form `(effect))}
-         :assert #{(refusal (effect) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+         :assert #{(refusal (effect) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`")}
          :name   :effect})
 
 ; Deducing a fact while the premises hold: the short form of `deduce`.

@@ -98,7 +98,9 @@ fn id(value: &Value) -> Vec<u8> {
 impl Model {
     fn of(composite: &Composite) -> Model {
         match composite.kind() {
-            CompositeKind::List | CompositeKind::Set => Model::List(composite.items().collect()),
+            CompositeKind::Tuple | CompositeKind::List | CompositeKind::Set => {
+                Model::List(composite.items().collect())
+            }
             CompositeKind::Map => {
                 let mut map: BTreeMap<Vec<u8>, (Value, Vec<Value>)> = BTreeMap::new();
                 for (key, value) in composite.entries() {
@@ -131,8 +133,11 @@ fn generate(random: &mut Seeded, depth: usize, record: bool) -> (Vec<(Value, Val
         };
         given.push((key(random, record), value));
     }
-    let composite = if list {
-        Composite::list(given.iter().map(|(_, value)| value.clone()))
+    let items = || given.iter().map(|(_, value)| value.clone());
+    let composite = if list && random.below(2) == 0 {
+        Composite::list(items())
+    } else if list {
+        Composite::tuple(items())
     } else {
         Composite::map(given.iter().cloned())
     }
@@ -150,7 +155,7 @@ fn it_holds_what_a_plain_model_holds() {
         let mut random = Seeded(seed);
         let (given, composite) = generate(&mut random, 2, false);
         match composite.kind() {
-            CompositeKind::List => {
+            CompositeKind::Tuple | CompositeKind::List => {
                 let items: Vec<Value> = given.iter().map(|(_, value)| value.clone()).collect();
                 assert_eq!(composite.len(), items.len(), "seed {seed}");
                 let read: Vec<Vec<u8>> = composite.items().map(|item| id(&item)).collect();
@@ -267,7 +272,7 @@ fn it_orders_totally_as_its_bytes_and_a_view_as_its_copy() {
         }
     }
     for composite in composites.iter().take(100) {
-        let outer = Composite::list([
+        let outer = Composite::tuple([
             text("before"),
             Value::Composite(composite.clone()),
             Value::Composite(location(1.0, 2.0)),
@@ -331,8 +336,8 @@ fn it_holds_one_number_however_it_was_typed() {
     assert_eq!(keyed.get(&self::natural(3)), vec![text("three")]);
     // And one item, in a list.
     assert_eq!(
-        Composite::list([self::natural(3)]).unwrap(),
-        Composite::list([Value::Float(3.0)]).unwrap()
+        Composite::tuple([self::natural(3)]).unwrap(),
+        Composite::tuple([Value::Float(3.0)]).unwrap()
     );
 }
 
@@ -352,7 +357,7 @@ fn it_holds_several_values_of_a_key_as_a_set() {
 /// A list keeps order and repeats.
 #[dialog_common::test]
 fn it_keeps_a_lists_order_and_repeats() {
-    let list = Composite::list([text("b"), text("a"), text("b")]).unwrap();
+    let list = Composite::tuple([text("b"), text("a"), text("b")]).unwrap();
     assert_eq!(list.len(), 3);
     assert_eq!(
         list.items().collect::<Vec<_>>(),
@@ -360,14 +365,105 @@ fn it_keeps_a_lists_order_and_repeats() {
     );
     assert_ne!(
         list,
-        Composite::list([text("a"), text("b"), text("b")]).unwrap()
+        Composite::tuple([text("a"), text("b"), text("b")]).unwrap()
     );
     assert_ne!(
         list.reference(),
-        Composite::list([text("a"), text("b"), text("b")])
+        Composite::tuple([text("a"), text("b"), text("b")])
             .unwrap()
             .reference()
     );
+}
+
+/// A list and a tuple of the same items are two values: neither the
+/// bytes, the identity nor the order between them is shared, however they
+/// are nested, and each keeps its items' order and repeats.
+#[dialog_common::test]
+fn it_tells_a_list_from_a_tuple_of_the_same_items() {
+    let nest = |value: &Composite| Value::Composite(value.clone());
+    for items in [
+        vec![],
+        vec![text("a")],
+        vec![text("b"), text("a"), text("b")],
+        (0..30).map(|n| text(&format!("entry {n}"))).collect(),
+    ] {
+        let tuple = Composite::tuple(items.clone()).unwrap();
+        let list = Composite::list(items.clone()).unwrap();
+        assert_eq!(
+            (tuple.kind(), list.kind()),
+            (CompositeKind::Tuple, CompositeKind::List)
+        );
+        assert_eq!(list.items().collect::<Vec<_>>(), items);
+        let set = Composite::set(items.clone()).unwrap();
+        let around = |value: &Composite| {
+            [
+                value.clone(),
+                Composite::tuple([nest(value)]).unwrap(),
+                Composite::list([nest(value)]).unwrap(),
+                Composite::map([(text("k"), nest(value))]).unwrap(),
+            ]
+        };
+        for other in [&tuple, &set] {
+            for (list, other) in around(&list).iter().zip(around(other)) {
+                assert_ne!(*list, other);
+                assert_ne!(list.to_bytes(), other.to_bytes());
+                assert_ne!(list.reference(), other.reference());
+                assert_ne!(hash(list), hash(&other));
+                assert_ne!(list.cmp(&other), Ordering::Equal);
+            }
+        }
+        for value in around(&list) {
+            let read = Composite::from_bytes(&value.to_bytes()).unwrap();
+            assert_eq!(read, value);
+            assert_eq!(read.reference(), value.reference());
+            assert_eq!(read.layout(SCAN_LIMIT), value.to_bytes().as_ref());
+        }
+    }
+    // A key may hold both.
+    let held = Composite::map([
+        (text("k"), nest(&Composite::list([text("a")]).unwrap())),
+        (text("k"), nest(&Composite::tuple([text("a")]).unwrap())),
+    ])
+    .unwrap();
+    assert_eq!(held.len(), 2);
+}
+
+/// The types of the two: neither takes the other's value, and `composite:`
+/// takes both.
+#[dialog_common::test]
+fn it_types_a_list_and_a_tuple_apart() {
+    let tuple = Value::Composite(Composite::tuple([text("a")]).unwrap());
+    let list = Value::Composite(Composite::list([text("a")]).unwrap());
+    assert_eq!(tuple.data_type(), ValueDataType::Tuple);
+    assert_eq!(list.data_type(), ValueDataType::List);
+    for (kind, takes_tuple, takes_list) in [
+        (ValueDataType::Tuple, true, false),
+        (ValueDataType::List, false, true),
+        (ValueDataType::Composite, true, true),
+        (ValueDataType::Map, false, false),
+    ] {
+        assert_eq!(kind.holds(&tuple), takes_tuple, "{kind}");
+        assert_eq!(kind.holds(&list), takes_list, "{kind}");
+        assert_eq!(ValueDataType::named(&kind.uri()), Some(kind));
+        assert_eq!(ValueDataType::from(kind.byte()), kind);
+    }
+}
+
+/// A head naming a kind this release does not know is no composite, on its
+/// own and nested, and reading one never panics.
+#[dialog_common::test]
+fn it_refuses_a_kind_it_does_not_know() {
+    let known: Vec<u8> = (0..=u8::MAX)
+        .filter(|head| Composite::from_bytes(&[TABLE, 0, 0, *head, 0, 0]).is_ok())
+        .collect();
+    assert_eq!(known, [MAP, TUPLE, SET, 1 << 4], "the empty ones");
+    let nested: Vec<u8> = (0..=u8::MAX)
+        .filter(|head| {
+            let nested = ValueDataType::Composite.byte();
+            Composite::from_bytes(&[TABLE, 0, 0, TUPLE, 1, 4, nested, *head, 0, 0]).is_ok()
+        })
+        .collect();
+    assert_eq!(nested, known);
 }
 
 /// A set holds each member once, in the order a key's values are kept,
@@ -377,7 +473,7 @@ fn it_keeps_a_lists_order_and_repeats() {
 #[dialog_common::test]
 fn it_keeps_a_set_of_members_each_once() {
     let set = Composite::set([natural(3), text("a"), natural(1), natural(3)]).unwrap();
-    assert!(set.is_set() && !set.is_list() && !set.is_map());
+    assert!(set.is_set() && !set.is_tuple() && !set.is_map());
     assert_eq!(set.kind(), CompositeKind::Set);
     assert_eq!(
         set.items().collect::<Vec<_>>(),
@@ -395,7 +491,7 @@ fn it_keeps_a_set_of_members_each_once() {
             natural(3).reference()
         ])
     );
-    let list = Composite::list([text("a"), natural(1), natural(3)]).unwrap();
+    let list = Composite::tuple([text("a"), natural(1), natural(3)]).unwrap();
     assert_ne!(set, list);
     assert_ne!(set.reference(), list.reference());
     // A set held under a key is not the key holding each member.
@@ -409,9 +505,9 @@ fn it_keeps_a_set_of_members_each_once() {
     assert_ne!(held.reference(), each.reference());
     let empty = Composite::set([]).unwrap();
     assert!(empty.is_set() && empty.is_empty());
-    assert_ne!(empty, Composite::list([]).unwrap());
+    assert_ne!(empty, Composite::tuple([]).unwrap());
     assert_ne!(empty, Composite::map([]).unwrap());
-    assert_ne!(empty.reference(), Composite::list([]).unwrap().reference());
+    assert_ne!(empty.reference(), Composite::tuple([]).unwrap().reference());
     // Its bytes read back as it, nested or alone.
     assert_eq!(Composite::from_bytes(&set.to_bytes()).unwrap(), set);
     let nested = Composite::set([
@@ -472,6 +568,8 @@ fn it_tells_a_record_by_its_keys() {
     ])
     .unwrap();
     assert!(!mixed.is_record());
+    let tuple = Composite::tuple([natural(1)]).unwrap();
+    assert!(tuple.is_tuple() && !tuple.is_record() && !tuple.is_map());
     let list = Composite::list([natural(1)]).unwrap();
     assert!(list.is_list() && !list.is_record() && !list.is_map());
     // A record nested in a map keyed by text, and a text-keyed map nested
@@ -500,14 +598,21 @@ fn it_tells_a_record_by_its_keys() {
     assert!(ValueDataType::Map.holds(&of(&record)));
     assert!(ValueDataType::Map.holds(&of(&map)));
     assert!(!ValueDataType::Map.holds(&of(&list)));
+    assert!(!ValueDataType::Map.holds(&of(&tuple)));
     assert!(ValueDataType::List.holds(&of(&list)));
+    assert!(!ValueDataType::List.holds(&of(&tuple)));
+    assert!(ValueDataType::Tuple.holds(&of(&tuple)));
+    assert!(!ValueDataType::Tuple.holds(&of(&list)));
+    assert!(ValueDataType::Composite.holds(&of(&tuple)));
     assert!(ValueDataType::Composite.holds(&of(&list)));
     assert!(ValueDataType::Composite.holds(&of(&map)));
     assert!(!ValueDataType::Composite.holds(&text("x")));
     assert_eq!(of(&record).data_type(), ValueDataType::Map);
     assert_eq!(of(&list).data_type(), ValueDataType::List);
+    assert_eq!(of(&tuple).data_type(), ValueDataType::Tuple);
     for kind in [
         ValueDataType::Map,
+        ValueDataType::Tuple,
         ValueDataType::CompositeRecord,
         ValueDataType::List,
     ] {
@@ -537,7 +642,7 @@ fn it_keeps_each_key_once_for_everything_nested() {
         (
             text("items"),
             Value::Composite(
-                Composite::list((0..20).map(|_| Value::Composite(node("nested")))).unwrap(),
+                Composite::tuple((0..20).map(|_| Value::Composite(node("nested")))).unwrap(),
             ),
         ),
     ])
@@ -555,9 +660,9 @@ fn it_holds_nothing_when_empty() {
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
     assert_eq!(empty.to_bytes().as_ref(), [TABLE, 0, 0, MAP, 0, 0]);
-    let empty = Composite::list([]).unwrap();
-    assert!(empty.is_empty() && empty.is_list());
-    assert_eq!(empty.to_bytes().as_ref(), [TABLE, 0, 0, LIST, 0, 0]);
+    let empty = Composite::tuple([]).unwrap();
+    assert!(empty.is_empty() && empty.is_tuple());
+    assert_eq!(empty.to_bytes().as_ref(), [TABLE, 0, 0, TUPLE, 0, 0]);
     assert!(!location(1.0, 2.0).is_empty());
 }
 
@@ -572,7 +677,7 @@ fn it_refuses_nan_as_a_value_or_a_key() {
         Err(CompositeError::NotANumber)
     ));
     assert!(matches!(
-        Composite::list([Value::Float(f64::NAN)]),
+        Composite::tuple([Value::Float(f64::NAN)]),
         Err(CompositeError::NotANumber)
     ));
 }
@@ -587,13 +692,13 @@ fn it_refuses_a_composite_as_a_key() {
 
 #[dialog_common::test]
 fn it_refuses_to_nest_deeper_than_its_limit() {
-    let mut nested = Composite::list([]).unwrap();
+    let mut nested = Composite::tuple([]).unwrap();
     for _ in 0..MAX_DEPTH - 1 {
-        nested = Composite::list([Value::Composite(nested)]).unwrap();
+        nested = Composite::tuple([Value::Composite(nested)]).unwrap();
     }
     assert!(Composite::from_bytes(&nested.to_bytes()).is_ok());
     assert!(matches!(
-        Composite::list([Value::Composite(nested)]),
+        Composite::tuple([Value::Composite(nested)]),
         Err(CompositeError::TooDeep)
     ));
 }
@@ -601,7 +706,7 @@ fn it_refuses_to_nest_deeper_than_its_limit() {
 /// The bytes of `items` in a list with its body offsets written `width` bytes
 /// wide, including layouts the canonical writer refuses.
 fn list_bytes(items: &[&str], width: usize) -> Vec<u8> {
-    let composite = Composite::list(items.iter().map(|item| text(item))).unwrap();
+    let composite = Composite::tuple(items.iter().map(|item| text(item))).unwrap();
     let bytes = composite.to_bytes();
     let seq = composite.seq().unwrap();
     let mut slots = Vec::new();
@@ -623,7 +728,7 @@ fn list_bytes(items: &[&str], width: usize) -> Vec<u8> {
     };
     let mut out = bytes[..composite.body].to_vec();
     out.extend_from_slice(&[
-        layout::head(LIST, width),
+        layout::head(TUPLE, width),
         items.len() as u8,
         (offsets.len() + slots.len()) as u8,
     ]);
@@ -636,7 +741,7 @@ fn list_bytes(items: &[&str], width: usize) -> Vec<u8> {
 fn it_writes_the_layout_the_documentation_draws() {
     let few = ["a", "b"];
     assert_eq!(
-        Composite::list(few.iter().map(|t| text(t)))
+        Composite::tuple(few.iter().map(|t| text(t)))
             .unwrap()
             .to_bytes()
             .as_ref(),
@@ -645,7 +750,7 @@ fn it_writes_the_layout_the_documentation_draws() {
     let many: Vec<String> = (0..=SCAN_LIMIT).map(|n| format!("i{n}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     assert_eq!(
-        Composite::list(many.iter().map(|t| text(t)))
+        Composite::tuple(many.iter().map(|t| text(t)))
             .unwrap()
             .to_bytes()
             .as_ref(),
@@ -664,7 +769,7 @@ fn it_writes_the_layout_the_documentation_draws() {
         (text("type"), Value::Entity("tuple:".parse().unwrap())),
         (
             text("items"),
-            Value::Composite(Composite::list([text("a"), text("b")]).unwrap()),
+            Value::Composite(Composite::tuple([text("a"), text("b")]).unwrap()),
         ),
     ])
     .unwrap();
@@ -682,7 +787,7 @@ fn it_writes_the_layout_the_documentation_draws() {
         12,
         3,
         ValueDataType::Composite.byte(),
-        LIST,
+        TUPLE,
         2,
         4,
         TOKEN_REF,
@@ -715,7 +820,7 @@ fn it_refuses_bytes_past_the_end() {
 #[dialog_common::test]
 fn it_refuses_a_varint_longer_than_it_needs() {
     // The table's count, 0, in two bytes.
-    let bytes = [TABLE, 0x80, 0x00, 0, LIST, 0, 0];
+    let bytes = [TABLE, 0x80, 0x00, 0, TUPLE, 0, 0];
     assert!(matches!(refused(&bytes), CompositeError::Malformed));
 }
 
@@ -724,11 +829,11 @@ fn it_refuses_a_varint_longer_than_it_needs() {
 /// count, 2^32 here, would read as 0.
 #[dialog_common::test]
 fn it_refuses_a_varint_past_what_four_byte_offsets_reach() {
-    let bytes = [TABLE, 0x80, 0x80, 0x80, 0x80, 0x10, 0, LIST, 0, 0];
+    let bytes = [TABLE, 0x80, 0x80, 0x80, 0x80, 0x10, 0, TUPLE, 0, 0];
     assert!(matches!(refused(&bytes), CompositeError::Malformed));
     // The largest a varint may be still reads, and is refused only because
     // the bytes do not hold that many keys.
-    let largest = [TABLE, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, LIST, 0, 0];
+    let largest = [TABLE, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, TUPLE, 0, 0];
     assert!(matches!(refused(&largest), CompositeError::Malformed));
 }
 
@@ -736,7 +841,7 @@ fn it_refuses_a_varint_past_what_four_byte_offsets_reach() {
 /// keys (one held twice), a list past [`SCAN_LIMIT`] (so it carries
 /// offsets, two bytes wide), one nested three levels deep, and an empty
 /// map and list.
-fn pinned() -> [(&'static str, Composite); 6] {
+fn pinned() -> [(&'static str, Composite); 8] {
     let record = Composite::record([
         (relation("geo/lat"), Value::Float(37.77)),
         (relation("geo/lon"), Value::Float(-122.42)),
@@ -750,13 +855,13 @@ fn pinned() -> [(&'static str, Composite); 6] {
         (text("a"), Value::SignedInt(-5)),
     ])
     .unwrap();
-    let list = Composite::list((0..30).map(|n| text(&format!("entry {n}")))).unwrap();
+    let list = Composite::tuple((0..30).map(|n| text(&format!("entry {n}")))).unwrap();
     let nested = Composite::record([
         (relation("place/name"), text("home")),
         (
             relation("place/visits"),
             Value::Composite(
-                Composite::list([
+                Composite::tuple([
                     Value::Composite(location(1.5, -2.25)),
                     Value::Composite(location(3.0, 4.0)),
                 ])
@@ -768,9 +873,14 @@ fn pinned() -> [(&'static str, Composite); 6] {
     [
         ("record", record),
         ("map", map),
-        ("list", list),
+        ("tuple", list),
         ("nested", nested),
         ("empty map", Composite::map([]).unwrap()),
+        ("empty tuple", Composite::tuple([]).unwrap()),
+        (
+            "list",
+            Composite::list([text("a"), text("b"), text("a")]).unwrap(),
+        ),
         ("empty list", Composite::list([]).unwrap()),
     ]
 }
@@ -783,7 +893,7 @@ fn hex(bytes: &[u8]) -> String {
 /// 64-bit target. A composite's bytes are canonical and key it in the tree,
 /// and its reference is its identity, so a replica on a 32-bit target
 /// (wasm32) and one on a 64-bit target must agree on both to the bit.
-const PINNED: [(&str, &str, &str); 6] = [
+const PINNED: [(&str, &str, &str); 8] = [
     (
         "record",
         concat!(
@@ -799,7 +909,7 @@ const PINNED: [(&str, &str, &str); 6] = [
         "507f2af804513e2aeb7c9f4d7cf6aa22c3d59e21c6d855f0617a6d1eaa745bc0",
     ),
     (
-        "list",
+        "tuple",
         concat!(
             "081edc0200090012001c00260030003a0044004e00580062006c0076007f0089",
             "0093009d00a700b100bb00c500cf00d900e300ec00f500fe0107011001190365",
@@ -834,9 +944,19 @@ const PINNED: [(&str, &str, &str); 6] = [
         "7e9f034ad1c981199f1a7d0e6dd594c0957d8ecf239f3cdb60cf56b4fb7a69ee",
     ),
     (
-        "empty list",
+        "empty tuple",
         "000000020000",
         "10fc213d5e98202cf24d703ca1eb188a1620d49206822f4560efedcd24dc645c",
+    ),
+    (
+        "list",
+        "0002060361000362001003061a001a011a00",
+        "66a5161a71910e8e4fbc682539ac63662557c57c3e9ae430d0f683739bfad9ee",
+    ),
+    (
+        "empty list",
+        "000000100000",
+        "ef4f320caa6bff00635f3ee6854e84f37f45489e7779330bca311464004eb229",
     ),
 ];
 
@@ -869,7 +989,7 @@ fn it_writes_offsets_alike_on_every_target() {
     let [_, _, (_, list), ..] = pinned();
     let bytes = list.to_bytes();
     let body = list.seq().unwrap();
-    assert_eq!(body.kind, LIST);
+    assert_eq!(body.kind, TUPLE);
     assert_eq!(body.width, 1);
     assert_eq!(
         (1..body.count)
@@ -878,7 +998,7 @@ fn it_writes_offsets_alike_on_every_target() {
         (1..body.count).map(|index| 2 * index).collect::<Vec<_>>()
     );
     let many: Vec<String> = (0..=SCAN_LIMIT).map(|n| format!("i{n}")).collect();
-    let many = Composite::list(many.iter().map(|t| text(t))).unwrap();
+    let many = Composite::tuple(many.iter().map(|t| text(t))).unwrap();
     let bytes = many.to_bytes();
     let table = many.table().unwrap();
     assert_eq!(table.count, SCAN_LIMIT + 1);
@@ -938,12 +1058,12 @@ fn it_refuses_a_key_no_entry_uses() {
 #[dialog_common::test]
 fn it_splits_into_atoms_and_joins_back() {
     let nested = Composite::map([(text("n"), natural(3))]).unwrap();
-    let many = Composite::list((0..40u32).map(|n| natural(n.into()))).unwrap();
+    let many = Composite::tuple((0..40u32).map(|n| natural(n.into()))).unwrap();
     for composite in [
         Composite::map([]).unwrap(),
-        Composite::list([]).unwrap(),
+        Composite::tuple([]).unwrap(),
         Composite::map([(text("a"), Value::Composite(nested.clone()))]).unwrap(),
-        Composite::list([Value::Composite(nested), text("b")]).unwrap(),
+        Composite::tuple([Value::Composite(nested), text("b")]).unwrap(),
         many,
     ] {
         let bytes = composite.to_bytes();
@@ -986,7 +1106,7 @@ fn it_reserves_the_atom_reference_byte() {
 /// atom, is not a composite: no reader takes it.
 #[dialog_common::test]
 fn it_refuses_a_scalar_held_in_the_body() {
-    let canonical = Composite::list([text("a")])
+    let canonical = Composite::tuple([text("a")])
         .unwrap()
         .to_bytes()
         .into_owned();
@@ -994,7 +1114,7 @@ fn it_refuses_a_scalar_held_in_the_body() {
     let atom = atoms[0].to_vec();
     // The list's one item as the atom itself instead of `26 0`.
     let mut body = Vec::new();
-    body.push(LIST);
+    body.push(TUPLE);
     body.push(1);
     body.push(atom.len() as u8);
     body.extend_from_slice(&atom);
@@ -1083,7 +1203,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     // A list of one item, the atom `slot`, referred to from the body.
     let list_of = |slot: &[u8]| {
         let mut bytes = Vec::new();
-        Composite::join_atoms(&[slot], &[LIST, 1, 2, TOKEN_REF, 0], &mut bytes);
+        Composite::join_atoms(&[slot], &[TUPLE, 1, 2, TOKEN_REF, 0], &mut bytes);
         bytes
     };
     // The natural 3 under `natural:`'s type byte and in its own encoding,
@@ -1099,7 +1219,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     // as the number, and is not its encoding.
     let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(3.0, &mut slot);
-    let canonical = Composite::list([natural(3)])
+    let canonical = Composite::tuple([natural(3)])
         .unwrap()
         .to_bytes()
         .into_owned();
@@ -1111,7 +1231,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
 
 #[dialog_common::test]
 fn it_refuses_a_composite_in_the_table() {
-    let bytes = [TABLE, 1, 4, 22, LIST, 0, 0, MAP, 0, 0];
+    let bytes = [TABLE, 1, 4, 22, TUPLE, 0, 0, MAP, 0, 0];
     assert!(matches!(refused(&bytes), CompositeError::Malformed));
 }
 
@@ -1119,7 +1239,7 @@ fn it_refuses_a_composite_in_the_table() {
 fn it_refuses_nan_in_bytes() {
     let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(f64::NAN, &mut slot);
-    let mut bytes = vec![TABLE, 0, 0, LIST, 1, slot.len() as u8];
+    let mut bytes = vec![TABLE, 0, 0, TUPLE, 1, slot.len() as u8];
     bytes.extend(slot);
     assert!(matches!(
         refused(&bytes),
@@ -1196,7 +1316,7 @@ fn it_decodes_only_what_it_returns() {
             })
             .collect();
         let map = Composite::map(entries.clone()).unwrap();
-        let list = Composite::list(entries.iter().map(|(_, value)| value.clone())).unwrap();
+        let list = Composite::tuple(entries.iter().map(|(_, value)| value.clone())).unwrap();
         for (n, (key, value)) in entries.iter().enumerate() {
             let before = decoded();
             assert_eq!(map.first(key).as_ref(), Some(value));
@@ -1247,7 +1367,7 @@ fn it_references_the_parts_and_not_the_bytes() {
         map.reference(),
         COMPOSITE.map([(text("k").reference(), natural(1).reference())])
     );
-    let list = Composite::list([text("k"), natural(1)]).unwrap();
+    let list = Composite::tuple([text("k"), natural(1)]).unwrap();
     assert_eq!(
         list.reference(),
         Type::LIST.list([text("k").reference(), natural(1).reference()])
@@ -1294,8 +1414,9 @@ fn it_reads_back_from_every_form_a_value_is_written_in() {
         (natural(7), Value::Composite(record.clone())),
     ])
     .unwrap();
-    let list = Composite::list([text("a"), Value::Composite(map.clone()), text("a")]).unwrap();
-    for composite in [record, map, list] {
+    let list = Composite::tuple([text("a"), Value::Composite(map.clone()), text("a")]).unwrap();
+    let sequence = Composite::list(list.items()).unwrap();
+    for composite in [record, map, list, sequence] {
         let value = Value::Composite(composite.clone());
         let json = serde_json::to_value(&value).unwrap();
         assert_eq!(serde_json::from_value::<Value>(json).unwrap(), value);
@@ -1315,9 +1436,13 @@ fn it_reads_back_from_every_form_a_value_is_written_in() {
         assert!(rest.is_empty());
     }
     // JSON says which kind, tagged by the value's type.
-    let json =
-        serde_json::to_value(Value::Composite(Composite::list([text("a")]).unwrap())).unwrap();
-    assert!(json.get("composite:list").is_some(), "{json}");
+    for (value, tag, word) in [
+        (Composite::tuple([text("a")]), "composite:tuple", "tuple"),
+        (Composite::list([text("a")]), "composite:list", "list"),
+    ] {
+        let json = serde_json::to_value(Value::Composite(value.unwrap())).unwrap();
+        assert!(json[tag].get(word).is_some(), "{json}");
+    }
     // A record read where a list is declared is refused.
     assert!(
         Value::try_from((
@@ -1338,7 +1463,7 @@ fn it_builds_from_entries_and_reads_them_back_in_order() {
         (text("a"), natural(1)),
         (
             text("c"),
-            Value::Composite(Composite::list([natural(9), natural(8)]).unwrap()),
+            Value::Composite(Composite::tuple([natural(9), natural(8)]).unwrap()),
         ),
     ])
     .unwrap();
@@ -1394,10 +1519,10 @@ fn it_orders_as_a_tree_key_without_prefixes_colliding() {
         .map(|seed| generate(&mut Seeded(seed), 2, seed % 3 == 0).1)
         .collect();
     // A composite whose bytes are a prefix of another's.
-    composites.push(Composite::list([text("a")]).unwrap());
-    composites.push(Composite::list([text("a"), text("b")]).unwrap());
+    composites.push(Composite::tuple([text("a")]).unwrap());
+    composites.push(Composite::tuple([text("a"), text("b")]).unwrap());
     composites.push(Composite::map([]).unwrap());
-    composites.push(Composite::list([]).unwrap());
+    composites.push(Composite::tuple([]).unwrap());
     let slot = |composite: &Composite| {
         let mut slot = Vec::new();
         crate::encode_key_value(&Value::Composite(composite.clone()), NUMBER_BAND, &mut slot);
@@ -1532,7 +1657,7 @@ fn it_refuses_a_boolean_atom_cut_short() {
     assert!(Composite::split_atoms(&bytes).is_none());
     assert!(Composite::from_bytes(&bytes).is_err());
     let mut with_body = bytes.to_vec();
-    with_body.extend_from_slice(&[LIST, 0, 0]);
+    with_body.extend_from_slice(&[TUPLE, 0, 0]);
     assert!(Composite::split_atoms(&with_body).is_none());
     assert!(Composite::from_bytes(&with_body).is_err());
 }
@@ -1648,7 +1773,7 @@ fn two_nested_under_a_key(composite: &Composite) -> bool {
 /// finished before the one that holds it. A third of the nested parts
 /// are given to the draft as finished values, so a draft holds both.
 fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
-    let kind = random.below(4);
+    let kind = random.below(5);
     let count = match random.below(6) {
         0 => random.below(40),
         _ => random.below(7),
@@ -1678,10 +1803,14 @@ fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
     let items = values.iter().map(|(_, value)| value.clone());
     match kind {
         0 => (
+            CompositeDraft::tuple(unkeyed(parts)).expect("a draft"),
+            Composite::tuple(items).expect("a composite"),
+        ),
+        1 => (
             CompositeDraft::list(unkeyed(parts)).expect("a draft"),
             Composite::list(items).expect("a composite"),
         ),
-        1 => (
+        2 => (
             CompositeDraft::set(unkeyed(parts)).expect("a draft"),
             Composite::set(items).expect("a composite"),
         ),
@@ -1714,7 +1843,7 @@ fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
 #[dialog_common::test]
 fn it_refuses_in_a_draft_what_a_composite_refuses() {
     assert_eq!(
-        CompositeDraft::list([Value::Float(f64::NAN)]),
+        CompositeDraft::tuple([Value::Float(f64::NAN)]),
         Err(CompositeError::NotANumber)
     );
     assert_eq!(
@@ -1729,16 +1858,16 @@ fn it_refuses_in_a_draft_what_a_composite_refuses() {
         CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
         Err(CompositeError::NotANumber)
     );
-    let key = Value::Composite(Composite::list([natural(1)]).expect("a composite"));
+    let key = Value::Composite(Composite::tuple([natural(1)]).expect("a composite"));
     assert_eq!(
         CompositeDraft::map([(key, natural(1))]),
         Err(CompositeError::CompositeKey)
     );
 
     let nested = |depth: usize| {
-        let mut draft = CompositeDraft::list([natural(1)]);
+        let mut draft = CompositeDraft::tuple([natural(1)]);
         for _ in 1..depth {
-            draft = draft.and_then(|draft| CompositeDraft::list([draft]));
+            draft = draft.and_then(|draft| CompositeDraft::tuple([draft]));
         }
         draft
     };
@@ -1806,7 +1935,7 @@ fn it_writes_what_the_plain_encoder_writes() {
 /// not one are still compared by what they hold.
 #[test]
 fn it_compares_a_view_with_itself_without_reading_it() {
-    let inner = Composite::list((0..40).map(natural)).expect("a list");
+    let inner = Composite::tuple((0..40).map(natural)).expect("a list");
     let outer = |name: &str| {
         Composite::map([
             (text("name"), text(name)),
@@ -1834,9 +1963,9 @@ fn it_compares_a_view_with_itself_without_reading_it() {
     assert_eq!(one, inner, "and a view is the composite on its own");
 
     // Views of one buffer that differ are told apart.
-    let pair = Composite::list([
-        Value::Composite(Composite::list([natural(1)]).expect("a list")),
-        Value::Composite(Composite::list([natural(2)]).expect("a list")),
+    let pair = Composite::tuple([
+        Value::Composite(Composite::tuple([natural(1)]).expect("a list")),
+        Value::Composite(Composite::tuple([natural(2)]).expect("a list")),
     ])
     .expect("a list");
     assert_ne!(pair.item(0), pair.item(1));

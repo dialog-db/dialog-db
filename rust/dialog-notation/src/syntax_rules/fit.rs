@@ -120,6 +120,7 @@ pub(super) fn valid(tree: &Syntax) -> bool {
                         .chain(operand.terms.values())
                         .all(|part| known(part, depth + 1))
             }
+            Syntax::Said(..) => false,
             Syntax::Tuple(items) => items.iter().all(|item| known(item, depth + 1)),
             Syntax::Map(entries) => {
                 entries
