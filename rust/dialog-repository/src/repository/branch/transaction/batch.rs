@@ -68,7 +68,7 @@ use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::WriteScope;
+use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
     Statement, Update as _, Value,
@@ -150,6 +150,8 @@ pub struct TransactionBatch {
     chain: Vec<(Version, RevisionRecord)>,
     /// The chain tip's causal context, for the branch's context memo.
     context: Option<Arc<Context>>,
+    /// What the chain tip replaced, for a link that amends it.
+    replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
     records: Cache<Version, RevisionRecord>,
     contexts: ContextCache,
@@ -654,6 +656,7 @@ impl BatchPublish {
             bases,
             chain,
             context,
+            replaced: _,
             records,
             contexts,
             induced,
@@ -1276,6 +1279,7 @@ impl TransactionCommit<&Branch> {
                 bases: branch.bases().clone(),
                 chain: Vec::new(),
                 context: None,
+                replaced: Replaced::default(),
                 records: branch.records(),
                 contexts: branch.contexts(),
                 induced,
@@ -1299,6 +1303,7 @@ impl TransactionCommit<&Branch> {
                     revision,
                     record,
                     context,
+                    replaced,
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
@@ -1317,6 +1322,7 @@ impl TransactionCommit<&Branch> {
                     bases: branch.bases().clone(),
                     chain: vec![(version, record)],
                     context,
+                    replaced,
                     records: branch.records(),
                     contexts: branch.contexts(),
                     induced,
@@ -1382,6 +1388,7 @@ impl TransactionCommit<TransactionBatch> {
             (true, Some((_, record))) => Some(Amended {
                 record: record.clone(),
                 context: batch.context.clone(),
+                replaced: batch.replaced.clone(),
             }),
             _ => None,
         };
@@ -1443,6 +1450,7 @@ impl TransactionCommit<TransactionBatch> {
                 revision,
                 record,
                 context,
+                replaced,
             } = *minted;
             batch.snapshot.advance(&base, revision.clone(), line)?;
             let version = revision.version();
@@ -1465,6 +1473,7 @@ impl TransactionCommit<TransactionBatch> {
             }
             batch.chain.push((version, record));
             batch.context = context;
+            batch.replaced = replaced;
         }
         batch.read_session();
         Ok(batch)

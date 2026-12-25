@@ -2608,9 +2608,13 @@ pub(crate) fn among<S: AsRef<str>>(
 }
 
 /// A variable of a member that may be missing, of the type `word`: what
-/// the engine reads an absent member by.
+/// the engine reads an absent member by. One that is there is read as
+/// [`typed_member`] reads it, a sized number through its size.
 fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
-    Ok(match crate::primitive::sized(word).0 {
+    if let Some(kind) = sized_number(word) {
+        return Ok(Variable::<Any>::typed_var(name, kind.optional()));
+    }
+    Ok(match word {
         "text" => Variable::<Option<String>>::var(name).into(),
         "boolean" => Variable::<Option<bool>>::var(name).into(),
         "entity" => Variable::<Option<Entity>>::var(name).into(),
@@ -2643,7 +2647,7 @@ fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
 /// float ([`sized_float`]) or a sized natural or integer, `natural8` to
 /// `integer128`: a type reading every number through the size. `None`
 /// for every other word.
-fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
+pub(crate) fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
     if !crate::phase::resolve::sized_number(word) {
         return None;
     }

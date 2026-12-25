@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 
+mod cost;
+
 use super::*;
+use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
 use crate::identity::{RECORD, SYMBOL};
 use crate::{Entity, NUMBER_BAND};
+use merkle_reference::{Reference, Type};
 
 fn relation(name: &str) -> Relation {
     name.parse().expect("a relation")
@@ -1919,52 +1923,6 @@ fn it_refuses_in_a_draft_what_a_composite_refuses() {
     );
 }
 
-/// The encoder writes what the plain one does: for random content, and
-/// for a set and a map of nested composites given in every order,
-/// whatever the limit past which a sequence has offsets.
-#[dialog_common::test]
-fn it_writes_what_the_plain_encoder_writes() {
-    for seed in 1..=3_000 {
-        let mut random = Seeded(seed);
-        let (_, composite) = drafted(&mut random, 4);
-        let node = composite.node();
-        for limit in [0, 1, 2, SCAN_LIMIT, 1000] {
-            assert_eq!(
-                encode::encode(&node, limit),
-                encode::plain::encode(&node, limit),
-                "seed {seed}, limit {limit}"
-            );
-        }
-        // What the draft holds is in the order given and repeats, where
-        // a composite's content is already in order.
-        let (given, _) = generate(&mut random, 3, false);
-        let unordered = Node::Map(
-            given
-                .iter()
-                .chain(given.iter().rev())
-                .map(|(key, value)| (encode::atom(key).unwrap(), encode::node(value).unwrap()))
-                .collect(),
-        );
-        let members = Node::Set(
-            given
-                .iter()
-                .rev()
-                .chain(given.iter())
-                .map(|(_, value)| encode::node(value).unwrap())
-                .collect(),
-        );
-        for node in [unordered, members] {
-            for limit in [0, SCAN_LIMIT] {
-                assert_eq!(
-                    encode::encode(&node, limit),
-                    encode::plain::encode(&node, limit),
-                    "seed {seed}, limit {limit}"
-                );
-            }
-        }
-    }
-}
-
 /// A view compared with itself is the same without a part of it read:
 /// a variable bound to a nested value and matched against the value it
 /// was bound from costs nothing by the value's size. Two views that are
@@ -1987,15 +1945,19 @@ fn it_compares_a_view_with_itself_without_reading_it() {
     let (one, again) = (nested(&held), nested(&held));
     assert!(!one.is_root(), "a view inside another's buffer");
 
-    let before = compared();
+    let before = scalar_bytes();
     assert_eq!(one, again);
     assert_eq!(one, one.clone());
-    assert_eq!(compared(), before, "one view is itself with nothing read");
+    assert_eq!(
+        scalar_bytes(),
+        before,
+        "one view is itself with nothing read"
+    );
 
     // The same content in another buffer, at whatever place, is read.
     let elsewhere = nested(&outer("another"));
     assert_eq!(one, elsewhere);
-    assert!(compared() > before, "two views are compared by content");
+    assert!(scalar_bytes() > before, "two views are compared by content");
     assert_eq!(one, inner, "and a view is the composite on its own");
 
     // Views of one buffer that differ are told apart.

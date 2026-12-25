@@ -18,7 +18,7 @@
 
 use std::borrow::Borrow;
 
-use super::encode::{Node, atom, canonical, node};
+use super::encode::{Atom, Node, canonical, node, scalar};
 use super::{Composite, CompositeError, MAX_DEPTH};
 use crate::Value;
 
@@ -51,6 +51,14 @@ impl From<Value> for CompositePart {
 impl From<CompositeDraft> for CompositePart {
     fn from(draft: CompositeDraft) -> Self {
         CompositePart::Draft(draft)
+    }
+}
+
+impl From<&Composite> for CompositeDraft {
+    fn from(composite: &Composite) -> Self {
+        let content = composite.node();
+        let depth = content.depth();
+        CompositeDraft { content, depth }
     }
 }
 
@@ -108,7 +116,7 @@ impl CompositeDraft {
         for (key, part) in entries {
             let (node, depth) = part.into().node()?;
             deepest = deepest.max(depth);
-            held.push((atom(key.borrow())?, node));
+            held.push((Atom::from(scalar(key.borrow())?), node));
         }
         let (held, depth) = within(held, deepest + 1)?;
         Ok(Self {
@@ -153,6 +161,26 @@ impl CompositeDraft {
         Ok(Self {
             content: Node::Set(members),
             depth,
+        })
+    }
+
+    /// This draft with what `after` holds after its own: the entries of a
+    /// map, the members of a set, or the items of a tuple or a list.
+    /// Refused, as [`CompositeError::Malformed`], for two that are not one
+    /// kind. Given a [`Composite`], none of what it holds is decoded.
+    pub fn followed_by(self, after: impl Into<CompositeDraft>) -> Result<Self, CompositeError> {
+        let CompositeDraft { mut content, depth } = self;
+        let after = after.into();
+        match (&mut content, after.content) {
+            (Node::Map(own), Node::Map(more)) => own.extend(more),
+            (Node::Tuple(own), Node::Tuple(more))
+            | (Node::List(own), Node::List(more))
+            | (Node::Set(own), Node::Set(more)) => own.extend(more),
+            _ => return Err(CompositeError::Malformed),
+        }
+        Ok(Self {
+            content,
+            depth: depth.max(after.depth),
         })
     }
 

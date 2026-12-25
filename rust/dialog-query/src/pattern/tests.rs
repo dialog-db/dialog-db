@@ -23,6 +23,7 @@ use crate::term::Buffered;
 use crate::the;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{ConceptDescriptor, DeductiveRule, FormulaQuery, Parameters};
+use dialog_corpus::helpers::composite_scalar_bytes;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -149,6 +150,69 @@ fn it_binds_the_entries_a_map_pattern_did_not_name() {
     let open = Pattern::Map(named.with_rest(Term::blank()));
     let row = unify(&open, &note()).expect("matches");
     assert_eq!(row.value_of("title"), Some(&text("Buy milk")));
+}
+
+/// A key is named by the number it is, whatever type the pattern gives it
+/// under: the entry it names is not among the rest too, and the pattern builds
+/// what it matched.
+#[dialog_common::test]
+fn it_leaves_a_key_of_another_number_type_out_of_the_rest() {
+    let held = Composite::map([
+        (Value::UnsignedInt(3), text("three")),
+        (Value::UnsignedInt(4), text("four")),
+    ])
+    .expect("a map");
+    let named = MapPattern::new([(Value::Float(3.0), var("three"))]).expect("a pattern");
+    let pattern = Pattern::Map(named.with_rest(Term::var("rest")));
+    let value = Value::Composite(held);
+    let row = unify(&pattern, &value).expect("matches");
+    let rest = Composite::map([(Value::UnsignedInt(4), text("four"))]).expect("a map");
+    assert_eq!(row.value_of("rest"), Some(&Value::Composite(rest)));
+    assert_eq!(pattern.build(&row), Some(value));
+}
+
+/// To bind the rest of a value, and to build a value around it, looks at a
+/// scalar once however often the value names it: a copy for each name made
+/// three gigabytes of a value of one megabyte.
+#[dialog_common::test]
+fn it_binds_and_builds_a_rest_without_a_copy_for_each_name() {
+    const LENGTH: usize = 20_000;
+    let long = text(&"x".repeat(LENGTH));
+    let number = |at: usize| Value::UnsignedInt(at as u128);
+    let looked = |times: usize| {
+        let items = || (0..times).map(|_| long.clone());
+        let entries = (0..times).map(|at| (number(at), long.clone()));
+        let map = MapPattern::new([(number(0), var("first"))]).expect("a pattern");
+        let list = |list: ListPattern| Pattern::List(list.with_run(Term::var("rest")));
+        [
+            (
+                Pattern::Map(map.with_rest(Term::var("rest"))),
+                Composite::map(entries).expect("a map"),
+            ),
+            (
+                list(ListPattern::tuple([var("first")])),
+                Composite::tuple(items()).expect("a tuple"),
+            ),
+            (
+                list(ListPattern::new([var("first")])),
+                Composite::list(items()).expect("a list"),
+            ),
+        ]
+        .map(|(pattern, value)| {
+            let value = Value::Composite(value);
+            let before = composite_scalar_bytes();
+            let row = unify(&pattern, &value).expect("matches");
+            let bound = composite_scalar_bytes();
+            assert_eq!(pattern.build(&row), Some(value));
+            [bound - before, composite_scalar_bytes() - bound]
+        })
+    };
+    let (few, many) = (looked(30), looked(3_000));
+    for (few, many) in few.iter().flatten().zip(many.iter().flatten()) {
+        assert!(*few >= LENGTH, "{few}");
+        // The numbers beside it are more, of at most 20 bytes each.
+        assert!(*many < few + 3_000 * 20 * 24, "{many} of {few}");
+    }
 }
 
 /// A constant inside a pattern matches the value it reads as, and a
