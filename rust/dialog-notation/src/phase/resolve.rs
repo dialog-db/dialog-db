@@ -314,7 +314,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     }
     if let Some(name) = primitive.key("name")
         && name.as_label().is_none()
-        && !primitive.writes_once()
+        && core.kind == Kind::Deduce
     {
         let error = Error::Unnamed("name".into(), name.to_string());
         return Err((Vec::new(), error));
@@ -563,9 +563,9 @@ fn is_entry(name: &str, domain: &str, key: &Syntax) -> bool {
 
 /// The attributes of `keys` nothing reads, [`Error::Unread`], on a form that
 /// is a `rule` or writes once ([`Definition::writes_once`]). A rule that
-/// writes is called by its `:name` and fires on its `:on`, and the `deduce` a
-/// concept is says its relation as its `:name`; a form that writes once is
-/// neither. A layer is part of a fact, so `:in` beside the facts says nothing
+/// writes fires on its `:on`, and the `deduce` a concept is says its relation
+/// as its `:name`, which a rule that writes is refused with where it is
+/// compiled ([`Error::NameWithin`]); a form that writes once is neither. A layer is part of a fact, so `:in` beside the facts says nothing
 /// of either. All of them are named, sorted, so the order they are written in
 /// changes nothing. A `:description` that is text is let through: it is what a
 /// comment on the form says, which is for whoever reads the document.

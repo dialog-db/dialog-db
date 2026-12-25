@@ -70,7 +70,7 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 const FORMS: [&str; 4] = [
     "(deduce (?t :out/v* ?v) %)",
     "(concept (?t :k/v* {:v ?v}) %)",
-    "(effect (?t :c/other* ?o) :name :app/e % (assert (?t :out/v* ?v)))",
+    "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
 ];
 
