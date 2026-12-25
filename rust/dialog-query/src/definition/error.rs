@@ -277,6 +277,12 @@ pub enum CanonicalError {
          that say again what others say"
     )]
     Alike,
+    /// It is not a definition.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// It is a value of a rule, and another one is the canonical one.
+    #[error("it says a rule in another way than the one it is stored in")]
+    Other,
 }
 
 impl From<CompositeError> for CanonicalError {

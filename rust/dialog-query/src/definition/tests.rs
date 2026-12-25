@@ -1372,7 +1372,7 @@ fn it_numbers_many_variables_that_do_the_same() {
     for (premises, count) in [
         tagged(1, 12, false),
         tagged(1, 8, true),
-        apart(40),
+        apart(25),
         rings(&[3, 4, 5, 6, 7, 8, 9]),
         rings(&[100]),
         (branches + &items, count),
@@ -1380,6 +1380,98 @@ fn it_numbers_many_variables_that_do_the_same() {
         let one = canonical_of(&premises, &names(count, 0));
         assert_eq!(canonical_of(&premises, &names(count, 5)), one);
     }
+}
+
+/// A rule of `count` variables, each beside each of `steps` further on, taken
+/// around, and beside those it is so far from.
+fn around(count: usize, steps: &[usize]) -> (String, usize) {
+    let mut said = String::new();
+    for at in 0..count {
+        for step in steps {
+            for other in [(at + step) % count, (at + count - step) % count] {
+                said.push_str(&fact(
+                    "_",
+                    ":r/beside",
+                    &format!("{{{at}}}"),
+                    &format!("{{{other}}}"),
+                ));
+            }
+        }
+    }
+    (said, count)
+}
+
+/// The rule of `premises` by the `names` given.
+fn named_by(premises: &str, names: &[String]) -> Definition {
+    let mut said = premises.to_string();
+    for (at, name) in names.iter().enumerate() {
+        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+    }
+    Definition::read(&holding(&said)).expect("a definition")
+}
+
+/// How much is done for the names an author gave differs from one to another,
+/// on both sides of the bound. Whether the rule is refused does not: it is
+/// decided by the canonical value.
+#[dialog_common::test]
+fn it_refuses_a_rule_by_any_name_or_by_none() {
+    let (mut crossed, mut refused) = (0, 0);
+    for (count, steps) in [
+        (200, &[1][..]),
+        (120, &[1]),
+        (80, &[1, 2]),
+        (50, &[1, 5, 9]),
+    ] {
+        let (premises, count) = around(count, steps);
+        let answers: Vec<_> = (0..12)
+            .map(|turn| {
+                let definition = named_by(&premises, &names(count, turn));
+                let value = settle::settled(&definition).unwrap().write().unwrap();
+                let within = canonical::numbered(&value, number::BOUND).is_ok();
+                (within, definition.canonical())
+            })
+            .collect();
+        let (_, first) = &answers[0];
+        assert!(
+            answers.iter().all(|(_, answer)| answer == first),
+            "{count} {steps:?}"
+        );
+        let within = answers.iter().filter(|(within, _)| *within).count();
+        crossed += usize::from(within > 0 && within < answers.len());
+        match first {
+            Ok(value) => {
+                let read = Definition::read_canonical(value).expect("a canonical value");
+                assert_eq!(read.canonical().as_ref(), Ok(value));
+            }
+            Err(error) => {
+                assert_eq!(error, &CanonicalError::Alike);
+                refused += 1;
+            }
+        }
+    }
+    assert!(crossed > 1, "{crossed}");
+    assert!(refused > 0);
+}
+
+/// A value that says a rule in another way than its canonical one is not taken
+/// for it.
+#[dialog_common::test]
+fn it_reads_a_canonical_value_alone() {
+    let (premises, count) = rings(&[3, 4]);
+    let definition = named_by(&premises, &names(count, 3));
+    let canonical = definition.canonical().expect("a canonical value");
+    assert!(
+        Definition::read_canonical(&canonical)
+            .is_ok_and(|read| read.write().as_ref() == Ok(&canonical))
+    );
+    assert_eq!(
+        Definition::read_canonical(&definition.write().expect("a value")),
+        Err(CanonicalError::Other)
+    );
+    assert!(matches!(
+        Definition::read_canonical(&Value::Boolean(true)),
+        Err(CanonicalError::Read(_))
+    ));
 }
 
 /// What is done to number one rule has a bound.
@@ -1396,5 +1488,9 @@ fn it_refuses_a_rule_that_takes_too_much_to_number() {
         ));
     }
     let definition = Definition::read(&holding(&said)).expect("a definition");
+    assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
+    // Forty items, no two of them the same.
+    let (premises, count) = apart(40);
+    let definition = named_by(&premises, &names(count, 0));
     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
 }
