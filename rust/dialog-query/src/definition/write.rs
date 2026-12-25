@@ -261,10 +261,11 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
 /// `... ?0` and nothing else would be read as the spread, so it has no value
 /// there.
 fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
-    let spread = |held: &Items| match (held.first.as_slice(), &held.rest) {
-        ([], Some(_)) => true,
-        ([Shape::Spread(_)], None) => true,
-        _ => false,
+    let spread = |held: &Items| {
+        matches!(
+            (held.first.as_slice(), &held.rest),
+            ([], Some(_)) | ([Shape::Spread(_)], None)
+        )
     };
     match held {
         Shape::Spread(held) => list(vec![words(word::REST)?, quoted(held)?]),

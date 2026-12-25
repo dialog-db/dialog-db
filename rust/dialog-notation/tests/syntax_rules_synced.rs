@@ -12,11 +12,13 @@ use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_remote_fs::FsAddress;
-use dialog_repository::helpers::connect;
-use dialog_repository::{Branch, Download, RepositoryExt as _, SiteAddress};
+use dialog_repository::{
+    Branch, ConnectedReplica, Download, RepositoryExt as _, SiteAddress, contact,
+};
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
+use dialog_varsig::Did;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -73,6 +75,20 @@ fn rules() -> Result<Vec<SyntaxRule>> {
         .collect()
 }
 
+/// The replica of `subject` that the peer `did` serves at `address`.
+async fn connect(
+    did: Did,
+    address: &SiteAddress,
+    subject: Did,
+    session: &Peer<VolatileSpace, Session>,
+) -> Result<ConnectedReplica> {
+    (contact(&did).add_address(address.clone()).name("origin"))
+        .perform(session)
+        .await?;
+    let replica = contact(&did).connect().repository(subject).open();
+    Ok(replica.perform(session).await?)
+}
+
 /// A replica at the head of an upstream that stores `rules`, holding none of
 /// its blocks.
 async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>, Branch)> {
@@ -87,7 +103,7 @@ async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>
         .perform(&site)
         .await?;
     let address = SiteAddress::Fs(FsAddress::new(location));
-    let remote = connect("origin", address.clone(), repository.did(), &writer).await?;
+    let remote = connect(profile.did(), &address, repository.did(), &writer).await?;
     let upstream = repository.branch("main").open().perform(&writer).await?;
     let served = remote.branch("main").open().perform(&writer).await?;
     upstream.set_upstream(served).perform(&writer).await?;
@@ -109,7 +125,7 @@ async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>
     let replica = (peer.space(unique_name("replica")).open())
         .perform(&reader)
         .await?;
-    let origin = connect("origin", address, repository.did(), &reader).await?;
+    let origin = connect(profile.did(), &address, repository.did(), &reader).await?;
     let branch = replica.branch("main").open().perform(&reader).await?;
     let tracked = origin.branch("main").open().perform(&reader).await?;
     branch.set_upstream(tracked).perform(&reader).await?;

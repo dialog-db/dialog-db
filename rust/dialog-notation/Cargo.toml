@@ -59,6 +59,8 @@ dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
+# The second replica of `tests/syntax_rules_synced.rs` pulls through a folder.
+dialog-remote-fs = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
