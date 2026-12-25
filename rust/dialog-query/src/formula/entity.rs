@@ -263,7 +263,7 @@ mod tests {
         );
         assert_eq!(record(&numbered), None);
         let listed =
-            Value::Composite(Composite::list([Value::String("todo".into())]).expect("a list"));
+            Value::Composite(Composite::tuple([Value::String("todo".into())]).expect("a list"));
         assert_eq!(record(&listed), None);
     }
 

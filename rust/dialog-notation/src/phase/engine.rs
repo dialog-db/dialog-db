@@ -29,6 +29,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
+use crate::pattern::REST;
 use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -724,13 +725,13 @@ pub const SHOW_OPEN_MARKER: bool = true;
 
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
-/// ([`SHOW_OPEN_MARKER`]), a list its items.
+/// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
     let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
         Ok(match term {
             Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
-            Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
+            Some(term) => vec![Syntax::Reference(REST.into()), leaf(term)?],
             None => Vec::new(),
         })
     };
@@ -758,6 +759,12 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
             items.extend(rest(list.run())?);
+            if !list.is_tuple() {
+                return Err(Error::Unsupported(format!(
+                    "the list {pattern}: parentheses are not data without a quote, so a \
+                     pattern of a list has no written form"
+                )));
+            }
             Ok(Syntax::Tuple(items))
         }
     }
