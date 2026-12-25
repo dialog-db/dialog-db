@@ -2348,7 +2348,6 @@ Compatibility: nothing stored is rewritten, and what replicas exchange is the
 same. A replica that is in this state when it is upgraded pulls once more, as
 it had to.
 
-
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
