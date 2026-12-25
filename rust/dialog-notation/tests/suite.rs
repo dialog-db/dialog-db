@@ -80,6 +80,8 @@ mod effect_trigger;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_restated.rs"]
+mod entry_restated;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "every_place.rs"]
