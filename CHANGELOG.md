@@ -14,32 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A batch on a branch reads the branch's metadata
-
-[#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
-
-A read of a branch answers what the branch says of itself, such as
-`dialog.branch/revision`. A transaction batch of a branch without a stack did
-not, so a rule that joins it stored rows for the first link of a batch and
-none for the later ones, with no error.
-
-What this changes for you:
-
-- A rule that joins the branch's metadata fires in every link of a batch, as it
-  does when the links are published one at a time, each with its own revision.
-- A rule that joins a session fact still loses rows in the later links of a
-  batch on a branch without a stack
-  ([#1633](https://github.com/dialog-db/dialog-db/issues/1633)).
-- `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
-  the batch's next transaction, answer the branch's metadata, with the tip of
-  the batch as its revision. This holds for a batch of a stack from its first
-  link, where it held from the second.
-- Rows an earlier release left out are not added: the rule fires on writes made
-  from now on.
-
-Why: what a branch says of itself does not depend on whether its commits are
-published at once or link by link.
-
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -745,6 +719,32 @@ change an answer.
 #### Compatibility and migration
 
 - Nothing a replica stores changes, and nothing is rewritten.
+
+### A batch on a branch reads the branch's metadata
+
+[#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
+
+A read of a branch answers what the branch says of itself, such as
+`dialog.branch/revision`. A transaction batch of a branch without a stack did
+not, so a rule that joins it stored rows for the first link of a batch and
+none for the later ones, with no error.
+
+What this changes for you:
+
+- A rule that joins the branch's metadata fires in every link of a batch, as it
+  does when the links are published one at a time, each with its own revision.
+- A rule that joins a session fact still loses rows in the later links of a
+  batch on a branch without a stack
+  ([#1633](https://github.com/dialog-db/dialog-db/issues/1633)).
+- `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
+  the batch's next transaction, answer the branch's metadata, with the tip of
+  the batch as its revision. This holds for a batch of a stack from its first
+  link, where it held from the second.
+- Rows an earlier release left out are not added: the rule fires on writes made
+  from now on.
+
+Why: what a branch says of itself does not depend on whether its commits are
+published at once or link by link.
 
 ### A later link of a transaction batch reads and writes the stack's layers
 
