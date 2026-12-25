@@ -89,7 +89,10 @@ use std::iter;
 use std::sync::Arc;
 use typed_loops::{Added, Twice, TypedLoops};
 
+mod deepening;
 mod typed_loops;
+
+pub use deepening::Deepening;
 
 /// Polarity of a dependency edge: whether the rule body references
 /// the concept positively (an ordinary premise), under `unless`,
@@ -824,6 +827,8 @@ pub struct RuleNames {
     concluded: usize,
     /// How many it concludes or waits for.
     needed: usize,
+    /// Whether it puts a value in a map or a list.
+    builds: bool,
 }
 
 impl RuleNames {
@@ -847,6 +852,13 @@ impl RuleNames {
     /// What it concludes and what it reads.
     pub fn every(&self) -> impl Iterator<Item = &Arc<str>> {
         self.concludes().chain(self.reads())
+    }
+
+    /// Whether the rule puts a value in a map or a list. A cycle of rules
+    /// none of which does makes no value deeper
+    /// ([`ProgramAnalysis::deepening`]).
+    pub fn builds(&self) -> bool {
+        self.builds
     }
 
     /// Each type the rule, or a concept it reads, gives a name of these:
@@ -1816,29 +1828,39 @@ impl Graph {
     /// that reads itself through a negation, an optional read or an
     /// election.
     fn first_unstratified(&self) -> Option<Vec<Node>> {
-        let mut unstratified: Option<usize> = None;
-        for node in &self.nodes {
-            let Some(out) = self.edges.get(node) else {
-                continue;
-            };
+        self.reading_themselves()
+            .next()
+            .map(|component| self.members(component))
+    }
+
+    /// Every component that does, each once, by its least node.
+    fn unstratified(&self) -> Vec<usize> {
+        let mut met = HashSet::new();
+        self.reading_themselves()
+            .filter(|component| met.insert(*component))
+            .collect()
+    }
+
+    /// The component of each node, in order, that reads its own through an
+    /// absence test.
+    fn reading_themselves(&self) -> impl Iterator<Item = usize> {
+        self.nodes.iter().filter_map(|node| {
+            let out = self.edges.get(node)?;
             let here = self.component[self.index_of[node]];
             let reads_itself = out.iter().any(|(target, polarity)| {
                 polarity.tests_absence() && self.component[self.index_of[target]] == here
             });
-            if reads_itself {
-                unstratified = Some(here);
-                break;
-            }
-        }
-        let component = unstratified?;
-        Some(
-            self.nodes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.component[*i] == component)
-                .map(|(_, node)| node.clone())
-                .collect(),
-        )
+            reads_itself.then_some(here)
+        })
+    }
+
+    /// The nodes of `component`, sorted.
+    fn members(&self, component: usize) -> Vec<Node> {
+        let nodes = self.nodes.iter().zip(&self.component);
+        nodes
+            .filter(|(_, at)| **at == component)
+            .map(|(node, _)| node.clone())
+            .collect()
     }
 }
 
@@ -2323,12 +2345,38 @@ impl ProgramAnalysis {
         })
     }
 
+    /// The rules of the program that move values round and by some way round
+    /// leave one deeper, in cycles that read themselves through an absence
+    /// test, of which reads set rules aside.
+    pub fn deepening<'a>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: &HashSet<Entity>,
+    ) -> Vec<Deepening> {
+        Self::on_cycles_of(entries, derived, true, |graph, edges| {
+            let unstratified = graph.unstratified().into_iter();
+            unstratified
+                .flat_map(|at| deepening::deepening(&graph.members(at), &edges.rules))
+                .collect()
+        })
+    }
+
     /// What `ask` answers of the program's graph without the edges that
     /// test for absence, a keyed collection on a cycle drawn whole, as the
     /// analysis draws it.
     fn on_cycles<'a, T>(
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
+        ask: impl Fn(&Graph, &Edges<'_, '_>) -> T,
+    ) -> T {
+        Self::on_cycles_of(entries, derived, false, ask)
+    }
+
+    /// [`on_cycles`](Self::on_cycles), with the edges that test for absence
+    /// where `tests_absence`.
+    fn on_cycles_of<'a, T>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: &HashSet<Entity>,
+        tests_absence: bool,
         ask: impl Fn(&Graph, &Edges<'_, '_>) -> T,
     ) -> T {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
@@ -2345,7 +2393,10 @@ impl ProgramAnalysis {
                     &edges.concluded,
                 );
             }
-            let edges = edges.stratified();
+            let edges = match tests_absence {
+                true => edges,
+                false => edges.stratified(),
+            };
             let graph = Graph::of(&edges.rules, &edges.selecting, &[], &edges.concluded);
             if edges.has_collections {
                 let folded = edges.entries.on(&graph.recursive());
@@ -2779,6 +2830,7 @@ impl ProgramAnalysis {
             names: list.drain(..).collect(),
             concluded,
             needed,
+            builds: deepening::builds(rule),
         }
     }
 

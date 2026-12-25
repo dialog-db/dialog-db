@@ -57,6 +57,8 @@ pub(crate) mod access;
 mod branch;
 mod builder;
 mod contact;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod first_start_tests;
 mod fork;
 mod hello;
 mod hydrate;

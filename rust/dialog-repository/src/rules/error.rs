@@ -27,7 +27,7 @@ use dialog_query::attribute::The;
 use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -142,6 +142,26 @@ pub enum RuleError {
         /// The concepts of the cycle it closed, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule closes a cycle through an absence test, with the other
+    /// rules the branch holds or by itself, that puts the value it reads in
+    /// a map or a list and reads what it put there, a level deeper each
+    /// time round. A commit writing it is refused, for the first of its
+    /// rules, by identity, over which reads would set a rule of such a cycle
+    /// aside that they do not already. Whether the keys it is put under are
+    /// those it is read from is not looked at. One a peer wrote is set aside
+    /// as any rule of a cycle is ([`RuleError::Cycle`]).
+    ///
+    /// A cycle that makes no value deeper is not refused, and one through
+    /// a formula is not either: reads set a rule of it aside.
+    Deepens {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation the value goes round through, the least where there
+        /// are several.
+        relation: Entity,
+        /// The relations of the cycle, sorted.
+        cycle: Vec<Entity>,
+    },
     /// The rule compiles, and a read went round a cycle through it and
     /// the other rules the branch holds that the program analysis did
     /// not see: the read would have descended without end, so the rule
@@ -239,6 +259,7 @@ impl RuleError {
     pub fn code(&self) -> &'static str {
         match self {
             RuleError::Older { .. } => "older",
+            RuleError::Deepens { .. } => "deepens",
             RuleError::Newer { .. } => "newer",
             RuleError::Forged => "forged",
             RuleError::Beside { .. } => "beside",
@@ -268,6 +289,7 @@ impl RuleError {
         matches!(
             self,
             RuleError::Cycle { .. }
+                | RuleError::Deepens { .. }
                 | RuleError::ReadsItself { .. }
                 | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
@@ -277,30 +299,45 @@ impl RuleError {
     }
 
     /// Why `rule`, written, is refused: `reason` is the typed recursion it
-    /// causes. Its concept is the relation it concludes that is on the
-    /// cycle, or the least it concludes where none is.
+    /// causes.
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
+        let (QuarantineReason::Cycle { cycle, .. }
+        | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unsettled { cycle }) = &reason;
+        RuleError::from(&Quarantine {
+            rule: rule.this(),
+            held: vec![rule.this()],
+            concept: Self::concluded_on(rule, cycle),
+            reason,
+        })
+    }
+
+    /// Why `rule`, written, is refused: it closes `deepening`.
+    pub(crate) fn deepens(rule: &DeductiveRule, deepening: Deepening) -> Self {
+        let cycle: Vec<Entity> = deepening.cycle.into_iter().collect();
+        let concept = Self::concluded_on(rule, &cycle);
+        RuleError::Deepens {
+            relation: cycle.first().unwrap_or(&concept).clone(),
+            concept,
+            cycle,
+        }
+    }
+
+    /// The relation `rule` concludes that is on `cycle`, or the least it
+    /// concludes where none is.
+    fn concluded_on(rule: &DeductiveRule, cycle: &[Entity]) -> Entity {
         let concluded: BTreeSet<Entity> = rule
             .conclusion()
             .with()
             .iter()
             .map(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)))
             .collect();
-        let (QuarantineReason::Cycle { cycle, .. }
-        | QuarantineReason::TypedRecursion { cycle, .. }
-        | QuarantineReason::Unsettled { cycle }) = &reason;
-        let concept = concluded
+        concluded
             .iter()
             .find(|concept| cycle.contains(concept))
             .or(concluded.first())
             .cloned()
-            .unwrap_or_else(|| rule.conclusion().this());
-        RuleError::from(&Quarantine {
-            rule: rule.this(),
-            held: vec![rule.this()],
-            concept,
-            reason,
-        })
+            .unwrap_or_else(|| rule.conclusion().this())
     }
 
     /// This error, naming the rules held that it is refused for though
@@ -365,6 +402,7 @@ impl RuleError {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
             RuleError::Cycle { .. }
+            | RuleError::Deepens { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
@@ -459,6 +497,29 @@ impl Display for RuleError {
                     write!(f, " {concept}")?;
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
+            }
+            RuleError::Deepens {
+                concept,
+                relation,
+                cycle,
+            } => {
+                let named = |concept: &Entity| {
+                    let name = concept.to_string();
+                    name.strip_prefix("on:").map(str::to_string).unwrap_or(name)
+                };
+                let (concept, relation) = (named(concept), named(relation));
+                write!(
+                    f,
+                    "concluding {concept} puts what is read of {relation} in a value of \
+                     {relation} again, round a cycle through"
+                )?;
+                for concept in cycle {
+                    write!(f, " {}", named(concept))?;
+                }
+                f.write_str(
+                    ", and no read answers such a cycle in full: conclude it under another name, or \
+                     read it from a relation of another name",
+                )
             }
             RuleError::ReadsItself { concept, cycle } => {
                 write!(f, "a read went round a cycle through")?;
