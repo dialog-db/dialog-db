@@ -145,6 +145,8 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 **What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
+
 </div>
 
 <div class="aside">

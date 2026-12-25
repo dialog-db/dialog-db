@@ -238,3 +238,46 @@ async fn it_elects_each_field_by_its_own_claims() -> Result<()> {
     );
     Ok(())
 }
+
+/// A row met again later is newer in one field though older as a whole: the
+/// value it brings is still passed on as the newer.
+///
+/// `a:1` gets `m, 1` of `a:2` first, whose mark is the newest fact of all and
+/// whose value is old, and a round later of `a:4` through `a:3`, whose value
+/// is newer than the `2` of `a:5`. `a:0` has all it knows of `a:1`.
+#[dialog_common::test]
+async fn it_passes_on_a_newer_field_of_a_row_that_is_older_as_a_whole() -> Result<()> {
+    let next = |from, to| (the!("next/value"), from, Value::Entity(entity(to)));
+    let (one, two) = (Value::UnsignedInt(1), Value::UnsignedInt(2));
+    let commits = [
+        vec![
+            next("a:0", "a:1"),
+            next("a:1", "a:2"),
+            next("a:1", "a:3"),
+            next("a:1", "a:5"),
+            next("a:3", "a:4"),
+            (the!("mark/value"), "a:5", text("m")),
+        ],
+        vec![(the!("mark/value"), "a:4", text("m"))],
+        vec![(the!("cell/value"), "a:2", one.clone())],
+        vec![(the!("cell/value"), "a:5", two.clone())],
+        vec![(the!("cell/value"), "a:4", one.clone())],
+        vec![(the!("mark/value"), "a:2", text("m"))],
+    ];
+    let expected: Vec<String> = [
+        ("a:0", &one),
+        ("a:1", &one),
+        ("a:2", &one),
+        ("a:3", &one),
+        ("a:4", &one),
+        ("a:5", &two),
+    ]
+    .map(|(of, value)| row(of, &[&text("m"), value]))
+    .into();
+    let rules = vec![following(&pair())?];
+    assert_eq!(
+        answered(&commits, rules, &pair(), &["mark", "value"]).await?,
+        expected
+    );
+    Ok(())
+}
