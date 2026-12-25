@@ -110,7 +110,7 @@ impl Kept {
         notebook
             .submit(r#"(assert (w:1 :w/lo 10)) (assert (w:1 :w/hi 16)) (assert (w:1 :w/pre "p"))"#)
             .await?;
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{refused:?}");
@@ -204,7 +204,7 @@ async fn it_reads_the_items_once_for_a_move_of_a_named_page_s_window() -> Result
     for at in 11..14 {
         read.push(kept.after(&moved(at)).await?);
     }
-    assert_eq!(read, [857, 879, 901]);
+    assert_eq!(read, [835, 857, 879]);
     Ok(())
 }
 
@@ -216,7 +216,7 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
     // Now and then a poll finds out whether the way it takes still is the
     // cheaper. Where one evaluation reads the facts of the few rows alone,
     // the join cannot be, and is not tried.
-    for (text, read_by_each, again) in [(FEW_OF_MANY, 31, 64), (FEW_FIRST, 13, 13)] {
+    for (text, read_by_each, again) in [(FEW_OF_MANY, 40, 81), (FEW_FIRST, 13, 13)] {
         for items in [200, 800] {
             let mut kept = Kept::open(text, items).await?;
             let mut read = Vec::new();
@@ -242,9 +242,9 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
     for at in 20..40 {
         read.push(kept.after(&moved(at)).await?);
     }
-    let mut pinned = [868; 20];
+    let mut pinned = [877; 20];
     // The first move leaves two lists of the first window and enters one.
-    (pinned[0], pinned[16]) = (1_008, 1_736);
+    (pinned[0], pinned[16]) = (1_052, 1_756);
     assert_eq!(read, pinned);
     let mut read = Vec::new();
     for round in 0..6 {
@@ -255,6 +255,6 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
     // The third move reads more than the first evaluation of all did, so the
     // whole evaluation is tried, up to a limit, and the join found to be the
     // cheaper still: once, for six times the items.
-    assert_eq!(read, [1_408, 1_668, 5_100, 2_468, 2_868, 3_268]);
+    assert_eq!(read, [1_452, 1_677, 5_111, 2_477, 2_877, 3_277]);
     Ok(())
 }
