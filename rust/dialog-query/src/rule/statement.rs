@@ -254,16 +254,18 @@ impl Reach {
         }
     }
 
-    /// The keys rules deriving a fact inside this reach are filed under
-    /// (`dialog.rule/derives`): what a reader of it asks the rules of.
+    /// The keys rules naming a fact inside this reach are filed under:
+    /// those deriving one (`dialog.rule/derives`), which a reader of it
+    /// asks for, and those reading or watching one (`dialog.rule/reads`,
+    /// `dialog.rule/on`), which a change of it wakes.
     ///
     /// The relation `l/title` and the entry `title` of the keyed
     /// collection `l` are one fact under two names, so a rule concluding
     /// it is filed under either. A relation has its own key and its
     /// collection's; a collection its own, and the range of the keys of
     /// the relations that are entries of it.
-    pub fn derived_under(&self) -> DerivedUnder {
-        DerivedUnder {
+    pub fn filed_under(&self) -> FiledUnder {
+        FiledUnder {
             keys: self.probes(),
             entries: match self {
                 Reach::Relation(_) => None,
@@ -303,10 +305,10 @@ impl Reach {
     }
 }
 
-/// The keys the rules deriving a fact inside a reach are filed under
-/// ([`Reach::derived_under`]).
+/// The keys the rules naming a fact inside a reach are filed under
+/// ([`Reach::filed_under`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DerivedUnder {
+pub struct FiledUnder {
     /// The keys known by the reach alone.
     pub keys: Vec<Entity>,
     /// Of a keyed collection, the range its entries' own keys lie in: from
@@ -314,7 +316,7 @@ pub struct DerivedUnder {
     pub entries: Option<(Entity, Entity)>,
 }
 
-impl DerivedUnder {
+impl FiledUnder {
     /// Which of `known` are of these keys, in order.
     pub fn among<'k>(&self, known: &'k BTreeSet<Entity>) -> Vec<&'k Entity> {
         let entries = self

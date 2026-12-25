@@ -156,9 +156,9 @@ pub(crate) fn derives_selector(on: &Entity) -> Selector<Constrained> {
 
 /// Selects every rule filed as deriving under a key from the first of
 /// `entries` to before the second: the relations that are entries of a
-/// keyed collection ([`DerivedUnder::entries`]).
+/// keyed collection ([`FiledUnder::entries`]).
 ///
-/// [`DerivedUnder::entries`]: dialog_query::rule::statement::DerivedUnder::entries
+/// [`FiledUnder::entries`]: dialog_query::rule::statement::FiledUnder::entries
 pub(crate) fn entries_selector((first, after): &(Entity, Entity)) -> Selector<Constrained> {
     Selector::new()
         .the(derives_attr())

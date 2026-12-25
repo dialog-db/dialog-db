@@ -78,6 +78,10 @@ pub struct DeductiveRule {
     /// the source rule and which of its operands this head projects, so
     /// every head of the source shares one evaluation of its body.
     origin: Option<Arc<Origin>>,
+    /// For a head turned to conclude the same fact under its other name
+    /// ([`facing`](DeductiveRule::facing)): the identity of the head it was
+    /// turned from.
+    turned: Option<Entity>,
 }
 
 /// What names a rule, taken on first ask: its canonical spelling, when
@@ -147,6 +151,7 @@ impl Compile for DeductiveRule {
             analysis: Arc::new(analysis),
             identity: Memo::default(),
             origin: None,
+            turned: None,
         }
     }
 
@@ -155,6 +160,7 @@ impl Compile for DeductiveRule {
             analysis: Arc::new(AnalyzedRule::in_progress(conclusion, premises)),
             identity: Memo::default(),
             origin: None,
+            turned: None,
         }
     }
 }
@@ -192,6 +198,7 @@ impl DeductiveRule {
                 analysis: Arc::new(analysis),
                 identity: Memo::default(),
                 origin: self.origin,
+                turned: self.turned,
             }),
         }
     }
@@ -720,6 +727,16 @@ impl DeductiveRule {
         Some(self.identity())
     }
 
+    /// The identity a verdict on this rule is kept by (that it is set
+    /// aside, say): its own, or, for a head turned to conclude what it does
+    /// under the other name, that of the head it was turned from. The two
+    /// are one rule, so what is decided of either holds for both. Its plans
+    /// are its own ([`plan_key`](Self::plan_key)). `None` for a concept's
+    /// own rule.
+    pub fn judged_as(&self) -> Option<Entity> {
+        self.turned.clone().or_else(|| self.compiled_identity())
+    }
+
     /// What this rule's plans are cached by: its identity and spelling,
     /// or, for a rule rewritten within a layer, its source's and the
     /// layer it reads in ([`within_layer`](Self::within_layer)). `None`
@@ -842,6 +859,12 @@ impl DeductiveRule {
                 .first()
                 .and_then(|field| field.descriptor().layer()),
         }
+    }
+
+    /// This rule marked as turned from the head `judged` identifies.
+    pub(crate) fn turned_from(mut self, judged: Option<Entity>) -> Self {
+        self.turned = judged;
+        self
     }
 
     /// This rule marked as a head split from `origin`.

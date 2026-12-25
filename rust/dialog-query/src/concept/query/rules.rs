@@ -314,7 +314,7 @@ impl ConceptRules {
             .installed
             .iter()
             .map(|rule| {
-                rule.compiled_identity()
+                rule.judged_as()
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
@@ -394,13 +394,14 @@ impl ConceptRules {
         &mut held[position]
     }
 
-    /// The identities the installed rule `rule` is held under, sorted: its
+    /// The identities the installed rule judged as `rule`
+    /// ([`DeductiveRule::judged_as`]) is held under, sorted: its
     /// own, unless it is a head split or rewritten from others.
     pub fn held_as(&self, rule: &Entity) -> Vec<Entity> {
         let position = self
             .installed
             .iter()
-            .position(|installed| installed.compiled_identity().as_ref() == Some(rule));
+            .position(|installed| installed.judged_as().as_ref() == Some(rule));
         let held = position.and_then(|position| self.held().get(position));
         held_as(rule, held.map_or(&[], Vec::as_slice))
     }

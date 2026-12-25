@@ -561,12 +561,7 @@ where
         // `dialog.rule/on` lookup (head-cached) per surviving attribute.
         // Nothing ever enumerates all rules.
         let mut candidates = dispatch
-            .rules(
-                Watch::On,
-                touched.iter().flat_map(Reach::probes),
-                &overlay,
-                env,
-            )
+            .rules(Watch::On, touched.iter(), &overlay, env)
             .await?;
         for entity in &installed {
             candidates.entry(entity.clone()).or_default();
@@ -1292,7 +1287,11 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    /// The rule entities `index` files under any of `keys`: each committed
+    /// The rule entities `index` files under a key of any of `reaches`
+    /// ([`Reach::filed_under`]), so a rule reading a relation is found by a
+    /// change of the keyed collection it is an entry of, and the other way
+    /// round. Which entries of a collection have a key is known without a
+    /// read, by what each line's footprint and each slice list: each committed
     /// slice's (footprint-gated, head-cached), what the session layers
     /// hold, and the overlay's, minus rules the overlay retracts from where
     /// they are held. Each comes with the lines whose committed index names
@@ -1301,10 +1300,10 @@ impl<'a> Dispatch<'a> {
     /// What a line answers from its footprint or its cache is answered
     /// here, and only what is left is read: together, so none waits for
     /// another. A commit nothing watches sets up no read.
-    async fn rules<Env: RuleEnv>(
+    async fn rules<'r, Env: RuleEnv>(
         &self,
         index: Watch,
-        keys: impl Iterator<Item = Entity>,
+        reaches: impl Iterator<Item = &'r Reach>,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<BTreeMap<Entity, Named>, CommitError> {
@@ -1316,6 +1315,24 @@ impl<'a> Dispatch<'a> {
         });
         if !filed && index.of(&self.held).is_empty() && index.of(overlay).is_empty() {
             return Ok(entities);
+        }
+        let mut keys: BTreeSet<Entity> = BTreeSet::new();
+        for reach in reaches {
+            let under = reach.filed_under();
+            if let Some((first, after)) = &under.entries {
+                for (_, line) in self.lines() {
+                    let listed = match index {
+                        Watch::On => &line.footprint.on,
+                        Watch::Reads => &line.footprint.reads,
+                    };
+                    keys.extend(listed.range(first..after).cloned());
+                }
+                for slice in [&self.held, overlay] {
+                    let listed = index.of(slice).keys();
+                    keys.extend(listed.filter(|key| (first..after).contains(key)).cloned());
+                }
+            }
+            keys.extend(under.keys);
         }
         let mut unread = Vec::new();
         for key in keys {
@@ -1414,8 +1431,8 @@ impl<'a> Dispatch<'a> {
     ) -> Result<(), CommitError> {
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
-            let probes = once(&reach).flat_map(Reach::probes);
-            let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
+            let readers = self.rules(Watch::Reads, once(&reach), overlay, env);
+            let readers = readers.await?;
             for (reader, named) in readers {
                 let Some(body) = self.deductive(&reader, &named, overlay, env).await? else {
                     continue;

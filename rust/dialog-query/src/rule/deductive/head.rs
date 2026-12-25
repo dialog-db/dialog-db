@@ -165,6 +165,7 @@ impl DeductiveRule {
             true => compile_internal::<DeductiveRule>(conclusion, premises)?,
             false => compile_selective::<DeductiveRule>(conclusion, premises, reduce)?,
         };
+        let turned = turned.turned_from(self.judged_as());
         Ok(Some(match origin {
             Some(origin) => turned.with_origin(origin),
             None => turned,

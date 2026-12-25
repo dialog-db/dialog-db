@@ -85,9 +85,9 @@ fn reading_derived(
 
 /// Whether a rule filed under one of the keys `derived` derives a fact
 /// `the` names, under that name or its other one
-/// ([`Reach::derived_under`]).
+/// ([`Reach::filed_under`]).
 fn is_derived(the: &The, derived: &BTreeSet<Entity>) -> bool {
-    !Reach::of(the).derived_under().among(derived).is_empty()
+    !Reach::of(the).filed_under().among(derived).is_empty()
 }
 
 impl RuleRegistry {
@@ -176,7 +176,7 @@ impl RuleRegistry {
         let derived = self.derived()?;
         let index = self.heads.read().map_err(poisoned)?;
         let mut deriving = Vec::new();
-        for key in Reach::of(the).derived_under().among(&derived) {
+        for key in Reach::of(the).filed_under().among(&derived) {
             for head in index.get(key).into_iter().flatten() {
                 if let Some(facing) = head.facing(the).map_err(poisoned)? {
                     deriving.push((facing, head.clone()));

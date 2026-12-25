@@ -3595,7 +3595,7 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
             let manifest = &self.format().await?.manifest;
             // Every key a rule deriving what is read may be filed under, so
             // a rule installed later under any of them wakes the read.
-            let under = input.derived_under();
+            let under = input.filed_under();
             for on in &under.keys {
                 demand.record_rules(&derives_selector(on), manifest);
             }
@@ -3710,7 +3710,7 @@ impl QueryEnv<'_> {
     /// built-in rules' relations are not among them: they are the engine's
     /// own, and no collection of a user's.
     async fn derived_entries(&self, reach: &Reach) -> Result<Arc<[Entity]>, EvaluationError> {
-        let Some(entries) = reach.derived_under().entries else {
+        let Some(entries) = reach.filed_under().entries else {
             return Ok(Arc::default());
         };
         if let Some(derived) = self.given_derivations() {
@@ -3782,7 +3782,7 @@ impl QueryEnv<'_> {
     /// are those the keys are then found in.
     async fn rule_keys(&self, the: &The) -> Result<Vec<Entity>, EvaluationError> {
         let reach = Reach::of(the);
-        let mut keys = reach.derived_under().keys;
+        let mut keys = reach.filed_under().keys;
         keys.extend(self.derived_entries(&reach).await?.iter().cloned());
         Ok(keys)
     }
@@ -4071,7 +4071,7 @@ impl QueryEnv<'_> {
             let held = bundle
                 .installed()
                 .iter()
-                .any(|rule| rule.compiled_identity().as_ref() == Some(&quarantine.rule));
+                .any(|rule| rule.judged_as().as_ref() == Some(&quarantine.rule));
             if held {
                 skipped.extend(quarantine.held.iter().map(|rule| Entry::RuleSkipped {
                     rule: rule.clone(),
@@ -5669,7 +5669,7 @@ impl<'a> QueryEnv<'a> {
         // The keys the commit's own rules are filed under.
         let concluded: BTreeSet<Entity> = rules.iter().flat_map(derives_entities).collect();
         let written = |the: &The| {
-            let under = Reach::of(the).derived_under();
+            let under = Reach::of(the).filed_under();
             !under.among(&concluded).is_empty()
         };
         // Only what the rules' own reads and conclusions name is asked, each
@@ -6427,7 +6427,7 @@ impl<'a> QueryEnv<'a> {
                     let unseen: Vec<Quarantine> = bundle
                         .installed()
                         .iter()
-                        .filter_map(DeductiveRule::compiled_identity)
+                        .filter_map(DeductiveRule::judged_as)
                         .map(|rule| Quarantine {
                             held: bundle.held_as(&rule),
                             rule,
@@ -6571,11 +6571,11 @@ impl Program {
         stored.into_iter().collect()
     }
 
-    /// Each installed rule, by identity, with the concept it is held for.
+    /// Each installed rule, by the identity it is judged as, with the concept it is held for.
     fn installed(&self) -> impl Iterator<Item = (Entity, &Entity, &ConceptRules)> {
         self.entries.iter().flat_map(|(node, _, bundle)| {
             let rules = bundle.installed().iter();
-            rules.filter_map(move |rule| Some((rule.compiled_identity()?, node, bundle)))
+            rules.filter_map(move |rule| Some((rule.judged_as()?, node, bundle)))
         })
     }
 
