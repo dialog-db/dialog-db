@@ -561,7 +561,9 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
 /// (`crate::phase::closure`); `1` and `1.0` are one number.
 #[dialog_common::test]
 async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result<()> {
-    let rule = |ties: &str| format!("(concept (?p :dst/any ?h) (?p :app/title ?t) {ties})");
+    let rule = |ties: &str| {
+        format!("(deduce {{:when #{{(?p :app/title ?t) {ties}}} :assert #{{(?p :dst/any ?h)}}}})")
+    };
     let concept = |ties: &str| format!("(concept (?p :dst/any ?h) (?p :app/title ?t) {ties})");
     for make in [rule, concept] {
         let one = identities(&make("(?h = 1) (?h = 1.0)"));

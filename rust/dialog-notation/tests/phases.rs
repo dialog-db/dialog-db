@@ -327,7 +327,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     };
     let words: [(&str, &[&str]); 4] = [
         ("effect", &["effect"; 3]),
-        ("deduce", &["deduce", "the"]),
+        ("deduce", &["deduce", "deduce", "the"]),
         ("deduce*", &["deduce*", "deduce*"]),
         (
             "concept",
@@ -613,7 +613,7 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
 }
 
 /// A rule about syntax the prelude writes refuses a form at the part the
-/// author wrote: the head of `deduce*` not in a list, and the relation a
+/// author wrote: the head of a `deduce*`, which is no form, and the relation a
 /// concept says after `:the`.
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
@@ -633,7 +633,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
     let starred = refused("(deduce* (?i :grocery/label ?n) (?i :grocery/name ?n))")?;
     assert!(
         matches!(starred.as_slice(), [(path, Error::Refused(message))]
-            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("in a list")),
+            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("which is no form")),
         "{starred:?}"
     );
     let the = refused(
@@ -1480,7 +1480,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         (
             format!(
                 "(claim (:x/y text) {{:the :{DERIVED} :cardinality :many}})
-                 (concept (?e :x/y ?n) (?e :grocery/name ?n))"
+                 (deduce {{:when #{{(?e :grocery/name ?n)}} :assert #{{(?e :x/y ?n)}}}})"
             ),
             DERIVED,
             "x/y",

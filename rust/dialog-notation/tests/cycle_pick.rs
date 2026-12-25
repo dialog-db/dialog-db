@@ -84,7 +84,11 @@ async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
 #[dialog_common::test]
 async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
     for (recursive, _) in DEFINITIONS {
-        let recursive = recursive.replace("(concept", "(deduce");
+        let Some((_, premises)) = recursive.split_once("(concept (?x :k/r* ?v) ") else {
+            anyhow::bail!("{recursive} defines the relation");
+        };
+        let premises = premises.trim_end_matches(')');
+        let recursive = format!("(deduce {{:when #{{{premises})}} :assert #{{(?x :k/r* ?v)}}}})");
         for order in ORDERS {
             for (pick, expected) in [("max", 9), ("min", 0)] {
                 let mut notebook = Notebook::open().await?;

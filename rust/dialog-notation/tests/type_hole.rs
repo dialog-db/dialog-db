@@ -827,9 +827,9 @@ async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Re
         "(?p :a/any ?x) (?p :a/f64 ?y) (?y = ?x) (?x = 1)",
         "(?p :a/any ?x) (?p :a/f64 ?x) (?x >= 1) (?x <= 1)",
     ] {
-        for form in ["deduce"] {
+        {
             let mut notebook = notebook(&facts).await?;
-            let document = format!("({form} (?p :dst/any ?x) {body})");
+            let document = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :dst/any ?x)}}}})");
             if !refusals(&document).is_empty() {
                 wrong.push(format!("{document}: {:?}", refusals(&document)));
                 continue;
@@ -951,7 +951,8 @@ async fn it_meets_a_tied_number_through_a_float32_hole_over_mixed_stored_numbers
                         answered(&mut notebook, "(select (?p :c/z ?v))").await?
                     }
                     _ => {
-                        let rule = format!("({form} (?p :dst/any ?v) {body})");
+                        let rule =
+                            format!("(deduce {{:when #{{{body}}} :assert #{{(?p :dst/any ?v)}}}})");
                         answered(&mut notebook, &rule).await?;
                         answered(&mut notebook, "(select (?p :dst/any ?v))").await?
                     }

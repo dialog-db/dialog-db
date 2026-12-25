@@ -21,7 +21,7 @@ const CLAIMS: &str = r#"
     (claim (:my/rank natural) :xyz.my/rank)
     (claim (:said/name* any) :dialog.meta/name)"#;
 
-const DEDUCE: &str = "(concept (?t :todo/loud ?x) (?t :todo/title ?x)";
+const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
 /// What reads every name, and what reads every tag.
 const NAMES: &str = "(select (?d :said/name* ?n))";
@@ -294,7 +294,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
 fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     let text = format!(
         "{DEDUCE} @my/tag* :a/b)
-         (concept (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
+         (deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} @my/unclaimed 1)"
     );
     let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), 1);
@@ -344,7 +344,8 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let loud = format!("{DEDUCE} @name :n/loud)");
-    let seen = "(concept (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let seen =
+        "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} @name :n/seen)";
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;

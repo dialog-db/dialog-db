@@ -171,7 +171,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(concept (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\" :grocery/name \"x\")}})",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
@@ -183,7 +183,7 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     );
     let tag = rules(
         CLAIMS,
-        "(concept (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\")}})",
     )?;
     assert_ne!(tag, both);
     Ok(())

@@ -721,7 +721,7 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(concept (?p :k{at}/v ?x) {body})");
+        let document = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :k{at}/v ?x)}}}})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {
@@ -763,7 +763,7 @@ async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(concept (?p :u{at}/v ?x) {body})");
+        let document = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u{at}/v ?x)}}}})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {

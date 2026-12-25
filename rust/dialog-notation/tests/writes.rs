@@ -103,7 +103,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         4 => format!("(concept (?t :k/copy ?x) {attributes} (?t :a/title ?x))"),
         5 => format!("(concept (?t :k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
         6 => format!(
-            "(deduce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
+            "(deduce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x) (?t :out/text* \"a\")}} {attributes}}})"
         ),
         _ => format!("(view/html (?t :k/page ?h) {attributes} (?t :a/title ?x) (?h = [:p ?x]))"),
     };
@@ -132,7 +132,6 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
     }
     for (at, attributes) in [
         (0, ":on :a/title"),
-        (2, ":name :a/copy"),
         (3, ":name :a/copy"),
         (6, ":name :a/copy"),
     ] {
@@ -148,7 +147,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
             "{form}: {error:?}"
         );
     }
-    for at in [2, 3, 6] {
+    for at in [3, 6] {
         for name in ["5", r#""n""#, "_"] {
             let form = form(at, &format!(":name {name}"));
             let error = refused(&form)?;
@@ -284,19 +283,11 @@ fn it_warns_of_a_name_on_a_deduce_that_is_not_stored() -> Result<()> {
     };
     for (form, warned) in [
         (
-            "(concept (?t :out/text* ?x) :name :a/z (?t :a/title ?x))",
-            true,
-        ),
-        (
             "(deduce {:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)} :name :a/z})",
             true,
         ),
         (
-            "(deduce {:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)} :name :a/z})",
-            true,
-        ),
-        (
-            "(concept (?t :out/text* ?x) :name :out/text* (?t :a/title ?x))",
+            "(deduce {:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)} :name :out/text*})",
             false,
         ),
         ("(concept (?t :out/text* ?x) (?t :a/title ?x))", false),

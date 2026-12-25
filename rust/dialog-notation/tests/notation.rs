@@ -3837,7 +3837,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         ("(select (?x :Xyz.t/name ?n))", ":Xyz.t/name"),
         ("(assert (x:1 :xyz.t/na_me 1))", ":xyz.t/na_me"),
         (
-            "(claim (:t/name text) :xyz.t/name) (concept (?x :xyz.t/Other ?n) (?x :t/name ?n))",
+            "(claim (:t/name text) :xyz.t/name) (deduce {:when #{(?x :t/name ?n)} :assert #{(?x :xyz.t/Other ?n)}})",
             ":xyz.t/Other",
         ),
     ] {
@@ -4973,7 +4973,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     // select of it is, in either layout.
     for other in [
         "(assert (c:9 :c/k 4))",
-        "(concept (?t :out/m ?x) (?t :c/k ?x))",
+        "(deduce {:when #{(?t :c/k ?x)} :assert #{(?t :out/m ?x)}})",
     ] {
         for split in [true, false] {
             let mut notebook = Notebook::open().await?;

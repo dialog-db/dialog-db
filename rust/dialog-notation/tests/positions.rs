@@ -32,16 +32,24 @@ fn rules() -> Result<Vec<(String, Vec<String>)>> {
     }
     let mut rules = Vec::new();
     for form in parse(NOTEBOOK)? {
-        let (Some("deduce"), Some(operand)) = (form.applies(), form.operand()) else {
+        let Some(operand) = form.operand() else {
             continue;
         };
-        let Some((head, premises)) = operand.items.split_first() else {
-            continue;
+        // A `concept` of its head and its premises, or a `deduce` with a map.
+        let (head, read) = match form.applies() {
+            Some("concept") => match operand.items.split_first() {
+                Some((head, premises)) => (head, premises.iter().flat_map(relations).collect()),
+                None => continue,
+            },
+            Some("deduce") => match (operand.terms.get("assert"), operand.terms.get("when")) {
+                (Some(head), Some(when)) => (head, relations(when)),
+                _ => continue,
+            },
+            _ => continue,
         };
         let Some(concluded) = relations(head).into_iter().next() else {
             continue;
         };
-        let read = premises.iter().flat_map(relations).collect();
         rules.push((concluded, read));
     }
     Ok(rules)

@@ -140,14 +140,14 @@ const SHAPES: &[Shape] = &[
     (
         "a deduce of a fact with no subject, its value a variable",
         &[
-            "(concept (:n/out ?x) (?t :n/a ?x))",
-            "(concept (:n/out ?y) (?invocation :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x)}})",
+            "(deduce {:when #{(?invocation :n/a ?y)} :assert #{(:n/out ?y)}})",
         ],
         &["deduce rule:GnALhXHZCRUyeYnsXT2o8Q5FG1G48WQ8sPQL6jQgVXJq"],
     ),
     (
         "a deduce of a fact with no subject, its value a constant",
-        &["(concept (:n/out \"some\") (?t :n/a ?x))"],
+        &["(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out \"some\")}})"],
         &["deduce rule:A5pUF1ZoVxmJJ53VNDcvFGW1BnAc1Fsf2zy8GQ92zAXv"],
     ),
     (

@@ -149,7 +149,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
 
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
+    let at = BOARDS.find("(concept").expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
 
@@ -206,7 +206,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
+    let at = BOARDS.find("(concept").expect("the shaped rule");
     let claims = &BOARDS[..at];
     checked(
         &mut analyzer,

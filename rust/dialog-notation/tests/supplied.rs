@@ -598,7 +598,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
         matches!(&phase, Err((path, Error::Refused(why)))
-            if path == &[Segment::Item(0)] && why.contains("in a list")),
+            if path == &[Segment::Item(0)] && why.contains("which is no form")),
         "{phase:?}"
     );
     let fact = "(assert (item:1 :grocery/done false))";
@@ -617,7 +617,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
     let field = |key: &str| record.first(&Value::String(key.into()));
     assert_eq!(field("code"), Some(Value::String("refused".into())));
     assert!(
-        matches!(field("message"), Some(Value::String(why)) if why.contains("in a list")),
+        matches!(field("message"), Some(Value::String(why)) if why.contains("which is no form")),
         "{record:?}"
     );
     assert_eq!(
