@@ -642,6 +642,11 @@ What this changes for you:
   host that watches a sync alone for such a report has to watch those too.
 - A sync looks at its layers together, and merges them beside that, where it
   waited for one after another.
+- A sync asks which rules watch the pointer of a layer while its pull waits,
+  and looks none up where no effect is stored.
+- A partial replica that lacks the block a rule is looked up in answers from
+  the other index of the same rules, where it holds that, and fetches only
+  where it holds neither.
 - Where this replica's own storage fails, the commit fails with that error
   and writes nothing. It lands once the storage answers.
 

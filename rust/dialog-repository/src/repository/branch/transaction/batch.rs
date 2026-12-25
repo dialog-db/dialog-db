@@ -935,7 +935,7 @@ impl TransactionCommit<&Branch> {
     /// [`perform`](Self::perform), without handing the batch its branch: a
     /// commit published at once opens no later link and reads nothing of
     /// the batch, so it pays nothing for what only they need.
-    async fn stage<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
+    async fn stage<Env>(self, env: &Env) -> Result<TransactionBatch, CommitError>
     where
         Env: Provider<BlobSize>
             + Provider<BlobImport>
