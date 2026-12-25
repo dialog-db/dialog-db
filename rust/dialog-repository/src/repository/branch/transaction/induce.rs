@@ -133,7 +133,7 @@ use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -1414,14 +1414,11 @@ impl<'a> Dispatch<'a> {
             Some(footprint) => footprint,
             None => {
                 let mut footprint = TriggerFootprint::default();
-                let mut rules = BTreeSet::new();
                 for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
                     if let Value::Entity(key) = claim.is {
                         footprint.on.insert(key);
-                        rules.insert(claim.of);
                     }
                 }
-                footprint.rules = Arc::new(rules);
                 for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
                     if let Value::Entity(key) = claim.is {
                         footprint.reads.insert(key);

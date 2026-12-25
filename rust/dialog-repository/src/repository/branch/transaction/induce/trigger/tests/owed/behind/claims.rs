@@ -303,6 +303,8 @@ async fn beside_one_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
                     assert_eq!(now.into_iter().collect::<Vec<_>>(), fires, "{case}");
                 }
                 HeldCaches::of(&operator).clear();
+                let moved = mint("one", note("doc:7")?).await?;
+                point_beside(&branch, &operator, OTHER, &moved).await?;
                 stacked!(branch, &operator, changes);
                 for (row, times) in told(&branch, &operator).await? {
                     *counts.entry(row).or_insert(0) += times;
@@ -312,6 +314,58 @@ async fn beside_one_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>
                     _ => once_each(&["doc:1", "doc:3"]),
                 };
                 assert_eq!(counts.into_iter().collect::<Vec<_>>(), fires, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Another layer is pointed at a tree that never reads, once the effects of a
+/// layer at two trees stand behind. They go on as those of a layer at one tree
+/// do: what came meanwhile fires at the first commit at which the layer reads.
+async fn beside_one_gone<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let titled = ["doc:1", "doc:2", "doc:3", "doc:4", "doc:5"];
+    for two in [false, true] {
+        let name = format!("gone-{two}");
+        let branch = layered(&repo, &operator, &name, &titled).await?;
+        let mint = async |line: &str, changes: Changes| {
+            mint_apart(&repo, &operator, &format!("{name}-{line}"), changes).await
+        };
+        let first = mint("first", named_effect("kept", PRIMARY)?).await?;
+        let second = mint("second", note("doc:17")?).await?;
+        let (mut half, mut whole) = (Vec::new(), vec![(root(&first), Fault::Away)]);
+        if two {
+            point_at(&branch, &operator, OTHER, &second).await?;
+            point_beside(&branch, &operator, OTHER, &first).await?;
+            half.push((root(&second), Fault::Away));
+            whole.push((root(&second), Fault::Away));
+        } else {
+            point_at(&branch, &operator, OTHER, &first).await?;
+        }
+        stacked!(branch, &operator, named_effect("unrelated", NOTES)?);
+        let notes = mint("notes", note("doc:21")?).await?;
+        point(&branch, &operator, &notes).await?;
+        commit_without(&repo, &operator, &name, &half, done(&["doc:1"])?).await?;
+        commit_without(&repo, &operator, &name, &whole, done(&["doc:2"])?).await?;
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+
+        let notes = mint("notes", note("doc:23")?).await?;
+        point(&branch, &operator, &notes).await?;
+        for at in 2..titled.len() {
+            for fault in [Fault::Away, Fault::Absent] {
+                let changes = match fault {
+                    Fault::Away => done(&titled[at..=at])?,
+                    _ => note("doc:24")?,
+                };
+                let gone = [(root(&notes), fault)];
+                commit_without(&repo, &operator, &name, &gone, changes).await?;
+                HeldCaches::of(&operator).clear();
+                let branch = repo.branch(&name).open().perform(&operator).await?;
+                let stack = branch.stack().perform(&operator).await?;
+                let fires: Vec<String> = titled[..=at].iter().map(|of| row(of, "a")).collect();
+                assert_eq!(seen(&stack, &operator, Some(LOG)).await?, fires, "{name}");
             }
         }
     }
@@ -410,6 +464,9 @@ on_both_providers! {
     beside_one_away:
         it_waits_for_no_other_layer_that_is_away_on_a_volatile_replica,
         it_waits_for_no_other_layer_that_is_away_on_a_filesystem_replica;
+    beside_one_gone:
+        it_goes_on_beside_a_layer_that_never_reads_on_a_volatile_replica,
+        it_goes_on_beside_a_layer_that_never_reads_on_a_filesystem_replica;
     one_of_three:
         it_fires_once_when_one_of_three_claims_goes_and_comes_on_a_volatile_replica,
         it_fires_once_when_one_of_three_claims_goes_and_comes_on_a_filesystem_replica;

@@ -43,10 +43,10 @@ use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::source::{Source, View};
-use crate::rules::derives_attr;
+use crate::rules::{derives_attr, on_attr};
 use crate::stack::durable::{
-    Local, Nodes, Noting, Pointed, Unread, cell, judge, on_entity, read_claim, read_failure,
-    standing, tree_named, unreadable_claim,
+    Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, judge, on_entity, read_claim,
+    read_failure, standing, tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, Revision, TreeEnv, TreeReference};
 
@@ -335,27 +335,52 @@ fn stands(durable: &DurableLayer) -> Vec<TreeReference> {
 }
 
 /// The rules `durable` holds at the claims that read, by the index that
-/// starts them.
-async fn rules<Env: RuleEnv>(
+/// starts them, and whether that is known of each: a claim may read no
+/// further than its root.
+async fn holds(
     durable: &DurableLayer,
     archive: &ArchiveScope,
-    env: &Env,
-) -> Result<BTreeSet<Entity>, CommitError> {
-    let store = erased(env);
-    let stands = durable.revision.as_ref();
+    store: &dyn TreeEnv,
+) -> Result<(BTreeSet<Entity>, bool), CommitError> {
+    let on = on_attr();
+    let local = Local(store);
     let held = try_join_all(claims(durable).into_iter().map(async |claim| {
-        let read = match stands.filter(|stands| stands.tree == claim.tree) {
-            Some(revision) => Ok(revision.clone()),
-            None => read_claim(archive, &claim, store).await?,
+        let error = match indexed(archive, &claim.tree, &on, None, store).await {
+            Ok(held) => return Ok(Ok(held)),
+            Err(error) => error,
         };
-        // A claim that does not read is left as it is.
-        let Ok(revision) = read else {
-            return Ok::<_, CommitError>(BTreeSet::new());
-        };
-        let line = Dispatch::resolve(durable.view_at(Some(&revision)), env).await?;
-        Ok(line.footprint.rules.as_ref().clone())
+        let locally = async { Ok(indexed(archive, &claim.tree, &on, None, &local).await?) };
+        judge(error.into(), locally).await
     }));
-    Ok(held.await?.into_iter().flatten().collect())
+    let mut holds = BTreeSet::new();
+    let mut known = true;
+    for held in held.await? {
+        match held {
+            Ok(held) => holds.extend(held.into_iter().map(|(rule, _, _)| rule)),
+            Err(why) => {
+                pass_over(durable, &why);
+                known = false;
+            }
+        }
+    }
+    Ok((holds, known))
+}
+
+/// The lines of `durable` at the claims that read but the one it stands at.
+async fn others(
+    durable: &DurableLayer,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Source>, CommitError> {
+    let stands = durable.revision.as_ref().map(|revision| &revision.tree);
+    let others = claims(durable).into_iter();
+    let others = others.filter(|claim| Some(&claim.tree) != stands);
+    let read = try_join_all(others.map(async |claim| read_claim(archive, &claim, store).await));
+    // A claim that does not read is left as it is.
+    let read = read.await?.into_iter().flatten();
+    Ok(read
+        .map(|revision| durable.view_at(Some(&revision)).to_source())
+        .collect())
 }
 
 /// Rules of a layer that catch up: the turn they take, the lines beside it,
@@ -388,15 +413,15 @@ async fn lag<Env: RuleEnv>(
     env: &Env,
 ) -> Result<(Lagging, Vec<Caught>), CommitError> {
     let layer = &durable.layer;
-    let known = behind.is_some();
+    let lagged = behind.is_some();
     let mut behind = behind.unwrap_or_else(|| Behind::level(layer.clone()));
     behind.settle(now);
-    let holds = match away(durable) {
-        true => BTreeSet::new(),
-        false => rules(durable, archive, env).await?,
+    let (holds, known) = match away(durable) {
+        true => Default::default(),
+        false => holds(durable, archive, erased(env)).await?,
     };
     if away(durable) || !received {
-        let none = !known && !in_part(durable) && holds.is_empty();
+        let none = !lagged && known && !in_part(durable) && holds.is_empty();
         let lagging = Lagging {
             behind: match none {
                 true => behind,
@@ -411,7 +436,7 @@ async fn lag<Env: RuleEnv>(
         return Ok((lagging, Vec::new()));
     }
 
-    let in_part = in_part(durable);
+    let in_part = !known || in_part(durable);
     let unnamed: BTreeSet<Entity> = holds
         .iter()
         .filter(|rule| !behind.names(rule))
@@ -470,6 +495,15 @@ async fn lag<Env: RuleEnv>(
                 });
             }
         }
+    }
+    // A rule that catches up may be held at a tree the layer does not stand
+    // at, which is read only beside it.
+    if let Some(first) = caught.first_mut()
+        && !durable.contested.is_empty()
+        && !first.beside.iter().any(|(beside, _)| beside == layer)
+    {
+        let sources = others(durable, archive, erased(env)).await?;
+        first.beside.push((layer.clone(), sources));
     }
     let lagging = Lagging {
         behind: left,
