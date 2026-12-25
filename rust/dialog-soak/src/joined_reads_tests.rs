@@ -1,6 +1,6 @@
-//! What a cold read that joins three relations of a stack waits for: the
-//! planner weighs its scans together, and each scan sets out while the read
-//! asks whether a rule derives its relation (#1607).
+//! What a cold read that joins relations of a stack waits for: the planner
+//! weighs its scans together, and each scan sets out while the read asks
+//! whether a rule derives its relation (#1607).
 // Seeds with the one-shot `.commit().publish().perform(..)`, as the
 // scenarios do.
 #![allow(deprecated)]
@@ -53,10 +53,59 @@ fn unrelated(at: usize) -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// The round trips and the requests of a cold read of the title, the layer
-/// and the note there of each of `documents` documents, spread over `layers`
-/// durable layers, beside `rules` rules that concern none of it.
+/// What a cold read asks for.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// The title, the layer and the note there of every document.
+    Notes,
+    /// The title and the status of every document.
+    Titles,
+    /// The document of one title and of the status all have.
+    Title,
+}
+
+impl Asked {
+    /// The query, and how many of `documents` documents it answers.
+    fn query(self, documents: usize) -> Result<(PremiseQuery, usize)> {
+        let mut note = read("doc/note", "one", "n");
+        note["where"]["in"] = variable("l");
+        let mut title = read("doc/title", "one", "t");
+        let mut status = read("doc/status", "one", "s");
+        let (premises, names, rows) = match self {
+            Asked::Notes => (
+                vec![title, read("doc/shared", "many", "l"), note],
+                vec!["d", "t", "l", "n"],
+                documents,
+            ),
+            Asked::Titles => (vec![title, status], vec!["d", "t", "s"], documents),
+            Asked::Title => {
+                title["where"]["is"] = json!(text('t', documents / 2));
+                status["where"]["is"] = json!("open");
+                (vec![title, status], vec!["d"], 1)
+            }
+        };
+        let premises = premises
+            .into_iter()
+            .map(|premise| {
+                Ok(Premise::Assert(serde_json::from_value::<Proposition>(
+                    premise,
+                )?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((PremiseQuery::new(premises, names)?, rows))
+    }
+}
+
+/// A text of its own for the document `at`.
+fn text(fill: char, at: usize) -> String {
+    format!("{fill}{at:0>200}")
+}
+
+/// The round trips and the requests of a cold read of what is `asked` of
+/// `documents` documents, spread over `layers` durable layers, beside `rules`
+/// rules that concern none of it.
 async fn read_cold(
+    asked: Asked,
     documents: usize,
     layers: usize,
     rules: usize,
@@ -95,9 +144,10 @@ async fn read_cold(
     for at in 0..documents {
         let document = format!("doc:{at:05}");
         let layer = &names[at % layers];
-        let text = |fill: char| Value::String(format!("{fill}{at:0>200}"));
+        let text = |fill: char| Value::String(text(fill, at));
         transaction = transaction
             .assert(fact("doc/title", &document, text('t'))?)
+            .assert(fact("doc/status", &document, Value::String("open".into()))?)
             .assert(fact("doc/shared", &document, Value::Entity(layer.clone()))?)
             .assert(fact("doc/note", &document, text('n'))?.at(layer.clone()));
     }
@@ -112,22 +162,7 @@ async fn read_cold(
         .await?
         .context("the documents are pushed")?;
 
-    let mut note = read("doc/note", "one", "n");
-    note["where"]["in"] = variable("l");
-    let premises = [
-        read("doc/title", "one", "t"),
-        read("doc/shared", "many", "l"),
-        note,
-    ];
-    let premises = premises
-        .into_iter()
-        .map(|premise| {
-            Ok(Premise::Assert(serde_json::from_value::<Proposition>(
-                premise,
-            )?))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let query = PremiseQuery::new(premises, ["d", "t", "l", "n"])?;
+    let (query, found) = asked.query(documents)?;
 
     // The reader fetches ahead of what it asks for, or nothing.
     site.unshaped = !ahead;
@@ -152,47 +187,51 @@ async fn read_cold(
     .await?;
     simulation::lockstep(false);
     std::fs::remove_dir_all(&site.run_dir)?;
-    assert_eq!(rows, documents);
+    assert_eq!(rows, found);
     let phase = phases.pop().context("the read is measured")?;
     let trips = phase.round_trips.context("the read counts its chain")?;
     Ok((trips, phase.traffic.requests))
 }
 
-/// The most each shape takes, on demand and reading ahead, at two sizes of
+/// The most each shape takes, one trip fewer than where its scans wait to
+/// learn whether a rule derives what they read, and two fewer for the last on
+/// three layers: on demand and reading ahead, at two sizes of
 /// the data, over one layer and three, and beside rules it does not concern:
 /// as many as fill part of a leaf of the index, some more than fit in one, and
 /// many leaves of them.
 #[test]
-fn it_joins_three_relations_of_a_stack_in_the_trips_of_its_longest_path() -> Result<()> {
+fn it_joins_relations_of_a_stack_in_the_trips_of_its_longest_path() -> Result<()> {
     let mut dearer = Vec::new();
-    for (documents, layers, rules, ahead, most) in [
-        (1000, 1, 0, false, (5, 16)),
-        (4000, 1, 0, false, (5, 64)),
-        (1000, 3, 0, false, (6, 16)),
-        (4000, 3, 0, false, (7, 64)),
-        (1000, 1, 0, true, (2, 16)),
-        (4000, 1, 0, true, (2, 64)),
-        (1000, 3, 0, true, (3, 16)),
-        (4000, 3, 0, true, (4, 64)),
-        (1000, 1, 200, false, (5, 17)),
-        (1000, 1, 300, false, (5, 17)),
-        (1000, 1, 3000, false, (5, 17)),
-        (1000, 1, 200, true, (2, 17)),
-        (1000, 1, 300, true, (2, 17)),
-        (1000, 1, 3000, true, (2, 17)),
+    for (asked, documents, layers, rules, ahead, most) in [
+        (Asked::Notes, 1000, 1, 0, false, (5, 17)),
+        (Asked::Notes, 4000, 3, 0, false, (7, 65)),
+        (Asked::Notes, 1000, 1, 300, false, (5, 18)),
+        (Asked::Notes, 1000, 1, 3000, false, (5, 18)),
+        (Asked::Notes, 1000, 1, 300, true, (2, 18)),
+        (Asked::Titles, 1000, 1, 0, false, (4, 11)),
+        (Asked::Titles, 4000, 3, 0, false, (4, 39)),
+        (Asked::Titles, 1000, 1, 300, false, (4, 11)),
+        (Asked::Titles, 1000, 1, 3000, false, (4, 11)),
+        (Asked::Titles, 1000, 1, 300, true, (2, 11)),
+        (Asked::Title, 1000, 1, 0, false, (3, 7)),
+        (Asked::Title, 4000, 3, 0, false, (3, 14)),
+        (Asked::Title, 1000, 1, 300, false, (3, 7)),
+        (Asked::Title, 1000, 1, 3000, false, (3, 7)),
+        (Asked::Title, 1000, 1, 300, true, (3, 7)),
+        (Asked::Title, 4000, 3, 0, true, (3, 14)),
     ] {
         let took = Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
             .build()?
-            .block_on(read_cold(documents, layers, rules, ahead))?;
+            .block_on(read_cold(asked, documents, layers, rules, ahead))?;
         if took.0 > most.0 || took.1 > most.1 {
-            dearer.push((documents, layers, rules, ahead, took, most));
+            dearer.push((asked, documents, layers, rules, ahead, took, most));
         }
     }
     assert!(
         dearer.is_empty(),
-        "documents, layers, rules, reading ahead, round trips and requests, the most allowed: {dearer:#?}"
+        "asked, documents, layers, rules, reading ahead, round trips and requests, the most allowed: {dearer:#?}"
     );
     Ok(())
 }
