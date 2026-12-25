@@ -288,3 +288,155 @@ async fn it_fires_a_moved_rule_for_what_arrived_on_a_filesystem_branch() -> Resu
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     arrived_scenario(&session, &peer).await
 }
+
+mod review {
+    use super::*;
+    use dialog_corpus::Statement as _;
+
+    async fn write<S: PeerSpace>(
+        b: &Branch,
+        s: &Peer<S, Session>,
+        the: &str,
+        of: &str,
+        is: Value,
+    ) -> Result<()> {
+        let mut c = Changes::new();
+        dialog_corpus::Update::associate(&mut c, the.parse()?, of.parse()?, is, Cardinality::One);
+        b.transaction()
+            .assert(c)
+            .commit()
+            .publish()
+            .perform(s)
+            .await?;
+        b.refresh(s).await?;
+        Ok(())
+    }
+
+    async fn zz<S: PeerSpace>(s: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+        // A: a commit between the release's upgrade and `upgrade_rules`.
+        for (rule, the) in [(labels()?, "out/label"), (counts()?, "user/visits")] {
+            let repo = test_repo(s, peer).await;
+            let b = repo.branch("main").open().perform(s).await?;
+            stored(&b, s, &rule, &[("user/visits", "id:bob", natural(1))]).await?;
+            commits(&b, s, "x").await?;
+            write(&b, s, "user/name", "id:bob", text("Bob")).await?;
+            upgrades(&b, s, &rule).await?;
+            commits(&b, s, "y").await?;
+            println!("ZZ A {the} {:?}", values(&b, s, the, "id:bob").await?);
+        }
+        // B: the old rule itself arrived since the rules last ran.
+        for moved in [true, false] {
+            let rule = labels()?;
+            let repo = test_repo(s, peer).await;
+            let b = repo.branch("main").open().perform(s).await?;
+            write(&b, s, "user/name", "id:ann", text("Ann")).await?;
+            if moved {
+                stored(&b, s, &rule, &[]).await?;
+                upgrades(&b, s, &rule).await?;
+            } else {
+                let mut c = Changes::new();
+                rule.clone().assert(&mut c);
+                arrive(&b, s, c).await?;
+                b.refresh(s).await?;
+            }
+            commits(&b, s, "y").await?;
+            println!(
+                "ZZ B moved={moved} {:?}",
+                values(&b, s, "out/label", "id:ann").await?
+            );
+        }
+        // C: twice, and the mark left where it was (ended half way).
+        for lost in [false, true] {
+            for (rule, the, is) in [
+                (labels()?, "out/label", text("Edited")),
+                (counts()?, "user/visits", natural(1)),
+            ] {
+                let repo = test_repo(s, peer).await;
+                let b = repo.branch("main").open().perform(s).await?;
+                stored(
+                    &b,
+                    s,
+                    &rule,
+                    &[("user/name", "id:ann", text("Ann")), (the, "id:ann", is)],
+                )
+                .await?;
+                commits(&b, s, "x").await?;
+                let mark = b.revision().unwrap();
+                upgrades(&b, s, &rule).await?;
+                let again = b.upgrade_rules().perform(s).await?;
+                assert_eq!(again.revision, None);
+                if lost {
+                    let cell = b.induction_cell();
+                    cell.resolve().perform(s).await?;
+                    cell.publish(mark).perform(s).await?;
+                    b.refresh(s).await?;
+                }
+                commits(&b, s, "y").await?;
+                println!(
+                    "ZZ C lost={lost} {the} {:?}",
+                    values(&b, s, the, "id:ann").await?
+                );
+            }
+        }
+        // D: peers that pull the upgraded branch, and push back.
+        for (rule, the, is) in [
+            (labels()?, "out/label", text("Edited")),
+            (counts()?, "user/visits", natural(1)),
+            (forgets()?, "user/nick", text("back")),
+        ] {
+            for both in [false, true] {
+                let repo = test_repo(s, peer).await;
+                let main = repo.branch("main").open().perform(s).await?;
+                stored(
+                    &main,
+                    s,
+                    &rule,
+                    &[
+                        ("user/name", "id:ann", text("Ann")),
+                        (the, "id:ann", is.clone()),
+                    ],
+                )
+                .await?;
+                commits(&main, s, "x").await?;
+                let mut peers = Vec::new();
+                for name in ["one", "two", "three"] {
+                    let p = repo.branch(name).open().perform(s).await?;
+                    p.set_upstream(&main).perform(s).await?;
+                    p.pull(crate::Download::MinimalRanges).perform(s).await?;
+                    p.refresh(s).await?;
+                    write(&p, s, "plain/note", &format!("id:{name}"), text("a")).await?;
+                    if both {
+                        upgrades(&p, s, &rule).await?;
+                    }
+                    peers.push(p);
+                }
+                upgrades(&main, s, &rule).await?;
+                for p in &peers {
+                    p.pull(crate::Download::MinimalRanges).perform(s).await?;
+                    p.refresh(s).await?;
+                    write(p, s, "plain/note", "id:n", text("b")).await?;
+                    let own = values(p, s, the, "id:ann").await?;
+                    p.push().perform(s).await?;
+                    main.refresh(s).await?;
+                    println!(
+                        "ZZ D both={both} {the}: peer {own:?} main {:?}",
+                        values(&main, s, the, "id:ann").await?
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    async fn zz_volatile() -> Result<()> {
+        let (s, p) = test_session_with_peer().await;
+        zz(&s, &p).await
+    }
+    #[dialog_common::test]
+    async fn zz_filesystem() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (s, p) = filesystem_session_with_peer(root.path()).await?;
+        zz(&s, &p).await
+    }
+}
