@@ -9,8 +9,9 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
-use dialog_corpus::Index;
 use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{ArchiveDelta, Index};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -68,12 +69,17 @@ fn many(ids: Range<usize>) -> Changes {
 
 /// The notes numbered `ids`, in the primary.
 fn plain(ids: Range<usize>) -> Changes {
+    saying(ids, "")
+}
+
+/// The notes numbered `ids`, in the primary, each a text that ends so.
+fn saying(ids: impl IntoIterator<Item = usize>, end: &str) -> Changes {
     let mut changes = Changes::new();
     for id in ids {
         AttributeStatement {
             the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
             of: format!("doc:held-{id}").parse().unwrap(),
-            is: Value::String(format!("{id:0>400}")),
+            is: Value::String(format!("{id:0>400}{end}")),
             cardinality: Some(Cardinality::One),
         }
         .assert(&mut changes);
@@ -264,8 +270,9 @@ const SIZES: [usize; 3] = [60, 200, 2_000];
 /// A sync whose layer both sides moved fetches the blocks where theirs
 /// differs from ours, a path or two, however much the layer holds: one that
 /// reads the whole of theirs fetches 73 blocks of the largest, in 7 trips.
-/// Where the paths part goes by the keys the replica was given, which gives
-/// a block to or fro.
+/// A layer whose leaves one round fetches is read whole beside them, which
+/// takes a trip off. Where the paths part goes by the keys the replica was
+/// given, which gives a block to or fro.
 async fn cost_of_syncs<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -277,8 +284,10 @@ where
         took.push(sync_over(size, peers().await?).await?);
     }
     assert!(
-        took.iter()
-            .all(|(blocks, trips)| *blocks <= 5 && *trips <= 5),
+        SIZES.iter().zip(&took).all(|(size, (blocks, trips))| {
+            let most = if *size < 2_000 { 10 } else { 5 };
+            *blocks <= most && *trips <= 4
+        }),
         "blocks and round trips at {SIZES:?} notes: {took:?}"
     );
     Ok(())
@@ -303,12 +312,13 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
 type Sides = [(Blake3Hash, Arc<Context>); 2];
 
 /// What merging `theirs` into `ours` fetches on a replica that holds
-/// neither: the root it leaves, the blocks and the round trips. `whole`
-/// merges as from the empty tree.
+/// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
+/// blocks and the round trips. `whole` merges as from the empty tree.
 async fn merge_cold(
     served: &Served,
     [(ours, own), (theirs, _)]: &Sides,
     whole: bool,
+    rooted: bool,
 ) -> Result<(Blake3Hash, (u64, u64))> {
     let (session, peer) = test_session_with_peer().await;
     let replica = served.joined(&session, &peer).await?;
@@ -316,6 +326,11 @@ async fn merge_cold(
     let subject = replica.subject();
     let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
     let nothing = whole.then(|| Index::empty_in(subject.clone()));
+    if rooted {
+        let store = erased(&env);
+        ours.format_manifest(&store, &ArchiveDelta::zero()).await?;
+        env.reset();
+    }
     let merged = integrate::<CommitError>(
         (nothing.as_ref(), &theirs, ours),
         own.clone(),
@@ -326,6 +341,64 @@ async fn merge_cold(
     .await?;
     let took = (env.fetched_blocks().0, env.round_trips());
     Ok((merged.merged.root().clone(), took))
+}
+
+/// The two sides of a merge as [`merge_cold`] takes them.
+async fn sides_of(served: &Served, branches: [&Branch; 2]) -> Result<Sides> {
+    let subject = Subject::from(served.repository.did());
+    let mut sides = Vec::new();
+    for branch in branches {
+        let revision = branch.revision().context("a head")?;
+        let contexts = ContextCache::default();
+        sides.push((
+            Blake3Hash::from(*revision.tree.hash()),
+            context_of(&revision, &contexts, &subject, erased(&served.operator)).await?,
+        ));
+    }
+    sides.try_into().ok().context("two sides")
+}
+
+/// Where both sides wrote over notes that lie apart, the nodes their writes
+/// reach are asked for together: the merge takes no more trips than one that
+/// reads theirs whole. A small commit stays in buffers near the root, so the
+/// nodes it reaches are the same in both trees, and each side that reads one
+/// has to ask for it: ours, which this replica holds in part, looks for it
+/// here alone, and theirs is fetched.
+#[dialog_common::test]
+async fn it_waits_no_longer_where_the_sides_wrote_apart() -> Result<()> {
+    let mut took = Vec::new();
+    for size in SIZES {
+        for writes in [1, 5, 20] {
+            let seed = Seed::new(1578);
+            let _entropy: entropy::Seeded = seed.entropy();
+            let served = Served::new(&seed).await?;
+            let operator = &served.operator;
+            let (one, other) = (served.branch("main").await?, served.branch("other").await?);
+            commit(&one, plain(0..size), operator).await?;
+            other
+                .pull(Download::MinimalRanges)
+                .from(&one)
+                .perform(operator)
+                .await?;
+            other.refresh(operator).await?;
+            let apart = |from: usize| (0..writes).map(move |at| (from + at * 97) % size);
+            commit(&one, saying(apart(3), "one"), operator).await?;
+            commit(&other, saying(apart(41), "other"), operator).await?;
+
+            let sides = sides_of(&served, [&one, &other]).await?;
+            let (before, whole) = merge_cold(&served, &sides, true, true).await?;
+            let (after, differing) = merge_cold(&served, &sides, false, true).await?;
+            assert_eq!(before, after, "{size} notes, {writes} written: the tree");
+            took.push((size, writes, whole, differing));
+        }
+    }
+    assert!(
+        took.iter()
+            .all(|(_, _, whole, differing)| differing.0 <= whole.0 && differing.1 <= whole.1),
+        "notes, written, whole and differing (blocks, trips): {took:?}"
+    );
+    eprintln!("APART {took:?}");
+    Ok(())
 }
 
 /// Where our side holds much that theirs lacks and this replica never
@@ -352,23 +425,14 @@ async fn it_fetches_nothing_more_where_one_side_holds_much_more() -> Result<()> 
             commit(&large, plain(few..few + size), operator).await?;
             commit(&small, plain(few + size..few + size + 1), operator).await?;
 
-            let subject = Subject::from(served.repository.did());
-            let mut sides = Vec::new();
-            for branch in [&large, &small] {
-                let revision = branch.revision().context("a head")?;
-                let contexts = ContextCache::default();
-                sides.push((
-                    Blake3Hash::from(*revision.tree.hash()),
-                    context_of(&revision, &contexts, &subject, erased(operator)).await?,
-                ));
-            }
+            let sides = sides_of(&served, [&large, &small]).await?;
             for held in ["ours", "theirs"] {
                 let sides: Sides = match held {
                     "ours" => [sides[0].clone(), sides[1].clone()],
                     _ => [sides[1].clone(), sides[0].clone()],
                 };
-                let (before, whole) = merge_cold(&served, &sides, true).await?;
-                let (after, took) = merge_cold(&served, &sides, false).await?;
+                let (before, whole) = merge_cold(&served, &sides, true, false).await?;
+                let (after, took) = merge_cold(&served, &sides, false, false).await?;
                 assert_eq!(
                     before, after,
                     "{few} notes, {size} more on {held}: the tree"

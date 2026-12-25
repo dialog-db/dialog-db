@@ -14,6 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
+### An `unless` hides the same rows however many rows it is asked of
+
+[#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
+
+From 16 rows on, what an `unless` names is read once for all of them. That
+read was asked in no layer, where each row asks in its own, so it missed
+answers: a row the `unless` should hide was shown, and below a second
+`unless` a row that should show was hidden. The one read is asked in the
+layers of the rows now. And where a value the `unless` reads by was absent in
+every row, it was taken for no part of the question, so the `unless` hid rows
+for any value at all.
+
+What this changes for you:
+
+- An `unless` that reads in a layer the rest of the rule binds,
+  `(unless (?x :todo/done _ :in ?l))` or `"in": {"?": {"name": "l"}}`, hides
+  a row for a value that several layers hold. Release 0.5.0 showed the row in
+  all of them but one, and hid none for what a rule deduces.
+- An `unless` that names no layer hides a row for what a rule deduces from a
+  premise read `:in _` or in a layer it names. No release has this fault.
+- `(?x :todo/due (option ?d)) (unless (?x :todo/done-on ?d))` hides no row
+  that has no `:todo/due`, also where none has one. Release 0.5.0 hid every
+  row that has a `:todo/done-on` there.
+- One case is left: a `float32` with no exact value, such as `0.3`, set
+  against a `float`. An `unless` still hides it below 16 rows and not from 16
+  on. The sized float types are to go
+  ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)).
+
+Why: how many rows there are is not part of the question.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. A rule that
+  writes what it reads past such an `unless` may have stored rows it should
+  not have: they stay until they are retracted.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
@@ -4324,6 +4360,32 @@ What this changes for you:
 - Natively nothing changes.
 
 Why: a reader that is away must not stop the ones that are there.
+
+### Breaking: an `induce` with a key its listing cannot hold is refused at the check
+
+[#1574](https://github.com/dialog-db/dialog-db/pull/1574), for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
+
+An `induce` whose own text gives an entry a key the listing cannot hold is
+refused where it is written, as an `assert` of that entry is. It was accepted,
+and every match of it was set aside.
+
+What this changes for you:
+
+- With `(claim (:l/i* {position entity}) :xyz.l.i)`, an `induce` writing
+  `{?k ?t}` with `(?k = "zzz")` is refused, `Error::Unpositioned`. Written in
+  place, `{"zzz" ?t}`, it was refused already.
+- With `{text entity}`, a key that is no name, `"a b"`, is refused in place and
+  tied by `=`, naming the key.
+- A fallback that is no key, `({:source ?u :fallback "zzz"} coalesce ?k)`, is
+  refused as well, also beside a constant that is one: every match without a
+  source was set aside.
+- Each refusal says the write as it is written, in its place, and names the
+  same key whatever order the premises are in.
+- A key only the data gives is as it was: the match is set aside whole, the
+  commit lands, and `dialog.rule/set-aside` in `:session` names the key.
+- Rules already stored are not checked again and keep their identity.
+
+Why: what a check accepts has to run.
 
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
