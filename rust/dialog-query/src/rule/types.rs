@@ -699,11 +699,7 @@ impl TypeEnv {
         let whole = Primitive::singleton(ValueType::UnsignedInt)
             .union(Primitive::singleton(ValueType::SignedInt));
         a.intersect(b).filter(|shared| {
-            shared.sized_view().is_none_or(|view| {
-                let held = Primitive::singleton(view.storage());
-                held.intersect(whole).is_none()
-                    || shared.primitive_part().intersect(whole).is_some()
-            })
+            shared.sized_view().is_none() || shared.primitive_part().intersect(whole).is_some()
         })
     }
 

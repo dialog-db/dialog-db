@@ -62,8 +62,8 @@ async fn notebook(claims: &str, facts: &[(&str, &str, Value)]) -> Result<Noteboo
 
 /// One number under both relations of each entity. An `unless` is evaluated a
 /// row at a time over 15 rows and in bulk over 16, and hides all of them or
-/// none either way. That a join may find what the `unless` keeps, where a
-/// type rounds the number, is #1081.
+/// none either way: what the join of the same two reads finds is hidden, and
+/// the rest kept (#1081).
 #[dialog_common::test]
 async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
     let mut wrong = Vec::new();
@@ -108,7 +108,7 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
                         15 => said[at + 3] == 16,
                         _ => false,
                     });
-                    if !consistent {
+                    if !consistent || said[1] + said[2] != said[0] {
                         wrong.push(format!("{value:?} {read} unless {over} {hidden}: {said:?}"));
                     }
                 }
