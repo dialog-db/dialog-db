@@ -1385,7 +1385,7 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
         .await?;
     for (rule, select, values) in [
         (
-            "(concept (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(deduce {:when #{(?e :n/text ?t) (?t text/upper-case ?u)} :assert #{(:n/up ?u)}})",
             "(select (?e :n/up ?u))",
             [r#":n/up "A""#, r#":n/up "B""#],
         ),

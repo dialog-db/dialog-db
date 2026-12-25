@@ -593,12 +593,12 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
             "(concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (concept (?t :out/yes true) (?t :k/w ?v) (?v > 1))
+             (deduce {:when #{(?t :k/w ?v) (?v > 1)} :assert #{(?t :out/yes true)}})
              (concept (?x :k/f ?v) (?x :c/f ?v))
-             (concept (?t :out/yes true) (?t :k/f ?v))
-             (concept (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
+             (deduce {:when #{(?t :k/f ?v)} :assert #{(?t :out/yes true)}})
+             (deduce {:when #{(?t :k/f ?v) (?v > 0.1)} :assert #{(?t :out/yes true)}})
              (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
-             (concept (?t :out/yes true) (?t :k/r {:m ?v}))
+             (deduce {:when #{(?t :k/r {:m ?v})} :assert #{(?t :out/yes true)}})
              (effect (?t :k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![

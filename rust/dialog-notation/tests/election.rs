@@ -2388,7 +2388,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(concept (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce {:when #{(?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m)} :assert #{(?t :todo/climb* ?m)}})
 (view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))

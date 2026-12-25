@@ -17,7 +17,7 @@ use session::Notebook;
 const CLAIMS: &str = "(claim (:c/n* integer) :mx.c/n) (claim (:k/r* integer) :mx.k/r)
 (claim (:o/m* integer) :mx.o/m) (claim (:o/none entity) :mx.o/none)";
 
-const RULE: &str = "(concept (?x :k/r* ?v) (?x :c/n* ?v))";
+const RULE: &str = "(deduce {:when #{(?x :c/n* ?v)} :assert #{(?x :k/r* ?v)}})";
 
 /// Every order of three values.
 const ORDERS: [[i64; 3]; 6] = [

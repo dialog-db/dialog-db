@@ -455,9 +455,7 @@
 ; constraint binds nothing, so the key is the position here.
 
 ; A placed block's position.
-(concept (?b :block/at* ?k)
-  (?n :notebook/at* {?k ?b})
-  (unless (?b :block/stray-at* ?k)))
+(deduce {:when #{(?n :notebook/at* {?k ?b}) (unless (?b :block/stray-at* ?k))} :assert #{(?b :block/at* ?k)}})
 
 ; An inserted block's successor, so the position rules can recurse over it.
 ; `case:none` at the tail matches no block, which ends the recursion.

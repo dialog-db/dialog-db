@@ -263,7 +263,11 @@ fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Res
     let binding = "(?h = [1 ?t])";
     let forms: [fn(&str) -> String; 3] = [
         |premises| format!("(select (?p :app/title ?t) {premises})"),
-        |premises| format!("(concept (?p :app/cached ?h) (?p :app/title ?t) {premises})"),
+        |premises| {
+            format!(
+                "(deduce {{:when #{{(?p :app/title ?t) {premises}}} :assert #{{(?p :app/cached ?h)}}}})"
+            )
+        },
         |premises| {
             format!(
                 "(deduce {{:when #{{(?p :app/title ?t) {premises}}} \

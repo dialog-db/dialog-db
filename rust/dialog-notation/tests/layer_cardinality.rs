@@ -407,7 +407,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
 fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
     let text = "(claim (:todo/title text) :app.todo/title)
          (claim (:todo/seen text) :app.todo/seen)
-         (concept (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
+         (deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x :in _)}})";
     let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
     let errors: Vec<Error> = checked
         .refusals()

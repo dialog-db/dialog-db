@@ -399,7 +399,7 @@ async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?t :m/note ?x))",
         "(assert (m:2 :m/note \"b\"))",
         "(retract (m:1 :m/note \"a\"))",
-        "(deduce (?t :m/note ?x) (?t :m/in (text ?x)))",
+        "(deduce {:when #{(?t :m/in (text ?x))} :assert #{(?t :m/note ?x)}})",
         "(concept (?t :m/note ?x) (?t :m/in (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
@@ -521,7 +521,7 @@ async fn made<E: Writer>(desk: &Desk<'_, E>, text: &str) -> Result<Vec<Entity>> 
 async fn a_concept_by_its_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let claims = format!("{CLAIMS} {SAID}");
     let readers = [
-        "(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))",
+        "(deduce {:when #{(?t :todo/card* {:title ?x})} :assert #{(?t :todo/said* ?x)}})",
         "(concept (?t :todo/shown* {:card ?r}) (?t :todo/card* ?r))",
         "(effect (?t :todo/card* {:title ?x}) (assert (?t :todo/said* ?x)))",
     ];
@@ -669,7 +669,7 @@ on_both!(
 async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(&format!("{CLAIMS} {SAID} {CARD} {MILK}"))
         .await?;
-    desk.submit("(deduce (?t :todo/said* ?x) (?t :todo/card* {:title ?x}))")
+    desk.submit("(deduce {:when #{(?t :todo/card* {:title ?x})} :assert #{(?t :todo/said* ?x)}})")
         .await?;
     for claim in [
         "(claim (:todo/card* {:title text}) :peer.todo/card)",

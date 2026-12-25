@@ -2515,9 +2515,11 @@ impl Relations {
         match (fitting.next(), fitting.next()) {
             (Some(claim), None) => Some(claim),
             (Some(_), Some(_)) => None,
-            // No other claim could be meant.
+            // No other claim could be meant, and what the concept concludes
+            // is checked against it. A record of other members is refused
+            // with the claim it needs.
             (None, _) => match declared {
-                [only] => Some(only),
+                [only] if !matches!(value, Type::Record(_)) => Some(only),
                 _ => None,
             },
         }

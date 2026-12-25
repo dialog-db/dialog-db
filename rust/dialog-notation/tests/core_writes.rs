@@ -246,7 +246,10 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
             "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
             "an inductive head",
         ),
-        ("(concept (:n/note {:x ?x}) (?n :n/a ?x))", "a deduced head"),
+        (
+            "(deduce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "a deduced head",
+        ),
     ] {
         let mut notebook = self::notebook().await?;
         notebook.submit(rule).await?;

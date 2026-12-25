@@ -704,7 +704,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     for written in [
         "(concept (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(concept (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
-        "(concept (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
+        "(deduce {:when #{(?t :todo/list ?l)} :assert #{(?t :todo/request {:list ?l :text \"d\"} :in :channel)}})",
         "(concept (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
     ] {
         let result = notebook.submit(written).await;
@@ -765,8 +765,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         .await?;
     let before = notebook.branch.revision();
     for written in [
-        "(concept (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
-        "(concept (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
+        "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in :channel)}})",
+        "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
         "(concept (?d :mail/queued! ?t) (?d :doc/title ?t))",
         "(concept (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
         "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
@@ -790,23 +790,23 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     // Each is `Error::Placed`, nothing installed.
     for (written, layer) in [
         (
-            "(concept (?d :mail/body ?t :in session:draft) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
             "session:draft",
         ),
         (
-            "(concept (?d :mail/body ?t :in :session) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in :session)}})",
             ":session",
         ),
         (
-            "(concept (?d :mail/body ?t :in :memory) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in :memory)}})",
             ":memory",
         ),
         (
-            "(concept (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
+            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?d :mail/body ?t :in ?l)}})",
             "?l",
         ),
         (
-            "(concept (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/kept ?t :in :session)}})",
             ":session",
         ),
         (
@@ -4054,7 +4054,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
-             (concept (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
+             (deduce {{:when #{{(?t :t/n ?n)}} :assert #{{(?t :rule/aside* ?n :in :session)}}}})"
         ),
     );
     let refusals: Vec<_> = placed.refusals().collect();

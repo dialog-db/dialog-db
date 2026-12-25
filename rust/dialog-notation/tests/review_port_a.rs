@@ -198,11 +198,11 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
     let before = notebook.branch.revision();
     for (written, layer) in [
         (
-            "(concept (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in memory:x)}})",
             Some("memory:x"),
         ),
         (
-            "(concept (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/mem ?t :in :memory)}})",
             Some(":memory"),
         ),
         (
@@ -230,7 +230,7 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             Some(":session"),
         ),
         (
-            "(concept (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/card {:text ?t} :in session:x)}})",
             Some("session:x"),
         ),
     ] {

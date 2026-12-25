@@ -450,7 +450,7 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
     for rule in [
         "(concept (?t :c/k* {:mark ?m :value ?v}) (?t :n/m ?m) (?t :n/s ?v))",
-        "(concept (?t :h/v ?v) (?t :n/s ?v))",
+        "(deduce {:when #{(?t :n/s ?v)} :assert #{(?t :h/v ?v)}})",
     ] {
         for (stored, derived) in [(1, 2), (2, 1)] {
             let stored = format!("(assert (n:1 :h/v {stored}))\n(assert (n:1 :h/m \"a\"))");

@@ -306,7 +306,7 @@ fn keyed_recursion(depth: usize) -> String {
     );
     for at in 1..depth {
         text.push_str(&format!(
-            "(concept (?l :q/item* {{\"k{at}\" ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))\n",
+            "(deduce {{:when #{{\n (?l :q/item* {{\"k{}\" ?v}})}} :assert #{{(?l :q/item* {{\"k{at}\" ?v}})}}}})\n",
             at - 1
         ));
     }
