@@ -1,0 +1,31 @@
+{
+  "scenario": "commit-hot-key",
+  "size": 100,
+  "profile": "release",
+  "outcome": {
+    "commits": 100
+  },
+  "counters": {
+    "archive.get": 0,
+    "archive.get.bytes": 0,
+    "archive.put": 118,
+    "archive.put.bytes": 3595416,
+    "span.apply_batch_reusing": 100,
+    "span.buffer_records": 200,
+    "span.commit": 100,
+    "span.resolve_bundle": 0,
+    "span.resolve_rules": 0,
+    "span.seal_batch": 100,
+    "span.settle": 100,
+    "span.write_instructions": 100
+  },
+  "instructions": 189793982,
+  "instructions_outside_allocator": 152010240,
+  "allocations": {
+    "alloc.bytes": 298640266,
+    "alloc.calls": 111485,
+    "free.calls": 109610,
+    "realloc.calls": 16353,
+    "realloc.from.bytes": 6373307
+  }
+}
