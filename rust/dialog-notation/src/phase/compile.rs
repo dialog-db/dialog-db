@@ -38,11 +38,9 @@ use super::{keyword, member, option, typed};
 pub struct Compiled {
     /// The rules and facts, in order.
     pub steps: Vec<Step>,
-    /// The `:name` written after the head. Of an effect, an `induce`
-    /// written with `:on`, it is part of what the rule is, and stored
-    /// beside it as `dialog.rule/name` ([`label`]); of any other rule it
-    /// is a fact about the rule, kept out of what it is: a concept's
-    /// `deduce` is named by its relation.
+    /// The `:name` of a `deduce`: a concept's is named by its relation.
+    /// It is kept out of what the rule is. An `induce` has none
+    /// ([`Error::NameWithin`]).
     pub name: Option<Syntax>,
     /// The `:description`.
     pub description: Option<String>,
@@ -504,39 +502,35 @@ fn rules(
     crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
 }
 
-/// What an effect is called and the attribute it fires on, as
-/// `definition` says them, `:name` and `:on`: an `induce` written with
-/// `:on` is an effect, and both are part of what it is
-/// ([`dialog_query::InductiveRule::labeled`]), found again by them to
-/// revoke it (`(retract (effect :todo/toggle! :name :app.todo/flip))`).
-/// A rule written with no `:on` is labeled with nothing, and so is the
-/// rule it was before an effect could be: a `:name` alone is a fact
-/// about the rule, a concept's `deduce` is named by its relation, and
-/// neither is stored.
+/// The attribute an effect fires on, as `definition` says it, `:on`: an
+/// `induce` written with `:on` is an effect, and its trigger is part of
+/// what it is ([`dialog_query::InductiveRule::labeled`]). A rule written
+/// with no `:on` is labeled with nothing, and so is the rule it was
+/// before an effect could be.
 ///
 /// The trigger is the attribute, as the resolve phase gives it, which a
-/// premise under `:when` reads ([`Error::Untriggered`]); it and the name
-/// are each a relation's name, `domain/name` ([`Error::Unnamed`]); and a
-/// `deduce` fires on nothing ([`Error::Untriggerable`]).
+/// premise under `:when` reads ([`Error::Untriggered`]); it is a
+/// relation's name, `domain/name` ([`Error::Unnamed`]); and a `deduce`
+/// fires on nothing ([`Error::Untriggerable`]). What a rule is called is
+/// said beside it, `@name`, so an `induce` with a `:name` is refused
+/// ([`Error::NameWithin`]).
 fn label(definition: &Definition) -> Result<Label, Error> {
+    if definition.kind == Kind::Induce
+        && let Some(name) = definition.key("name")
+    {
+        return Err(Error::NameWithin(name.to_string()));
+    }
     let Some(on) = definition.key("on") else {
         return Ok(Label::default());
     };
     if definition.kind == Kind::Deduce {
         return Err(Error::Untriggerable(on.to_string()));
     }
-    let relation = |key: &str, value: &Syntax| {
-        value
-            .as_label()
-            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
-            .map(str::to_string)
-            .ok_or_else(|| Error::Unnamed(key.into(), value.to_string()))
-    };
-    let trigger = relation("on", on)?;
-    let name = definition
-        .key("name")
-        .map(|name| relation("name", name))
-        .transpose()?;
+    let trigger = on
+        .as_label()
+        .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+        .map(str::to_string)
+        .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
     let read = definition.when.iter().any(|premise| {
         matches!(premise, Premise::Fact(fact)
             if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
@@ -545,7 +539,6 @@ fn label(definition: &Definition) -> Result<Label, Error> {
         return Err(Error::Untriggered(on.to_string()));
     }
     Ok(Label {
-        name,
         trigger: Some(trigger),
     })
 }

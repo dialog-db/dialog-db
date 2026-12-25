@@ -271,6 +271,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             .unless
             .iter()
             .any(|fact| super::view::compares_a_number(&forms(fact)))
+        || (!demanded.asked.is_empty() && when.iter().any(|form| taken_apart(form).is_some()))
     {
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
@@ -287,7 +288,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 ..member.clone()
             });
             let member = near.as_ref().unwrap_or(member);
-            let (premise, used) = narrowed_premise(member, relations, &demanded, unmarked)?;
+            let (premise, used) = narrowed_premise(member, relations, &demanded, &types, unmarked)?;
             if let Some(mut used) = used {
                 used.produced = (set.into(), at);
                 uses.push(used);
@@ -328,7 +329,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     }
     if let Some(name) = primitive.key("name")
         && name.as_label().is_none()
-        && !primitive.writes_once()
+        && core.kind == Kind::Deduce
     {
         let error = Error::Unnamed("name".into(), name.to_string());
         return Err((Vec::new(), error));
@@ -571,9 +572,9 @@ fn is_entry(name: &str, domain: &str, key: &Syntax) -> bool {
 
 /// The attributes of `keys` nothing reads, [`Error::Unread`], on a form that
 /// is a `rule` or writes once ([`Definition::writes_once`]). A rule that
-/// writes is called by its `:name` and fires on its `:on`, and the `deduce` a
-/// concept is says its relation as its `:name`; a form that writes once is
-/// neither. A layer is part of a fact, so `:in` beside the facts says nothing
+/// writes fires on its `:on`, and the `deduce` a concept is says its relation
+/// as its `:name`, which a rule that writes is refused with where it is
+/// compiled ([`Error::NameWithin`]); a form that writes once is neither. A layer is part of a fact, so `:in` beside the facts says nothing
 /// of either. All of them are named, sorted, so the order they are written in
 /// changes nothing. A `:description` that is text is let through: it is what a
 /// comment on the form says, which is for whoever reads the document.
@@ -799,6 +800,9 @@ fn typed_parts<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Synta
     }
 }
 
+/// Each type asked of a variable, with the write that asks it.
+type Asks = std::collections::BTreeMap<String, Vec<(Type, String)>>;
+
 /// What a variable is demanded to be, and by which write: each type a
 /// write of `core` gives a variable it writes, a fact its head asserts,
 /// retracts or concludes, or a handler the markup of a premise or of its
@@ -807,7 +811,14 @@ fn typed_parts<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Synta
 struct Demands {
     /// Each variable's, those asked of what takes its value among them
     /// ([`aliased`]).
-    asked: std::collections::BTreeMap<String, Vec<(Type, String)>>,
+    asked: Asks,
+    /// Those of `asked` that hold of the variable in every row: not one asked
+    /// of it as the fallback of a `coalesce`, which a row whose source is
+    /// there does not take. What a pattern takes out of a value of `any` is
+    /// narrowed by these alone.
+    always: Asks,
+    /// Those a read or a formula binds, narrowed there where at all.
+    bound: std::collections::BTreeSet<String>,
 }
 
 /// The types `core`'s writes demand of the variables they write
@@ -843,7 +854,18 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
         }
     }
     let mut demanded = written_types(core, &writes, relations);
-    aliased(&core.when, &mut demanded);
+    demanded.always = demanded.asked.clone();
+    aliased(&core.when, false, &mut demanded.always);
+    aliased(&core.when, true, &mut demanded.asked);
+    for member in &core.when {
+        let mut bound = Vec::new();
+        match formula_parts(&member.form) {
+            Some((_, "=" | "<" | "<=" | ">" | ">=" | "starts-with", _)) => {}
+            Some((_, _, output)) => output.variables(&mut bound),
+            None => member.form.variables(&mut bound),
+        }
+        demanded.bound.extend(bound);
+    }
     demanded
 }
 
@@ -893,9 +915,9 @@ fn written_types(core: &Core, sent: &[&Syntax], relations: &Relations) -> Demand
 /// read of `any` binding `?v` is narrowed to what a write of `?w` asks,
 /// as if the write named `?v` itself, either way round. What a `coalesce`
 /// gives is its source or its fallback, so each is asked what its result
-/// is, `({:source ?u :fallback ?f} coalesce ?v)`. Followed through as
-/// many as there are.
-fn aliased(when: &[Member], demanded: &mut Demands) {
+/// is, `({:source ?u :fallback ?f} coalesce ?v)`, the fallback only with
+/// `fallbacks`. Followed through as many as there are.
+fn aliased(when: &[Member], fallbacks: bool, demanded: &mut Asks) {
     // Each variable a value is asked of, and the one that takes it.
     let mut taken: Vec<(&String, &String)> = Vec::new();
     for member in when {
@@ -904,8 +926,13 @@ fn aliased(when: &[Member], demanded: &mut Demands) {
                 taken.extend([(a, b), (b, a)]);
             }
             Some((Syntax::Map(entries), "coalesce", Syntax::Variable(result))) => {
-                taken.extend(entries.iter().filter_map(|(_, given)| match given {
-                    Syntax::Variable(given) if given != result => Some((given, result)),
+                taken.extend(entries.iter().filter_map(|(part, given)| match given {
+                    Syntax::Variable(given)
+                        if given != result
+                            && (fallbacks || super::member(part) != Some("fallback")) =>
+                    {
+                        Some((given, result))
+                    }
                     _ => None,
                 }));
             }
@@ -915,10 +942,10 @@ fn aliased(when: &[Member], demanded: &mut Demands) {
     loop {
         let mut changed = false;
         for &(to, from) in &taken {
-            let Some(asked) = demanded.asked.get(from).cloned() else {
+            let Some(asked) = demanded.get(from).cloned() else {
                 continue;
             };
-            let into = demanded.asked.entry(to.clone()).or_default();
+            let into = demanded.entry(to.clone()).or_default();
             for ask in asked {
                 if !into.contains(&ask) {
                     into.push(ask);
@@ -1013,8 +1040,8 @@ fn sent_types(head: &Syntax, relations: &Relations, demanded: &mut Demands) {
 /// refused, [`Error::Mistyped`], naming both. A variable no write asks a
 /// type of, or asks a record or a collection of, which no type word
 /// says, is not narrowed.
-fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
-    let Some(asked) = demanded.asked.get(name) else {
+fn narrowing(name: &str, demanded: &Asks) -> Result<Option<String>, Error> {
+    let Some(asked) = demanded.get(name) else {
         return Ok(None);
     };
     let mut narrowest: Option<(&str, &str)> = None;
@@ -1048,14 +1075,18 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
 }
 
 /// `is`, the value a read of a relation whose value is `kind` reads,
-/// with each variable read where `kind` is `any` typed as what the
-/// writes ask of it ([`narrowing`]): the engine reads a typed variable
+/// with each variable read where `kind` is `any`, itself or by a pattern
+/// that takes a value of `any` apart, typed as what the writes ask of it ([`narrowing`]): the engine reads a typed variable
 /// only where the value stored is of its type, so a row whose value is
-/// of another type is no match.
-fn narrowed(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Error> {
+/// of another type is no match. A variable read itself is typed by `asked`,
+/// and one a pattern takes out of a value of `any` by `always` ([`Demands`]).
+fn narrowed(is: &Syntax, kind: &Type, asked: &Asks, always: &Asks) -> Result<Syntax, Error> {
     for word in ["option", "distinct"] {
         if let Some(inner) = super::wrapped(is, word) {
-            return Ok(super::apply(word, vec![narrowed(inner, kind, demanded)?]));
+            return Ok(super::apply(
+                word,
+                vec![narrowed(inner, kind, asked, always)?],
+            ));
         }
     }
     // One read as a listing is of less than any type written asks.
@@ -1063,7 +1094,7 @@ fn narrowed(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Erro
         return Ok(is.clone());
     }
     Ok(match (is, kind) {
-        (Syntax::Variable(name), Type::Any) => match narrowing(name, demanded)? {
+        (Syntax::Variable(name), Type::Any) => match narrowing(name, asked)? {
             Some(word) => super::apply(&word, vec![is.clone()]),
             None => is.clone(),
         },
@@ -1075,24 +1106,95 @@ fn narrowed(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Erro
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone());
                     match field {
-                        Some(field) => Ok((key.clone(), narrowed(value, &field, demanded)?)),
+                        Some(field) => Ok((key.clone(), narrowed(value, &field, asked, always)?)),
                         None => Ok((key.clone(), value.clone())),
                     }
                 })
+                .collect::<Result<_, Error>>()?,
+        ),
+        // What is held as `any` says nothing of its parts, so each is read
+        // as `any` too, however deep the pattern is.
+        (Syntax::Map(entries), Type::Any) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always, always)?)))
+                .collect::<Result<_, Error>>()?,
+        ),
+        (Syntax::Tuple(items), Type::Any) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| narrowed(item, kind, always, always))
                 .collect::<Result<_, Error>>()?,
         ),
         _ => is.clone(),
     })
 }
 
-/// [`premise`], with each read of a relation typed `any` narrowed to the
-/// type the writes of its definition ask of what it binds ([`narrowed`]).
+/// The variable an equality takes apart, and the pattern it is taken apart
+/// by, `(?w = {:a ?a})`, whichever is written first.
+fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
+    match formula_parts(premise)? {
+        (Syntax::Variable(whole), "=", pattern @ (Syntax::Map(_) | Syntax::Tuple(_)))
+        | (pattern @ (Syntax::Map(_) | Syntax::Tuple(_)), "=", Syntax::Variable(whole)) => {
+            Some((whole, pattern))
+        }
+        _ => None,
+    }
+}
+
+/// `premise`, an equality that takes a value apart ([`taken_apart`]), with
+/// each variable it alone binds typed as a read of that value by the
+/// pattern would be ([`narrowed`]): the value is of what `types` says of
+/// it, and of `any` where that says nothing. `None` where that is as it is
+/// written.
+fn narrowed_equality(
+    premise: &Syntax,
+    demanded: &Demands,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Result<Option<Syntax>, Error> {
+    let Some((whole, pattern)) = taken_apart(premise) else {
+        return Ok(None);
+    };
+    let open: Asks = demanded
+        .always
+        .iter()
+        .filter(|(name, _)| !demanded.bound.contains(*name))
+        .map(|(name, asked)| (name.clone(), asked.clone()))
+        .collect();
+    let held = match types.get(whole) {
+        Some(super::view::Bound::Typed(kind)) => kind,
+        _ => &Type::Any,
+    };
+    let typed = narrowed(pattern, held, &open, &open)?;
+    if typed == *pattern {
+        return Ok(None);
+    }
+    let whole = Syntax::Variable(whole.clone());
+    Ok(Some(match premise {
+        Syntax::Application(left, _) if **left == whole => super::apply_parts(whole, "=", typed),
+        _ => super::apply_parts(typed, "=", whole),
+    }))
+}
+
+/// [`premise`], with each read of a relation typed `any`, and each value of
+/// `any` an equality takes apart, narrowed to the type the writes of its
+/// definition ask of what it binds ([`narrowed`]).
 fn narrowed_premise(
     member: &Member,
     relations: &Relations,
     demanded: &Demands,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
     unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
+    if let Some(form) = narrowed_equality(&member.form, demanded, types)
+        .map_err(|error| (member.written(&[]), error))?
+    {
+        let member = Member {
+            form,
+            ..member.clone()
+        };
+        return premise(&member, relations, unmarked);
+    }
     if demanded.asked.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
         return premise(member, relations, unmarked);
     }
@@ -1102,7 +1204,8 @@ fn narrowed_premise(
         Type::Keyed { value, .. } => value.as_ref(),
         kind => kind,
     };
-    fact.is = narrowed(&fact.is, kind, demanded).map_err(|error| (member.written(&[]), error))?;
+    fact.is = narrowed(&fact.is, kind, &demanded.asked, &demanded.always)
+        .map_err(|error| (member.written(&[]), error))?;
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 

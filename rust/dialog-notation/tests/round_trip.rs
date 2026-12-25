@@ -132,6 +132,11 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     ensure!(refused.is_empty(), "{refused:?}");
     let mut found = Vec::new();
     for tree in &trees {
+        // What is said of a form is no part of what it expands to.
+        let tree = match tree {
+            Syntax::Said(form, _) => form,
+            tree => tree,
+        };
         // A form may stand for several rules, a view that repeats a part
         // of its markup for two: each is compared with the primitive
         // form it was, once.
@@ -161,19 +166,15 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     Ok(found)
 }
 
-/// `shown` with the label `rule` is stored under, its name and the
-/// attribute it fires on, as an effect writes them: `:on` and `:name`,
-/// part of what the rule is, which its body holds beside what it reads
-/// and writes.
+/// `shown` with the attribute `rule` fires on, as an effect writes it:
+/// `:on`, part of what the rule is, which its body holds beside what it
+/// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
-    let label = rule.label();
-    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
-        if let Some(value) = value {
-            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
-                .try_into()
-                .map_err(|_| anyhow!("one keyword"))?;
-            shown.keys.push((key.into(), keyword));
-        }
+    if let Some(trigger) = &rule.label().trigger {
+        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+            .try_into()
+            .map_err(|_| anyhow!("one keyword"))?;
+        shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
 }
