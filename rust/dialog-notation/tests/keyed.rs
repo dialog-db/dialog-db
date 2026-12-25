@@ -396,3 +396,242 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
     }
     Ok(())
 }
+
+/// Listings by position and by text, a value of any type to key by, and
+/// the reports of what a commit set aside.
+const LISTS: &str = "(claim (:l/at* {position entity}) :xyz.l.at)
+    (claim (:l/named* {text entity}) :xyz.l.named)
+    (claim (:l/seen* entity) :xyz.l/seen)
+    (claim (:r/key any) :xyz.r/key)
+    (claim (:e/add {:item entity}) :xyz.e/add)
+    (claim (:rule/aside* text) {:the :dialog.rule/set-aside})";
+
+/// Whether `error` refuses `key` as one a listing cannot hold: by
+/// position [`Error::Unpositioned`], by text the refusal a write of the
+/// entry meets.
+fn unusable(error: &Error, key: &str) -> bool {
+    match error {
+        Error::Unpositioned(_, said) => said == &format!("{key:?}"),
+        Error::Refused(said) => {
+            said.contains("the key") && said.contains(&format!("key {key:?} is not a valid"))
+        }
+        _ => false,
+    }
+}
+
+/// An `induce` whose own text shows that its key is one the listing
+/// cannot hold is refused at the check, as an `assert` of the entry is:
+/// every match of it would be set aside. Written in place or tied by
+/// `=`, either way round and through another variable, asserted or
+/// retracted, by an `induce` and by an effect. Nothing of the document is
+/// written.
+#[dialog_common::test]
+async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> Result<()> {
+    for (listing, key) in [(":l/at*", "zz"), (":l/at*", ""), (":l/named*", "a b")] {
+        for (written, tie) in [
+            (format!("{key:?}"), String::new()),
+            ("?k".to_string(), format!("(?k = {key:?})")),
+            ("?k".to_string(), format!("({key:?} = ?k)")),
+            ("?k".to_string(), format!("(?k = ?j) (?j = {key:?})")),
+            ("?k".to_string(), format!("(?t :r/key ?k) (?k = {key:?})")),
+        ] {
+            for write in ["assert", "retract"] {
+                for rule in [
+                    format!(
+                        "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {tie}}}
+                                   :{write} #{{(l:1 {listing} {{{written} ?t}})}}}})"
+                    ),
+                    format!(
+                        "(effect (_ :e/add! {{:item ?t}}) @name :app.l/file
+                           {tie} ({write} (l:1 {listing} {{{written} ?t}})))"
+                    ),
+                ] {
+                    let mut notebook = Notebook::open().await?;
+                    notebook.submit(LISTS).await?;
+                    let text = format!("(assert (t:9 :r/key \"kept\")) {rule}");
+                    let error = refused(&mut notebook, &text).await;
+                    assert!(unusable(&error, key), "{text}: {error:?}");
+                    assert_eq!(
+                        report(&mut notebook, "(select (?t :r/key ?k))").await?,
+                        Vec::<String>::new(),
+                        "{text}: nothing is written"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Of several constants the text gives a key, one the listing cannot hold
+/// refuses the rule, and the first by its text is named, whatever order the
+/// premises are in; a fallback is one of them. The refusal says the write as
+/// its author wrote it, where it is written.
+#[dialog_common::test]
+async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
+    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
+    for (listing, key, ties) in [
+        (":l/at*", "zz", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
+        (":l/at*", "yy", vec![r#"(?k = "zz")"#, r#"(?k = "yy")"#]),
+        (
+            ":l/named*",
+            "a b",
+            vec![r#"(?k = "c d")"#, r#"(?j = "a b")"#, "(?k = ?j)"],
+        ),
+        (":l/at*", "zz", vec!["(?t :r/key (option ?u))", coalesced]),
+        // A good constant beside it does not make the fallback a key.
+        (
+            ":l/at*",
+            "zz",
+            vec![r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced],
+        ),
+        (
+            ":l/at*",
+            "zz",
+            vec!["(?t :r/key (option ?u))", through, r#"(?f = "zz")"#],
+        ),
+    ] {
+        for turned in [false, true] {
+            let mut ties = ties.clone();
+            if turned {
+                ties.reverse();
+            }
+            for write in ["assert", "retract"] {
+                let text = format!(
+                    "(claim (:r/other text) :xyz.r/other)\n(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :{write} #{{(l:1 {listing} {{?k ?t}})}}}})",
+                    ties.join(" ")
+                );
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(LISTS).await?;
+                let error = notebook.submit(&text).await.expect_err(&text);
+                let said = format!("{error:#}");
+                assert!(said.contains("line 2"), "{text}: {said}");
+                let error = error.downcast::<Error>()?;
+                assert!(unusable(&error, key), "{text}: {error:?}");
+                if let Error::Unpositioned(write, _) = &error {
+                    assert_eq!(write, &format!("(l:1 {listing} {{?k ?t}})"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A source or a fallback that is no term is refused as that, and is not
+/// taken for a key.
+#[dialog_common::test]
+async fn it_refuses_a_key_a_coalesce_cannot_give_for_what_it_is() -> Result<()> {
+    for (listing, key) in [(":l/at*", "N1"), (":l/named*", "a")] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(LISTS).await?;
+        let rule = format!(
+            "(induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :r/key (option ?u))
+                              ({{:source (text ?u) :fallback {key:?}}} coalesce ?k)}}
+                       :assert #{{(l:1 {listing} {{?k ?t}})}}}})"
+        );
+        let error = notebook.submit(&rule).await.expect_err(&rule);
+        assert!(
+            format!("{error:#}").contains("(text ?u) is not a term"),
+            "{rule}: {error:#}"
+        );
+    }
+    Ok(())
+}
+
+/// A constant key the listing holds is taken and written, however it is
+/// tied: the refusal is of the keys no write can use.
+#[dialog_common::test]
+async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<()> {
+    for (listing, key) in [(":l/at*", "N1"), (":l/named*", "a")] {
+        for (written, tie) in [
+            (format!("{key:?}"), String::new()),
+            ("?k".to_string(), format!("(?k = {key:?})")),
+            ("?k".to_string(), format!("(?k = ?j) (?j = {key:?})")),
+            (
+                "?k".to_string(),
+                format!("(?t :r/key (option ?u)) ({{:source ?u :fallback {key:?}}} coalesce ?k)"),
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(LISTS).await?;
+            notebook
+                .submit(&format!(
+                    "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {tie}}}
+                               :assert #{{(l:1 {listing} {{{written} ?t}})}}}})"
+                ))
+                .await?;
+            notebook
+                .submit("(assert (e:1 :e/add! {:item t:1}))")
+                .await?;
+            assert_eq!(
+                report(
+                    &mut notebook,
+                    &format!("(select (l:1 {listing} {{?k ?t}}))")
+                )
+                .await?,
+                [format!("(l:1 {listing} {{{key:?} t:1}})")],
+                "{written} {tie}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A key only the data gives is judged as the rule fires: a match whose
+/// text the listing cannot hold is set aside whole and reported in
+/// `:session`, naming the key, the commit lands, and the rule's other
+/// match is written. Whatever carries the text to the key.
+#[dialog_common::test]
+async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<()> {
+    for (listing, bad, good) in [(":l/at*", "zz", "N1"), (":l/named*", "a b", "a")] {
+        for read in [
+            "(?t :r/key ?k)",
+            "(?t :r/derived* ?k)",
+            "(?t :r/keyed {:k ?k})",
+            "(?t :r/key ?m) ({:first ?m :second \"\"} text/concatenate ?k)",
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(LISTS).await?;
+            notebook
+                .submit(&format!(
+                    "(claim (:r/derived* any) :xyz.r/derived)
+                     (deduce (?t :r/derived* ?k) (?t :r/key ?k))
+                     (concept (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
+                     (assert (t:1 :r/key {bad:?}))
+                     (assert (t:2 :r/key {good:?}))
+                     (induce {{:when #{{(_ :e/add! {{:item ?t}}) {read}}}
+                               :assert #{{(l:1 {listing} {{?k ?t}}) (l:1 :l/seen* ?t)}}}})"
+                ))
+                .await?;
+            notebook
+                .submit("(assert (e:1 :e/add! {:item t:1})) (assert (e:2 :e/add! {:item t:2}))")
+                .await?;
+            assert_eq!(
+                report(
+                    &mut notebook,
+                    &format!("(select (l:1 {listing} {{?k ?t}}))")
+                )
+                .await?,
+                [format!("(l:1 {listing} {{{good:?} t:2}})")],
+                "{read}"
+            );
+            assert_eq!(
+                report(&mut notebook, "(select (l:1 :l/seen* ?t))").await?,
+                ["(l:1 :l/seen* t:2)"],
+                "{read}: a match is written whole or not at all"
+            );
+            let aside = report(
+                &mut notebook,
+                "(select (?r :rule/aside* ?why :in :session))",
+            )
+            .await?;
+            assert_eq!(aside.len(), 1, "{read}: {aside:?}");
+            assert!(
+                aside[0].contains(bad) && aside[0].contains("a key its collection cannot hold"),
+                "{read}: {aside:?}"
+            );
+        }
+    }
+    Ok(())
+}
