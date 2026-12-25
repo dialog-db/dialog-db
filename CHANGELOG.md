@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A query evaluates a recursion once, however many things it asks about
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1671](https://github.com/dialog-db/dialog-db/issues/1671).
+[#1680](https://github.com/dialog-db/dialog-db/pull/1680), for [#1671](https://github.com/dialog-db/dialog-db/issues/1671).
 
 A rule that reads a recursive relation has its body run once for each entity
 it is asked about, and each run evaluated the whole recursion again. What a
