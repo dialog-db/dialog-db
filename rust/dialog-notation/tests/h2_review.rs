@@ -1,6 +1,5 @@
 //! Review probes of #1073 (H2): a join of an undeclared relation with a
-//! `float` read answers through the `float` lens in every spelling
-//! and premise order; narrowing reaches only undeclared fields; types tie
+//! `float` read answers the same in every spelling and premise order; narrowing reaches only undeclared fields; types tie
 //! only through positive equalities.
 
 #[cfg(target_arch = "wasm32")]

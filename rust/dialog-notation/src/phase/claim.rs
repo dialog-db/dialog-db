@@ -516,8 +516,8 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 /// float alone. A float type holds the float nearest a number written
 /// out, and refuses only one past its range (the maintainer, 2026-12-15:
 /// a literal flowing into a float type takes the nearest value of that
-/// type): `9007199254740993` is a float. `None`
-/// where it is none, or `word` is no number type.
+/// type): `9007199254740993` is a float. `None` where it is none, or `word`
+/// is no number type.
 /// A number a float type holds only to its nearest value is kept as that
 /// value where it is written (`super::resolve::nearest`); every other is
 /// kept as written.

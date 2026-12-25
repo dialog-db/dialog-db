@@ -158,8 +158,8 @@ async fn partitioned(
 
 /// Arithmetic is computed on what each claim reads, whichever way it is
 /// written and whether it must hold or must not: an `any` holding `0.5`
-/// beside a natural operand is `0.5`, a `float` beside a `float` is the
-/// number each holds, and a result read through a `float` claim, or as
+/// beside a natural operand is `0.5`, a `float` operand is the number it
+/// holds, and a result read through a `float` claim, or as
 /// `any` holding a natural `5` beside a `5.5` made, is compared with the
 /// number made as one number, as `unless` compares it. So `=` of
 /// infix arithmetic and `!=` of it, and the engine's formula by name and

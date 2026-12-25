@@ -371,7 +371,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
 
 /// A write between numbers whose annotations agree, the value's type
 /// contained in the field's, is accepted and runs (`integer64` into
-/// `integer`, `natural` into `integer`, `float` into `float`,
+/// `integer`, `natural` into `integer`,
 /// `natural8` into `natural`). One whose annotations disagree is a
 /// compile error, `Error::Mistyped` naming both (the maintainer,
 /// 2026-12-14: "We share one number band but if two type annotations

@@ -2972,12 +2972,13 @@ fn resolved(
 }
 
 /// `written`, the value a write gives a field of `kind`, said to be of
-/// the field's type where that is a sized number type, `(natural8 ?k)`: the rule's head then declares the type (`as`), and
-/// the engine keeps the value the head concludes or writes as the type
-/// reads it, whatever bound it (`dialog_query`'s write view, at run
-/// time): nothing past the size's range, as the guide's Numbers section says writes go
-/// through the lens reads do. A read, and a write into any other type,
-/// is as `annotate` left it.
+/// the field's type where that is a sized number type, `(natural8 ?k)`: the
+/// rule's head then declares the type (`as`), and the engine keeps the value
+/// the head concludes or writes as the type reads it, whatever bound it
+/// (`dialog_query`'s write view, at run time): nothing past the size's
+/// range, as the guide's Numbers section says writes go through the lens
+/// reads do. A read, and a write into any other type, is as `annotate` left
+/// it.
 fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
     let sized = kind.word().filter(|word| sized_number(word));
     match (role, sized, &written) {
@@ -3086,10 +3087,9 @@ pub(crate) fn sized_number(word: &str) -> bool {
 }
 
 /// `value`, a number written out where a value of `kind` stands, as the
-/// value of `kind` nearest it, where `kind` is a float type and the number
-/// is no value of it: `9007199254740993` where a `float` stands is
-/// `9007199254740992.0` (the maintainer, 2026-12-15: a
-/// literal flowing into a float type takes the nearest value of that
+/// value of `kind` nearest it, where `kind` is `float` and the number is no
+/// value of it: `9007199254740993` where a `float` stands is
+/// `9007199254740992.0` (the maintainer, 2026-12-15: a literal flowing into a float type takes the nearest value of that
 /// type). So what a write keeps, what a rule concludes, what a command's
 /// payload derives its invocation from and what a read's pattern matches
 /// are the one value of the type, however the number was written. A
@@ -3673,8 +3673,8 @@ pub(crate) fn tied_across_number_types(
 /// a fact that must be there or a `=` tying it, a missing value matches
 /// nothing, so what the fact holds where it is there must agree with that
 /// read. Reads that all may be missing and have no type in common are not
-/// refused: they match where every one is missing. A sized number, `natural8`
-/// among them, reads every number, so it narrows nothing, while a natural
+/// refused: they match where every one is missing. A sized number, a
+/// `natural8` among them, reads every number, so it narrows nothing, while a natural
 /// and an integer read beside it still contradict.
 /// Two number types meet as the numbers both hold ([`meet_values`]):
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
@@ -4053,8 +4053,8 @@ fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
 /// The kinds of value a claim of the type `word` reads, one bit each, as
 /// Dialog-DB's inference holds them: `natural`, `integer`, `float`,
 /// `text`, `boolean`, `entity`, `symbol` and `bytes` each its own, and a
-/// sized number (`natural8`) every number, which it
-/// reads through its size. `None` for a type word whose reads are not one
+/// sized number (`natural8`) every number, which it reads through its size.
+/// `None` for a type word whose reads are not one
 /// of these, which takes nothing away ([`read_as_disjoint_types`]).
 fn primitives(word: &str) -> Option<u8> {
     const NUMBERS: u8 = 0b111;
