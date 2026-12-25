@@ -8,6 +8,15 @@ does not touch the reader or a form's identity; where it differs from the
 matcher is measured below, for the maintainer to decide between it and the
 reader.
 
+The fourth piece (`feat/set-pattern-partition`, "A set pattern parts a
+set" below) changed what a set pattern means, in both ways, and what the
+engine-alone way says it by. After it 28 of 543 compared parts differ, in
+20 listed entries. Where a section above that one speaks of
+`collection/apart`, of two named members of a set, of a form matched in
+too many ways or of `(each PATTERN)`, which is now written `... PATTERN`,
+it describes the second piece as it was, and that section says what
+replaced it.
+
 ## The decision this serves
 
 A rule about syntax is an ordinary rule: a `deduce` that reads a form by
@@ -30,8 +39,8 @@ as a special case for syntax.
   named part, and, read out once where it is kept, the form with its
   keyword pairs as named parts and the parts after the pairs (see
   "Keyword pairs" below). The pattern premise is lowered to the engine's own patterns
-  over that value, with `collection/member` and `collection/apart` for the
-  members of a set or the entries of a map. The engine builds every template. Nothing is matched and
+  over that value, with `collection/member` and `collection/partition` for
+  the members of a set or the entries of a map. The engine builds every template. Nothing is matched and
   no template is filled outside the engine.
 
 `Rules::read_by(text, eval)` and `Rules::of_by(forms, eval)` take the way;
@@ -52,6 +61,10 @@ for word). 165 cases are what `tests/syntax_rules_engine.rs` gives the
 driver, written down by the driver (`SYNTAX_RECORD`); 28 are written in
 the test, the smallest rule and form for each gap below. Forms are compared
 by the reference of the value they are kept as.
+
+After the fourth piece it evaluates 227 cases, 543 parts: 176 recorded
+from the driver's tests as they now are, and 51 written in the test, the
+sixteen of `parted/` among them.
 
 A difference is listed in the table `GAPS` of that file with its reason.
 The test fails where an unlisted part differs and where a listed one no
@@ -91,9 +104,11 @@ of its 15 rules are (reason 1 is the first each meets; they also need 4 and
 
 ### The table at the end
 
-37 of 447 parts differ, in 23 entries. The test passes with exactly these
-listed (`GAPS` in `tests/syntax_differential.rs`). After the first piece
-of the work it was 92 of 438, in 37.
+37 of 447 parts differ, in 23 entries, at the end of the second piece.
+After the first piece of the work it was 92 of 438, in 37. After the
+fourth it is 28 of 543, in 20, and the test passes with exactly those
+listed (`GAPS` in `tests/syntax_differential.rs`): rows 2 and 3 of this
+table are at 0, and the others are as the table says.
 
 | # | reason | entries | state |
 |---|---|---|---|
@@ -159,6 +174,11 @@ notation in the engine.
   the test needs it.
 
 ### Members of one set (was 2 and 3)
+
+Replaced in the fourth piece: `collection/apart` and the cap at two named
+members are gone, a set pattern parts a set in one pass, and
+`collection/partition` is what the lowering says it by. What follows is
+the second piece as it was.
 
 - Engine: the formula `collection/apart`, one row for each member of a
   list or set: the member and the collection without it
@@ -229,10 +249,11 @@ which asserts these numbers):
   word that `tests/syntax_rules_engine.rs` gives the driver, the port
   among them: 13 pairs of a pattern and a form. 9 read the same pairs;
   in 4 the pattern takes no pair and the second rule says so; 0 differ.
-- Over the forms of `tests/fixtures/*.clj`: 379 forms, of which 9 have
-  keyword pairs under the rule. Counting the calls inside them too: 1,467
-  calls, 542 with pairs, and only 9 of the 542 apply a word. The other
-  533 are facts, `(?e :name ?n)`: a keyword and its value after a subject.
+- Over the forms of `tests/fixtures/*.clj` (as the fourth piece left the
+  fixtures; 379, 1,467, 542 and 533 before it): 377 forms, of which 9
+  have keyword pairs under the rule. Counting the calls inside them too:
+  1,457 calls, 538 with pairs, and only 9 of the 538 apply a word. The
+  other 529 are facts, `(?e :name ?n)`: a keyword and its value after a subject.
   No form says a keyword twice.
 - The cases where the two read differently, written for it
   (`own/keys/…` in the differential test, reason 13):
@@ -291,18 +312,16 @@ The three cases under "Keyword pairs, as an interim" above. They are not
 to be filled: they are the difference between the form's rule and the
 matcher's, for the maintainer.
 
-### 3. What named members of a set leave, written as parts in order (1 entry)
+### 3. What named members of a set leave, written as parts in order (0 entries, was 1)
 
 - Smallest: ``(deduce (?f :syntax/expansion `(app/list ... ?others)) (?f :syntax/form `(app/pick #{(first ?m) ... ?others})))``.
-  Where every member is taken, `#{... ?others}`, both ways now agree.
-- What it takes: reading what `collection/apart` left by
-  `[... (each [_ ?member])]`, which is the lowering's work alone; not
-  done.
+- Filled in the fourth piece: what `collection/partition` leaves is read
+  by a list pattern over the set's entries, and both ways agree.
 
 ### 7. A gathered set written as parts in order (2 entries)
 
 - Smallest: `(?f :t/member* (distinct ?all))` then `` `(app/list ... ?all) ``.
-- What it takes: as 3, the members of a set as a list.
+- What it takes: the members of a gathered set as a list.
 - Ordinary rule: yes.
 
 ### 6. A key a form may leave out (3 entries)
@@ -746,6 +765,355 @@ Each with the alternative in brackets.
     on this branch (call 18 below). The engine slot and its spelling have
     one.
 
+## A set pattern parts a set
+
+Fourth piece, branch `feat/set-pattern-partition`, cut from
+`feat/syntax-rule-told-by-entity` (the maintainer's decision of
+2026-12-24). It replaces what the second piece built for the members of a
+set: `collection/apart` is gone, and so is the cap at two named members.
+
+### What it means
+
+A set pattern parts the set it is matched against: each member is in one
+part, and a part holds the members that fit it.
+
+- A part written alone, `#{(first ?m)}`, holds exactly one member. A run,
+  `... PATTERN`, holds every member that fits, none included.
+- A member that fits two parts is in the more specific one, decided from
+  the left: `(assert ?a)` before `(?op ?x)`, since a word written out says
+  more than a variable. Of `#{... (assert ?a) ... (?op ?x)}`, `?op` holds
+  every word but `assert`.
+- The order the parts are written in says nothing. `SetPattern` keeps its
+  parts in one order, the more specific first, and the notation's matcher
+  tries them in that order.
+- The pattern is closed: a member no part takes means the set does not
+  match. `...` alone, or `... ?others`, takes every other member, a plain
+  variable being less specific than anything written.
+- Two parts that one member can fit, neither the more specific, are
+  refused where the rule is defined: `SetPatternError::EqualSpecificity`
+  for two parts written alone or two runs (`#{?p ?q}`, two open maps that
+  each say a key the other does not), `PartAndRun` for a part beside a run
+  (`#{?first ... ?rest}`; a set has no first member, and the message says
+  to write the run and a premise over it), `CannotTell` where how they are
+  written does not say. Two parts no member fits both of, `(assert ?a)`
+  and `(retract ?a)`, are accepted in any order.
+- `#{}` is the empty set, and `#{?m}` a set of one.
+
+A peer can store what no author can write. A stored rule whose set
+pattern has two parts alike does not decode, so it is set aside like any
+rule that does not: it derives nothing and is listed in
+`dialog.rule/invalid` with the reason, and the branch opens, derives
+through its other rules and takes commits as before
+(`dialog-repository`, `pattern_rule_tests`,
+`it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_…`, on the
+volatile and the filesystem providers).
+
+Where: `rust/dialog-query/src/pattern/set.rs` (`SetPattern`, `SetPart`,
+`Pattern::specificity`, `SetPattern::order`), with its tests on ordinary
+rules; `rust/dialog-notation/src/pattern/parts.rs` for the check of the
+notation's own pattern, run where a rule is read by today's expander and
+by the driver, `Error::SetPattern` (`set-pattern`).
+
+### The premise under it
+
+`({:of ?set :by PATTERN} collection/partition {:match ?kept :rest ?left})`
+holds the members of a list or a set that fit a pattern and the others,
+each in the order the collection keeps. `PATTERN` is known where the rule
+is compiled and its variables are its own; a member fits by how it is
+written and not by what the rule has bound. It is a constraint
+(`Constraint::Partition`, `rust/dialog-query/src/constraint/partition.rs`)
+and no formula: a formula has values for its inputs, and this has a
+pattern.
+
+The engine-alone lowering says a set pattern of more than one part by it:
+the blank member the empty set is kept as is parted off first, then each
+part in the pattern's order takes what fits it from what the parts before
+left, and what the last leaves is nothing where the pattern is closed. A
+part that is a call says its named parts are none by an empty record in
+the pattern the partition tells by.
+
+### Both ways give it
+
+`tests/syntax_differential.rs`, `parted/`: thirteen cases, each form with
+what it comes to written in the test (`PARTED`) and compared between the
+two ways. They are `#{}`, `#{?m}`, `#{(item ?a)}`, `#{(item ?a) (other
+?b)}` in both orders, `#{... (assert ?a) ... (?op ?x)}` in both orders,
+the same with `...` (written last in both orders of the runs, and as
+`... _` written first) and with `... ?other` in both orders, and a run
+whose members a premise reads. Three more are refused, and
+`a_set_pattern_that_cannot_part_a_set_is_refused_both_ways` asserts the
+variant each way: `#{?first ... ?rest}`, two parts written alike, and two
+open maps.
+
+`...` alone belongs to the pattern written after it, so `#{... ... (?op
+?x)}` is no way to write it first; it is written last, or as `... _`.
+
+The empty set, which both ways answered wrongly before, now matches
+`#{}` and no part written alone, in both.
+
+### One rule in every order
+
+`tests/syntax_rule_told.rs`,
+`a_set_pattern_is_one_entity_in_every_order_of_its_parts`: a rule whose set
+pattern has a part written alone, two runs of a pattern and a run of every
+other member is one entity in each of its twenty-four orders, and in each
+again with other names for its variables, in both ways of evaluating; a
+rule one of whose parts names another word is another entity.
+`a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts` expands
+one form by each of the twenty-four, both ways.
+
+Nothing stands in the way: the canonical order is the pattern's own, so
+the rule the lowering writes does not depend on how the set was written.
+
+### The spelling `... PATTERN`
+
+A pattern each part matches is written `... PATTERN`, in a list and in a
+set; `(each PATTERN)` is refused with a message that says so. The stored
+key is still `each`.
+
+In a tuple `...` before a map already meant the view's spread of rows.
+`... {?key ROW}` and `... #{ROW}` stay the view's; `...` before a record,
+a map whose every key is written out, is the pattern each item matches
+(`view/shape/spread.rs`, `each`).
+
+### The port
+
+In the rules of today's expander (`tests/fixtures/core-form.clj` and
+`core-form-keys.clj`), `:effect/assert`, `:effect/retract` and
+`:effect/derive` were three rules, each naming one member of the set and
+leaving the others. They are one rule, `:effect/part`, whose pattern parts
+the effects by their kind: ``#{... (assert ?assert) ... (retract ?retract)
+... (derive ?deduce)}``. The three patterns `#{?first ... ?rest}`, which
+only said a set is not empty, are a run and a premise that reads one
+member of it, `(?assert collection/member _)`, which today's expander now
+takes among a rule's premises. A form of `app/do` comes to its `induce` in
+two steps where it took three.
+
+The port of those rules to the driver (`CORE_RULES` in
+`tests/syntax_rules_engine.rs`) keeps one rule for each kind of effect,
+since each concludes a relation of its own. Each is now a run of its kind
+and `...`, with a premise that reads each member of the run, where it
+named one member and left the others.
+
+### What was left out, or found
+
+- A part of a set that holds a set or a map inside it, beside other
+  parts, is refused by the engine-alone lowering as not yet supported:
+  such a part is told by more than one pattern over a member, and the
+  partition tells by one. No case of the tests needs it.
+- A list each of whose items is a set cannot be written `[... #{…}]` in a
+  tuple, which is the view's set of rows.
+- A run of a pattern binds each of the pattern's variables to a list, one
+  item for each member, in the set's own order. Two such lists read by
+  `collection/member` give every pair, and nothing reads them side by
+  side.
+
+### What it costs
+
+`tests/syntax_rules_engine.rs`, `SLICE_COUNTS=1000`, a debug build, the
+base (`509e9b20`) and this branch run in turn five times each way on one
+machine, microseconds a form, least and median. Not a gate run. The
+machine was not quiet: single runs of one binary differed by a third and
+one by a factor of two, so read the least first.
+
+The port of the core form:
+
+| | base | this branch |
+|---|---|---|
+| today's expander | 107, 138 | 100, 128 |
+| inversion | 176, 187 | 241, 246 |
+| engine alone | 621, 782 | 599, 742 |
+
+The slice:
+
+| | base | this branch |
+|---|---|---|
+| today's expander | 97, 136 | 85, 105 |
+| inversion | 135, 156 | 161, 185 |
+| engine alone | 505, 623 | 458, 567 |
+
+The rules measured are not the same text on the two: on the base a rule
+named one member of `:effect` and left the others, and matched once for
+each member of its kind; here it is a run of its kind and a premise that
+reads each member of the run.
+
+- Today's expander and the engine alone are no slower.
+- The inversion is slower, by about a third on the port and a fifth on
+  the slice. The first round of the port, a thousand forms, in
+  milliseconds: values and entities 17.5 to 21.4, storing 8.3 to 12.4,
+  queries 37.5 to 49.7, decoding 24.3 to 24.5. More is kept and asked for
+  each form: a run holds no member as well as some, so each of the three
+  rules of a kind of effect now fits every `app/do`, its parts are kept as
+  facts, and the engine is asked a rule whose premise then finds no member
+  to read. Before, a rule that named a member the form did not have did
+  not fit, and nothing was kept or asked for it. Not recovered. What
+  would: the inversion leaving out a match where a premise of the rule
+  reads a member of a run that took none, since the rule concludes nothing
+  of it.
+- Found on the way and recovered: the matcher told each part of a set
+  pattern from every other at each match, four fifths of what parting a
+  small set cost (3.8 of 4.7 microseconds a set), which made today's
+  expander and the inversion slower still. The order is a function of the
+  pattern alone and is now kept by the pattern on the thread, up to 4096
+  patterns (`pattern/parts.rs`, `ORDERS`).
+
+`tests/match_bound.rs` measures what a match burns of its budget, which is
+what its tests are calibrated by (`B30`, `B60`, `HEAVY`, `HEAVIER`,
+`HEAVIEST`): 86,105, 357,799, 549,583, 1,432,228 and 3,509,338 for
+records of 12, 46, 70, 165 and 375 keys looked for and not found, against
+a form's base of 524,288; a use that goes past the limit of a walk,
+4,194,304, burns 15,950,144 of a document's 33,554,432 over its four
+walks.
+
+### What was run in this piece, and what was not
+
+On `0f554386`, each command alone, `CARGO_INCREMENTAL=0`:
+
+| command | result |
+|---|---|
+| `cargo test -p dialog-query --no-fail-fast` | lib 1505 passed, 3 ignored; the other targets 45, 13, 1, 1, 5, 22; doctests 8 |
+| `cargo test -p dialog-notation --no-fail-fast`, the lib and the 129 test targets, in three runs of 43 targets | 1,558 passed, 1 failed, 7 ignored; lib 189. The failure is `syntax_identity::it_names_and_encodes_every_fixture_form_as_recorded`, which fails on the base |
+| of them, `--test syntax_differential` | 3 passed: 227 cases (176 recorded, 51 written), 543 parts, 28 differ, 20 listed |
+| `--test syntax_rules_engine` | 52 passed |
+| `--test syntax_rule_told` | 8 passed, the two of every order among them |
+| `--test set_pattern`, `--test match_bound`, `--test core_form` | 4, 31, 5 passed |
+| `cargo clippy -p dialog-query -p dialog-notation --all-targets --all-features --no-deps -- -D warnings -A clippy::try_from_instead_of_from_str` | clean |
+| `cargo check -p dialog-query -p dialog-notation --target wasm32-unknown-unknown --tests` | compiles |
+| `cargo fmt --all` | applied |
+
+On the commit after it, which adds a test to `dialog-repository` and no
+code:
+
+| command | result |
+|---|---|
+| `cargo test -p dialog-repository --lib` | 1866 passed, the two `it_sets_aside_a_peers_rule_whose_set_pattern_parts_nothing_…` among them |
+| `cargo clippy -p dialog-repository --all-targets --all-features --no-deps -- -D warnings -A clippy::try_from_instead_of_from_str` | clean |
+| `cargo check -p dialog-repository --target wasm32-unknown-unknown --tests` | compiles |
+
+On `9bb8949a`, before the two commits that keep the order of a pattern's
+parts:
+
+| command | result |
+|---|---|
+| `SYNTAX_EVAL=engine … --test syntax_rules_engine` | 51 passed, 1 failed: `what_the_engine_could_not_say_is_said`, at gap 4. Three failed on the base; the two that asked for a refusal of a form matched in too many ways are replaced |
+| `cargo check --workspace --all-targets` | compiles |
+
+Not verified:
+
+- Clippy as the project's rule states it, over every crate and without
+  the one lint allowed. The toolchain here (`stable`, clippy 0.1.101 of
+  2026-12-22) refuses `impl TryFrom<&str>` by
+  `try_from_instead_of_from_str` in `dialog-storage`
+  (`storage/provider/fs.rs:167`) and in `dialog-query` (`term.rs:418`),
+  neither of which this branch touches. Only `dialog-query`,
+  `dialog-notation` and `dialog-repository` were linted.
+- No wasm test was run in a browser; the three crates and their tests
+  compile for `wasm32-unknown-unknown`.
+- The perf gate and the replication gate were not run, and no baseline
+  or gate file was touched. `dialog-perf` and `dialog-soak` do not depend
+  on `dialog-notation`; they do on `dialog-query`, where this branch adds
+  a kind of pattern and a constraint and takes a formula away.
+- `syntax_identity` fails on the base. This branch changes forms of the
+  fixtures it records (`core-form.clj`, `core-form-keys.clj`), so more of
+  its entries differ now; it was not recorded again.
+- The other targets of `dialog-repository` and the tests of the other
+  crates were not run.
+- No older release was run against a rule that says `set`, `runs` or
+  `collection/partition`: that it sets such a rule aside is read from its
+  decoder, not seen.
+- The costs are from debug builds on a machine that was not quiet.
+
+### Calls taken in this piece, to confirm
+
+Each with the alternative in brackets.
+
+1. The premise is named `collection/partition` [`set/partition`]: it
+   parts a list as well as a set, and the engine's words over both are
+   `collection/…`.
+2. It is a constraint that holds a pattern known where the rule is
+   compiled [a formula whose `by` is a value: a pattern is no value in
+   the engine, and a quoted form would be matched as the notation's, not
+   the engine's].
+3. `match` holds every member that fits [the first that fits].
+4. A run of a variable binds the set of its members; a run of a pattern
+   binds each of its variables to a list, one item for each member, in
+   the set's own order [a set of each, which loses which went with
+   which].
+5. Whether a member fits a part is asked of the two as written. A
+   variable's type and what a rule has bound are not read; what is bound
+   is compared after the set is parted [a bound variable moves a member
+   to another part, which makes the parting depend on the order of
+   premises].
+6. The variables of `by` are its own [shared with the rule].
+7. The body format of a stored rule stays 6. An older release sets aside
+   a rule that says `set`, `runs` or `collection/partition`, as it does
+   any rule it cannot read [raise the format to 7].
+8. Two parts are refused only where one member can fit both. Inside a
+   map, which has no left, two that each say more than the other
+   somewhere are refused [decide by the order the keys are written in].
+9. Where how two parts are written does not tell (a set inside a set that
+   is no constant; what the notation's pattern says and the engine's
+   cannot), the pattern is refused, `CannotTell`. A plain variable is the
+   exception: it is less specific than any other part, whatever is inside
+   that part [accept, and let some fixed order decide].
+10. A key under which a map pattern writes a variable may be left out by
+    the map, so `{:a ?x}` and `{:b ?y}` both hold `{}` and are refused as
+    equal [read the key as required where the map is a part of a set].
+11. A key whose pattern is a set of one run alone matches a form that
+    leaves the key out. A set of several parts does not [any set of runs
+    only].
+12. A rule that reads a member of what such a key's run took concludes
+    nothing of a form that leaves the key out, so the engine-alone
+    lowering writes no rule for that case [refuse the rule, as it did].
+13. That a run is not empty is said by `(?run collection/member _)`, a
+    premise today's expander now reads among a rule's own and that binds
+    nothing [`unless` of the empty set; a new word].
+14. `:effect/part` is closed: a member of `:effect` that is no `assert`,
+    `retract` or `derive` means the rule does not take the form
+    [`... ?others` and a rule that reports them].
+15. The driver's port (`CORE_RULES` in `tests/syntax_rules_engine.rs`)
+    keeps one rule for each kind of effect, each a run of its kind and
+    `...`, since each concludes a relation of its own [one rule that
+    concludes a record of the three lists].
+16. `(each PATTERN)` is refused with a message that says to write
+    `... PATTERN` [read both].
+17. In a tuple, `...` before a record is the pattern each item matches;
+    `... {?key ROW}` and `... #{ROW}` stay the view's spread of rows, so a
+    list of sets has no spelling there [another spelling for the view's].
+18. What a partition gives under `match` and `rest` counts as fixed by
+    what it is given under `of`, where the notation asks whether a
+    variable can take several values for one subject [not fixed, which
+    refuses a rule that concludes either under a relation of one value].
+19. A refused set pattern is a variant of the notation's own error,
+    `Error::SetPattern`, holding the engine's `SetPatternError`
+    [`Error::Refused` with the text].
+20. The tests of the bound on a match (`tests/match_bound.rs`) took their
+    cost from set patterns tried every way. Those patterns are refused
+    where they are defined now, or cost one pass, so the tests take it
+    from keys a map pattern looks for and a map lacks, measured again
+    [delete the tests that need a costly match].
+21. A part of a set that is told by more than one pattern on the engine,
+    a set or a map inside it beside other parts, is refused by the
+    engine-alone lowering as not yet supported [a partition for each].
+22. The fixture of the differential test was recorded again from the
+    driver's tests as they now are, by the rule the test's own
+    documentation states. 176 cases came of it where 165 were kept; the
+    script that turns the record into the fixture is not in the
+    repository, and was not before.
+23. Where a rule concludes a set with a variable among its members, it
+    concludes the set of what they are: the engine builds a set from a set
+    pattern as it builds a list or a map from theirs, and the notation
+    refused it before [refuse a set that is no constant wherever it is
+    written, as before]. The check of its parts runs there too, so a
+    conclusion `#{?a ?b}` is refused as two parts alike though nothing is
+    parted by it.
+24. The order of a set pattern's parts is kept by the pattern on the
+    thread, at most 4096 patterns, all dropped when one more comes [kept
+    with the rule, which needs the matcher to be told a pattern is already
+    in order; the matcher is public and takes any pattern].
+25. The inversion's cost on the port is reported and not recovered [leave
+    out a match where a premise reads a member of a run that took none].
+
 ## What was run, and what was not
 
 On the head of the second piece, each alone, `CARGO_INCREMENTAL=0`:
@@ -810,7 +1178,7 @@ Not verified:
      reader would give every call its pairs, at the price of every such
      call's identity.
    - "From the first keyword" makes a pair of every fact's attribute and
-     value (533 of the 542 calls with pairs in the fixtures). A reader's
+     value (529 of the 538 calls with pairs in the fixtures). A reader's
      rule has to be narrower than the one the interim uses, and it is not
      the matcher's either, which starts where the pattern says.
    - A pattern that names a keyword in order, or parts after the pairs,
@@ -819,10 +1187,13 @@ Not verified:
      is whether such a pattern is meant to work.
    - The interim costs two facts for each form kept, about 67 ms a
      thousand forms here, whether or not the form has pairs.
-2. **Nothing limits what a match may cost on the engine.** The inversion
-   refuses one form that fits in too many ways; the engine runs. I capped
-   the lowering at two named members of a set so that what is accepted
-   runs; the general answer is a bound in the engine.
+2. **Nothing limits what a match may cost on the engine.** As the second
+   piece left it, the inversion refused one form that fits in too many
+   ways and the engine ran, so the lowering was capped at two named
+   members of a set. The fourth piece removed the cause for set patterns:
+   a set is parted in one pass, there are no ways to count, and the cap is
+   gone. A rule that costs too much for another reason still has no bound
+   on the engine.
 3. **Two rules, one value.** A relation claimed to hold one value,
    concluded `"a"` by one rule and `"b"` by another about the same form,
    answers `"b"` and says nothing, in both ways. An ordinary rule set
@@ -850,7 +1221,8 @@ Not verified:
    pattern says its last items, and its run is a variable or a pattern for
    each item [keep the sentence and lower a part after a rest some other
    way; I found none that is not a special case].
-6. The spelling `[... (each PATTERN)]` [`[... PATTERN]`, which before the
+6. Changed in the fourth piece by the maintainer's decision, the spelling
+   is now `[... PATTERN]`: the spelling `[... (each PATTERN)]` [`[... PATTERN]`, which before the
    merge read as a view's spread of rows where the pattern is a map, and
    after it is one node and may be free to mean this].
 7. The wire keys `after` and `each` are marked breaking (`feat(query)!`):
@@ -860,12 +1232,14 @@ Not verified:
    matched untyped; an `(each …)` that names no variable makes the pattern
    one no row builds, so it is a test and never a constant [type the
    items].
-9. `collection/apart` gives a list of two, the member and the rest, as its
+9. Withdrawn by the fourth piece, which removed the formula:
+   `collection/apart` gives a list of two, the member and the rest, as its
    one value [two outputs, `is` and `without`; a formula has one value
    wherever the notation reads one, so the pair kept the notation's side
    unchanged].
-10. More than two named members of a set are refused by the engine-alone
-    lowering [accept them and let a large set run long].
+10. Withdrawn by the fourth piece, which removed the cap: more than two
+    named members of a set are refused by the engine-alone lowering
+    [accept them and let a large set run long].
 11. The refusal wording (12) is left different [run the inversion's
     lowering first in engine mode; see 12 above for what that hides].
 12. `feat/syntax-rest-one-node` is merged into this branch at `adaee7f`

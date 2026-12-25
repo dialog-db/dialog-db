@@ -113,6 +113,9 @@ What this changes for you:
   was. A set of anything but constants was refused before ("a set has no
   order to match its members in one by one"). A refused set pattern is
   `Error::SetPattern`, with the engine's reason.
+- Where a rule concludes a set with a variable among its members, `(?e
+  :s/w #{?a 5})`, it concludes the set of what they are, as a list or a map
+  written so is built. That was refused before too.
 - A rule about syntax read a set pattern as every way of choosing members
   for its parts, so `#{(assert ?fact) ... ?others}` matched once for each
   `assert`. It now means exactly one `assert` and the others. Every member
