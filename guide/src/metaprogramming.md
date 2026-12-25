@@ -138,6 +138,14 @@ Every rule for an operator is in force at once, and every expansion is kept: tha
 
 That is how one form can stand for several definitions. It is also how a mistake hides, so Dialog warns when two different rules both expand one form and give different results, and the warning names both rules. An author who meant one of them narrows the other with `unless`, as above.
 
+Where both are meant, any member who can write to the space says so once, and the warning is gone for those two rules:
+
+```clj
+(assert (rule:A :syntax/approved-with* rule:B))
+```
+
+Say Ana adds a rule and approves it with the one already there, while Ben, offline, does the same with a rule of his own. After they sync, nobody has approved Ana's rule with Ben's, so the warning comes up for both of them. A rule that is edited is a new rule, and is asked about again.
+
 The result never depends on the order rules were written in or arrived in. Two replicas with the same forms and the same rules compile the same records.
 
 A rule added later changes nothing already compiled.
@@ -179,6 +187,6 @@ A replica that holds only part of a space fetches the rules for the operators it
 
 <div class="aside">
 
-**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Keeping every expansion with a warning is being built ([#1692](https://github.com/dialog-db/dialog-db/issues/1692)); today two rules that disagree are an error. Set patterns, required keys and the origin of an expansion are on branches ([#1659](https://github.com/dialog-db/dialog-db/issues/1659), [#1685](https://github.com/dialog-db/dialog-db/issues/1685), [#1481](https://github.com/dialog-db/dialog-db/issues/1481)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)).
+**What is not built yet.** On `feat/notation-integration` a rule about syntax is written `(expand …)` and `(syntax …)`, the first that matches is taken, and it lives as long as the program that read it. Rules about syntax as this chapter writes them, run by the query engine, are on the branch `feat/syntax-rules-engine-alone` ([#1409](https://github.com/dialog-db/dialog-db/issues/1409)). Keeping every expansion with a warning, and approving two rules together, are being built ([#1692](https://github.com/dialog-db/dialog-db/issues/1692), [#1691](https://github.com/dialog-db/dialog-db/issues/1691)); today two rules that disagree are an error. Set patterns, required keys and the origin of an expansion are on branches ([#1659](https://github.com/dialog-db/dialog-db/issues/1659), [#1685](https://github.com/dialog-db/dialog-db/issues/1685), [#1481](https://github.com/dialog-db/dialog-db/issues/1481)). Storing a rule about syntax and finding it on a replica that holds part of a space are not built ([#1189](https://github.com/dialog-db/dialog-db/issues/1189), [#1410](https://github.com/dialog-db/dialog-db/issues/1410)).
 
 </div>
