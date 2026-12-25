@@ -248,6 +248,7 @@ mod tests {
     use super::*;
     use async_stream::try_stream;
     use dialog_corpus::Outlook;
+    use futures::channel::{mpsc, oneshot};
     use futures_util::stream;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -422,13 +423,18 @@ mod tests {
     }
 
     /// Rows that arrive while the probe of the one in hand is awaited are
-    /// offered then, and not once it is answered.
+    /// offered then, and not once it is answered. No more are held than
+    /// where all were at hand.
     #[dialog_common::test]
     async fn it_offers_the_rows_that_arrive_while_a_probe_is_awaited() -> anyhow::Result<()> {
-        for takes in [Likelihood::Likely, Likelihood::Needed] {
+        let held = [
+            (Likelihood::Likely, PROBE_LOOKAHEAD - 1),
+            (Likelihood::Needed, 16),
+        ];
+        for (takes, most) in held {
             let env = Listening::to(Some(takes));
             let hinted = || env.hinted.lock().expect("no panic").len();
-            let (sender, arriving) = futures::channel::mpsc::unbounded();
+            let (sender, arriving) = mpsc::unbounded();
             let send = |count| {
                 for _ in 0..count {
                     sender.unbounded_send(Ok(Match::new())).expect("is read");
@@ -439,27 +445,25 @@ mod tests {
             read.next().await?.expect("a row");
             assert_eq!(hinted(), 0, "no other row is at hand");
 
-            let (answer, answered) = futures::channel::oneshot::channel::<()>();
+            let (answer, answered) = oneshot::channel::<()>();
             let mut probing = Box::pin(read.during(answered));
-            for arrived in [3, 7] {
-                assert!(poll_once(&mut probing).await.is_none());
-                send(arrived - hinted());
-                assert!(poll_once(&mut probing).await.is_none());
-                assert_eq!(hinted(), arrived, "while the probe is awaited");
+            let mut sent = 0;
+            for arrived in [3, 7, 1000] {
+                assert!((&mut probing).now_or_never().is_none());
+                send(arrived - sent);
+                sent = arrived;
+                assert!((&mut probing).now_or_never().is_none());
+                assert_eq!(hinted(), arrived.min(most), "while the probe is awaited");
             }
             answer.send(()).expect("is awaited");
             probing.await?;
 
             drop(sender);
-            for _ in 0..7 {
+            for _ in 0..sent {
                 read.next().await?.expect("no row is lost");
             }
             assert!(read.next().await?.is_none());
         }
         Ok(())
-    }
-
-    async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
-        future.now_or_never()
     }
 }
