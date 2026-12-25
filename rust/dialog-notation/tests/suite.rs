@@ -308,6 +308,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_members.rs"]
+mod sized_members;
 #[path = "sized_numbers.rs"]
 mod sized_numbers;
 #[path = "star.rs"]

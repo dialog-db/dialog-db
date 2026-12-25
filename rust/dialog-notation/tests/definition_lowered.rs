@@ -76,8 +76,8 @@ fn lowered(kind: Type) -> DeductiveRule {
     }
 }
 
-/// A member that may be missing is the notation's rule, of each type. A sized
-/// number belongs here once the notation keeps its size (#1689).
+/// A member that may be missing is the notation's rule, of each type, a
+/// sized number's among them.
 #[dialog_common::test]
 fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
     for (word, kind) in [
@@ -85,6 +85,9 @@ fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
         ("natural", Type::UnsignedInt),
         ("integer", Type::SignedInt),
         ("float", Type::Float),
+        ("natural8", Type::U8),
+        ("natural64", Type::U64),
+        ("integer16", Type::I16),
     ] {
         assert_eq!(compiled(word).this(), lowered(kind).this(), "{word}");
     }

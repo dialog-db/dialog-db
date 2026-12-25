@@ -193,6 +193,10 @@ fn it_lowers_each_premise_to_the_engine_s() {
     for (when, engine) in cases {
         let rule = deduced(&concluding(&when, "?1"));
         assert_eq!(rule.this(), spelled(engine, json!([])).this(), "{when}");
+        // So is what its one value says.
+        let form = definition(&concluding(&when, "?1"));
+        let canonical = Definition::read(&form.canonical().expect("a value")).expect("a rule");
+        assert_eq!(self::rule(&canonical).this(), rule.this(), "{when}");
     }
     assert_eq!(
         deduced(&concluding(
