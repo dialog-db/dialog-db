@@ -149,28 +149,6 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
-### A live query follows the rules of every layer
-
-For [#1636](https://github.com/dialog-db/dialog-db/issues/1636).
-
-A live query through a stack watched the layers it read facts in. A rule may
-lie in another layer: when one arrived there, the query missed the rows it
-derives, and when one left, the query kept them. It now holds what a fresh read
-answers, also for a layer declared after the query was opened.
-
-What this changes for you:
-
-- Rows a rule in another layer derives arrive and leave with the rule.
-- A write of facts into a layer the query reads no fact in evaluates nothing
-  again. The poll compares the rules of a layer that was written into, and those
-  alone.
-
-Why: a live query and a fresh read are the same question.
-
-#### Compatibility and migration
-
-Nothing stored changes.
-
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
 [#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
@@ -204,6 +182,28 @@ read 3 and its `max` read 5, also after 4 was written over it.
   kind that an older release or a peer stored keeps its identity and its
   answers, and an older release reads what this one writes. A document that
   holds such a premise is refused when it is submitted again.
+
+### A live query follows the rules of every layer
+
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636).
+
+A live query through a stack watched the layers it read facts in. A rule may
+lie in another layer: when one arrived there, the query missed the rows it
+derives, and when one left, the query kept them. It now holds what a fresh read
+answers, also for a layer declared after the query was opened.
+
+What this changes for you:
+
+- Rows a rule in another layer derives arrive and leave with the rule.
+- A write of facts into a layer the query reads no fact in evaluates nothing
+  again. The poll compares the rules of a layer that was written into, and those
+  alone.
+
+Why: a live query and a fresh read are the same question.
+
+#### Compatibility and migration
+
+Nothing stored changes.
 
 ### A fact written with no subject says its layer
 
