@@ -4,6 +4,8 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
+use std::ops::Range;
+use std::sync::Arc;
 
 use super::layout::{LIST, MAP, SET, TABLE, TUPLE, head, varint};
 use super::{CompositeError, MAX_DEPTH, SCAN_LIMIT};
@@ -13,20 +15,68 @@ use crate::{NUMBER_BAND, Value, ValueDataType, encode_key_value};
 /// place there.
 pub(super) const TOKEN_REF: u8 = ValueDataType::ATOM_REFERENCE;
 
+/// A scalar in the bytes a slot holds it in: its type byte and its
+/// order-preserving encoding. A composite can name one scalar many times, so
+/// what is read out of a composite shares the bytes it has there: to name a
+/// scalar costs the same however long it is.
+#[derive(Clone, Debug)]
+pub(crate) enum Atom {
+    /// One made for a value.
+    Made(Vec<u8>),
+    /// One in the table of the composite whose buffer this is.
+    Held(Arc<[u8]>, Range<usize>),
+}
+
+impl Atom {
+    /// Its bytes. Each call counts as a look at all of them, so it is made
+    /// once for a scalar and not for each reference to it.
+    pub(super) fn bytes(&self) -> &[u8] {
+        let bytes = self.slice();
+        looked(bytes.len());
+        bytes
+    }
+
+    fn slice(&self) -> &[u8] {
+        match self {
+            Atom::Made(bytes) => bytes,
+            Atom::Held(buffer, range) => &buffer[range.clone()],
+        }
+    }
+
+    /// Where its bytes are, which is the same for two references to one
+    /// scalar of a composite.
+    fn place(&self) -> (usize, usize) {
+        let bytes = self.slice();
+        (bytes.as_ptr().addr(), bytes.len())
+    }
+}
+
+impl From<Vec<u8>> for Atom {
+    fn from(bytes: Vec<u8>) -> Self {
+        Atom::Made(bytes)
+    }
+}
+
+impl PartialEq for Atom {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
 /// A composite's content, its keys and scalar values already in the bytes a
 /// slot holds them in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Node {
     /// Entries, each a key's slot and a value, in any order and repeated.
-    Map(Vec<(Vec<u8>, Node)>),
+    Map(Vec<(Atom, Node)>),
     /// Items in order, of a tuple.
     Tuple(Vec<Node>),
     /// Items in order, of a list.
     List(Vec<Node>),
     /// Members, in any order and repeated.
     Set(Vec<Node>),
-    /// A scalar value: its type byte and its order-preserving encoding.
-    Slot(Vec<u8>),
+    /// A scalar value.
+    Slot(Atom),
 }
 
 /// The slot a scalar value is held in: its type byte (every number in the
@@ -47,7 +97,7 @@ pub(super) fn scalar(value: &Value) -> Result<Vec<u8>, CompositeError> {
 pub(super) fn node(value: &Value) -> Result<Node, CompositeError> {
     match value {
         Value::Composite(composite) => Ok(composite.node()),
-        value => scalar(value).map(Node::Slot),
+        value => scalar(value).map(|atom| Node::Slot(atom.into())),
     }
 }
 
@@ -62,7 +112,7 @@ impl Node {
             (ValueDataType::Map, node) => matches!(node, Node::Map(_)),
             (ValueDataType::CompositeRecord, Node::Map(entries)) => entries
                 .iter()
-                .all(|(key, _)| key.first() == Some(&ValueDataType::Symbol.byte())),
+                .all(|(key, _)| key.slice().first() == Some(&ValueDataType::Symbol.byte())),
             (ValueDataType::CompositeRecord, _) => false,
             (ValueDataType::Tuple, node) => matches!(node, Node::Tuple(_)),
             (ValueDataType::List, node) => matches!(node, Node::List(_) | Node::Set(_)),
@@ -80,20 +130,19 @@ impl Node {
         }
     }
 
-    pub(super) fn tokens<'a>(&'a self, into: &mut BTreeSet<&'a [u8]>) {
+    /// Adds each scalar it names, a key or a value, once for each time.
+    fn atoms<'a>(&'a self, into: &mut Vec<&'a Atom>) {
         match self {
             Node::Map(entries) => {
                 for (key, value) in entries {
-                    into.insert(key);
-                    value.tokens(into);
+                    into.push(key);
+                    value.atoms(into);
                 }
             }
             Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
-                items.iter().for_each(|item| item.tokens(into))
+                items.iter().for_each(|item| item.atoms(into))
             }
-            Node::Slot(bytes) => {
-                into.insert(bytes);
-            }
+            Node::Slot(atom) => into.push(atom),
         }
     }
 }
@@ -118,9 +167,9 @@ pub(super) fn canonical(node: &Node) -> Result<Vec<u8>, CompositeError> {
 /// layout every reader reads but [`Composite::from_bytes`](super::Composite::from_bytes)
 /// refuses, which only measurement uses.
 pub(super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
-    let mut atoms = BTreeSet::new();
-    node.tokens(&mut atoms);
-    let atoms: Vec<&[u8]> = atoms.into_iter().collect();
+    let mut named = Vec::new();
+    node.atoms(&mut named);
+    let (atoms, places) = table(named);
     let mut encoder = Encoder {
         sequences: Vec::new(),
         sizes: Vec::new(),
@@ -128,12 +177,44 @@ pub(super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
         ranked: ONE_BYTE,
         tables: ONE_BYTE,
         atoms,
+        places,
     };
     let (root, _) = encoder.hold(node, false);
     let mut out = Vec::new();
     write_seq(TABLE, &encoder.atoms, limit, &mut out);
     encoder.write(root, limit, &mut out);
     out
+}
+
+/// Where a scalar's bytes are, as [`Atom::place`] has it, and its place in the
+/// table.
+type Place = ((usize, usize), usize);
+
+/// The table of the scalars `named`, in order and each once, and the place in
+/// it of each by where its bytes are. The bytes of a scalar are looked at once
+/// for each place they are at, and to sort, and not for each time it is named.
+fn table(mut named: Vec<&Atom>) -> (Vec<&[u8]>, Vec<Place>) {
+    named.sort_unstable_by_key(|atom| atom.place());
+    named.dedup_by_key(|atom| atom.place());
+    let mut sorted: Vec<(&[u8], (usize, usize))> = named
+        .into_iter()
+        .map(|atom| (atom.bytes(), atom.place()))
+        .collect();
+    let compare = |a: &[u8], b: &[u8]| {
+        looked(a.len().min(b.len()));
+        a.cmp(b)
+    };
+    sorted.sort_unstable_by(|(a, _), (b, _)| compare(a, b));
+    let mut atoms: Vec<&[u8]> = Vec::with_capacity(sorted.len());
+    let mut places = Vec::with_capacity(sorted.len());
+    for (bytes, place) in sorted {
+        if atoms.last().is_none_or(|last| compare(last, bytes).is_ne()) {
+            atoms.push(bytes);
+        }
+        places.push((place, atoms.len() - 1));
+    }
+    places.sort_unstable();
+    (atoms, places)
 }
 
 /// The table under which every place is written in one byte: any of at most
@@ -204,9 +285,8 @@ impl Own {
 /// worst, so at most [`MAX_DEPTH`] times, and a logarithm of times more to
 /// sort. Do not count on less: nearly every value costs its parts alone, and
 /// one can be made that costs the bound, over [`ONE_BYTE_ATOMS`] atoms (see
-/// below). A visit does not depend on how long an atom is. What does is to
-/// find the place of each atom a [`Node`] names, which compares its bytes at
-/// every reference to it (#1721).
+/// below). A visit does not depend on how long an atom is: an atom's bytes
+/// are looked at to sort the table and to write it, and not where it is named.
 ///
 /// Two composites beside each other in a set, or under one key, are ordered
 /// by the canonical bytes each has on its own, so by its own table and not
@@ -225,6 +305,8 @@ impl Own {
 struct Encoder<'a> {
     /// Every atom, in order.
     atoms: Vec<&'a [u8]>,
+    /// The place of each, by where its bytes are.
+    places: Vec<Place>,
     sequences: Vec<Sequence>,
     /// How each sequence is written, under the table it was last measured
     /// with.
@@ -249,15 +331,21 @@ impl Encoder<'_> {
                 (SET, self.items(members, order || nested > 1))
             }
             Node::Map(entries) => {
-                let mut nested: BTreeMap<&[u8], usize> = BTreeMap::new();
+                let mut nested: BTreeMap<usize, usize> = BTreeMap::new();
                 for (key, _) in entries.iter().filter(|(_, value)| value.is_nested()) {
-                    *nested.entry(key).or_default() += 1;
+                    *nested.entry(self.place(key)).or_default() += 1;
                 }
                 let items = entries.iter().map(|(key, value)| {
-                    let beside = nested.get(key.as_slice()).is_some_and(|count| *count > 1);
+                    let key = self.place(key);
+                    let beside = nested.get(&key).is_some_and(|count| *count > 1);
                     let (part, own) = self.part(value, order || beside);
-                    let key = Some(self.place(key));
-                    (Item { key, part }, own)
+                    (
+                        Item {
+                            key: Some(key),
+                            part,
+                        },
+                        own,
+                    )
                 });
                 (MAP, items.collect())
             }
@@ -304,9 +392,11 @@ impl Encoder<'_> {
     }
 
     /// The place of `atom` among all of them.
-    fn place(&self, atom: &[u8]) -> usize {
-        let place = self.atoms.binary_search(&atom);
-        place.expect("every atom of a composite is gathered before it is written")
+    fn place(&self, atom: &Atom) -> usize {
+        let place = atom.place();
+        let at = self.places.binary_search_by_key(&place, |(held, _)| *held);
+        let at = at.expect("every atom of a composite is gathered before it is written");
+        self.places[at].1
     }
 
     /// The atoms of a sequence of `items`: those of the nested composite with
@@ -660,6 +750,24 @@ thread_local! {
     /// How many parts this thread has visited to write composites, so a test
     /// can say what writing one costs.
     static STEPS: Cell<usize> = const { Cell::new(0) };
+    /// How many bytes of scalars this thread has looked at, to copy or to
+    /// compare them.
+    static LOOKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many bytes of scalars this thread has looked at to write composites so
+/// far, each once for each time.
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) fn scalar_bytes() -> usize {
+    LOOKED.with(Cell::get)
+}
+
+/// Counts `bytes` bytes of a scalar looked at.
+fn looked(bytes: usize) {
+    #[cfg(any(test, feature = "helpers"))]
+    LOOKED.with(|count| count.set(count.get() + bytes));
+    #[cfg(not(any(test, feature = "helpers")))]
+    let _ = bytes;
 }
 
 /// How many parts this thread has visited to write composites so far.

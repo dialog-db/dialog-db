@@ -73,10 +73,11 @@ mod encode;
 mod layout;
 
 #[cfg(any(test, feature = "helpers"))]
-pub(crate) use self::encode::steps;
+pub(crate) use self::encode::{scalar_bytes, steps};
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::hash::{Hash, Hasher};
 use std::iter::from_fn;
@@ -87,7 +88,7 @@ use merkle_reference::{Reference, Type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
-use self::encode::{Node, TOKEN_REF, canonical, node, scalar};
+use self::encode::{Atom, Node, TOKEN_REF, canonical, node, scalar};
 use self::layout::{
     LAYOUT, LIST, MAP, SET, Seq, TABLE, TUPLE, layout_of, read_varint, seq, slot_end,
 };
@@ -210,7 +211,7 @@ impl Composite {
     {
         let mut held = Vec::new();
         for (key, value) in entries {
-            held.push((scalar(&key)?, node(&value)?));
+            held.push((scalar(&key)?.into(), node(&value)?));
         }
         Self::of(&Node::Map(held))
     }
@@ -470,6 +471,11 @@ impl Composite {
 
     /// The slot bytes of the key at `index` in the table.
     fn key_bytes(&self, index: usize) -> Option<&[u8]> {
+        self.buffer.get(self.key_range(index)?)
+    }
+
+    /// Where the atom at `index` of the table is in the buffer.
+    fn key_range(&self, index: usize) -> Option<Range<usize>> {
         let table = self.table()?;
         let start = match table.offset(&self.buffer, index) {
             Some(start) => start,
@@ -483,17 +489,23 @@ impl Composite {
             None => return None,
         };
         let end = slot_end(&self.buffer, start, table.end)?;
-        self.buffer.get(start..end)
+        (end <= self.buffer.len()).then_some(start..end)
     }
 
     /// The atom a scalar slot at `slot..end` refers to: its bytes in the
     /// table. `None` for a slot that is not a reference.
     fn atom_at(&self, slot: usize, end: usize) -> Option<&[u8]> {
+        self.key_bytes(self.atom_index(slot, end)?)
+    }
+
+    /// The place in the table of the atom a scalar slot at `slot..end` refers
+    /// to. `None` for a slot that is not a reference.
+    fn atom_index(&self, slot: usize, end: usize) -> Option<usize> {
         if self.buffer.get(slot) != Some(&TOKEN_REF) {
             return None;
         }
         let (index, after) = read_varint(&self.buffer, slot + 1)?;
-        (after == end).then(|| self.key_bytes(index)).flatten()
+        (after == end).then_some(index)
     }
 
     /// The place of `key` (a slot's bytes) in the table: by halving where
@@ -752,7 +764,7 @@ impl Composite {
         // Its buffer was checked by `from_bytes` or written by `canonical`,
         // which refuses one past `u32::MAX` bytes, the most a varint here
         // reads: every part of it reads back.
-        self.read_node(self.body)
+        self.read_node(self.body, &mut Atoms::of(self))
             .expect("a composite reads back as the content it was written from")
     }
 
@@ -777,7 +789,7 @@ impl Composite {
         if at != table.end {
             return Err(CompositeError::Malformed);
         }
-        self.read_node_checked(self.body, 0)
+        self.read_node_checked(self.body, 0, &mut Atoms::of(self))
     }
 
     fn check_scalar(&self, slot: usize, end: usize) -> Result<(), CompositeError> {
@@ -800,7 +812,12 @@ impl Composite {
         }
     }
 
-    fn read_node_checked(&self, at: usize, depth: usize) -> Result<Node, CompositeError> {
+    fn read_node_checked(
+        &self,
+        at: usize,
+        depth: usize,
+        atoms: &mut Atoms<'_>,
+    ) -> Result<Node, CompositeError> {
         if depth >= MAX_DEPTH {
             return Err(CompositeError::TooDeep);
         }
@@ -829,13 +846,11 @@ impl Composite {
             let end = slot_end(&self.buffer, slot, body.end).ok_or(CompositeError::Malformed)?;
             // A slot is a nested composite or a reference to an atom.
             let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node_checked(slot + 1, depth + 1)?
+                self.read_node_checked(slot + 1, depth + 1, atoms)?
             } else {
-                Node::Slot(
-                    self.atom_at(slot, end)
-                        .ok_or(CompositeError::Malformed)?
-                        .to_vec(),
-                )
+                let index = self.atom_index(slot, end);
+                let atom = index.and_then(|index| atoms.at(index));
+                Node::Slot(atom.ok_or(CompositeError::Malformed)?)
             };
             parts.push((key, value));
             cursor = end;
@@ -848,7 +863,7 @@ impl Composite {
                 parts
                     .into_iter()
                     .map(|(key, value)| {
-                        let key = key.and_then(|key| self.key_bytes(key)).map(<[u8]>::to_vec);
+                        let key = key.and_then(|key| atoms.at(key));
                         key.map(|key| (key, value)).ok_or(CompositeError::Malformed)
                     })
                     .collect::<Result<_, _>>()?,
@@ -860,7 +875,7 @@ impl Composite {
         })
     }
 
-    fn read_node(&self, at: usize) -> Option<Node> {
+    fn read_node(&self, at: usize, atoms: &mut Atoms<'_>) -> Option<Node> {
         let body = seq(&self.buffer, at)?;
         let mut cursor = body.items;
         let mut entries = Vec::new();
@@ -874,12 +889,12 @@ impl Composite {
             };
             let end = slot_end(&self.buffer, slot, body.end)?;
             let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node(slot + 1)?
+                self.read_node(slot + 1, atoms)?
             } else {
-                Node::Slot(self.atom_at(slot, end)?.to_vec())
+                Node::Slot(atoms.at(self.atom_index(slot, end)?)?)
             };
             match key {
-                Some(key) => entries.push((self.key_bytes(key)?.to_vec(), value)),
+                Some(key) => entries.push((atoms.at(key)?, value)),
                 None => items.push(value),
             }
             cursor = end;
@@ -1132,6 +1147,35 @@ impl<'de> Deserialize<'de> for Composite {
     }
 }
 
+/// The atoms of a composite's table as they are named, each found once: to
+/// find where one ends reads it.
+struct Atoms<'a> {
+    composite: &'a Composite,
+    found: BTreeMap<usize, Atom>,
+}
+
+impl<'a> Atoms<'a> {
+    fn of(composite: &'a Composite) -> Self {
+        Atoms {
+            composite,
+            found: BTreeMap::new(),
+        }
+    }
+
+    /// The atom at `index` of the table, sharing the composite's buffer.
+    fn at(&mut self, index: usize) -> Option<Atom> {
+        if let Some(atom) = self.found.get(&index) {
+            return Some(atom.clone());
+        }
+        let range = self.composite.key_range(index)?;
+        let atom = Atom::Held(self.composite.buffer.clone(), range);
+        // Finding its end is a look at its bytes.
+        atom.bytes();
+        self.found.insert(index, atom.clone());
+        Some(atom)
+    }
+}
+
 /// A value read from a format. A composite read part by part is kept as its
 /// content until all that holds it is read, so it is written once and not
 /// again for each composite around it.
@@ -1167,9 +1211,9 @@ impl Read {
         }
     }
 
-    fn key(self) -> Result<Vec<u8>, CompositeError> {
+    fn key(self) -> Result<Atom, CompositeError> {
         match self {
-            Read::Value(value) => scalar(&value),
+            Read::Value(value) => scalar(&value).map(Atom::from),
             Read::Content(_) => Err(CompositeError::CompositeKey),
         }
     }

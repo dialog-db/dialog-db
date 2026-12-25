@@ -4,7 +4,9 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::encode::{self, Node, TOKEN_REF, canonical, scalar, steps, write_seq};
+use super::super::encode::{
+    self, Atom, Node, TOKEN_REF, canonical, scalar, scalar_bytes, steps, write_seq,
+};
 use super::super::layout::{LIST, MAP, SET, TABLE, TUPLE, varint};
 use super::*;
 
@@ -16,7 +18,7 @@ mod definition {
 
     pub(super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
         let mut keys = BTreeSet::new();
-        node.tokens(&mut keys);
+        tokens(node, &mut keys);
         let index: BTreeMap<&[u8], usize> = keys
             .iter()
             .enumerate()
@@ -27,6 +29,23 @@ mod definition {
         write_seq(TABLE, &table, limit, &mut out);
         body(node, &index, limit, &mut out);
         out
+    }
+
+    fn tokens<'a>(node: &'a Node, into: &mut BTreeSet<&'a [u8]>) {
+        match node {
+            Node::Map(entries) => {
+                for (key, value) in entries {
+                    into.insert(key.bytes());
+                    tokens(value, into);
+                }
+            }
+            Node::Tuple(items) | Node::List(items) | Node::Set(items) => {
+                items.iter().for_each(|item| tokens(item, into))
+            }
+            Node::Slot(atom) => {
+                into.insert(atom.bytes());
+            }
+        }
     }
 
     /// A map's, a tuple's, a list's or a set's sequence, naming keys by their place in
@@ -58,7 +77,7 @@ mod definition {
             Node::Map(entries) => {
                 let mut held: Vec<(usize, Vec<u8>, &Node)> = entries
                     .iter()
-                    .map(|(key, value)| (index[key.as_slice()], slot(value, index, limit), value))
+                    .map(|(key, value)| (index[key.bytes()], slot(value, index, limit), value))
                     .collect();
                 held.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| order(a.2, b.2)));
                 // Equal values under one table are equal slots.
@@ -83,9 +102,9 @@ mod definition {
     /// depend on the table of the composite that holds them.
     fn order(left_node: &Node, right_node: &Node) -> Ordering {
         match (left_node, right_node) {
-            (Node::Slot(a), Node::Slot(b)) => a.cmp(b),
-            (Node::Slot(a), _) => [a[0]].cmp(&[ValueDataType::Composite.byte()]),
-            (_, Node::Slot(b)) => [ValueDataType::Composite.byte()].cmp(&[b[0]]),
+            (Node::Slot(a), Node::Slot(b)) => a.bytes().cmp(b.bytes()),
+            (Node::Slot(a), _) => [a.bytes()[0]].cmp(&[ValueDataType::Composite.byte()]),
+            (_, Node::Slot(b)) => [ValueDataType::Composite.byte()].cmp(&[b.bytes()[0]]),
             (left, right) => {
                 let mut a = vec![ValueDataType::Composite.byte()];
                 a.extend(encode(left, SCAN_LIMIT));
@@ -98,9 +117,9 @@ mod definition {
 
     fn slot(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize) -> Vec<u8> {
         match node {
-            Node::Slot(bytes) => {
+            Node::Slot(atom) => {
                 let mut out = vec![TOKEN_REF];
-                varint(index[bytes.as_slice()], &mut out);
+                varint(index[atom.bytes()], &mut out);
                 out
             }
             nested => {
@@ -112,8 +131,12 @@ mod definition {
     }
 }
 
+fn named(value: &Value) -> Atom {
+    scalar(value).expect("a scalar").into()
+}
+
 fn atom(value: Value) -> Node {
-    Node::Slot(scalar(&value).expect("a scalar"))
+    Node::Slot(named(&value))
 }
 
 fn number(n: usize) -> Node {
@@ -161,7 +184,7 @@ fn sequence(random: &mut Seeded, nodes: Vec<Node>, from: usize) -> Node {
         _ => {
             let keyed = nodes.into_iter().map(|node| {
                 let key = natural((from + random.below(2)) as u128);
-                (scalar(&key).expect("a key"), node)
+                (named(&key), node)
             });
             Node::Map(keyed.collect())
         }
@@ -299,7 +322,7 @@ fn nested(levels: usize) -> Vec<(&'static str, Node)> {
     let around = |inner: Node, level: &dyn Fn(usize, Node) -> Node| {
         (0..levels).fold(inner, |node, at| level(at, node))
     };
-    let key = |name: &str| scalar(&text(name)).expect("a key");
+    let key = |name: &str| named(&text(name));
     let ones = |count: usize| Node::Tuple(vec![number(1); count]);
     vec![
         (
@@ -473,5 +496,52 @@ fn it_reads_json_for_what_its_bytes_cost() {
                 "{name}, {levels} levels: read in {read} of {most}"
             );
         }
+    }
+}
+
+/// Counts the bytes of scalars `run` looks at.
+fn counted_bytes<T>(run: impl FnOnce() -> T) -> (usize, T) {
+    let before = scalar_bytes();
+    let done = run();
+    (scalar_bytes() - before, done)
+}
+
+/// A scalar named many times is looked at as often as one named once: to
+/// refuse the bytes a peer sent, to read canonical ones that take the full
+/// check, and to put a composite into another one.
+#[dialog_common::test]
+fn it_looks_at_a_scalar_once_however_often_it_is_named() {
+    const LENGTH: usize = 20_000;
+    let long = |at: usize| Value::String(format!("{}{at}", "x".repeat(LENGTH)));
+    let looked = |times: usize| {
+        // A tuple that repeats them, composites beside each other that hold
+        // them, and a map that has them as keys and in its values.
+        let items = || (0..times).map(|at| long(at % 3));
+        let tuple = Composite::tuple(items()).unwrap();
+        let pair = |at: usize| {
+            let pair = [long(at % 3), natural(at as u128)];
+            Value::Composite(Composite::tuple(pair).unwrap())
+        };
+        let set = Composite::set((0..times).map(pair)).unwrap();
+        let keyed = (0..times).map(|at| (long(at % 3), pair(at)));
+        let map = Composite::map(keyed).unwrap();
+        [tuple, set, map].map(|composite| {
+            let bytes = composite.to_bytes().into_owned();
+            let odd = composite.layout(1);
+            let (refused, answer) = counted_bytes(|| Composite::from_bytes(&odd));
+            assert_eq!(answer.err(), Some(CompositeError::NotCanonical));
+            let (read, answer) = counted_bytes(|| Composite::from_bytes_fully(&bytes));
+            assert!(answer.is_ok_and(|read| read == composite));
+            let value = Value::Composite(composite);
+            let (nested, _) = counted_bytes(|| Composite::tuple([value]).unwrap());
+            [refused, read, nested]
+        })
+    };
+    let (few, many) = (looked(30), looked(3_000));
+    for (few, many) in few.iter().flatten().zip(many.iter().flatten()) {
+        assert!(*few >= 3 * LENGTH, "{few}");
+        // The numbers beside them are more, of at most 20 bytes each.
+        let numbers = 3_000 * 20 * 24;
+        assert!(*many < few + numbers, "{many} of {few}");
     }
 }
