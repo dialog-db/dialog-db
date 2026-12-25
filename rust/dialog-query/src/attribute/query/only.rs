@@ -112,7 +112,7 @@ fn challenged(
 /// while the window slides within a cell.
 #[inline(always)]
 fn shares_cell(row: &FactView, other: &FactView) -> Result<bool, DialogCorpusError> {
-    Ok(row.the_bytes()? == other.the_bytes()? && row.of_bytes()? == other.of_bytes()?)
+    Ok(row.cell_bytes()? == other.cell_bytes()?)
 }
 
 /// Slide `window` over `row`: the window holds the standing row of the

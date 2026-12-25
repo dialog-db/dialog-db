@@ -457,6 +457,22 @@ impl FactView {
         }
     }
 
+    /// The raw attribute and entity bytes of this row, as
+    /// [`the_bytes`](Self::the_bytes) and [`of_bytes`](Self::of_bytes) give
+    /// them, the stored key sliced once for both.
+    pub fn cell_bytes(&self) -> Result<(Cow<'_, [u8]>, Cow<'_, [u8]>), DialogCorpusError> {
+        match &self.backing {
+            Backing::Scanned { .. } => {
+                let parts = self.parts()?;
+                Ok((parts.attribute, parts.entity))
+            }
+            Backing::Owned { fact, .. } => Ok((
+                Cow::Borrowed(fact.the.as_str().as_bytes()),
+                Cow::Borrowed(fact.of.as_str().as_bytes()),
+            )),
+        }
+    }
+
     /// Decodes just this row's [`Value`], from the key's inline payload or
     /// from the spilled block fetched at scan time.
     pub fn value(&self) -> Result<Value, DialogCorpusError> {
@@ -1140,6 +1156,22 @@ mod tests {
 
     fn elected(winner: Result<FactView, DialogCorpusError>) -> Value {
         winner.expect("elects").to_owned().expect("materializes").is
+    }
+
+    /// The cell of a row is its attribute and its entity as they are read
+    /// one at a time, whether the row is a key a scan met, one whose entity
+    /// the key escapes too, or a whole fact.
+    #[dialog_common::test]
+    fn it_reads_the_cell_as_its_attribute_and_entity() -> Result<(), DialogCorpusError> {
+        let scanned = view(b"user:alice");
+        for row in [
+            FactView::from(scanned.to_owned()?),
+            scanned,
+            view(b"user:\0al\0ice"),
+        ] {
+            assert_eq!(row.cell_bytes()?, (row.the_bytes()?, row.of_bytes()?));
+        }
+        Ok(())
     }
 
     /// Between concurrent revisions the deeper edition wins, in either

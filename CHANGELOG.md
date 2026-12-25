@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read of a ranked field costs less
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+
+A read of a field that rules state several cases for, picked by `max`, `min`
+or `top`, hashed each entity again as its table grew, copied it, and moved
+every case it did not pick. Each entity is now hashed once a case, where the
+case holds it, and only what is picked is moved. Two rows a scan compares take
+their attribute and entity out of the stored key in one read of it, not two.
+
+What this changes for you:
+
+- 1,000 entities with four cases each read in 3.9% fewer instructions and
+  1,000 fewer allocations. The answers and their order are the same.
+- `FactView::cell_bytes` gives a row's attribute and entity together, as
+  `the_bytes` and `of_bytes` give each.
+
+Why: costs too small to fail the Perf gate one at a time had used up nearly
+all of what it allows this read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### A window over a keyed list reads the entries of the window, however it is written
 
 [#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
