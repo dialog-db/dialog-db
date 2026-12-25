@@ -792,6 +792,22 @@ pub(crate) fn values_made(
         .collect()
 }
 
+/// The number type `premise`, a formula that is no arithmetic, makes its
+/// variable of, a length a natural: Dialog-DB types it so before any row,
+/// where what arithmetic makes follows what it is read beside.
+pub(crate) fn number_made(premise: &Syntax) -> Option<(&str, String)> {
+    let (input, formula, Syntax::Variable(name)) = formula_parts(premise)? else {
+        return None;
+    };
+    if is_arithmetic(formula) || matches!(formula, "=" | "coalesce") {
+        return None;
+    }
+    match formula_results(formula, input, &BTreeMap::new(), true)? {
+        Bound::Typed(kind) => Some((name, number(&kind)?.to_string())),
+        _ => None,
+    }
+}
+
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
 /// `input`, as the engine declares it (`dialog_query::formula`): every
 /// formula a rule of the notation may name, [`crate::compile::ENGINE_FORMULAS`]

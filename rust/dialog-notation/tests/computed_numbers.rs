@@ -321,3 +321,70 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
+
+/// A select whose own first fact is one of the premises answers as a rule of
+/// them does, in every order that starts with a fact: also where the number
+/// divides, and beside a read that may be missing. There what a formula makes
+/// is met in its own number type alone, and the check says why.
+#[dialog_common::test]
+async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (made, makes) in MADE {
+        for read in READ {
+            for optional in [false, true] {
+                for divides in [false, true] {
+                    // A number of no type said is no operand yet.
+                    if divides && matches!(read, "a" | "z") {
+                        continue;
+                    }
+                    let value = if optional { "(option ?n)" } else { "?n" };
+                    let mut premises: Vec<String> = makes
+                        .iter()
+                        .map(|premise| premise.replace('%', "?n"))
+                        .collect();
+                    premises.push(format!("(?c :c/{read} {value})"));
+                    if divides {
+                        premises.push("({:of 6 :by ?n} math/quotient ?q)".to_string());
+                    }
+                    let refused = made == "length" && optional && matches!(read, "i" | "f");
+                    let mut notebook = Notebook::open_with(renderers()).await?;
+                    notebook.submit(FACTS).await?;
+                    for (at, order) in orders(&premises).into_iter().enumerate() {
+                        let body = order.join(" ");
+                        let rule = format!(
+                            "(claim (:out/r{at} text) :fm.out/r{at})
+                             (deduce (?c :out/r{at} ?l) (?c :c/l ?l) {body})"
+                        );
+                        let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
+                        asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
+                        // An optional read first is no select yet (#1124).
+                        if order[0].starts_with("(?c :c/") && !order[0].contains("option") {
+                            asked.push((format!("(select {body})"), None));
+                        }
+                        for (select, rule) in asked {
+                            let found = async {
+                                if let Some(rule) = &rule {
+                                    notebook.submitted(rule).await?;
+                                }
+                                notebook.submitted(&select).await
+                            };
+                            let right = match found.await {
+                                Ok((rows, _)) => {
+                                    !refused && rows.len() == 1 && rows[0].contains("c:1")
+                                }
+                                Err(error) => {
+                                    refused && format!("{error:#}").contains("may be missing")
+                                }
+                            };
+                            if !right {
+                                wrong.push(rule.unwrap_or(select));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
