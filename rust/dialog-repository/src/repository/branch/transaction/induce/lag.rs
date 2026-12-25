@@ -1049,23 +1049,16 @@ async fn received(
         let beneath = ran.beneath.iter();
         let written = beneath.map(|then| difference(archive, Some(then), wrote, earlier, store));
         let written = try_join_all(written).await?;
-        // A rule it dated anew stood at that date before the rest arrived,
-        // and one it retracted had gone.
-        dated.retain(|(rule, key, _)| {
-            let mut own = written.iter().flat_map(|written| {
-                let left = written.left.iter().map(|(of, at, _)| (of, at));
-                written.entered.iter().map(|(of, at)| (of, at)).chain(left)
-            });
-            !own.any(|own| own == (rule, key))
-        });
         let mut own: Option<Vec<Fact>> = None;
         let mut taken = BTreeSet::new();
+        let mut rewrote = BTreeSet::new();
         for written in written {
             let (added, removed) = parted(written.rows);
             // One it wrote again leaves and enters, and stands.
             let stands: BTreeSet<_> = added.iter().map(identity).collect();
             let removed = removed.iter().map(identity);
             taken.extend(removed.filter(|fact| !stands.contains(fact)));
+            rewrote.extend(stands);
             own = Some(match own {
                 Some(own) => common(own, &added),
                 None => added,
@@ -1076,6 +1069,21 @@ async fn received(
         left = left.map(|mut left| {
             left.retain(|fact| !taken.contains(&identity(fact)));
             left
+        });
+        // A rule it dated anew stood at that date before the rest arrived,
+        // and one it retracted had gone. One that has left since, whoever
+        // wrote it last, stood until the rest arrived.
+        let derives = derives_attr();
+        let index = |(rule, key, _): &Dated| Fact {
+            the: derives.clone(),
+            of: rule.clone(),
+            is: Value::Entity(key.clone()),
+        };
+        let gone = left.iter().flatten().filter(|fact| fact.the == derives);
+        let gone: BTreeSet<_> = gone.map(identity).collect();
+        dated.retain(|install| {
+            let row = identity(&index(install));
+            gone.contains(&row) || !rewrote.contains(&row) && !taken.contains(&row)
         });
     }
     let mut seen = BTreeSet::new();
