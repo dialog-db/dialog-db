@@ -25,6 +25,7 @@ use dialog_query::types::Any;
 
 use super::super::fit;
 use crate::phase::expand::{SHAPES, is_shaped};
+use crate::primitive::QUOTE;
 
 /// What the relation of a test is called before the test's word.
 const IS: &str = "syntax-form/is-";
@@ -349,7 +350,7 @@ pub(super) fn passed_on(rules: &[Read], kept: &Kept) -> BTreeSet<String> {
 
 /// What a premise writes out in full, no variable or blank of it: a
 /// constant, a list or a map of constants, or what stands after a
-/// backtick.
+/// backtick or a quote.
 fn written_out(node: &Syntax) -> Option<&Syntax> {
     fn whole(node: &Syntax) -> bool {
         match node {
@@ -367,8 +368,52 @@ fn written_out(node: &Syntax) -> Option<&Syntax> {
             Syntax::Said(..) => false,
         }
     }
+    if let Some(quoted) = after_quote(node) {
+        return Some(quoted);
+    }
     let node = held(node).unwrap_or(node);
     whole(node).then_some(node)
+}
+
+/// The form after the quote `node` is, `'(foo 1)`: data, whatever is in
+/// it.
+fn after_quote(node: &Syntax) -> Option<&Syntax> {
+    match node.operand()?.items.as_slice() {
+        [form] if node.applies() == Some(QUOTE) => Some(form),
+        _ => None,
+    }
+}
+
+/// What the premises of `rule` that must hold say a variable is, written
+/// out in full: `1` of `?z` by `(?z = 1)`, and of `?y` by `(?y = ?z)`
+/// beside it. A variable that is a part is read of its form instead.
+fn constants<'a>(rule: &'a Core, parts: &Parts) -> BTreeMap<&'a str, &'a Syntax> {
+    let mut found: BTreeMap<&str, &Syntax> = BTreeMap::new();
+    loop {
+        let before = found.len();
+        for member in &rule.when {
+            let Some((input, "=", output)) = phase::formula_parts(&member.form) else {
+                continue;
+            };
+            for (one, other) in [(input, output), (output, input)] {
+                let Syntax::Variable(name) = one else {
+                    continue;
+                };
+                let written = match other {
+                    Syntax::Variable(other) => found.get(other.as_str()).copied(),
+                    other => written_out(other).map(|_| other),
+                };
+                if let Some(written) = written
+                    && !parts.holds(name)
+                {
+                    found.entry(name).or_insert(written);
+                }
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
 /// The refusal of a premise that asks of a tree what is asked of a value.
@@ -392,6 +437,15 @@ pub(super) fn tested(
         return Ok((rule.clone(), tests));
     }
     let parts = Parts::of(rule, &|relation| survey.passes(relation));
+    let constants = constants(rule, &parts);
+    // What a side of a premise says, a variable by what it is said to be.
+    let said = |side: &Syntax| -> Syntax {
+        let known = match side {
+            Syntax::Variable(name) => constants.get(name.as_str()).copied(),
+            _ => None,
+        };
+        known.unwrap_or(side).clone()
+    };
     // The part `name` holds, where a test of it can be read as a fact.
     let one = |premise: &Syntax, name: &str| -> Result<Syntax, Error> {
         match parts.held.get(name) {
@@ -448,6 +502,7 @@ pub(super) fn tested(
                      `[... ?members]`",
                 ));
             }
+            let output = &said(output);
             let Some(with) = written_out(output) else {
                 return match output {
                     Syntax::Variable(_) | Syntax::Blank => same(),
@@ -507,7 +562,21 @@ pub(super) fn tested(
                 _ => same(),
             };
         };
-        match (Compared::of(formula, constant_first), written_out(other)) {
+        let other = &said(other);
+        let how = Compared::of(formula, constant_first);
+        if matches!(how, Some(Compared::Equal)) {
+            // Anything is a blank, a run is empty by its value, and a part
+            // another rule passed on is a tree, as what is quoted is.
+            let empty = matches!(other, Syntax::Tuple(items) if items.is_empty());
+            let tree = held(other).or_else(|| after_quote(other)).is_some();
+            if matches!(other, Syntax::Blank)
+                || (run(&name) && empty)
+                || (parts.passed.contains(&name) && tree)
+            {
+                return same();
+            }
+        }
+        match (how, written_out(other)) {
             (Some(how), Some(with)) => {
                 let subject = one(premise, &name)?;
                 Ok(vec![asked(
