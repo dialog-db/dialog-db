@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::phase::claim::{Concept, Defined, Derivation, Type};
+use crate::phase::claim::{Concept, Defined, Derivation, Told, Type, Wanted, reads};
 use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
@@ -706,6 +706,25 @@ impl Landing {
             .chain(self.definitions.iter().map(|((name, _), _)| name.as_str()))
     }
 
+    /// The names of the shapes and the definitions no rule carries that this
+    /// keeps and `other` does not, or keeps otherwise, and the other way round.
+    pub(crate) fn unlike(&self, other: &Landing) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for (one, other) in [(self, other), (other, self)] {
+            let shapes = one.shapes.iter().filter(|it| !other.shapes.contains(it));
+            names.extend(shapes.map(|shaped| shaped.name.clone()));
+            let held = |it: &&(Concept, Arc<Defined>)| !other.definitions.contains(it);
+            let definitions = one.definitions.iter().filter(held);
+            names.extend(definitions.map(|((name, _), _)| name.clone()));
+        }
+        let plain = |name: String| {
+            name.trim_start_matches(':')
+                .trim_end_matches(['!', '*'])
+                .to_string()
+        };
+        names.into_iter().map(plain).collect()
+    }
+
     /// The words its rules about syntax expand. A document that writes one
     /// may come to write a name no text does.
     pub(crate) fn words(&self) -> impl Iterator<Item = String> {
@@ -803,6 +822,26 @@ enum Ruled {
     Calls(crate::Meta),
     /// It retracts a rule by its entity, and what the rule was called.
     Uncalls(dialog_corpus::Entity),
+}
+
+impl Ruled {
+    /// Whether what it keeps is of one of the names `read`, or it says of no
+    /// name what it does.
+    fn is_read(&self, read: Option<&Wanted>) -> bool {
+        let Ruled::Keeps {
+            definitions,
+            derivations,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        let mut defined = definitions.iter().map(|(concept, _)| concept);
+        let mut derived = derivations.iter();
+        (definitions.is_empty() && derivations.is_empty())
+            || defined.any(|(name, the)| reads(read, name, the))
+            || derived.any(|of| reads(read, &of.name, &of.attribute))
+    }
 }
 
 impl PartialEq for Ruled {
@@ -1103,6 +1142,21 @@ impl Analyzer {
 
     /// Do to the rules kept what `ruled` does.
     fn rule(&mut self, ruled: &Ruled) {
+        self.rule_beside(ruled, None);
+    }
+
+    /// The rules each thing kept is kept of.
+    fn kept_of(&self) -> BTreeSet<Vec<Entity>> {
+        let stored = self.stored.iter().map(|(rules, _)| rules);
+        let definitions = self.definitions.iter().map(|(rules, _, _)| rules);
+        let derivations = self.derivations.iter().map(|(rules, _)| rules);
+        let kept = stored.chain(definitions).chain(derivations);
+        kept.cloned().collect()
+    }
+
+    /// [`rule`](Self::rule), where all that is kept is of one of `kept_of`,
+    /// where that is known: what `ruled` keeps is beside it from here on.
+    fn rule_beside(&mut self, ruled: &Ruled, kept_of: Option<&mut BTreeSet<Vec<Entity>>>) {
         let (rules, tree, definitions, derivations) = match ruled {
             Ruled::Keeps {
                 rules,
@@ -1129,22 +1183,28 @@ impl Analyzer {
                 return;
             }
         };
+        // Each is kept once, and only what is kept of the same rules may be
+        // it already.
+        let first = kept_of.is_some_and(|kept| kept.insert(rules.clone()));
+        let from = |held: usize| if first { held } else { 0 };
+        let before = from(self.definitions.len());
         for (concept, definition) in definitions {
             self.state.relations.hold(concept, definition);
             let kept = (rules.clone(), concept.clone(), definition.clone());
-            if !self.definitions.contains(&kept) {
+            if !self.definitions[before..].contains(&kept) {
                 self.definitions.push(kept);
             }
         }
+        let before = from(self.derivations.len());
         for derivation in derivations {
             self.state.relations.derive(derivation);
             let kept = (rules.clone(), derivation.clone());
-            if !self.derivations.contains(&kept) {
+            if !self.derivations[before..].contains(&kept) {
                 self.derivations.push(kept);
             }
         }
         let kept = (rules.clone(), tree.clone());
-        if !self.stored.contains(&kept) {
+        if first || !self.stored.contains(&kept) {
             self.stored.push(kept);
         }
     }
@@ -1351,16 +1411,17 @@ impl Analyzer {
     /// they were told, each with its text. Views and rules about syntax go
     /// in that order, as the later of a name stands; the rest in the order
     /// of the texts, so that it comes to one state however they were told.
+    ///
+    /// Of what the documents declare and define, only what one of the names
+    /// `read` is, or is kept under, where those are given.
     #[cfg(feature = "repository")]
-    pub(crate) fn put_all(&mut self, landings: &[(&str, &Landing)]) {
+    pub(crate) fn put_all(&mut self, landings: &[(&str, &Landing)], read: Option<&Wanted>) {
         for (_, landing) in landings {
             self.put_words(landing);
         }
         let mut sorted = landings.to_vec();
         sorted.sort_by_key(|(text, _)| *text);
-        for (_, landing) in sorted {
-            self.put_rules(landing);
-        }
+        self.put_rules(sorted.into_iter().map(|(_, landing)| landing), read);
         self.settle_derived();
     }
 
@@ -1368,7 +1429,7 @@ impl Analyzer {
     /// to settle.
     pub(crate) fn put(&mut self, landing: &Landing) {
         self.put_words(landing);
-        self.put_rules(landing);
+        self.put_rules([landing], None);
     }
 
     /// Put the rules about syntax and the views of `landing` in force.
@@ -1389,29 +1450,50 @@ impl Analyzer {
         self.state.handled.extend(landing.handled.iter().cloned());
     }
 
-    /// Put what `landing` declares, defines and keeps in force.
-    fn put_rules(&mut self, landing: &Landing) {
-        self.state.relations.admit(&landing.declared);
-        for (concept, definition) in &landing.definitions {
-            self.state.relations.hold(concept, definition);
+    /// Put what each of `landings` declares, defines and keeps in force, one
+    /// after another. What each brings is looked for among what is there by
+    /// what tells it apart, as there may be as many as a branch has authors.
+    /// Only of the names `read`, where those are given
+    /// ([`put_all`](Self::put_all)).
+    fn put_rules<'a>(
+        &mut self,
+        landings: impl IntoIterator<Item = &'a Landing>,
+        read: Option<&Wanted>,
+    ) {
+        let is_read = |(name, the): &Concept| reads(read, name, the);
+        let mut told = Told::default();
+        let mut kept_of = self.kept_of();
+        let mut defined: BTreeSet<&Concept> = BTreeSet::new();
+        for landing in landings {
+            self.state
+                .relations
+                .admit(&landing.declared, &mut told, read);
+            let definitions = landing.definitions.iter();
+            let definitions = definitions.filter(|(concept, _)| is_read(concept));
+            for (concept, definition) in definitions.clone() {
+                self.state.relations.hold(concept, definition);
+            }
+            let rules = landing.rules.iter().filter(|ruled| ruled.is_read(read));
+            for ruled in rules.clone() {
+                self.rule_beside(ruled, Some(&mut kept_of));
+            }
+            let kept = rules.filter_map(|ruled| match ruled {
+                Ruled::Keeps { definitions, .. } => Some(definitions),
+                _ => None,
+            });
+            let concepts = kept.flatten().chain(definitions);
+            defined.extend(concepts.map(|(concept, _)| concept));
+            // What a read of a concept binds is found from every definition
+            // held, so it is found again wherever one came or went.
+            self.undefined |= !landing.declared.claims_nothing()
+                || !landing.definitions.is_empty()
+                || !landing.rules.is_empty();
         }
-        for ruled in &landing.rules {
-            self.rule(ruled);
-        }
-        // The shape a concept had as the document was checked says nothing
-        // of a definition that came or went since.
-        let kept = landing.rules.iter().filter_map(|ruled| match ruled {
-            Ruled::Keeps { definitions, .. } => Some(definitions),
-            _ => None,
-        });
-        for (concept, _) in kept.flatten().chain(&landing.definitions) {
+        // The shape a concept had as a document was checked says nothing of a
+        // definition that came or went since.
+        for concept in defined {
             self.state.relations.reshape(concept);
         }
-        // What a read of a concept binds is found from every definition
-        // held, so it is found again wherever one came or went.
-        self.undefined |= !landing.declared.claims_nothing()
-            || !landing.definitions.is_empty()
-            || !landing.rules.is_empty();
     }
 
     /// Keep the name `said` gives a definition, one it goes by beside any

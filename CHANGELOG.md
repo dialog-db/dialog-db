@@ -364,14 +364,18 @@ What this changes for you:
   under other identities: run `Branch::upgrade_rules` first.
 - `landed` asks the branch whether it holds the rules the documents come to,
   and what the effects among them are called, so that a revoke by a name finds
-  them. Where a form writes a name with several claims, it asks in the same
-  round which rules the form may have come to, and in the next for those rules
-  and the claims they stand on. Any other form than a concept takes a round
-  more for the rules it comes to by them. A round is one trip for each level
-  of the tree not fetched yet, and one where the branch's stack is open.
+  them. Where a form writes a name with several claims, up to 8 of each name,
+  it asks in the same round about the rule each claim would make of it, and
+  waits no longer where the branch holds one. Of a name with more it asks which
+  rules the form may have come to, and in one more round for those rules. A
+  round is one trip for each level of the tree not fetched yet, and one where
+  the branch's stack is open.
 - What a peer claims takes no form of yours out of force, however many claims
   of one name it writes: a form is read by the claims that rules on the branch
-  stand on, and a claim no rule stands on is not tried.
+  stand on, and a claim no rule stands on is not tried. This does not hold of
+  a form the branch keeps no rule of, a view or a concept whose record folds a
+  member: where a peer claims a name it reads, it is set aside and reported,
+  unless its own document claims the name.
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that
