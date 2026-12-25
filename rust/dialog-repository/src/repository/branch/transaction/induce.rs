@@ -114,6 +114,7 @@ use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
+use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
@@ -487,6 +488,21 @@ where
                 }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
                 _ => {}
             }
+        }
+        // A rule a peer's upgrade moved arrives as its old body leaves: it
+        // was installed before, as one this commit's own upgrade moves was.
+        // Only a pull that does both reads the body that left.
+        if !withdrawn.is_empty() && !(installed.is_empty() && installed_deductive.is_empty()) {
+            let mut moved = BTreeSet::new();
+            withdrawn.retain(|(_, body)| match moved_to(body) {
+                Some(rule) if installed.contains(&rule) || installed_deductive.contains(&rule) => {
+                    moved.insert(rule);
+                    false
+                }
+                _ => true,
+            });
+            installed.retain(|rule| !moved.contains(rule));
+            installed_deductive.retain(|rule| !moved.contains(rule));
         }
         // What changed derivedly this round: every attribute a
         // deductive rule concludes from something touched, or that a

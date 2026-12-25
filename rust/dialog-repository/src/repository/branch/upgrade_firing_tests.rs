@@ -21,11 +21,11 @@ use dialog_query::rule::canonical::Label;
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
-use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
+use crate::{Branch, Download};
 
 /// The entity an earlier release stored a rule under: not its identity
 /// here, so the rule is inert until the upgrade moves it.
@@ -255,6 +255,153 @@ async fn arrived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// A replica of its own, `other`, that pulls `main` and then writes, so
+/// its rules run over what it pulled.
+async fn pulls<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    main: &Branch,
+    other: &Branch,
+    note: &str,
+) -> Result<()> {
+    other
+        .pull(Download::MinimalRanges)
+        .from(main)
+        .perform(session)
+        .await?;
+    other.refresh(session).await?;
+    commits(other, session, note).await
+}
+
+/// `main` with a rule stored as an earlier release did, whose value a
+/// person then changed, and `other`, which holds the same and has run its
+/// rules over it.
+async fn both<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rule: &InductiveRule,
+    the: &str,
+    is: &Value,
+) -> Result<(Branch, Branch)> {
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let facts = [
+        ("user/name", "id:ann", text("Ann")),
+        ("user/title", "id:ann", text("Dr")),
+        (the, "id:ann", is.clone()),
+    ];
+    stored(&main, session, rule, &facts).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+    pulls(session, &main, &other, "held before the upgrade").await?;
+    Ok((main, other))
+}
+
+/// A peer that pulls an upgraded branch holds the moved rule and what was
+/// stored, and its next commit fires the rule for neither; a name written
+/// there fires it.
+async fn pulled_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (rule, the, is, fired) in [
+        (labels()?, "out/label", text("Edited"), vec![text("Bob")]),
+        (forgets()?, "user/nick", text("back"), vec![]),
+        (counts()?, "user/visits", natural(1), vec![natural(2)]),
+    ] {
+        let (main, other) = both(session, peer, &rule, the, &is).await?;
+        upgrades(&main, session, &rule).await?;
+        pulls(session, &main, &other, "pulled the upgrade").await?;
+        assert_eq!(
+            values(&other, session, the, "id:ann").await?,
+            vec![is.clone()],
+            "{the}: what the peer holds stands"
+        );
+        let bob: Entity = "id:bob".parse()?;
+        arrived(&other, session, &[(the, "id:bob", is.clone())]).await?;
+        other
+            .transaction()
+            .assert(
+                dialog_query::the!("user/name")
+                    .of(bob)
+                    .is("Bob".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        other.refresh(session).await?;
+        assert_eq!(
+            values(&other, session, the, "id:bob").await?,
+            fired,
+            "{the}: the moved rule runs on the peer"
+        );
+    }
+    Ok(())
+}
+
+/// A pull that brings the upgrade and a later edit of the rule brings
+/// another rule, which is new to the peer and fires over what it holds.
+async fn edited_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule = labels()?;
+    let edited: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
+        "when": [read("user/title", "text:", "title", "label")]
+    }))?;
+    let (main, other) = both(session, peer, &rule, "out/label", &text("Edited")).await?;
+    upgrades(&main, session, &rule).await?;
+    main.transaction()
+        .retract(rule)
+        .assert(edited)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    main.refresh(session).await?;
+    pulls(session, &main, &other, "pulled both").await?;
+    assert_eq!(
+        values(&other, session, "out/label", "id:ann").await?,
+        vec![text("Dr")],
+        "an edited rule is a new one"
+    );
+    Ok(())
+}
+
+/// Two replicas that each upgrade and then sync hold one rule, which
+/// neither fires for what it held.
+async fn twice_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (rule, the, is) in [
+        (labels()?, "out/label", text("Edited")),
+        (forgets()?, "user/nick", text("back")),
+        (counts()?, "user/visits", natural(1)),
+    ] {
+        let (main, other) = both(session, peer, &rule, the, &is).await?;
+        upgrades(&main, session, &rule).await?;
+        upgrades(&other, session, &rule).await?;
+        pulls(session, &main, &other, "synced").await?;
+        pulls(session, &other, &main, "synced back").await?;
+        for branch in [&main, &other] {
+            assert_eq!(
+                values(branch, session, the, "id:ann").await?,
+                vec![is.clone()],
+                "{the}: what both hold stands"
+            );
+            assert_eq!(
+                values(
+                    branch,
+                    session,
+                    &source_attr().to_string(),
+                    &rule.this().to_string()
+                )
+                .await?,
+                vec![Value::Bytes(rule.encode())],
+                "{the}: one body is left"
+            );
+            assert_eq!(
+                values(branch, session, &source_attr().to_string(), BEFORE).await?,
+                vec![],
+                "{the}: and none where the rule was"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -287,4 +434,55 @@ async fn it_fires_a_moved_rule_for_what_arrived_on_a_filesystem_branch() -> Resu
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     arrived_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_moved_rule_on_a_peer_that_pulls_it_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    pulled_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_moved_rule_on_a_peer_that_pulls_it_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_moved_rule_on_a_peer_that_pulls_it_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    pulled_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_rule_edited_after_the_upgrade_on_a_peer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    edited_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_a_rule_edited_after_the_upgrade_on_a_peer_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_rule_edited_after_the_upgrade_on_a_peer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    edited_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_two_replicas_each_moved_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    twice_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_two_replicas_each_moved_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_two_replicas_each_moved_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    twice_scenario(&session, &peer).await
 }

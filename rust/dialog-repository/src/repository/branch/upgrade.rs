@@ -8,7 +8,13 @@
 //! it. There is no permanent compatibility path, which no read would
 //! otherwise stop paying for.
 //!
-//! [`Branch::upgrade_rules`] is the migration. It reads every rule body
+//! [`Branch::upgrade_rules`] is the migration. The upgrade fires no rule
+//! for moving it: what a rule had met before, it has met. A peer that
+//! pulls the upgrade sees one body leave and a rule arrive, and asks this
+//! module where the body would have moved ([`moved_to`]); it reads the
+//! earlier formats in no other case, and keeps nothing of them.
+//!
+//! The migration It reads every rule body
 //! the branch holds, and each one stored under an entity that is not
 //! its identity is retracted from that entity and asserted again, which
 //! writes it under its identity with every index a current install
@@ -429,6 +435,16 @@ impl Decoded {
             Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
             Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
         }
+    }
+}
+
+/// The entity [`Branch::upgrade_rules`] moves the rule `body` holds to, or
+/// `None` where it leaves it. What a commit asks of a body a pull withdrew,
+/// to tell a rule a peer's upgrade moved from one installed anew.
+pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Unmapped(_) | Read::Undecodable => None,
     }
 }
 

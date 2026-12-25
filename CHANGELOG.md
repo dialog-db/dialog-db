@@ -29,12 +29,17 @@ What this changes for you:
 - A fact that arrived since the replica last ran its rules, by a pull just
   before the upgrade, still fires a moved rule, once.
 - A rule you install yourself still fires over what holds already.
-- A peer that ran its rules before and then pulls an upgraded branch still
-  fires the moved rules over what it holds.
+- A peer that pulls an upgraded branch does not fire the moved rules over what
+  it holds either, nor do two replicas that each upgrade and then sync. A rule
+  that was edited after the upgrade is another rule, and fires as one.
+- Upgrade before you write. A rule of an earlier release does nothing until it
+  is moved, so what is written between opening the store and the upgrade never
+  fires it. It fired the rule before, along with everything else.
 
 Why: an upgrade moves rules, and nobody asked it to run them.
 
-Compatibility: nothing is stored otherwise. What an earlier upgrade wrote back
+Compatibility: nothing new is stored. A peer on an older release that pulls an
+upgraded branch still fires the moved rules. What an earlier upgrade wrote back
 is not undone.
 
 ### Breaking: a commit reads the cells it writes to together
