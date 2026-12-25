@@ -14,22 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
-### A credential store keeps every key when threads open it at once
+### An `unless` hides the same rows however many rows it is asked of
 
-For [#1677](https://github.com/dialog-db/dialog-db/issues/1677).
+[#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
 
-Two threads that opened the keys of one directory for the first time at the
-same moment each opened a space for them, and the second took the place of the
-first. In memory that space was empty, so a key the first had just kept was
-gone, and the next open of its name made another key.
+From 16 rows on, what an `unless` names is read once for all of them. That
+read was asked in no layer, where each row asks in its own, so it missed
+answers: a row the `unless` should hide was shown, and below a second
+`unless` a row that should show was hidden. The one read is asked in the
+layers of the rows now. And where a value the `unless` reads by was absent in
+every row, it was taken for no part of the question, so the `unless` hid rows
+for any value at all.
 
 What this changes for you:
 
-- Every thread goes on with the first space kept for a directory. A
-  `CredentialStore` on disk or in the browser answers as before.
-- `Pool` has a new method, `get_or_insert`.
+- An `unless` that reads in a layer the rest of the rule binds,
+  `(unless (?x :todo/done _ :in ?l))` or `"in": {"?": {"name": "l"}}`, hides
+  a row for a value that several layers hold. Release 0.5.0 showed the row in
+  all of them but one, and hid none for what a rule deduces.
+- An `unless` that names no layer hides a row for what a rule deduces from a
+  premise read `:in _` or in a layer it names. No release has this fault.
+- `(?x :todo/due (option ?d)) (unless (?x :todo/done-on ?d))` hides no row
+  that has no `:todo/due`, also where none has one. Release 0.5.0 hid every
+  row that has a `:todo/done-on` there.
+- One case is left: a `float32` with no exact value, such as `0.3`, set
+  against a `float`. An `unless` still hides it below 16 rows and not from 16
+  on. The sized float types are to go
+  ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)).
 
-Why: a peer opened twice under one name has to act with one key.
+Why: how many rows there are is not part of the question.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. A rule that
+  writes what it reads past such an `unless` may have stored rows it should
+  not have: they stay until they are retracted.
 
 ### Breaking: a commit reads the cells it writes to together
 
@@ -857,6 +876,54 @@ change an answer.
 #### Compatibility and migration
 
 - Nothing a replica stores changes, and nothing is rewritten.
+
+### Breaking: a member taken out of a value of `any` is narrowed to where it is written
+
+[#1618](https://github.com/dialog-db/dialog-db/pull/1618), for [#1580](https://github.com/dialog-db/dialog-db/issues/1580).
+
+`(deduce (?x :out/t* {:v ?a}) (?x :any/v* {:a ?a}))`, with `:any/v*` claimed as
+`any` and `:out/t*` as `{:v text}`, reads `:a` where it is a text and nowhere
+else, as `(?x :any/v* ?a)` alone does. It concluded `{:v 1}` too.
+
+What this changes for you:
+
+- A rule that takes a member, an item or an entry out of a value nothing types
+  gives no row for a value its write does not hold. That is so however deep
+  the pattern is, from a claim of `any`, from a member of one, and through a
+  concept with no claim that gives a record whole. It is no match, and is not
+  reported.
+- The same where an equality takes the value apart, `(?x :any/v* ?w)
+  (?w = {:a ?a})`, and where a `coalesce` stands between, as its source.
+  These stored values their claim does not hold: an `induce` and an effect
+  wrote them.
+- A fallback taken out so is not narrowed, as narrowing it would take away the
+  rows whose source is there. One of another type is still written where the
+  source is missing
+  ([#1640](https://github.com/dialog-db/dialog-db/issues/1640)).
+- A member written into two types no value is of both, `{:v ?a :w ?a}` into a
+  text and a natural, is refused at the check, `Error::Mistyped`, as it is for
+  a value read alone. Such a rule stored what one of the two claims does not
+  hold.
+- A record written whole, `(?x :any/v* ?v)` into `{:v text}`, is not narrowed:
+  [#1576](https://github.com/dialog-db/dialog-db/issues/1576).
+
+Why: inference narrows `any` to the type it is sent to, whatever takes the
+value out.
+
+#### Compatibility and migration
+
+- Such a rule has another identity: that of the rule that writes the type
+  itself, `{:a (text ?a)}`. A rule that writes it so already, and one that
+  reads a typed claim, keep theirs. No release has had the notation, so only
+  a replica written with a build between releases can hold one.
+- There, the stored rule goes on as it was, and the same source written again
+  is a second rule beside it: both answer, and of an effect both fire, so
+  values the claim does not hold are still stored. `Branch::upgrade_rules`
+  does not join them, as nothing says that one is the other. Retract the
+  stored one first, an effect by its name, `(retract (effect :do/copy! @name
+  :app.do/run))`, a deduction by its entity, `(retract rule:…)`.
+- Nothing stored is rewritten: a value such a rule stored under a claim that
+  does not hold it stays.
 
 ### A later link of a transaction batch reads and writes the stack's layers
 
@@ -3126,16 +3193,16 @@ it is since #1239 on a form that writes once.
 What this changes for you:
 
 - `Error::Unread(attributes)` refuses these forms too, with any attribute
-  but `:name`, `:on` and a `:description` that is text. It names each,
-  sorted.
+  but `:on`, a `deduce`'s `:name` and a `:description` that is text. It names
+  each, sorted.
 - A layer is written inside the fact: `(assert (?t :a/u ?x :in
   :session))`.
 - `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
-- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on every
-  rule, `Error::Unnamed`. It was on an effect alone.
+- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on a
+  `deduce`, `Error::Unnamed`.
 - The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
-  another than the relation it derives into is taken with a warning, as an
-  `induce` with a name and no `:on` is.
+  another than the relation it derives into is taken with a warning. What a
+  rule is called is said of its form, `@name`.
 - A rule about syntax, a `deduce` that reads `(expand …)`, is held to the
   same: it takes a `:name` and a `:description`, and nothing else.
 - A `claim` refuses a `:description` that is not text, with
@@ -3412,6 +3479,80 @@ manifest showed with `value_encoding`.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
+
+### Breaking: what an effect is called is a fact beside it, `@name`
+
+[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+
+An effect's name was a part of its body, and so of its identity. It is a
+`dialog.meta/name` fact beside the rule now, as the name of any definition
+is, and is written so:
+
+```clj
+(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+
+(retract (effect :todo/toggle! @name :app.todo/flip))
+```
+
+What this changes for you:
+
+- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
+  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
+  as before.
+- `@name :a, :b` was refused with the advice to write `@name*`, which is no
+  key. It says to write the form once for each name.
+- One body on one trigger is one effect, whatever it is called. Given two
+  names it is one rule that goes by both. `(retract (effect …))` by one takes
+  that name, and the rule goes with its last: until then it stands and fires,
+  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
+  renamed by giving it the new name and revoking the old, in either order.
+  `@name _` takes every effect on the trigger with all its names, as
+  `:name _` did.
+- One exception: two replicas that each revoke one of an effect's two names,
+  neither having heard of the other, leave it with none once merged, and it
+  fires on, on both. `@name _` or its entity takes it, and `(select (?r
+  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
+  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
+  (:rule/name* any) :dialog.meta/name)`.
+- Several effects on one trigger may go by one name, as before: each fires,
+  and a revoke by the name takes it of them all.
+- An effect defined, revoked and defined again in one document stands, by the
+  name it was given last. The second definition was passed over as a repeat of
+  the first.
+- An effect may have no name. It is retracted by `@name _` or by its entity.
+- A name a peer said of an effect finds it, as one of your own does. It did
+  not before, when the name was in the body.
+- A rule about syntax cannot name the effect it writes: neither `:name` nor
+  `@name` is taken in its template. Name the form that uses the rule,
+  `(app/toggle … @name :app.todo/flip)`.
+- An `induce` with a name and no `:on` is taken with a warning, as before: its
+  name is stored now, and no revoke finds it by it, as a revoke asks for the
+  trigger first.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
+  `Error::NameWithin` is a new case to match.
+- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
+  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
+  write `(retract rule:…)`, which takes both.
+
+Why: a name points at a definition, and is changed without changing what it
+points at. As part of the body, one effect under two names was two rules, and
+both fired.
+
+#### Compatibility and migration
+
+- No release stored an effect with a name, so nothing a release wrote moves.
+- A branch written by an unreleased build holds each named effect under
+  another entity than it has now. Until it is upgraded such an effect does
+  not fire, is reported under `dialog.rule/invalid`, and is still found by its
+  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  A stored name that no keyword spells, which only a peer can have written, is
+  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
+- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+  with any rule it moves. A fact of a relation of your own about the rule,
+  `@my/tag`, stays on the entity it was written on.
 
 ### In a browser, a read of a large object goes on when nobody waits for it
 
@@ -3941,6 +4082,23 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### A credential store keeps every key when threads open it at once
+
+[#1678](https://github.com/dialog-db/dialog-db/pull/1678), for [#1677](https://github.com/dialog-db/dialog-db/issues/1677).
+
+Two threads that opened the keys of one directory for the first time at the
+same moment each opened a space for them, and the second took the place of the
+first. In memory that space was empty, so a key the first had just kept was
+gone, and the next open of its name made another key.
+
+What this changes for you:
+
+- Every thread goes on with the first space kept for a directory. A
+  `CredentialStore` on disk or in the browser answers as before.
+- `Pool` has a new method, `get_or_insert`.
+
+Why: a peer opened twice under one name has to act with one key.
 
 ### Fields over one relation each read every value a rule derives for it
 

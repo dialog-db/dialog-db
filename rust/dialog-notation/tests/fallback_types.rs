@@ -196,8 +196,8 @@ fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()>
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/v* ?v)}}}})"),
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/keyed* {{:a ?v}})}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?t :out/v* ?v)}}}})"),
-        format!("(effect (?t :c/text ?x) :name :app/e {premises} (assert (?t :out/v* ?v)))"),
-        format!("(effect (?t :c/text ?x) :name :app/e {premises} (retract (?t :out/v* ?v)))"),
+        format!("(effect (?t :c/text ?x) @name :app/e {premises} (assert (?t :out/v* ?v)))"),
+        format!("(effect (?t :c/text ?x) @name :app/e {premises} (retract (?t :out/v* ?v)))"),
         format!(
             "{command} (view/html (?t :c/page [:button {{:onclick (:c/set! {{:to ?v}})}} \"set\"]) \
              {premises})"
