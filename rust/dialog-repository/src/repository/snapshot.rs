@@ -382,13 +382,9 @@ impl Snapshot {
         self.staged_on.as_deref()
     }
 
-    /// This view under `overlay` as its session overlay, sharing its
-    /// caches.
-    pub(crate) fn under(&self, overlay: Ephemeral) -> Self {
-        Snapshot {
-            overlay,
-            ..self.clone()
-        }
+    /// Read `overlay` as this view's session overlay from now on.
+    pub(crate) fn read_under(&mut self, overlay: Ephemeral) {
+        self.overlay = overlay;
     }
 
     /// A line of `subject` that is read and minted only at revisions its

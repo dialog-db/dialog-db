@@ -254,11 +254,11 @@ async fn a_write_holds_a_value_an_equality_builds() -> anyhow::Result<()> {
             { "assert": "==",
               "where": {
                   "this": var("view"),
-                  "is": { "match": { "list": [text("li"), var("n")] } }
+                  "is": { "match": { "tuple": [text("li"), var("n")] } }
               } }
         ]
     });
-    let built = Value::Composite(Composite::list([
+    let built = Value::Composite(Composite::tuple([
         Value::String("li".into()),
         Value::String("milk".into()),
     ])?);
