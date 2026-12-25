@@ -126,8 +126,8 @@ pub struct Compiled {
 /// word is new.
 ///
 /// A rule the driver refuses takes no part, as one that cannot be read does
-/// not, and the others do. An error is a read that failed, or rules that
-/// cannot be evaluated beside each other.
+/// not, and the others do. Of rules it refuses only beside each other the
+/// newer takes none. An error is a read that failed.
 pub async fn expand_stored<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
@@ -146,15 +146,35 @@ pub async fn expand_stored<E: Reader>(
             .map(|(entity, error)| (entity.clone(), error.to_string()))
             .collect();
         let mut taken = Vec::new();
+        let mut set_aside = |rule: &SyntaxRule, error: Error| {
+            unread.insert(rule.entity().clone(), error.to_string());
+        };
         for rule in rules.rules() {
             match told([rule]).and_then(|forms| Rules::of(&forms)) {
                 Ok(_) => taken.push(rule),
-                Err(error) => {
-                    unread.insert(rule.entity().clone(), error.to_string());
-                }
+                Err(error) => set_aside(rule, error),
             }
         }
-        let given = Rules::of(&told(taken)?)?.expand(forms, env).await?;
+        let together = match told(taken.iter().copied()).and_then(|forms| Rules::of(&forms)) {
+            Ok(together) => together,
+            // Each is taken beside the ones before it, the oldest first.
+            Err(_) => {
+                let mut kept: Vec<&SyntaxRule> = Vec::new();
+                let mut together = Rules::of(&[])?;
+                for rule in taken {
+                    let beside = kept.iter().copied().chain([rule]);
+                    match told(beside).and_then(|forms| Rules::of(&forms)) {
+                        Ok(read) => {
+                            kept.push(rule);
+                            together = read;
+                        }
+                        Err(error) => set_aside(rule, error),
+                    }
+                }
+                together
+            }
+        };
+        let given = together.expand(forms, env).await?;
         let known = words.len();
         given
             .iter()

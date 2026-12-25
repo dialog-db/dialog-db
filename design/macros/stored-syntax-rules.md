@@ -126,7 +126,9 @@ names is known when the rule is stored, and it stands in the value.
     `SyntaxRule` made from a value by hand is committed after the checks of its
     form and its relations alone, and a peer's arrives after none.
     `expand_stored` asks the driver of each rule by itself, leaves out what it
-    refuses, and names it in `Compiled::unread`. Not taken: the driver's checks
+    refuses, and names it in `Compiled::unread`. Of rules the driver accepts alone
+    and refuses beside each other it takes the older, as call 12 does: two rules
+    that give a relation on a loop two types are such a pair. Not taken: the driver's checks
     copied into the repository, two lists that would drift apart.
 15. **`:a` and `"a"` are one key where a rule is stored, and it is the name.
     [mine]** The driver tells them apart: `(app/in {:a ?x})` is a call with a

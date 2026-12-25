@@ -334,17 +334,11 @@ impl SyntaxRules {
             self.rules.insert(entity, rule);
         }
         let bad = joint(&self.rules);
-        let mut open: Vec<(Installed, Entity)> = (bad.into_keys())
-            .map(|entity| {
-                let installed = self.installed.get(&entity).cloned();
-                (installed.unwrap_or(Installed::Pending), entity)
-            })
-            .collect();
-        open.sort();
+        let open = self.oldest_first(bad.into_keys());
         // What is bad together is bad among these alone, so each is taken with
         // those before it.
         let mut taken: BTreeMap<Entity, SyntaxRule> = BTreeMap::new();
-        for (_, entity) in open {
+        for entity in open {
             let Some(rule) = self.rules.remove(&entity) else {
                 continue;
             };
@@ -359,9 +353,23 @@ impl SyntaxRules {
         self.rules.extend(taken);
     }
 
-    /// Every rule read that takes part, by its entity.
+    /// `entities` in the order their rules were installed, those of one
+    /// install in the order of their identities.
+    fn oldest_first(&self, entities: impl IntoIterator<Item = Entity>) -> Vec<Entity> {
+        let installed = |entity: &Entity| self.installed.get(entity).cloned();
+        let mut ordered: Vec<(Installed, Entity)> = (entities.into_iter())
+            .map(|entity| (installed(&entity).unwrap_or(Installed::Pending), entity))
+            .collect();
+        ordered.sort();
+        ordered.into_iter().map(|(_, entity)| entity).collect()
+    }
+
+    /// Every rule read that takes part, the oldest first.
     pub fn rules(&self) -> impl Iterator<Item = &SyntaxRule> {
-        self.rules.values()
+        let ordered = self.oldest_first(self.rules.keys().cloned());
+        ordered
+            .into_iter()
+            .filter_map(|entity| self.rules.get(&entity))
     }
 
     /// What was found and takes no part, with why.

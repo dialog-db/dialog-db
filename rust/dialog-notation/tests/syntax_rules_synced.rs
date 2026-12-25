@@ -265,6 +265,37 @@ async fn it_expands_beside_a_rule_the_driver_refuses() -> Result<()> {
     Ok(())
 }
 
+/// Of two rules the driver accepts alone and refuses beside each other, the
+/// older takes part and the newer is said. The commit cannot refuse them: what
+/// they conclude has two types only in the driver's eyes.
+#[dialog_common::test]
+async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<()> {
+    let claim = tree("(claim (:app.loop/a* any) :app.loop/a)")?;
+    let rule = |value: &str| -> Result<SyntaxRule> {
+        let text = format!(
+            "(deduce {{
+              :when   #{{(?f :syntax/form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
+              :assert #{{(?f :app.loop/a* {value})}}}})"
+        );
+        Ok(stored(&tree(&text)?, std::slice::from_ref(&claim))?)
+    };
+    let (older, newer) = (rule("\"text\"")?, rule("true")?);
+    let entity = newer.entity().clone();
+    assert!(Rules::of(&told([&older, &newer])?).is_err());
+    let mut every = rules()?;
+    every.extend([older, newer]);
+    let (reader, branch) = replica(every).await?;
+    let forms = trees(&FORMS[..1])?;
+    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
+    assert_eq!(
+        made.forms,
+        trees(&["(assert (person:1 :app/greeting \"hello\"))"])?
+    );
+    assert_eq!(compiled.unread.keys().collect::<Vec<_>>(), [&entity]);
+    Ok(())
+}
+
 /// The forms the driver is given of a stored rule store as that rule.
 #[dialog_common::test]
 fn it_reads_back_the_rule_it_stored() -> Result<()> {
