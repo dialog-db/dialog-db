@@ -705,27 +705,6 @@ impl Conjunction {
                     continue;
                 }
 
-                if unsorted.is_none() && let Some(first) = run.first() {
-                    let mut asked = Vec::with_capacity(scans.len() + optional.len());
-                    for scan in &scans {
-                        asked.push(match scan {
-                            MergeInput::Scan(scan) => {
-                                scan.answers_unsorted(env, &variable, first).await?
-                            }
-                            MergeInput::Relation(query, narrowing) => {
-                                MergeInput::relation_unsorted(query, narrowing.as_deref())
-                            }
-                        });
-                    }
-                    for optional in &optional {
-                        asked.push(optional.query().answers_unsorted(env, &variable, first).await?);
-                    }
-                    unsorted = Some(asked);
-                }
-                let Some(unsorted) = &unsorted else {
-                    continue;
-                };
-
                 for base in run {
                     // The merge will read every input range in full, so each
                     // range is committed work: hint it Likely, and a driven
@@ -757,6 +736,31 @@ impl Conjunction {
                             }
                         }
                     }
+
+                    // Asked after the hints are out: whether a rule derives a
+                    // relation is itself read from the tree, and what is
+                    // hinted is fetched beside it.
+                    if unsorted.is_none() {
+                        let mut asked = Vec::with_capacity(scans.len() + optional.len());
+                        for scan in &scans {
+                            asked.push(match scan {
+                                MergeInput::Scan(scan) => {
+                                    scan.answers_unsorted(env, &variable, &base).await?
+                                }
+                                MergeInput::Relation(query, narrowing) => {
+                                    MergeInput::relation_unsorted(query, narrowing.as_deref())
+                                }
+                            });
+                        }
+                        for optional in &optional {
+                            let query = optional.query();
+                            asked.push(query.answers_unsorted(env, &variable, &base).await?);
+                        }
+                        unsorted = Some(asked);
+                    }
+                    let Some(unsorted) = &unsorted else {
+                        continue;
+                    };
 
                     // Each scan seeded from the incoming row so any
                     // caller-supplied bindings resolve into the scan's
