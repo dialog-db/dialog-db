@@ -1,0 +1,25 @@
+[package]
+name = "layers-together"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread","macros","time","test-util"] }
+dialog-common = { path = "../../rust/dialog-common" }
+dialog-corpus = { path = "../../rust/dialog-corpus" }
+dialog-capability = { path = "../../rust/dialog-capability" }
+dialog-credentials = { path = "../../rust/dialog-credentials" }
+dialog-effects = { path = "../../rust/dialog-effects" }
+dialog-query = { path = "../../rust/dialog-query" }
+dialog-remote-fs = { path = "../../rust/dialog-remote-fs" }
+dialog-repository = { path = "../../rust/dialog-repository" }
+dialog-search-tree = { path = "../../rust/dialog-search-tree" }
+dialog-storage = { path = "../../rust/dialog-storage" }
+dialog-varsig = { path = "../../rust/dialog-varsig" }
+dialog-notation = { path = "../../rust/dialog-notation" }
+dialog-peer = { path = "../../rust/dialog-peer", features = ["helpers"] }
+[profile.dev]
+opt-level = 1
