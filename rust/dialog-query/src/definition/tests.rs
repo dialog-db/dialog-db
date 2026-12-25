@@ -339,10 +339,6 @@ fn it_holds_data_under_a_backtick_bare() {
         assert_eq!(written, reading(&format!("`({text} ?1)")), "{text}");
         assert_eq!(read_back(&written), beside(constant(text)), "{text}");
     }
-    let of_type = |term: fn(Option<Kind>) -> Term| {
-        let kind = TypeWord::new(ValueType::String).map(Kind::Type);
-        Shape::Term(term(kind))
-    };
     for (part, found) in [
         (constant("?0"), "(quote ?0)"),
         (constant("_"), "(quote _)"),
