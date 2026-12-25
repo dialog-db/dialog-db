@@ -195,6 +195,8 @@ mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
 #[cfg(test)]
+mod last_across_layers_tests;
+#[cfg(test)]
 mod long_rule_tests;
 #[cfg(test)]
 mod many_negated_tests;
@@ -1112,3 +1114,5 @@ impl Branch {
         (entity, origin)
     }
 }
+#[cfg(test)]
+mod zz_stack_tests;

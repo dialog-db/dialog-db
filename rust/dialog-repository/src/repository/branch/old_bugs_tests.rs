@@ -385,7 +385,7 @@ fn rules_1297() -> Result<Vec<(&'static str, DeductiveRule)>> {
                      { "assert": "==", "where": { "this": var("v/key"), "is": "c" } }] }))?),
         ("C", deduce(json!({ "deduce": many("x/v", "integer:"),
             "when": [{ "assert": { "the": { "symbol:": "k.d/c" }, "cardinality": "many" },
-                       "where": { "of": var("this"), "is": typed("v", "integer") } }] }))?),
+                       "where": { "of": var("this"), "is": typed("v", "int") } }] }))?),
         ("D", deduce(json!({ "deduce": many("k.d/c", "text:"),
             "when": [{ "assert": one("x/s", "text:"), "where": bound },
                      { "assert": one("q/d", "text:"), "where": { "this": var("this"), "v": { "?": {} } } }] }))?),
