@@ -40,6 +40,7 @@ const CLAIMS: &str = "
 (claim (:l/log {text entity}) :eg.l.log)
 (claim (:l/name text) :eg.l/name)
 (claim (:p/log entity) :eg.p/log)
+(claim (:q/log entity) :eg.q/log)
 (claim (:p/from text) :eg.p/from)
 (claim (:p/to text) :eg.p/to)
 (claim (:p/at natural) :eg.p/at)
@@ -48,7 +49,7 @@ const CLAIMS: &str = "
 
 /// A window of a log written out, and by the same bounds held as facts and
 /// computed from one: the name of the relation, and the rule's premises.
-const WINDOWS: [(&str, &[&str]); 7] = [
+const WINDOWS: [(&str, &[&str]); 9] = [
     ("named", &["(log:0 :l/log {?k ?m})", FROM, TO, TEXT]),
     (
         "by-name",
@@ -80,6 +81,20 @@ const WINDOWS: [(&str, &[&str]); 7] = [
             "({:value ?j} text/from ?t)",
             "({:first \"n\" :second ?s} text/concatenate ?a)",
             "({:first \"n\" :second ?t} text/concatenate ?b)",
+            ENTRY,
+            "(?k >= ?a)",
+            "(?k < ?b)",
+            TEXT,
+        ],
+    ),
+    // Thousands of pages name a list, of which two have entries.
+    ("many", &["(?q :q/log ?c)", ENTRY, FROM, TO, TEXT]),
+    (
+        "many-held",
+        &[
+            "(?q :q/log ?c)",
+            "(page:0 :p/from ?a)",
+            "(page:0 :p/to ?b)",
             ENTRY,
             "(?k >= ?a)",
             "(?k < ?b)",
@@ -210,6 +225,15 @@ async fn site(layers: usize) -> Result<Site> {
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
+    for at in 0..ENTRIES {
+        own.associate_in(
+            layer(0)?,
+            "eg.q/log".parse()?,
+            format!("page:q-{at}").parse()?,
+            Value::Entity(format!("log:{at}").parse()?),
+            Cardinality::One,
+        );
+    }
     entries(&mut own, 0, layers)?;
     upstream
         .transact(async |transaction| {
@@ -336,7 +360,7 @@ async fn cost(
             .answered
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
         let windows = match name {
-            "any-page" | "any-log" | "held" | "computed" => LOGS,
+            "any-page" | "any-log" | "held" | "computed" | "many" | "many-held" => LOGS,
             _ => 1,
         };
         ensure!(
@@ -352,13 +376,19 @@ async fn cost(
 /// `layers` layers takes, whichever order its premises are written in.
 ///
 /// Read whole, the lists took up to 79 round trips and 146 requests of one
-/// layer, and a window with a page's bounds took what it takes here.
+/// layer, and a window with a page's bounds took what it takes here. So did
+/// one whose bounds have nothing to do with the thousands of pages that name
+/// a list: the window of every list is read, and not once for each page.
 fn most(name: &str, layers: usize) -> (u64, u64) {
     match (name, layers) {
         ("named" | "by-page", 1) => (4, 5),
         ("named" | "by-page", _) => (4, 11),
         ("by-name", 1) => (6, 7),
         ("by-name", _) => (6, 17),
+        ("many", 1) => (6, 27),
+        ("many", _) => (7, 41),
+        ("many-held", 1) => (8, 11),
+        ("many-held", _) => (8, 27),
         (_, 1) => (7, 8),
         _ => (7, 20),
     }

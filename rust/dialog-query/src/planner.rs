@@ -237,8 +237,8 @@ impl Planner {
                 let Ok(binds) = needs.feasible(&bound) else {
                     continue;
                 };
-                let narrowed =
-                    narrowed_cost(premise, &bound, proved).or_else(|| keyed_cost(premise, &bound));
+                let narrowed = narrowed_cost(premise, &bound, proved)
+                    .or_else(|| proved.and_then(|_| keyed_cost(premise, &bound)));
                 let relative_cost = relative_cost(premise, &bound, relative);
                 // A read that a constant also narrows keeps that cost where
                 // it is lower: the run-time range only adds to it.
@@ -620,26 +620,46 @@ fn keyed_cost(premise: &Premise, bound: &Environment) -> Option<usize> {
 /// read. So it waits:
 ///
 /// - for a bound another premise can bind, now or once others have: a bound
-///   may be computed from facts, by any number of formulas;
+///   may be computed from facts, by any number of formulas. Not for one that
+///   is read of the entries' own values: there is one of those for each
+///   entry, and the list has to be read for them;
 /// - for its entity, where another premise can bind it that does not read
-///   the entries' own values. Read before it, the range is that of every
-///   entity's collection; read after, that of the entities there are. A
-///   premise that reads the values is about the members, and there may be as
-///   many of those as entries.
+///   the entries' own values. Where a variable holds the bound, that premise
+///   is also itself of something known, or shares a variable with what binds
+///   the bound: the page a window is of names the list and holds the bounds.
+///   One that has nothing to do with the bound is not waited for: the read
+///   would be made once for each pair of an entity and a bound, where the
+///   range of every entity's collection is read once for each bound. One that
+///   reads the values is about the members here too.
 ///
 /// Where nothing else can come to bind either, it waits for nothing. Nor does
-/// it wait for a premise that waits for it: two lists whose keys are compared
+/// it once the entries' value is bound, as it is a lookup of that value then,
+/// nor for a premise that waits for it: two lists whose keys are compared
 /// with each other, or that are of one entity, are read one after the other.
 ///
-/// The premises it waits for cost no more than a ranged scan, so none that
-/// nothing narrows is planned before them: a window is a few facts that range
-/// a long list, and the estimate has no count of either.
+/// Where another premise can come to bind the values, the premises it waits for
+/// cost no more than a ranged scan, so that one is not planned before them: a
+/// window is a few facts that range a long list, and the estimate has no count
+/// of either. They cost less than one where its list is known once they are
+/// read, as nothing is better planned before them then, not even what a
+/// comparison of its own narrows. Where no premise can bind the values, they
+/// cost what they do: one planned after them is read again for each bound.
 struct Waits {
-    /// The premises that wait, each with those that lead to what it waits
-    /// for.
-    reads: Vec<(usize, Vec<usize>)>,
+    /// The premises that wait.
+    reads: Vec<Waiting>,
     /// The premises that can be read now.
     feasible: Vec<usize>,
+}
+
+/// A read of [`Waits`].
+struct Waiting {
+    /// The premise that waits.
+    reader: usize,
+    /// Those that lead to what it waits for.
+    suppliers: Vec<usize>,
+    /// The most one of those costs, where another premise can come to bind
+    /// the values this one reads ([`rivalled`]).
+    most: Option<usize>,
 }
 
 impl Waits {
@@ -651,6 +671,10 @@ impl Waits {
         proved: Option<&Environment>,
         relative: Option<&[RelativeBound]>,
     ) -> Option<Self> {
+        // Only a comparison gives a key a range.
+        if proved.is_none() && relative.is_none() {
+            return None;
+        }
         let relative = relative.unwrap_or(&[]);
         let mut reads = Vec::new();
         for (index, premise) in remaining.iter().enumerate() {
@@ -667,21 +691,49 @@ impl Waits {
             if !ranged {
                 continue;
             }
+            let (entity, values) = members(premise).unwrap_or_default();
+            if !values.is_empty() && values.iter().all(|value| bound.contains(value)) {
+                continue;
+            }
             let mut suppliers = Vec::new();
             if awaits {
                 for range in relative {
                     if !bound.contains(&range.other) && compares_key_with(premise, range) {
-                        suppliers.extend(supplying(&range.other, index, &[], asked, bound));
+                        suppliers.extend(supplying(&range.other, index, &values, asked, bound));
                     }
                 }
             }
-            if let Some((entity, values)) = members(premise)
+            let mut listed = true;
+            if let Some(entity) = entity
                 && !bound.contains(&entity)
             {
-                suppliers.extend(supplying(&entity, index, &values, asked, bound));
+                let entities = supplying(&entity, index, &values, asked, bound);
+                let shared = |name: &str| {
+                    let mut others = suppliers.iter().flat_map(|at: &usize| asked[*at].0.joins());
+                    name != entity && (bound.contains(name) || others.any(|other| other == name))
+                };
+                let narrows =
+                    |at: &usize| of_one_entity(&remaining[*at]) || asked[*at].0.joins().any(shared);
+                // A bound no variable holds is known of every list alike.
+                let written = !relative
+                    .iter()
+                    .any(|range| compares_key_with(premise, range));
+                listed = !entities.is_empty() && (written || entities.iter().any(narrows));
+                if listed {
+                    suppliers.extend(entities);
+                }
             }
             if !suppliers.is_empty() {
-                reads.push((index, suppliers));
+                let rivalled = rivalled(index, &values, &suppliers, remaining, asked, bound);
+                let most = match listed {
+                    true => RANGE_SCAN_COST - 1,
+                    false => RANGE_SCAN_COST,
+                };
+                reads.push(Waiting {
+                    reader: index,
+                    suppliers,
+                    most: rivalled.then_some(most),
+                });
             }
         }
         if reads.is_empty() {
@@ -697,7 +749,7 @@ impl Waits {
     fn waits_for(&self, index: usize, other: usize) -> bool {
         self.reads
             .iter()
-            .any(|(reader, suppliers)| *reader == index && suppliers.contains(&other))
+            .any(|read| read.reader == index && read.suppliers.contains(&other))
     }
 
     /// `cost`, that of the premise at `index`, moved for what waits.
@@ -709,21 +761,33 @@ impl Waits {
         if waits {
             return cost.saturating_add(AWAITED_RANGE_COST);
         }
-        match self
-            .reads
+        self.reads
             .iter()
-            .any(|(_, suppliers)| suppliers.contains(&index))
-        {
-            true => cost.min(RANGE_SCAN_COST),
-            false => cost,
+            .filter(|read| read.suppliers.contains(&index))
+            .filter_map(|read| read.most)
+            .fold(cost, usize::min)
+    }
+}
+
+/// Whether `premise` reads of an entity, or for a value, written out.
+fn of_one_entity(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.of().is_constant() || query.is().is_constant()
         }
+        Premise::Assert(Proposition::Concept(query)) => {
+            let mut fields = query.predicate.with().iter().map(|(name, _)| name);
+            query.terms.get("this").is_some_and(Term::is_constant)
+                || fields.any(|name| query.terms.get(name).is_some_and(Term::is_constant))
+        }
+        _ => false,
     }
 }
 
 /// The premises, other than the one at `reader` and any that reads one of
 /// `values`, that lead to `name` being bound, by any number of steps: what
-/// binds it, what binds that premise's needs, and so on. None where they
-/// cannot come to bind it.
+/// binds it, each where more than one can, what binds that premise's needs,
+/// and so on. None where they cannot come to bind it.
 fn supplying(
     name: &str,
     reader: usize,
@@ -739,47 +803,72 @@ fn supplying(
             *index != reader && !names.any(|name| values.iter().any(|value| value == name))
         })
         .collect();
-    while !known.contains(name) {
+    loop {
+        // What can be read now, asked of the same variables each, and `name`
+        // left unknown: so whatever can bind it is found, whichever is
+        // written first and however many steps lead to it.
+        let now = known.clone();
         let before = open.len();
-        open.retain(|index| match asked[*index].0.feasible(&known) {
+        open.retain(|index| match asked[*index].0.feasible(&now) {
             Ok(binds) => {
                 known.absorb(&binds);
+                known.remove(name);
                 binders.push((*index, binds));
                 false
             }
             Err(_) => true,
         });
         if open.len() == before {
-            return Vec::new();
+            break;
         }
     }
     let mut supplying = Vec::new();
     let mut wanted = vec![name.to_string()];
     while let Some(name) = wanted.pop() {
-        let Some((index, binds)) = binders.iter().find(|(_, binds)| binds.contains(&name)) else {
-            continue;
-        };
-        if supplying.contains(index) {
-            continue;
+        for (index, binds) in binders.iter().filter(|(_, binds)| binds.contains(&name)) {
+            if !supplying.contains(index) {
+                supplying.push(*index);
+                let reads = asked[*index].0.names();
+                wanted.extend(reads.filter(|name| !binds.contains(name)).map(String::from));
+            }
         }
-        supplying.push(*index);
-        let reads = asked[*index].0.names();
-        wanted.extend(reads.filter(|name| !binds.contains(name)).map(String::from));
     }
     supplying
 }
 
-/// The variable of the entity whose collection `premise` reads, and those of
-/// the values it reads there.
-fn members(premise: &Premise) -> Option<(String, Vec<String>)> {
+/// Whether a read of facts that is none of `suppliers` can come to bind one of
+/// `values`, those the premise at `reader` reads. Planned before what that one
+/// waits for, it has the collection read whole, once for each of its rows.
+fn rivalled(
+    reader: usize,
+    values: &[String],
+    suppliers: &[usize],
+    remaining: &[Premise],
+    asked: &[(Needs, Option<Option<usize>>)],
+    bound: &Environment,
+) -> bool {
+    asked.iter().enumerate().any(|(index, (needs, _))| {
+        index != reader
+            && !suppliers.contains(&index)
+            && members(&remaining[index]).is_some()
+            && needs
+                .joins()
+                .any(|name| !bound.contains(name) && values.iter().any(|value| value == name))
+    })
+}
+
+/// The variable of the entity whose collection `premise` reads, if it is one,
+/// and those of the values it reads there. `None` for a premise that reads no
+/// facts.
+fn members(premise: &Premise) -> Option<(Option<String>, Vec<String>)> {
     let named = |term: Option<&Term<Any>>| term.and_then(|term| term.name()).map(String::from);
     match premise {
         Premise::Assert(Proposition::Attribute(query)) => Some((
-            query.of().name()?.to_string(),
+            query.of().name().map(String::from),
             named(Some(query.is())).into_iter().collect(),
         )),
         Premise::Assert(Proposition::Concept(query)) => Some((
-            named(query.terms.get("this"))?,
+            named(query.terms.get("this")),
             query
                 .predicate
                 .with()

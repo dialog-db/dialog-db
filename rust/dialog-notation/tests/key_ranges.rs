@@ -237,6 +237,41 @@ async fn it_reads_a_window_alone_whose_bounds_are_facts_or_computed() -> Result<
     read(&mut book, "computed", &computed, 30, 66).await
 }
 
+/// What names the list and what bounds it may have nothing to do with each
+/// other. The list is not read once for each pair of the two, nor whole for a
+/// message whose key is known: that is looked up by the message. A filter on
+/// the messages does not come before what computes the bound either.
+#[dialog_common::test]
+async fn it_reads_no_list_once_for_each_pair() -> Result<()> {
+    let mut book = lists().await?;
+    book.submit("(claim (:u/reads* entity) :eg.u/reads) (claim (:m/key text) :eg.m/key)")
+        .await?;
+    let users: String = (0..20)
+        .map(|at| {
+            format!(
+                "(assert (user:{at} :u/reads* log:0))
+                 (assert (m:0-{at} :m/key \"n{}\"))",
+                1_000 + at
+            )
+        })
+        .collect();
+    book.submit(&users).await?;
+    let apart = ["(?u :u/reads* ?c)", "(?m :m/key ?a)", ENTRY, "(?k > ?a)"];
+    read(&mut book, "apart", &apart, 0, 60).await?;
+    let filtered = [
+        "(log:0 :l/log {?k ?m})",
+        "(page:0 :p/at ?n)",
+        "({:of ?n :with 1000} math/sum ?i)",
+        "({:value ?i} text/from ?s)",
+        "({:first \"n\" :second ?s} text/concatenate ?a)",
+        "(?k >= ?a)",
+        "(?k < \"n1110\")",
+        TEXT,
+        "(?x < \"text 2\")",
+    ];
+    read(&mut book, "filtered", &filtered, 10, 25).await
+}
+
 /// Two lists whose keys are compared with each other: neither waits for the
 /// other, nor is every message read before them. One is read by its written
 /// bound, and the other from each key of it.
