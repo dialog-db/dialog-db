@@ -44,7 +44,7 @@ async fn written(
              (claim (:o/induce* any) :eg.o/induce)"
         ),
         format!("(deduce (?x :o/rule* {value}) {head} {rest})"),
-        format!("(effect {head} :name :ef.x/e {rest} (assert (?x :o/effect* {value})))"),
+        format!("(effect {head} @name :ef.x/e {rest} (assert (?x :o/effect* {value})))"),
         format!("(induce {{:when #{{{head} {rest}}} :assert #{{(?x :o/induce* {value})}}}})"),
     ] {
         notebook.submit(&line).await?;

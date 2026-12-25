@@ -95,14 +95,13 @@ pub enum Step {
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
     /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// :name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, whose body calls it `name`, or every one
-    /// firing on it where `name` is `None`, `:name _`. Each is retracted
-    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
-    /// the document is applied, by the `dialog.rule/trigger` index, and
-    /// told by the name the body holds, never by a `dialog.rule/name`
-    /// fact: a peer may have written one the body does not hold. None is
-    /// no error.
+    /// @name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, that is called `name`, or every one firing
+    /// on it where `name` is `None`, `@name _`. Each is retracted as
+    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
+    /// document is applied, by the `dialog.rule/trigger` index, and told
+    /// by the `dialog.meta/name` facts beside them: an effect of several
+    /// names is taken whole by any of them. None is no error.
     Revoke {
         /// The attribute the effects fire on.
         trigger: String,
@@ -1607,7 +1606,7 @@ fn compiled_under(
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
                 "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`"
+                 :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
     }

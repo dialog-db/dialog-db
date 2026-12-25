@@ -172,11 +172,8 @@ pub(crate) fn writes_rule(
             Type::SET.set(needs.iter().map(|need| text(need)).collect::<Vec<_>>()),
         ));
     }
-    // So is what it is called and what fires it, where it is written
-    // with them: a rule written without them has the reference it had.
-    if let Some(name) = &label.name {
-        entries.push((text("name"), text(name)));
-    }
+    // So is what fires it, where it is written with a trigger: a rule
+    // written without one has the reference it had.
     if let Some(trigger) = &label.trigger {
         entries.push((text("trigger"), text(trigger)));
     }

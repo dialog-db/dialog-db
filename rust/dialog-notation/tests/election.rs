@@ -3273,7 +3273,7 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
                    (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
                    (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
                    (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
-                   (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                   (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                      (assert (?t :todo/seen* ?i)))"#
             ))
             .await?;
@@ -3366,9 +3366,9 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     for find in FINDS {
         let mut replica = Replica::open(&format!(
             r#"{OVERRULED}
-               (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+               (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                  (assert (?t :todo/seen* ?i)))
-               (effect (?t :todo/title! ?c) :name :app.todo/hearing
+               (effect (?t :todo/title! ?c) @name :app.todo/hearing
                  (assert (?t :todo/none ?c)))"#
         ))
         .await?;
