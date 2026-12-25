@@ -109,12 +109,19 @@ struct Space<E> {
 
 impl<E: Writer> Space<E> {
     async fn submit(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (staged, _) = stage(self.stack.transaction(), &checked, &self.env).await?;
+        let (staged, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.env,
+        )
+        .await?;
         staged.commit().publish().perform(&self.env).await?;
+        self.analyzer.applied(&checked);
         self.branch.refresh(&self.env).await?;
         Ok(())
     }
@@ -122,7 +129,7 @@ impl<E: Writer> Space<E> {
     /// Asserts that `select`, asked before `writes` and polled after each,
     /// says after each what it does asked anew.
     async fn agrees(&mut self, select: &str, writes: &[String]) -> Result<()> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         let queries: Vec<&Query> = (checked.steps().iter())
             .filter_map(|step| match step {
                 Step::Query(query) => Some(&**query),
@@ -536,7 +543,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {
         space.submit(document).await?;
     }
-    let asked = check(&mut space.analyzer.clone(), "(select (e:2 :o/row* ?r))");
+    let asked = check(&space.analyzer, "(select (e:2 :o/row* ?r))");
     let Some(Step::Query(query)) = asked
         .steps()
         .iter()
@@ -544,7 +551,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     else {
         bail!("{:?}", asked.refusals().collect::<Vec<_>>());
     };
-    let concluded = check(&mut space.analyzer.clone(), cycle);
+    let concluded = check(&space.analyzer, cycle);
     let Some(Step::Deduce(rule)) =
         (concluded.steps().iter()).find(|step| matches!(step, Step::Deduce(_)))
     else {

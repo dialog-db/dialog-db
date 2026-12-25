@@ -130,7 +130,7 @@ impl Planner {
             let before = waiting.len();
             waiting.retain(|premise| match premise.feasible(&bound) {
                 Ok(binds) => {
-                    bound.extend(&binds);
+                    bound.absorb(&binds);
                     false
                 }
                 Err(_) => true,
@@ -286,13 +286,17 @@ impl Planner {
             let step_env = bound.clone();
             // A premise with no estimate costs `usize::MAX`.
             cost = cost.saturating_add(step_cost);
-            bound.extend(&binds);
+            bound.absorb(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 // A negated premise takes no type from the rule. A listing
-                // is its own term's, and says which values it asks about.
-                Premise::Unless(Negation(Proposition::Concept(query))) if query.lists() => {
+                // is its own term's, and says which values it asks about, and
+                // so does the constant a variable of it is tied to
+                // ([`TypeEnv::tied`]).
+                Premise::Unless(Negation(Proposition::Concept(query)))
+                    if query.lists() || query.reads_any(|name| types.tied(name).is_some()) =>
+                {
                     query.narrowing()
                 }
                 _ => None,

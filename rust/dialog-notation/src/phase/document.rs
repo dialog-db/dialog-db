@@ -101,6 +101,7 @@ fn label(part: &Syntax) -> Option<&str> {
 fn notation_names(name: &str) -> bool {
     let name = name.strip_suffix(':').unwrap_or(name);
     matches!(crate::syntax::named(name), Named::Reserved | Named::Derived)
+        || super::fold::is_short(name)
         || PRELUDE_NAMES.contains(name)
 }
 
@@ -182,13 +183,22 @@ fn hold(trees: &[Syntax], which: impl Fn(&Syntax) -> bool) -> (Vec<Syntax>, Vec<
 /// rule is no clause of its word: the word's other clauses are kept
 /// ([`Rules::define_all`]).
 fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
-    let written: Vec<(usize, &Syntax)> = trees
+    let mut written: Vec<(usize, &Syntax)> = trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| Rule::is(tree))
         .collect();
     let defined = written.iter().map(|(at, _)| *at).collect();
-    let refused = rules.define_all(written);
+    let mut refused = Vec::new();
+    written.retain(|(at, tree)| match resolve::unread_by_syntax(tree) {
+        Some(refusal) => {
+            refused.push((*at, refusal));
+            false
+        }
+        None => true,
+    });
+    refused.extend(rules.define_all(written));
+    refused.sort_by_key(|(at, _)| *at);
     (defined, refused)
 }
 
@@ -692,7 +702,9 @@ fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations:
 /// by its body. A concept of a short name derives into the claim a
 /// document declares of its name, and is refused where none has its
 /// record; where no claim declares its name, it infers its own
-/// ([`Claim::inferred`]), its record typed by its body.
+/// ([`Claim::inferred`]), its record typed by its body. One whose relation
+/// is a `!` name is refused, as a `deduce` into it is
+/// ([`Error::Concluded`](crate::Error::Concluded)).
 fn declare_concept(
     tree: &Syntax,
     core: &super::Core,
@@ -711,6 +723,14 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    // A `!` name is the channel's, and a deduction is in no channel: taken,
+    // the concept would stand where the claim's sends are written.
+    if super::fact_parts(&head.form)
+        .and_then(|(_, relation, _)| relation.as_label())
+        .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
+    {
+        return Err(crate::Error::Concluded(head.form.to_string()));
+    }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
@@ -1309,6 +1329,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                                 continue;
                             }
                         }
+                    } else {
+                        for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                            relations.store_fold(read, stored);
+                        }
                     }
                     phased.folds.insert(at, laid);
                 }
@@ -1319,7 +1343,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
         if let Some(lowered) = asked {
-            phased.primitive.insert(at, vec![lowered]);
+            phased
+                .primitive
+                .insert(at, vec![relations.fold_as_stored(lowered)]);
             continue;
         }
         // A form may stand for several rules, each its primitive form,
@@ -1345,7 +1371,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                     at,
                     resolved
                         .iter()
-                        .map(|resolved| resolved.primitive.form())
+                        .map(|resolved| relations.fold_as_stored(resolved.primitive.form()))
                         .collect(),
                 );
             }

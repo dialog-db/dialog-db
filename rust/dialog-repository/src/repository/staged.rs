@@ -40,10 +40,10 @@ use dialog_corpus::{
 use dialog_search_tree::Manifest;
 
 use super::ephemeral::{EphemeralRevision, Facts, Window};
-use crate::Revision;
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
 use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::{Report, Revision};
 
 mod electing;
 
@@ -107,6 +107,10 @@ struct Rare {
     /// with them, and written at the commit as machinery, never as one of
     /// the writes above, which a read or an export sees.
     declarations: Declarations,
+    /// See [`Staged::restates`].
+    restates: bool,
+    /// See [`Staged::report`].
+    report: Option<Report>,
 }
 
 /// The declarations of a store that holds none.
@@ -404,6 +408,52 @@ impl Staged {
             }
             changes.put_cell(the.clone(), of.clone(), squash(writes.clone(), &|_| true));
         }
+    }
+
+    /// Whether the transaction retracted a fact of `of` under `the`, one
+    /// it asserted again since among them.
+    pub(crate) fn retracts(&self, the: &Relation, of: &Entity) -> bool {
+        // A sort key is the attribute, the entity and the value, in turn.
+        let (the, of) = (the.as_str().as_bytes(), of.as_str().as_bytes());
+        let first: SortKey = (the.to_vec(), of.to_vec(), Vec::new());
+        self.0
+            .retracted
+            .range(first..)
+            .next()
+            .is_some_and(|((attribute, entity, _), _)| attribute == the && entity == of)
+    }
+
+    /// Mark the rules written as ones the line holds already, in the
+    /// form an earlier release stored them (see
+    /// [`restates`](Self::restates)).
+    pub(crate) fn restate(&mut self) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .restates = true;
+    }
+
+    /// Whether the rules written are ones the line holds already, rewritten
+    /// by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): what they
+    /// amount to together was there before the commit, which is not judged
+    /// for it.
+    pub(crate) fn restates(&self) -> bool {
+        self.0.rare.as_ref().is_some_and(|rare| rare.restates)
+    }
+
+    /// Report into `report` what the commit of these writes could not
+    /// check.
+    pub(crate) fn report_into(&mut self, report: Report) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .report = Some(report);
+    }
+
+    /// Where the commit reports what it could not check, if its author
+    /// asked (see [`Transaction::reporting`](crate::Transaction::reporting)).
+    pub(crate) fn report(&self) -> Option<&Report> {
+        self.0.rare.as_ref()?.report.as_ref()
     }
 
     /// Whether nothing was written.

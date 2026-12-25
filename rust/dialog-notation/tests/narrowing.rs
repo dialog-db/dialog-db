@@ -51,10 +51,10 @@ const VALUES: &str = r#"
 
 /// The refusals of `document` checked whole after [`HELD`].
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{HELD}\n{document}"));
+    let checked = check(&analyzer, &format!("{HELD}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())

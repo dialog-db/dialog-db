@@ -146,7 +146,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
             r#"(claim (:todo/title text) :app.todo/title) {write} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         assert!(
@@ -236,7 +236,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
 fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
     let text = "(select (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &dialog_notation::Analyzer::new()?,
         &format!("(claim (:todo/title text) :app.todo/title) {text}"),
     );
     assert!(
@@ -286,7 +286,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
 fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &dialog_notation::Analyzer::new()?,
             &format!("(claim (:todo/title text) :app.todo/title) {text}"),
         );
         checked
@@ -313,7 +313,9 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
 /// unstarred concept's field or a markup slot, is refused at the check,
 /// `ShapeError::Undetermined`, and nothing of the document is written,
 /// the write beside it included. An election is no remedy, since it
-/// elects in each layer, so `(max ?x)` is refused alike.
+/// elects in each layer: of a starred relation it is refused alike, and
+/// of one with no star as an election of one value
+/// (`pick_of_one_value.rs`).
 #[dialog_common::test]
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
@@ -327,7 +329,8 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             "x",
         ),
         (
-            "(concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+            "(claim (:todo/label* text) :app.todo/label)
+             (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
         ),
     ] {
@@ -335,7 +338,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             r#"(claim (:todo/title text) :app.todo/title) {text} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -373,9 +376,9 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 #[dialog_common::test]
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
-        "(claim (:todo/title text) :app.todo/title)
-         (concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+        &dialog_notation::Analyzer::new()?,
+        "(claim (:todo/label* text) :app.todo/label)
+         (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(
@@ -384,7 +387,6 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         "{said:?}"
     );
     for body in [
-        "(?t :todo/title (max ?x) :in _)",
         "(?t :todo/title ?x :in _)",
         "(?t :todo/title ?x :in :session)",
     ] {
@@ -406,7 +408,7 @@ fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
     let text = "(claim (:todo/title text) :app.todo/title)
          (claim (:todo/seen text) :app.todo/seen)
          (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
-    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+    let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
     let errors: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())

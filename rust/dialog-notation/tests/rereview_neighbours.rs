@@ -31,10 +31,10 @@ const CLAIMS: &str = r#"
 (claim (:app/f32 {:n float32}) :xyz.app/f32)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -44,10 +44,10 @@ fn refusals(document: &str) -> Vec<Error> {
 /// The identities of the rules `document` installs, checked after
 /// [`CLAIMS`].
 fn identities(document: &str) -> Vec<String> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     assert!(
         checked.refusals().next().is_none(),
         "{document}: {:?}",
