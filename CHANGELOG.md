@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule that asks of a cycle what its rows do not keep is refused where it is saved
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
 [#1429](https://github.com/dialog-db/dialog-db/issues/1429) and
 [#1148](https://github.com/dialog-db/dialog-db/issues/1148).
 
