@@ -14815,8 +14815,8 @@ and names the rule.
 - A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
   nothing stored changes, and nothing has to be run.
 
-- A stored rule that divides keeps its identity, and nothing is rewritten or
-  has to be run. It answers by the rules of this release: `1.5` for a
+- A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
+  and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
   zero, where it answered an infinity. What an `induce` wrote before stays
   until it is written again. A stored rule that divides a variable of no
