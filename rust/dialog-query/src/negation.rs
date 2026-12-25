@@ -324,14 +324,16 @@ mod tests {
 
     /// The outermost negation of several relations asks for each by itself,
     /// and for some of them twice. None below it does, whatever lies between
-    /// the two, so a chain of rules reads a fixed factor more than where
-    /// none does, however long it is and however its rules branch.
+    /// the two, so a chain of rules reads a fixed number of facts more than
+    /// where none does, however long it is and however its rules branch.
     ///
     /// Counted here and not in `dialog-repository`, whose tests count what
     /// reaches the storage: a relation read again is answered there from
     /// what is held, so any number of reads counts as one.
     #[dialog_common::test]
     async fn it_reads_a_chain_of_negated_facts_in_step_with_its_length() -> anyhow::Result<()> {
+        /// How many facts more than undivided any chain may read.
+        const MOST_MORE: usize = 20;
         for (chain, undivided) in [
             (Chain::Plain, [144, 304, 464, 624]),
             (Chain::Alternatives, [144, 304, 464, 624]),
@@ -345,7 +347,10 @@ mod tests {
         ] {
             for (length, undivided) in [4, 8, 12, 16].into_iter().zip(undivided) {
                 let read = facts_read(chain, length).await?;
-                println!("READ {chain:?} {length} {read} {undivided}");
+                assert!(
+                    read <= undivided + MOST_MORE,
+                    "{chain:?} of {length} rules reads {read} facts, {undivided} undivided"
+                );
             }
         }
         Ok(())
