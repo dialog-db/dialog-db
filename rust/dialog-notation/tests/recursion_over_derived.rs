@@ -342,6 +342,32 @@ async fn it_follows_a_member_that_recurs_itself() -> Result<()> {
 /// in several shapes, read positively, under `unless` and as optional.
 #[dialog_common::test]
 async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> Result<()> {
+    generated(CLAIMS, "n", &["1", "2"]).await
+}
+
+/// The same where the relations are declared of several number types, and the
+/// facts hold numbers those read as others: an integer, a float of the same
+/// value and fractions, written through claims of `any`.
+#[dialog_common::test]
+async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_anew() -> Result<()>
+{
+    let mut claims = format!(
+        "{CLAIMS}
+(claim (:raw/w* any) :app.n/w)
+(claim (:raw/u* any) :app.n/u)
+(claim (:raw/v* any) :app.n/v)"
+    );
+    for name in ["h/i*", "h/r*", "h/one"] {
+        let (natural, integer) = (format!("(:{name} natural)"), format!("(:{name} integer)"));
+        assert!(claims.contains(&natural), "{name}");
+        claims = claims.replace(&natural, &integer);
+    }
+    generated(&claims, "raw", &["1", "1.0", "1.5", "1.25", "2", "-1"]).await
+}
+
+/// Run generated programs over `claims`, whose facts are written through the
+/// numbers' claims under `space` and hold `numbers`.
+async fn generated(claims: &str, space: &str, numbers: &[&str]) -> Result<()> {
     let mut random = Random(0x5eed_1317);
     let mut stale = Vec::new();
     let mut held_rows = 0;
@@ -381,7 +407,7 @@ async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> 
             rules.swap(at, random.below(at + 1));
         }
         rules.dedup();
-        let text = format!("{CLAIMS}\n{}", rules.join("\n"));
+        let text = format!("{claims}\n{}", rules.join("\n"));
         let mut replica = Replica::open(&text).await?;
         let mut kept = replica.keep(READ)?;
         let mut held = Vec::new();
@@ -398,8 +424,9 @@ async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> 
                         format!("(n:{subject} :{edge}* n:{})", 1 + random.below(4))
                     }
                     _ => {
-                        let name = ["n/w", "n/u", "n/v"][random.below(3)];
-                        format!("(n:{subject} :{name}* {})", 1 + random.below(2))
+                        let name = ["w", "u", "v"][random.below(3)];
+                        let number = numbers[random.below(numbers.len())];
+                        format!("(n:{subject} :{space}/{name}* {number})")
                     }
                 };
                 if !facts.contains(&fact) {

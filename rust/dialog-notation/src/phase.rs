@@ -13,7 +13,7 @@
 //! ```clj
 //! ; written
 //! (effect (_ :grocery/toggle! {:item ?item})
-//!   :name :grocery/flip
+//!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
 //!   (?done boolean/not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
@@ -23,8 +23,7 @@
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
-//!          :on :grocery/toggle!
-//!          :name :grocery/flip})
+//!          :on :grocery/toggle!})
 //!
 //! ; resolved: the primitive form
 //! (induce {:when #{(:channel claim/one
@@ -33,8 +32,7 @@
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
-//!          :on :demo.grocery/toggle
-//!          :name :grocery/flip})
+//!          :on :demo.grocery/toggle})
 //! ```
 //!
 //! A primitive form is readable input too: a document may write
@@ -62,6 +60,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod subject;
 pub(crate) mod view;
+pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile, compile_declared};

@@ -833,8 +833,9 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 /// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
 /// a select or read by a rule or a concept rather than a view (V1,
 /// 043dd7687): one value a subject, the greatest or the least of the
-/// relation's values of it, starred or not, the subject a constant or
-/// in the answer. Before 043dd7687 each of these was refused at the
+/// relation's values of it, the subject a constant or in the answer; a
+/// relation with no star holds one value, and electing it is refused
+/// (`pick_of_one_value.rs`). Before 043dd7687 each of these was refused at the
 /// check, `Error::Refused` "(max …) is a fold, and stands only in a
 /// field of a head that derives", so no query the check accepted
 /// answers otherwise now. A read of no subject, `(_ :board/score* (max
@@ -844,7 +845,6 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view() -> Result<()> {
     let replica = Replica::open(
         r#"(claim (:board/score* integer) :app.board/score)
-(claim (:board/level integer) :app.board/level)
 (claim (:board/high {:best integer}) :app.board/high)
 (claim (:board/low {:best integer}) :app.board/low)
 (concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
@@ -853,9 +853,7 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
-(assert (b:2 :board/score* 5))
-(assert (b:1 :board/level 4))
-(assert (b:2 :board/level 7))"#,
+(assert (b:2 :board/score* 5))"#,
     )
     .await?;
     for (select, answered) in [
@@ -870,12 +868,6 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
         (
             "(select (?b :board/score* (min ?x)))",
             vec!["(b:1 :board/score* 1)", "(b:2 :board/score* 2)"],
-        ),
-        // An unstarred claim holds one value a subject: electing it
-        // answers that value.
-        (
-            "(select (?b :board/level (max ?x)))",
-            vec!["(b:1 :board/level 4)", "(b:2 :board/level 7)"],
         ),
         (
             "(select (?b :board/high {:best ?y}))",
@@ -3281,7 +3273,7 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
                    (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
                    (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
                    (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
-                   (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                   (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                      (assert (?t :todo/seen* ?i)))"#
             ))
             .await?;
@@ -3374,9 +3366,9 @@ async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> 
     for find in FINDS {
         let mut replica = Replica::open(&format!(
             r#"{OVERRULED}
-               (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+               (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                  (assert (?t :todo/seen* ?i)))
-               (effect (?t :todo/title! ?c) :name :app.todo/hearing
+               (effect (?t :todo/title! ?c) @name :app.todo/hearing
                  (assert (?t :todo/none ?c)))"#
         ))
         .await?;

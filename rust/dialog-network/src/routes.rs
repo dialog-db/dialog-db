@@ -12,12 +12,13 @@
 //! that registers routes and the operator layer that hydrates through
 //! them, so the two name one type, as they do [`Hydrate`](crate::Hydrate).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dialog_capability::Did;
-use dialog_common::{ConditionalSend, ConditionalSync, Holds, held_key};
+use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Holds, held_key};
 
 use crate::NetworkAddress;
 
@@ -71,7 +72,12 @@ struct Registry {
     routing: Vec<(String, Arc<dyn Routing>)>,
     /// Routes lent for the length of one operation, newest last.
     lent: Vec<(u64, Did, Route)>,
+    /// The operations noting what remotes serve.
+    noting: Vec<(u64, Noted)>,
 }
+
+/// The blocks each remote served, by its site and the repository there.
+type Noted = Arc<Mutex<Vec<(NetworkAddress, Did, HashSet<Blake3Hash>)>>>;
 
 /// The routes an environment hydrates its subjects' blocks from.
 ///
@@ -101,7 +107,8 @@ fn key() -> &'static str {
     KEY.get_or_init(|| held_key::<Routes>(HELD))
 }
 
-/// Counts the routes lent, so each loan removes its own.
+/// Counts the routes lent and the operations noting, so each removes its
+/// own.
 static LOANS: AtomicU64 = AtomicU64::new(0);
 
 impl Routes {
@@ -160,6 +167,51 @@ impl Routes {
         Loan {
             routes: self.clone(),
             id,
+        }
+    }
+
+    /// Note the blocks remotes serve from now on, for as long as the
+    /// returned value lives: for an operation that asks a remote later
+    /// whether it holds a block, and need not when that remote served it
+    /// meanwhile.
+    pub fn note(&self) -> Served {
+        let id = LOANS.fetch_add(1, Ordering::Relaxed);
+        let noted = Noted::default();
+        self.lock().noting.push((id, noted.clone()));
+        Served {
+            routes: self.clone(),
+            id,
+            noted,
+        }
+    }
+
+    /// Say that `subject`'s repository at `address` served `block`: what a
+    /// hydration says once the remote answered it with the block. A block
+    /// found in a local store or a cache was served by no remote.
+    pub fn served(&self, address: &NetworkAddress, subject: &Did, block: &Blake3Hash) {
+        let noting: Vec<Noted> = {
+            let registry = self.lock();
+            registry
+                .noting
+                .iter()
+                .map(|(_, noted)| noted.clone())
+                .collect()
+        };
+        for noted in noting {
+            let mut noted = noted.lock().unwrap_or_else(|poison| poison.into_inner());
+            let known = noted
+                .iter_mut()
+                .find(|(at, of, _)| at == address && of == subject);
+            match known {
+                Some((_, _, blocks)) => {
+                    blocks.insert(block.clone());
+                }
+                None => noted.push((
+                    address.clone(),
+                    subject.clone(),
+                    HashSet::from([block.clone()]),
+                )),
+            }
         }
     }
 
@@ -233,6 +285,40 @@ impl Drop for Loan {
     }
 }
 
+/// The blocks remotes served since [`Routes::note`] made this, noted until
+/// it is dropped. It belongs to the operation that made it: nothing keeps
+/// what it noted afterwards.
+pub struct Served {
+    routes: Routes,
+    id: u64,
+    noted: Noted,
+}
+
+impl Served {
+    /// Whether `subject`'s repository at `address` served `block`.
+    pub fn by(&self, address: &NetworkAddress, subject: &Did, block: &Blake3Hash) -> bool {
+        let noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        noted
+            .iter()
+            .any(|(at, of, blocks)| at == address && of == subject && blocks.contains(block))
+    }
+}
+
+impl fmt::Debug for Served {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Served").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.routes.lock().noting.retain(|(id, _)| *id != self.id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -299,5 +385,37 @@ mod tests {
             !routes.fetches(&subject),
             "an unavailable route fetches nothing"
         );
+    }
+
+    /// An operation notes what remotes served while it runs, each remote's
+    /// apart, and nothing from before it or for an operation that ended.
+    #[dialog_common::test]
+    fn it_notes_what_each_remote_served_while_an_operation_runs() {
+        let site = |bucket: &str| {
+            NetworkAddress::from(
+                dialog_remote_s3::Address::builder("https://s3.us-east-1.amazonaws.com")
+                    .region("us-east-1")
+                    .bucket(bucket)
+                    .build()
+                    .expect("an address"),
+            )
+        };
+        let (one, other) = (site("one"), site("other"));
+        let (subject, another) = (did!("key:zRoutes"), did!("key:zOther"));
+        let [early, block] = [b"early", b"block"].map(|bytes| Blake3Hash::hash(bytes));
+        let routes = Routes::new();
+        routes.served(&one, &subject, &early);
+        let served = routes.note();
+        routes.served(&one, &subject, &block);
+
+        assert!(served.by(&one, &subject, &block));
+        assert!(!served.by(&one, &subject, &early), "served before");
+        assert!(!served.by(&other, &subject, &block), "another site");
+        assert!(!served.by(&one, &another, &block), "another repository");
+
+        let later = routes.note();
+        assert!(!later.by(&one, &subject, &block), "served to another");
+        drop(served);
+        assert_eq!(routes.lock().noting.len(), 1, "an ended one is forgotten");
     }
 }

@@ -748,7 +748,23 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
-        let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)?;
+        let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)
+            .map_err(|(at, error)| match error {
+            // A select's head of no subject reports nothing, whatever
+            // it reads: that is what is wrong with it, before what it
+            // elects.
+            Error::ElectsOne(form, ..)
+                if member.at.as_slice() == [Segment::Item(0)]
+                    && matches!(
+                        super::fact_parts(&member.form),
+                        Some((Some(Syntax::Blank), ..))
+                    ) =>
+            {
+                let said = format!("{form} is reported of no entity");
+                (at, Error::Refused(said))
+            }
+            error => (at, error),
+        })?;
         let fact = self.keys.borrow_mut().apart(&fact);
         super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
     }
