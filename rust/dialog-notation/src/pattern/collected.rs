@@ -46,7 +46,7 @@
 //! collected is refused again by the engine, for a rule that was never
 //! written in this notation (`dialog_query::CollectedError`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
@@ -485,6 +485,34 @@ impl Conclusion<'_> {
     }
 }
 
+/// The variables only a key that may be left out binds, with its
+/// pattern: `named` is what each premise that must hold names.
+fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<String, String> {
+    let mut optional: BTreeMap<String, String> = named
+        .clone()
+        .flat_map(|named| named.optional.iter().cloned())
+        .collect();
+    for name in named.flat_map(|named| &named.required) {
+        optional.remove(name);
+    }
+    optional
+}
+
+/// The variables of a rule about syntax that may hold nothing where the
+/// rule holds: those under `(option …)` that nothing else in `when`,
+/// what must hold, names.
+pub(crate) fn may_be_nothing<'a>(when: impl Iterator<Item = &'a Syntax>) -> BTreeSet<String> {
+    let mut walk = Premises::default();
+    let read: Vec<Named> = when
+        .map(|form| {
+            let mut named = Named::default();
+            walk.read(form, false, &mut named);
+            named
+        })
+        .collect();
+    unrequired(read.iter()).into_keys().collect()
+}
+
 /// Refuse a rule that uses a variable of `... PATTERN` for anything but
 /// writing it back under `...` in what it concludes, or that concludes a
 /// variable that may hold nothing: `when` are what must hold, `unless`
@@ -511,16 +539,10 @@ pub(crate) fn check<'a>(
     }
     // The engine refuses such a variable of a rule over data itself, and
     // reads an optional premise, which this does not.
-    let mut optional: BTreeMap<String, String> = BTreeMap::new();
-    if over == Over::Syntax {
-        let (must, _) = read.split_at(must);
-        optional.extend(must.iter().flat_map(|(_, named)| named.optional.clone()));
-        for (_, named) in must {
-            for name in &named.required {
-                optional.remove(name);
-            }
-        }
-    }
+    let optional = match over {
+        Over::Syntax => unrequired(read[..must].iter().map(|(_, named)| named)),
+        Over::Data => BTreeMap::new(),
+    };
     if walk.parts == 0 && optional.is_empty() {
         return Ok(());
     }

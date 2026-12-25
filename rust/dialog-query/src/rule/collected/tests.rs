@@ -10,6 +10,7 @@ use crate::concept::query::ConceptQuery;
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::rule::write::{Write, Writes};
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
     AttributeDescriptor, ConceptDescriptor, DeductiveRule, InductiveRule, ListPattern, MapPattern,
@@ -240,9 +241,7 @@ fn it_refuses_a_run_that_names_a_member_that_may_be_absent() {
     let may_be_absent = |name: Option<&str>| {
         Pattern::Term(Term::<Any>::Variable {
             name: name.map(Into::into),
-            descriptor: Any(Some(
-                crate::type_system::Type::from(crate::type_system::Primitive::ALL).optional(),
-            )),
+            descriptor: Any(Some(Kind::from(Primitive::ALL).optional())),
         })
     };
     let record = |second: Pattern| {

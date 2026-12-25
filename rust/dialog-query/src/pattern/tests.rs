@@ -21,6 +21,7 @@ use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::term::Buffered;
 use crate::the;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::{ConceptDescriptor, DeductiveRule, FormulaQuery, Parameters};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -2847,9 +2848,7 @@ fn it_takes_apart_a_record_missing_an_optional_member() {
 fn it_takes_apart_a_record_missing_an_optional_member_that_names_nothing() {
     let unnamed = Term::<Any>::Variable {
         name: None,
-        descriptor: Any(Some(
-            crate::type_system::Type::from(crate::type_system::Primitive::ALL).optional(),
-        )),
+        descriptor: Any(Some(Kind::from(Primitive::ALL).optional())),
     };
     let pattern = Pattern::Map(shape(&[
         ("label", var("label")),

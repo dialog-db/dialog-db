@@ -11,6 +11,7 @@ pub use crate::environment::Environment;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
+use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
 use crate::selective::Selective;
 use crate::term::Term;
@@ -402,9 +403,9 @@ pub enum TypeError {
 
     /// A rule reads what a run of a set pattern took of each member
     /// anywhere but under a run of a set in what it concludes: see
-    /// [`CollectedError`](crate::rule::collected::CollectedError).
+    /// [`CollectedError`].
     #[error(transparent)]
-    Collected(#[from] crate::rule::collected::CollectedError),
+    Collected(#[from] CollectedError),
 
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,

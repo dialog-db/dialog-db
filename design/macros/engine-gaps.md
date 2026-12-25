@@ -1534,7 +1534,8 @@ lowered.
    collects under `...` is nothing (and `... ?rest` alone is the empty
    collection), and every other variable of it is bound to nothing
    (`Binding::Nothing`). Nothing is no form, so `{:a (option ?x) :b ?x}`
-   does not fit `{:b 1}`, and a premise that reads `?x` does not hold. A
+   does not fit `{:b 1}`, and a premise that reads `?x` does not hold, so the
+   `unless` of one does, as in a rule over data. A
    conclusion that writes `?x`, where nothing that must hold names it as
    well, is refused where the rule is defined (`MayBeNothing`), which is
    what a rule over data does ("only an optional premise binds"). Before
@@ -1621,6 +1622,11 @@ piece:
 - **A set's part spread into the entries of a map**, `#{... (kv ?k ?v)}`
   to `{... {?k ?v}}`: the inversion writes it, the engine alone and a rule
   over data refuse it as not supported yet.
+- **A set of many alike variables linked in a chain or a ring**,
+  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation: past eight
+  or nine links the rule is refused where it is written, "too symmetric to
+  name canonically" (`TypeError::Unlabellable`), under every naming. It is
+  the limit premises of that shape already have.
 - **One variable for a set's rest and for another thing**, `?r #{... ?r}`:
   refused under both, though a form could fit it.
 - **`...` inside a pattern written after `...`**, `#{... [?a ... ?r]}`: the

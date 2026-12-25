@@ -1261,6 +1261,9 @@ impl Lowering {
             .when
             .iter()
             .any(|member| folded(&member.form).is_some());
+        // Those that hold nothing where the form leaves their key out.
+        let nothing =
+            crate::pattern::collected::may_be_nothing(rule.when.iter().map(|member| &member.form));
         // The patterns first: they say what each variable holds.
         for member in &rule.when {
             let Some((subject, value)) = form_premise(&member.form) else {
@@ -1323,8 +1326,10 @@ impl Lowering {
                 }
             }
             // A form fits a pattern in one way or in none, so no way is
-            // told from another.
-            let each = false;
+            // told from another. The way is kept where a part of it may
+            // be nothing: no fact says such a part, and the way still
+            // says that the form fits.
+            let each = kept.iter().any(|name| nothing.contains(name));
             let takes = kept
                 .iter()
                 .map(|name| match self.holds.get(name) {
@@ -1398,11 +1403,12 @@ impl Lowering {
                         .insert(name.clone(), (holder.clone(), said.part(at)));
                     continue;
                 }
-                reads.push(fact(
-                    &holder,
-                    &said.part(at),
-                    Syntax::Variable(name.clone()),
-                ));
+                let part = Syntax::Variable(name.clone());
+                let part = match nothing.contains(name) {
+                    true => phase::apply("option", vec![part]),
+                    false => part,
+                };
+                reads.push(fact(&holder, &said.part(at), part));
             }
             for read in reads {
                 premises.push(match folds {
