@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Taking a composite apart costs no copy for each name of a scalar
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
 
 To bind the rest of a map or a list (`...?rest`), to build a value around one,
 to hash a composite, to compare two and to derive its reference each took the
