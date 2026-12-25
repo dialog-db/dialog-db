@@ -706,10 +706,20 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
                     let identity: Verifier = home.to_string().parse().map_err(|_| {
                         PeerError::Home(format!("the home {home} names no public key"))
                     })?;
-                    at.create(Credential::from(identity))
+                    let created = at
+                        .clone()
+                        .create(Credential::from(identity))
                         .perform(&self.storage)
-                        .await
-                        .map_err(|error| PeerError::Open(error.to_string()))?
+                        .await;
+                    match created {
+                        // Another start of this peer, in another process or
+                        // tab, was quicker: the home is the one it made.
+                        Err(storage_fx::StorageError::AlreadyExists(_)) => {
+                            at.load().perform(&self.storage).await
+                        }
+                        created => created,
+                    }
+                    .map_err(|error| PeerError::Open(error.to_string()))?
                 }
                 Err(error) => return Err(PeerError::Open(error.to_string())),
             };
