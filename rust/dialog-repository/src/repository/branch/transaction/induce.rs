@@ -134,7 +134,7 @@ use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
 use std::sync::LazyLock;
-use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
+use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
@@ -529,14 +529,7 @@ where
         // cell; over no stack, `session:` is the branch's session
         // overlay, read the same way (see [`Composite::absorb`]); a layer
         // it does not hold reads them as a staged layer.
-        let written = Staged::from(changes.clone());
-        let mut layered = composite.clone();
-        let mut shares: Vec<Staged> = Vec::new();
-        for (layer, share) in written.shares() {
-            if !layered.absorb(layer, share, Moment::PENDING) {
-                shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
-            }
-        }
+        let (written, layered, shares) = staged(composite, changes);
         let landing = shares.len();
         let mut control = transient_overlay.clone();
         let transient_shares = control.take_shares();
@@ -2066,6 +2059,133 @@ fn planning(rule: &InductiveRule, what: &str, error: impl Display) -> String {
         "rule {} was set aside in {what}, which did not plan: {error}",
         rule.this()
     )
+}
+
+/// `composite` with what `changes` writes, as a round reads it: the writes
+/// in the primary, the composite with those of the memory layers it holds
+/// applied, and the writes in every other layer.
+fn staged(composite: &Composite, changes: &Changes) -> (Staged, Composite, Vec<Staged>) {
+    let written = Staged::from(changes.clone());
+    let mut layered = composite.clone();
+    let mut shares: Vec<Staged> = Vec::new();
+    for (layer, share) in written.shares() {
+        if !layered.absorb(layer, share, Moment::PENDING) {
+            shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
+        }
+    }
+    (written, layered, shares)
+}
+
+/// What a firing emits, kept from everything.
+#[derive(Default)]
+struct Scratch {
+    novelty: Changes,
+    held_claims: Changes,
+    transients: Changes,
+    aside: Vec<String>,
+}
+
+impl Scratch {
+    fn emits<'e>(&'e mut self, rule: &'e Entity) -> Emits<'e> {
+        Emits {
+            rule,
+            novelty: &mut self.novelty,
+            held_claims: &mut self.held_claims,
+            transients: &mut self.transients,
+            judge: Judge { held: None },
+            aside: &mut self.aside,
+        }
+    }
+}
+
+/// Make the reads the first round makes for the effects that `arrived`, what
+/// came into each layer, wakes beside `changes`, and drop what they find: the
+/// round then finds them held. The effects are fired as the round fires them,
+/// into nothing.
+async fn foresee<Env: RuleEnv>(
+    dispatch: &Dispatch<'_>,
+    composite: &Composite,
+    changes: &Changes,
+    arrived: Vec<(Entity, Vec<Instruction>)>,
+    env: &Env,
+) -> Result<(), CommitError> {
+    let mut stimulus = Stimulus::default();
+    stimulus.land(changes.clone().into_instructions());
+    stimulus.land_layered(changes);
+    let from = stimulus.rows.len();
+    for (layer, rows) in arrived {
+        stimulus.land_in(layer, rows);
+    }
+    let arrived = from..stimulus.rows.len();
+    let rows = stimulus.rows.iter().filter_map(|row| match row {
+        Instruction::Assert(fact, _) => Some(fact.clone()),
+        Instruction::Retract(_) => None,
+    });
+    let rows: Vec<Fact> = rows.collect();
+
+    let overlay = OverlayTriggers::scan(changes);
+    let relations = rows.iter().map(|row| Reach::Relation(row.the.clone()));
+    let mut touched: BTreeSet<Reach> = relations.collect();
+    let mut derived = BTreeSet::new();
+    dispatch
+        .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
+        .await?;
+    let probes = touched.iter().flat_map(Reach::probes);
+    let woken = dispatch.rules(Watch::On, probes, &overlay, env).await?;
+    if woken.is_empty() {
+        return Ok(());
+    }
+    let (written, layered, shares) = staged(composite, changes);
+    let view = QueryEnv::over(layered, Ephemeral::default(), env)
+        .with_layers(once(written).chain(shares).collect())
+        .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
+    let fired = woken.iter().map(async |(entity, named)| {
+        let Some(rule) = dispatch.load(entity, named, &overlay, env).await? else {
+            return Ok(());
+        };
+        let Some(trigger) = Trigger::of(&rule).filter(|trigger| trigger.wakes(&rows, &derived))
+        else {
+            return Ok(());
+        };
+        // Each entity's rows apart, so none waits for another's.
+        let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();
+        let full = trigger.in_full(&premise_reach(&rule).direct, &derived);
+        if !full {
+            for row in trigger.rows(&stimulus) {
+                seeds.entry(row.of.clone()).or_default().push(row);
+            }
+        }
+        let seeded = seeds.values().map(async |rows| {
+            let mut scratch = Scratch::default();
+            fire_seeded(&rule, false, rows, &view, &mut scratch.emits(entity)).await
+        });
+        together(seeded).await?;
+        if !full {
+            return Ok(());
+        }
+        let before = trigger
+            .derived(&derived)
+            .then(|| arrivals_undone(&view, composite, stimulus.placed(&arrived), &[]));
+        let before = before.as_ref();
+        let aside = &mut Vec::new();
+        let matches = triggered_matches(&rule, &trigger, &stimulus, &view, before, aside);
+        // Each match apart too: what one writes is read beside another's.
+        let emitted = Box::pin(matches).await?.into_iter().map(async |matched| {
+            let mut scratch = Scratch::default();
+            emit_matches(
+                &rule,
+                false,
+                vec![matched],
+                &view,
+                &mut scratch.emits(entity),
+            )
+            .await
+        });
+        together(emitted).await?;
+        Ok(())
+    });
+    together(fired).await?;
+    Ok(())
 }
 
 /// Evaluate one rule's body against the frozen round view and emit its

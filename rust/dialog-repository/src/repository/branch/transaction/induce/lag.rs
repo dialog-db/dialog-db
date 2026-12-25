@@ -19,22 +19,23 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::Edition;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, State, Value,
+    Cardinality, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey, Fact,
+    Instruction, Key, KeyViewConstruct, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
-use futures_util::TryStreamExt as _;
 use futures_util::future::{join, join_all, try_join, try_join_all};
+use futures_util::{TryStreamExt as _, poll};
 
-use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, induction_ignores};
+use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
 use crate::placement::{
     Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
 };
@@ -42,6 +43,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
+use crate::repository::branch::session::Composite;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr};
 use crate::stack::durable::{
@@ -743,7 +745,33 @@ async fn layers<'a, Env: RuleEnv>(
             landing(changes, &head.tree, archive, store).await;
         }
     };
-    let (received, ()) = Box::pin(join(try_join_all(received), landing)).await;
+    let received = {
+        let mut received = Box::pin(join(try_join_all(received), landing));
+        match poll!(&mut received) {
+            // Where the difference is held, so is the most of what the
+            // firing reads.
+            Poll::Ready((received, ())) => received,
+            Poll::Pending if std::env::var("NOAHEAD").is_ok() => received.await.0,
+            Poll::Pending => {
+                let ahead = ahead(&reading, &rules, composite, changes, archive, env);
+                // What fails there is left to the firing, which reads it.
+                let ((received, ()), foreseen) = Box::pin(join(received, ahead)).await;
+                let foreseen = foreseen.unwrap_or_default();
+                if let Ok(received) = &received {
+                    let received = reading.iter().zip(received);
+                    let rest = received.filter_map(|(moved, received)| {
+                        let (rows, ..) = received.as_ref()?;
+                        Some((moved.durable.layer.clone(), rows))
+                    });
+                    let rest = beyond(rest, &foreseen);
+                    if !rest.is_empty() {
+                        let _ = Box::pin(foresee(&rules, composite, changes, rest, env)).await;
+                    }
+                }
+                received
+            }
+        }
+    };
     for (moved, received) in reading.into_iter().zip(received?) {
         let caught_up = received.is_some();
         if !caught_up {
@@ -762,6 +790,94 @@ async fn layers<'a, Env: RuleEnv>(
     arrivals.owing.extend(owing);
     arrivals.rules = arrivals.beside.is_empty().then_some(rules);
     Ok(arrivals)
+}
+
+/// Read what the firings of what `reading` received read, beside the
+/// difference that says what it received.
+///
+/// Rows that arrived lie in the buffers of a layer's new root until a flush
+/// pushes them down, and the root is held by now. So the rows are known
+/// before the difference is read, and with them the rules they wake: those
+/// are evaluated over them, and the firing then finds what it reads held. A
+/// row the tree before held too arrived earlier, and none is taken where
+/// that tree's root is not held.
+async fn ahead<Env: RuleEnv>(
+    reading: &[Moved<'_>],
+    rules: &Dispatch<'_>,
+    composite: &Composite,
+    changes: &Changes,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<Vec<Landed>, CommitError> {
+    let store = erased(env);
+    let buffered = async |tree: &TreeReference| {
+        let subject = Subject::from(archive.subject().clone());
+        let tree = Index::at(subject, NodeHash::from(*tree.hash()));
+        tree.root_buffered(&store).await
+    };
+    let mut arrived = Vec::new();
+    'layers: for moved in reading {
+        let mut keys = BTreeSet::new();
+        for claim in claims(moved.durable) {
+            keys.extend(buffered(&claim.tree).await?.into_iter().flatten());
+        }
+        for tree in moved.ran.over() {
+            let Some(held) = buffered(tree).await? else {
+                continue 'layers;
+            };
+            for key in held {
+                keys.remove(&key);
+            }
+        }
+        let keys = keys.into_iter().map(Key::from);
+        let keys = keys.filter(|key| key.tag() == ENTITY_KEY_TAG);
+        let rows = keys.filter_map(|key| Fact::from_key_datum(&key, &Datum::default()).ok());
+        let rows = rows.filter(|row| !induction_ignores(&row.the.to_string()));
+        let rows: Vec<_> = rows
+            .map(|row| Instruction::Assert(row, Cardinality::Many))
+            .collect();
+        if !rows.is_empty() {
+            arrived.push((moved.durable.layer.clone(), rows));
+        }
+    }
+    if !arrived.is_empty() {
+        foresee(rules, composite, changes, arrived.clone(), env).await?;
+    }
+    Ok(arrived)
+}
+
+/// What came into one layer.
+type Landed = (Entity, Vec<Instruction>);
+
+/// How many facts that `foreseen` lacks [`beyond`] takes.
+const BEYOND: usize = 1024;
+
+/// The facts of `received` that `foreseen` lacks, as those had left the
+/// buffers of the root: the first [`BEYOND`] of them.
+fn beyond<'r>(
+    received: impl Iterator<Item = (Entity, &'r Vec<Instruction>)>,
+    foreseen: &[Landed],
+) -> Vec<Landed> {
+    let mut left = BEYOND;
+    let mut beyond = Vec::new();
+    for (layer, rows) in received {
+        let seen = foreseen.iter().filter(|(seen, _)| *seen == layer);
+        let seen = seen.flat_map(|(_, rows)| rows).filter_map(|row| match row {
+            Instruction::Assert(fact, _) => Some(identity(fact)),
+            Instruction::Retract(_) => None,
+        });
+        let seen: BTreeSet<_> = seen.collect();
+        let rest = rows.iter().filter(|row| match row {
+            Instruction::Assert(fact, _) => !seen.contains(&identity(fact)),
+            Instruction::Retract(_) => false,
+        });
+        let rest: Vec<_> = rest.take(left).cloned().collect();
+        left -= rest.len();
+        if !rest.is_empty() {
+            beyond.push((layer, rest));
+        }
+    }
+    beyond
 }
 
 /// How many cells [`landing`] reads ahead.

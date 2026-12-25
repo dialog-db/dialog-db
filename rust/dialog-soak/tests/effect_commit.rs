@@ -106,7 +106,13 @@ fn layered(layers: usize, the: &str, documents: Range<usize>, is: &str) -> Resul
                 format!("memory:layer-{layer}").parse()?,
                 the.parse()?,
                 format!("doc:{at}").parse()?,
-                Value::String(format!("{is} {at:0>200}")),
+                Value::String(
+                    if ZS.load(std::sync::atomic::Ordering::SeqCst) && is == "pulled" {
+                        format!("{is} {at}")
+                    } else {
+                        format!("{is} {at:0>200}")
+                    },
+                ),
                 Cardinality::One,
             );
         }
@@ -391,7 +397,12 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         stack.assert(own).perform(&session).await?;
         site.upstream.refresh(&site.operator).await?;
         let stack = site.upstream.stack().perform(&site.operator).await?;
-        let write = layered(stored.layers, the, PULLED..PULLED + 1, "pulled")?;
+        let write = layered(
+            stored.layers,
+            the,
+            PULLED..PULLED + ZN.load(std::sync::atomic::Ordering::SeqCst),
+            "pulled",
+        )?;
         stack.assert(write).perform(&site.operator).await?;
         stack
             .sync(Download::MinimalRanges)
@@ -785,5 +796,60 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
         }
     }
     assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}
+
+static ZN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static ZS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tokio::test(start_paused = true)]
+async fn zz_pulled() -> Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let list = |name: &str, or: &str| -> Vec<usize> {
+        std::env::var(name)
+            .unwrap_or(or.into())
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect()
+    };
+    for layers in list("ZL", "1,3,10") {
+        for (kind, trigger, the) in [
+            ("none", "doc/title", "doc/body"),
+            ("stored", "doc/title", "doc/title"),
+            ("derived", "doc/label", "doc/title"),
+        ] {
+            for alone in [false, true] {
+                for short in [true, false] {
+                    if kind != "stored" && !short {
+                        continue;
+                    }
+                    for n in list("ZNS", "1") {
+                        ZN.store(n, SeqCst);
+                        ZS.store(short, SeqCst);
+                        let stored = Stored {
+                            effects: 1,
+                            trigger,
+                            head: None,
+                            layers,
+                            titled: DOCUMENTS,
+                            rules: 1,
+                            marked: 0,
+                        };
+                        let commit = if alone {
+                            Commit::AloneAfterLayerPull(the, APART)
+                        } else {
+                            Commit::KindsAfterLayerPull(the, APART)
+                        };
+                        let began = std::time::Instant::now();
+                        let c = cost(900 + n, stored, commit, false).await?;
+                        println!(
+                            "ZP {layers} {kind} alone={alone} short={short} n={n}: {}+{} trips {}+{} blocks",
+                            c[0].0, c[1].0, c[0].1, c[1].1
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
