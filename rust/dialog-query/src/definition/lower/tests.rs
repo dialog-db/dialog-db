@@ -63,7 +63,7 @@ fn it_lowers_the_effect_of_the_guide() {
     let form = definition(
         "(induce
            {:when   #{(:channel claim/one
-                        {:the :demo.grocery/toggle :of _ :is {:item (entity ?0)}})
+                        {:the :demo.grocery/toggle :of _ :is {:item (entity ?0) ... _}})
                       (:memory claim/one
                         {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
                       (?1 boolean/not ?2)}
@@ -517,9 +517,10 @@ async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A record read takes one that holds more, and a quoted one is the value.
+/// A record read is its entries alone, as a quoted one is, and takes one that
+/// holds more where it says so.
 #[dialog_common::test]
-async fn it_reads_a_record_that_holds_more() -> anyhow::Result<()> {
+async fn it_reads_a_record_that_holds_more_where_it_says_so() -> anyhow::Result<()> {
     let facts = [value("{:k 1}"), value("{:k 1 :m 2}")];
     let reading = |is: &str| {
         concluding(
@@ -527,7 +528,9 @@ async fn it_reads_a_record_that_holds_more() -> anyhow::Result<()> {
             "true",
         )
     };
-    assert_eq!(answers(&reading("{:k 1}"), &facts).await?.len(), 2);
+    assert_eq!(answers(&reading("{:k 1 ... _}"), &facts).await?.len(), 2);
+    assert_eq!(answers(&reading("{:k _}"), &facts).await?.len(), 1);
+    assert_eq!(answers(&reading("{:k 1}"), &facts).await?.len(), 1);
     assert_eq!(answers(&reading("'{:k 1}"), &facts).await?.len(), 1);
     Ok(())
 }

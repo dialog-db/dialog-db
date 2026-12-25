@@ -12,7 +12,6 @@
 //!   and not as the value it is stored as.
 //! - `(text ?0)` where only a term can stand is that term and a premise of its
 //!   type.
-//! - A record a fact is read through takes a record that holds more.
 //! - An `unless` that reads by key or takes a value apart asks of a concept of
 //!   that one relation, as it is of one premise.
 //!
@@ -592,7 +591,7 @@ impl Body {
             pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
             optional,
             of: entity(&fact.of)?,
-            is: pattern(is, true)?,
+            is: pattern(is)?,
             key,
             cause: EngineTerm::blank(),
             layer,
@@ -891,12 +890,12 @@ impl Body {
     }
 
     /// `shape` where the engine takes one: a term, or a record, a tuple or a
-    /// list. In an `unless` a record takes one that holds more, as a read does.
+    /// list.
     fn side(&mut self, shape: &Shape) -> Result<Pattern, LowerError> {
         match shape {
             Shape::Term(term) => self.term(term).map(Pattern::from),
             Shape::Optional(_) => misplaced(Place::Optional, shape),
-            shape => pattern(shape, self.negated).map(settled),
+            shape => pattern(shape).map(settled),
         }
     }
 
@@ -1007,7 +1006,7 @@ impl Body {
                 blank => return misplaced(Place::Written, blank),
             },
             shape => {
-                let pattern = pattern(shape, false)?;
+                let pattern = pattern(shape)?;
                 if pattern.has_blank() {
                     return misplaced(Place::Written, shape);
                 }
@@ -1109,7 +1108,7 @@ fn one_of_concept(
         Shape::Term(Term::Blank {
             kind: Some(Said::Type(word)),
         }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
-        is => (None, pattern(is, true)?),
+        is => (None, pattern(is)?),
     };
     let mut terms = Parameters::new();
     terms.insert("this".into(), of.into());
@@ -1227,14 +1226,14 @@ fn settled(pattern: Pattern) -> Pattern {
     }
 }
 
-/// `shape` as the engine takes a value apart by it or makes one of it. Where
-/// `open`, a record that says no rest takes one that holds more.
-fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
+/// `shape` as the engine takes a value apart by it or makes one of it. A
+/// record that says no rest is its entries alone, as a tuple is its items.
+fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
     let sequence = |items: &Items, make: fn(Vec<Pattern>) -> ListPattern| {
         let first = items
             .first
             .iter()
-            .map(|item| pattern(item, open))
+            .map(|item| pattern(item))
             .collect::<Result<Vec<_>, _>>()?;
         let list = make(first);
         Ok::<Pattern, LowerError>(
@@ -1251,12 +1250,11 @@ fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
             let map = MapPattern::new(
                 entries
                     .iter()
-                    .map(|(key, held)| Ok((key.clone(), pattern(held, open)?)))
+                    .map(|(key, held)| Ok((key.clone(), pattern(held)?)))
                     .collect::<Result<Vec<_>, LowerError>>()?,
             )?;
             match run {
                 Some(run) => map.with_rest(rest(run)?),
-                None if open => map.with_rest(EngineTerm::blank()),
                 None => map,
             }
             .into()

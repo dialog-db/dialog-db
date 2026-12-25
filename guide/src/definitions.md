@@ -161,7 +161,7 @@ First the layer the fact is in. Then how its values are picked: `claim/one` wher
 ```clj
 (induce
   {:when   #{(:channel claim/one
-               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item)}})
+               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
              (:memory claim/one
                {:the :demo.grocery/done :of ?item :is (boolean ?done)})
              (?done boolean/not ?flipped)}
@@ -186,7 +186,7 @@ Two people can write the same rule with different variable names, or with the pr
 ; induce:1:‹hash of this form›
 (induce
   {:when   #{(:channel claim/one
-               {:the :demo.grocery/toggle :of _ :is {:item (entity ?0)}})
+               {:the :demo.grocery/toggle :of _ :is {:item (entity ?0) ... _}})
              (:memory claim/one
                {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
              (?1 boolean/not ?2)}
