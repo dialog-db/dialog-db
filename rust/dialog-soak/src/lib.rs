@@ -43,6 +43,7 @@
 pub mod catchup;
 pub mod commit;
 pub mod compare;
+pub mod documents;
 pub mod join;
 pub mod layers;
 pub mod merge;

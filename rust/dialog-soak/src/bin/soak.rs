@@ -59,7 +59,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RunArgs {
-    /// Scenario: join, catchup, writer, merge, layers or commit.
+    /// Scenario: join, catchup, writer, merge, layers, commit or documents.
     #[arg(long, default_value = "join")]
     scenario: Kind,
 
@@ -132,7 +132,7 @@ struct SweepArgs {
     #[arg(long, default_value_t = 3)]
     repeats: usize,
 
-    /// Scenarios to sweep: join, catchup, writer, merge, layers, commit.
+    /// Scenarios to sweep: join, catchup, writer, merge, layers, commit, documents.
     #[arg(long, value_delimiter = ',', default_values_t = Kind::ALL)]
     scenarios: Vec<Kind>,
 

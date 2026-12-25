@@ -104,9 +104,17 @@ and repeatable.
   `commit-new-n#t`, the round trips over each. What the facts of a commit
   read does not depend on one another, so the round trips follow the
   height of the tree and not the number of facts.
+- **documents** (`src/documents.rs`): a replica that holds only the root of
+  a stack of 1,000 documents joins the title of each, the layer it is shared
+  with and its note in that layer, over one layer and over three: all of
+  them (`all-n`), or the fifth of them that is open (`open-n`), and the same
+  where each is shared with all three layers (`all-3-every`). Each fetches
+  on demand and once ahead (`all-n-ahead`), over four trees. The planner
+  estimates the premises of a join, which a relation read alone does not
+  need, so what this costs does not show in `layers`.
 
-`merge`, `layers` and `commit` run on `none` alone: they exist for the
-chain, which no link model changes.
+`merge`, `layers`, `commit` and `documents` run on `none` alone: they exist
+for the chain, which no link model changes.
 
 Each module's docs state what its phases read and write against the
 code paths that serve them.
@@ -130,7 +138,8 @@ DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobil
 
 The join, catch-up and writer scenarios seed the same space
 (`--entities`, `--commits`, `--members`) before their measured phases;
-`merge`, `layers` and `commit` make spaces of their own and take none of the three.
+`merge`, `layers`, `commit` and `documents` make spaces of their own and take
+none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
 (a 4G-ish link: 80 ms RTT, 120 ms redeem, 20 Mbit/s), `browser` (the
@@ -150,8 +159,8 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit`)
-over every profile (`merge`, `layers` and `commit` over `none` alone), each
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents`)
+over every profile (`merge`, `layers`, `commit` and `documents` over `none` alone), each
 configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
 and on `none` the same requests, bytes, duplicates, blob opens and chain in
 every phase) or the sweep fails: something the seed does not reach moved the

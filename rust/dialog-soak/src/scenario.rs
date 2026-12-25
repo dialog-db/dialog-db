@@ -50,26 +50,31 @@ pub enum Kind {
     /// A cold replica writes to facts all over a space in one commit
     /// ([`crate::commit`]).
     Commit,
+    /// A cold replica joins three relations over a stack
+    /// ([`crate::documents`]).
+    Documents,
 }
 
 impl Kind {
     /// Every scenario, in sweep order.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Join,
         Kind::CatchUp,
         Kind::Writer,
         Kind::Merge,
         Kind::Layers,
         Kind::Commit,
+        Kind::Documents,
     ];
 
     /// Whether the scenario runs over shaped links too. The merge, the
-    /// layers and the commit exist for their exact chains, which the unshaped
-    /// profile counts; a sweep over a shaped one would have no baseline to gate.
+    /// layers, the commit and the documents exist for their exact chains,
+    /// which the unshaped profile counts; a sweep over a shaped one would have
+    /// no baseline to gate.
     pub fn shaped(&self) -> bool {
         match self {
             Kind::Join | Kind::CatchUp | Kind::Writer => true,
-            Kind::Merge | Kind::Layers | Kind::Commit => false,
+            Kind::Merge | Kind::Layers | Kind::Commit | Kind::Documents => false,
         }
     }
 
@@ -82,6 +87,7 @@ impl Kind {
             Kind::Merge => "merge",
             Kind::Layers => "layers",
             Kind::Commit => "commit",
+            Kind::Documents => "documents",
         }
     }
 }
@@ -95,7 +101,7 @@ impl FromStr for Kind {
             .find(|kind| kind.label() == name)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers or commit)"
+                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit or documents)"
                 )
             })
     }
@@ -589,6 +595,7 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
         Kind::Merge => crate::merge::phases(&scenario, &mut phases).await,
         Kind::Layers => crate::layers::phases(&scenario, &mut phases).await,
         Kind::Commit => crate::commit::phases(&scenario, &mut phases).await,
+        Kind::Documents => crate::documents::phases(&scenario, &mut phases).await,
     };
     unlink();
     let space = outcome?;
