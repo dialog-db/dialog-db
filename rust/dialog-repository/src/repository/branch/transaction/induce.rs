@@ -191,8 +191,9 @@ struct Pass {
     arrived: Range<usize>,
     /// The installs that left with it, as [`Arrivals::dated`].
     dated: Vec<Install>,
-    /// The rules an upgrade moved, which this pass runs over what came since
-    /// they last ran: their own rows install nothing anew.
+    /// The rules an upgrade moved that this pass runs: in a turn, over what
+    /// came since they last ran, or with the others, where they ran here
+    /// before. Their own rows install nothing anew.
     moved: BTreeSet<Entity>,
 }
 
@@ -361,6 +362,7 @@ where
         beside,
         rules,
         turns,
+        settled,
         mut owing,
         dated,
     } = {
@@ -434,7 +436,7 @@ where
         stimulus,
         arrived,
         dated,
-        moved: BTreeSet::new(),
+        moved: settled,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
         return Ok((induced, ticks, 0, aside, asserted, owing));

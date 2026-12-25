@@ -721,6 +721,191 @@ async fn derived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// The smallest order that fired a rule twice: a peer on the earlier release
+/// installs the rule again after the upgrade, and the upgrade runs again.
+async fn again_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (rule, the, is) in [
+        (labels()?, "out/label", text("Edited")),
+        (counts()?, "user/visits", natural(1)),
+        (forgets()?, "user/nick", text("back")),
+    ] {
+        for together in [false, true] {
+            let (main, other) = both(session, peer, &rule, the, &is).await?;
+            commits(&main, session, "opened").await?;
+            upgrades(&main, session, &rule).await?;
+            writes(&main, session, "user/name", "id:dan", text("Dan")).await?;
+            arrived(&main, session, &[(the, "id:dan", is.clone())]).await?;
+            if !together {
+                pulls(session, &main, &other, "the moved rule alone").await?;
+                arrived(&other, session, &[(the, "id:dan", is.clone())]).await?;
+                commits(&other, session, "edited there").await?;
+            }
+            stored(&main, session, &rule, &[]).await?;
+            // One pull brings the old body, with the moved rule or without.
+            pulls(session, &main, &other, "the old rule came back").await?;
+            for branch in [&main, &other] {
+                upgrades(branch, session, &rule).await?;
+                commits(branch, session, "after").await?;
+                assert_eq!(
+                    values(branch, session, the, "id:ann").await?,
+                    vec![is.clone()],
+                    "{the}, together: {together}: met before the upgrade"
+                );
+            }
+            for branch in [Some(&main), (!together).then_some(&other)]
+                .into_iter()
+                .flatten()
+            {
+                assert_eq!(
+                    values(branch, session, the, "id:dan").await?,
+                    vec![is.clone()],
+                    "{the}, together: {together}: met after it"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Three replicas an earlier release wrote, in `orders` random orders of what
+/// a fleet that upgrades one device at a time does: a name written, a pull
+/// from another, the old rule installed again, an upgrade, a commit. On each
+/// replica every name fires the rule once, and one the earlier release had
+/// fired it for, never.
+async fn orders_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    orders: u64,
+) -> Result<()> {
+    const MARK: &str = "not fired";
+    let rule = labels()?;
+    for order in 1..=orders {
+        let mut state = order.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut pick = |among: usize| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % among
+        };
+        let repo = test_repo(session, peer).await;
+        let mut replicas = Vec::new();
+        for name in ["one", "two", "three"] {
+            replicas.push(repo.branch(name).open().perform(session).await?);
+        }
+        stored(
+            &replicas[0],
+            session,
+            &rule,
+            &[("user/name", "id:n0", text("n0"))],
+        )
+        .await?;
+        for at in 1..replicas.len() {
+            pulls(session, &replicas[0], &replicas[at], "held").await?;
+        }
+        commits(&replicas[0], session, "held").await?;
+        let mut names = vec!["n0".to_string()];
+        let mut fired = vec![vec![0]; replicas.len()];
+        let mut said = Vec::new();
+        for step in 0..26 {
+            // It ends with each upgraded, and holding what the others wrote.
+            let (at, does) = match step {
+                0..16 => (pick(3), pick(5)),
+                16..19 => (step - 16, 3),
+                19..22 => (step - 19, 5),
+                _ => (step % 3, 4),
+            };
+            let branch = &replicas[at];
+            let from = (at + 1 + pick(2)) % 3;
+            said.push((at, does, from));
+            match does {
+                0 => {
+                    let name = format!("n{}", names.len());
+                    let of = format!("id:{name}");
+                    arrived(branch, session, &[("user/name", &of, text(&name))]).await?;
+                    names.push(name);
+                    fired.iter_mut().for_each(|fired| fired.push(0));
+                }
+                1 | 5 => {
+                    let others = [from, 3 - at - from];
+                    for from in others.into_iter().take(if does == 5 { 2 } else { 1 }) {
+                        branch
+                            .pull(Download::MinimalRanges)
+                            .from(&replicas[from])
+                            .perform(session)
+                            .await?;
+                        branch.refresh(session).await?;
+                    }
+                }
+                2 => stored(branch, session, &rule, &[]).await?,
+                _ => {}
+            }
+            // What the next commit fires is told by the label it leaves.
+            let ofs: Vec<String> = names.iter().map(|name| format!("id:{name}")).collect();
+            let marks: Vec<_> = ofs
+                .iter()
+                .map(|of| ("out/label", of.as_str(), text(MARK)))
+                .collect();
+            arrived(branch, session, &marks).await?;
+            match does {
+                3 => {
+                    branch.upgrade_rules().perform(session).await?;
+                    branch.refresh(session).await?;
+                }
+                4 | 5 => commits(branch, session, &format!("step {step}")).await?,
+                _ => continue,
+            }
+            for (name, (of, fired)) in names.iter().zip(ofs.iter().zip(&mut fired[at])) {
+                if values(branch, session, "out/label", of).await? != [text(MARK)] {
+                    *fired += 1;
+                }
+                let most = usize::from(name != "n0");
+                assert!(*fired <= most, "order {order}, {name} on {at}: {said:?}");
+            }
+        }
+        for (at, branch) in replicas.iter().enumerate() {
+            for (name, fired) in names.iter().zip(&fired[at]) {
+                let of = format!("id:{name}");
+                let holds = !values(branch, session, "user/name", &of).await?.is_empty();
+                let once = usize::from(name != "n0" && holds);
+                assert_eq!(*fired, once, "order {order}, {name} on {at}: {said:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_an_older_peer_installed_again_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(again_scenario(&session, &peer)).await
+}
+
+/// The filesystem provider is native only: the volatile test above covers the
+/// web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_an_older_peer_installed_again_on_a_filesystem_branch() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(directory.path()).await?;
+    Box::pin(again_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_once_in_any_order_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(orders_scenario(&session, &peer, 40)).await
+}
+
+/// The filesystem provider is native only: the volatile test above covers the
+/// web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_once_in_any_order_on_a_filesystem_branch() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(directory.path()).await?;
+    Box::pin(orders_scenario(&session, &peer, 10)).await
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
