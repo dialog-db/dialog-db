@@ -60,6 +60,12 @@ and not in another.
 - **Rules** of 0.5.0 move with every other rule, by `Branch::upgrade_rules`,
   and nothing more is to be run. One that joined or compared through
   `float:32` does so by the number stored.
+  It is moved, and not set aside as a rule this release cannot read is, so
+  one of `float:32` may answer other rows than it did. The upgrade names
+  each in the new `RulesUpgraded::sized_floats`, beside `ordered_layers`, for
+  a person to look at. One that a peer of
+  0.5.0 writes after the upgrade answers nothing, and `dialog.rule/invalid`
+  lists it, until `Branch::upgrade_rules` is run again.
 - An attribute declared `float:64` has the identity of one declared `float:`.
   To find a concept by the identity 0.5.0 gave it, where a field was sized,
   use `concept_identity_v1_of` with the sizes, `SizedFloats`.
