@@ -2244,9 +2244,9 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
     );
     // The comparison tells rules apart: the same text with one fact of
     // one `induce` written otherwise compiles to other steps.
-    let mut another = Analyzer::new()?;
+    let another = Analyzer::new()?;
     let other = check(
-        &mut another,
+        &another,
         &by_hand.replace(
             ":retract #{(?i :item/tag* ?a)}",
             ":retract #{(?i :item/tag* ?b)}",
