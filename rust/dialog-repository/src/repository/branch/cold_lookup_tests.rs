@@ -49,7 +49,7 @@ const HELD: usize = 40;
 const TRIPS: usize = 5;
 
 /// The same for the commit whose effect reads them.
-const COMMIT_TRIPS: usize = 7;
+const COMMIT_TRIPS: usize = 6;
 
 /// The round trips of an `unless` asked of 44 rows in three layers, each
 /// holding a relation of 600 that the `unless` reads. Counted as one

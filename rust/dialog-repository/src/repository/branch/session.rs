@@ -83,7 +83,7 @@ use crate::rules::{
     SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
     derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
     head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr, source_bodies,
-    source_selector,
+    source_selector, sources_of, stored_source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3101,6 +3101,18 @@ impl<'a> QueryEnv<'a> {
             .collect())
     }
 
+    /// What `source` stores under `dialog.rule/source` of `rule`.
+    async fn stored_sources(
+        &self,
+        source: &Source,
+        rule: &Entity,
+    ) -> Result<Vec<Fact>, DialogCorpusError> {
+        let facts = self
+            .select_tree(source, stored_source_selector(rule))
+            .await?;
+        Ok(sources_of(rule, facts))
+    }
+
     /// The rows of `source` that `selector` names, read whole: every read
     /// of the rules a line holds. One that fails is judged where a reader
     /// goes on without what is not held ([`noting_unheld`](Self::noting_unheld)),
@@ -3448,7 +3460,7 @@ impl<'a> QueryEnv<'a> {
         let rules = try_join_all(rule_entities.into_iter().map(
             |(rule_entity, installed)| async move {
                 let source_claims = self
-                    .select_tree(source, source_selector(&rule_entity))
+                    .stored_sources(source, &rule_entity)
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
                 Ok::<_, EvaluationError>(
@@ -5177,7 +5189,8 @@ impl<'a> QueryEnv<'a> {
         rule: &Entity,
     ) -> Result<Vec<BTreeSet<String>>, EvaluationError> {
         let mut held: Vec<BTreeSet<String>> = Vec::new();
-        for fact in self.held_facts(source_selector(rule)).await? {
+        let bodies = self.held_facts(stored_source_selector(rule)).await?;
+        for fact in sources_of(rule, bodies) {
             let Value::Bytes(body) = fact.is else {
                 continue;
             };
@@ -5208,7 +5221,8 @@ impl<'a> QueryEnv<'a> {
             return Ok(error);
         };
         // An entity may hold another body beside the one refused so.
-        let bodies = self.held_facts(source_selector(rule)).await?;
+        let bodies = self.held_facts(stored_source_selector(rule)).await?;
+        let bodies = sources_of(rule, bodies);
         let Some(variables) = bodies.into_iter().find_map(|fact| match fact.is {
             Value::Bytes(body) if self.judged(rule, &body).err().as_ref() == Some(&error) => {
                 body_variables(&body)
@@ -6245,12 +6259,13 @@ impl<'a> QueryEnv<'a> {
             }));
         }
         try_join_all(listed.into_iter().map(|(source, rules)| async move {
-            let bodies =
-                try_join_all(rules.into_iter().map(|rule| async move {
-                    self.select_tree(source, source_selector(&rule)).await
-                }))
-                .await
-                .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
+            let bodies = try_join_all(
+                rules
+                    .into_iter()
+                    .map(|rule| async move { self.stored_sources(source, &rule).await }),
+            )
+            .await
+            .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
             Ok(self.judged_bodies(bodies.into_iter().flatten(), true))
         }))
         .await
@@ -6447,7 +6462,7 @@ impl<'a> QueryEnv<'a> {
             let mut bodies = Vec::new();
             for source in &self.sources {
                 let facts = self
-                    .select_tree(source, selector.clone())
+                    .stored_sources(source, rule)
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
                 bodies.extend(self.judged_bodies(facts, true));
