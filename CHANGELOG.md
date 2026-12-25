@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a float has no size
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
+[#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
 
 `float:32` and `float:64` are gone. A number has one form in Dialog, and
 `float:` reads it as the 64-bit float nearest it, which is all `float:64`
