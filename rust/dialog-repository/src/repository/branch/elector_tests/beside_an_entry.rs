@@ -422,6 +422,78 @@ async fn meets_the_number_elected<S: PeerSpace>(
     Ok(())
 }
 
+/// The entry `z` that elects, as a field of a concept of several fields that
+/// a rule of another entry is concluded from, so that the concept and the
+/// collection are on a loop and `z` is not.
+async fn elects_in_a_concept_on_a_loop<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let whole = |key: &str, value: &str| {
+        json!({
+            "assert": { "with": {
+                "mark": { "the": "app/mark", "cardinality": "one" },
+                "best": { "the": best(), "cardinality": "one" }
+            } },
+            "where": {
+                "this": variable("p"),
+                "mark": variable("m"),
+                "best": variable(value),
+                "best/key": { "text:": key }
+            }
+        })
+    };
+    let asked = |key: &str| -> Result<PremiseQuery> {
+        let premise = Premise::Assert(serde_json::from_value::<Proposition>(whole(key, "value"))?);
+        Ok(PremiseQuery::new(vec![premise], ["p", "value"])?.this("p")?)
+    };
+    for (apply, expected) in [("max", 5), ("min", 1)] {
+        let z = entry_of("z", Some(apply), "e/at")?;
+        let x = entry(json!({ "text:": "x" }), None, vec![whole("y", "t")])?;
+        for (order, rules) in [
+            ("no loop", vec![z.clone()]),
+            ("elector first", vec![z.clone(), x.clone()]),
+            ("elector last", vec![x, z]),
+        ] {
+            for arrival in ARRIVALS {
+                let why = format!("{apply}, {order}, {arrival:?}");
+                let branch = repo.branch(why.replace([',', ' '], "-").as_str());
+                let branch = branch.open().perform(session).await?;
+                // Not in order, so that the newest is neither.
+                write(&branch, session, &[("e/at", 1), ("app/mark", 1)]).await?;
+                write(&branch, session, &[("e/at", 5), ("app.best/y", 7)]).await?;
+                write(&branch, session, &[("e/at", 3)]).await?;
+                land(&branch, session, &rules, arrival).await??;
+                assert_eq!(
+                    numbers(&branch, session, asked("z")?).await?,
+                    vec![expected],
+                    "{why}"
+                );
+                assert_eq!(
+                    entries(&branch, session, "z").await?,
+                    first(expected),
+                    "{why}"
+                );
+                assert_eq!(set_aside(&branch, session).await?, 0, "{why}");
+                let copied = if order == "no loop" { vec![] } else { vec![7] };
+                assert_eq!(
+                    numbers(&branch, session, asked("x")?).await?,
+                    copied,
+                    "{why}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_elects_an_entry_in_a_concept_on_a_loop() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    elects_in_a_concept_on_a_loop(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_meets_the_number_elected_beside_a_loop() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
