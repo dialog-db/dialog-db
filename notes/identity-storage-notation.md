@@ -512,7 +512,8 @@ Types an attribute can declare, beside the stored types:
 - **Fixed-width types**, one for each Rust number: `natural:8` to
   `natural:128`, `integer:8` to `integer:128`. A float has one type,
   `float:` ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)): 0.3.0
-  to 0.5.0 had `float:32` and `float:64`, and both are read as it. They are named by kind and width rather than by Rust's names, so they read as
+  to 0.5.0 had `float:32` and `float:64`, and both are read as it. They are
+  named by kind and width rather than by Rust's names, so they read as
   narrowings of the kind.
 - **`natural:`, `integer:` and `float:` stay unbounded.** They are not
   aliases of the 128- and 64-bit types, so they can hold bignums later
