@@ -206,3 +206,28 @@ fn it_is_one_rule_for_one_number_and_another_for_another() {
         assert_eq!(identities.len(), numbers.len(), "{place}");
     }
 }
+
+/// A definition says a number as it was given and rounds none: it does not
+/// know that the field it concludes is a `float`, which holds 2^53 + 1 as
+/// 2^53. The two are one rule where who builds the definition rounds first.
+#[dialog_common::test]
+fn it_leaves_the_rounding_to_who_knows_the_field() {
+    let concluded = PLACES
+        .iter()
+        .find(|(place, _)| *place == "a value concluded")
+        .map(|(_, text)| value(text))
+        .expect("a place");
+    let of = |number: Value| {
+        Definition::read(&saying(&concluded, &number))
+            .expect("a definition")
+            .canonical()
+            .expect("a canonical value")
+    };
+    let (held, written) = (1u128 << 53, (1u128 << 53) + 1);
+    assert_ne!(
+        of(Value::UnsignedInt(written)),
+        of(Value::UnsignedInt(held))
+    );
+    let rounded = Value::Float(written as f64);
+    assert_eq!(of(rounded), of(Value::UnsignedInt(held)));
+}

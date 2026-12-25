@@ -1301,6 +1301,54 @@ fn it_says_each_part_in_one_way() {
     }
 }
 
+/// Two reads that ask `:deduced` as one variable, one of them with a type, are
+/// two, though each is left out where the variable is named nowhere else.
+#[dialog_common::test]
+fn it_tells_apart_the_types_deduced_is_asked_with() {
+    let read =
+        |asked: &str| format!("(_ claim/one {{:the :x/y :of {{0}} :is _ :deduced {asked}}}) ");
+    let of = |said: String| canonical_of(&said, &names(2, 0));
+    let bound = "(unless ({1} = 1))";
+    let (bare, typed) = (read("{1}"), read("(boolean {1})"));
+    assert_ne!(
+        of(format!("{bare} {typed} {bound}")),
+        of(format!("{bare} {bound}"))
+    );
+    assert_ne!(
+        of(format!("{typed} {bound}")),
+        of(format!("{bare} {bound}"))
+    );
+    assert_eq!(of(typed), of(bare));
+}
+
+/// A step that leaves a premise or a variable out can lead to the next, and a
+/// peer can write a rule of nothing else. Each looks at what it changes and
+/// not at the whole rule.
+#[dialog_common::test]
+fn it_follows_each_step_without_going_over_the_rule_again() {
+    // Each premise is the one before with one more of its places blank, so
+    // each is the next once that one variable is named by it alone.
+    let count = 300;
+    let mut premises = String::new();
+    for from in 0..=count {
+        let parts: Vec<String> = (0..=count)
+            .map(|at| match at < from {
+                true => "_".to_string(),
+                false => format!("?s{at}"),
+            })
+            .collect();
+        premises += &format!(
+            "(_ claim/many {{:the :r/list :of ?0 :is [{}]}}) ",
+            parts.join(" ")
+        );
+    }
+    let rule = Definition::read(&holding(&premises)).expect("a definition");
+    let blanks = vec!["_"; count + 1].join(" ");
+    let last = format!("(_ claim/many {{:the :r/list :of ?0 :is [{blanks}]}})");
+    let settled = super::settle::settled(&rule).expect("a definition");
+    assert_eq!(settled.write(), Ok(holding(&last)));
+}
+
 /// The numbers are part of the format, so they do not move.
 #[dialog_common::test]
 fn it_numbers_as_the_format_says() {

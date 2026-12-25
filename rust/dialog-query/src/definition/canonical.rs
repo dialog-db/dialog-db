@@ -118,7 +118,8 @@ impl Definition {
 
     /// The definition that has `value` as its canonical value, which is how a
     /// rule that someone else wrote is read. It refuses any other value of a
-    /// rule, and looks at no more than the bound to say so.
+    /// rule. To say so it goes over the value a few times, which takes as long
+    /// as the value is large, and numbers it within the bound.
     pub fn read_canonical(value: &Value) -> Result<Self, CanonicalError> {
         let definition = Self::read(value)?;
         let settled = settled(&definition)?.write()?;
