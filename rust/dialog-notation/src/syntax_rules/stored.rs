@@ -34,6 +34,7 @@
 //! differ in it alone are one, and it is a fact about that rule's entity.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::{Composite, Entity, Relation, Value};
 use dialog_query::definition::syntax::SyntaxRule;
@@ -45,6 +46,7 @@ use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
 use super::lower::{self, FOLDS};
+use super::reading::{Reading, Readings};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
@@ -89,7 +91,7 @@ pub(super) fn entities<'a>(
 }
 
 /// The rule `core` says, as it is stored, and not whether the driver reads it.
-fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
+pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
     if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != "name") {
         return Err(unsupported(form, &format!("the key `:{key}`")));
     }
@@ -194,7 +196,7 @@ pub(super) struct Evaluated {
     pub(super) forms: Vec<Result<Expanded, Error>>,
     /// The rules they were evaluated by, each told by the entity it is stored
     /// under, and what these concluded of which form.
-    pub(super) by: (Rules, Gathered),
+    pub(super) by: (Arc<Rules>, Gathered),
     /// The rules the driver refuses, each with why.
     pub(super) refused: BTreeMap<Entity, String>,
 }
@@ -208,13 +210,18 @@ pub(super) async fn evaluate<E: Reader>(
 ) -> Result<Evaluated, Error> {
     let mut words = BTreeSet::new();
     forms.iter().for_each(|form| applied(form, &mut words));
+    let readings = Readings::of(env);
     let mut alone = BTreeMap::new();
     loop {
         rules
             .take(words.iter().map(String::as_str), env)
             .await
             .map_err(|error| Error::Read(error.to_string()))?;
-        let (together, mut refused) = together(rules.rules().collect(), &mut alone)?;
+        let Reading {
+            rules: together,
+            mut refused,
+            ..
+        } = readings.read(rules.rules().collect(), &mut alone)?;
         let (given, gathered) = together.expand_gathered(forms, approvals, env).await?;
         let known = words.len();
         given
@@ -241,7 +248,7 @@ pub(super) async fn evaluate<E: Reader>(
 /// The driver reads them all once where it refuses none, once more for each
 /// it refuses beside others, and each by itself where one is refused for
 /// itself.
-fn together(
+pub(super) fn together(
     rules: Vec<&SyntaxRule>,
     alone: &mut BTreeMap<Entity, Option<String>>,
 ) -> Result<(Rules, BTreeMap<Entity, String>), Error> {
@@ -411,9 +418,9 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
 /// The attribute each relation `claims` declare is kept under, by its name
 /// as it is written, with its star. A claim whose relation has no stored form
 /// is an error of the rule that names it, and of no other.
-type Kept = BTreeMap<String, Result<String, Error>>;
+pub(super) type Kept = BTreeMap<String, Result<String, Error>>;
 
-fn attributes(claims: &[Syntax]) -> Kept {
+pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     let mut kept = Kept::new();
     for claim in claims {
         let parts = claim.operand().filter(|_| claim.applies() == Some("claim"));
