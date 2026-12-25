@@ -12,7 +12,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, Instruction, Selector, Value, selector::Constrained,
+    Cardinality, Changes, Entity, Fact, Instruction, Selector, Statement as _, Value,
+    selector::Constrained,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -456,6 +457,75 @@ async fn installed_twice_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule revoked here and then received again is new again: it fires over
+/// what holds, as one never held does.
+async fn revoked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let rule = forgets()?.labeled(Label {
+        trigger: Some("user/name".into()),
+    })?;
+    arrived(&main, session, &[("user/name", "id:ann", text("Ann"))]).await?;
+    main.transaction()
+        .assert(rule.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    main.refresh(session).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+    pulls(session, &main, &other, "held by both").await?;
+    other
+        .transaction()
+        .retract(rule.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    other.refresh(session).await?;
+    arrived(&other, session, &[("user/nick", "id:ann", text("back"))]).await?;
+    commits(&other, session, "without the rule").await?;
+    assert_eq!(
+        values(&other, session, "user/nick", "id:ann").await?,
+        vec![text("back")],
+        "revoked, it does not fire"
+    );
+    let mut again = Changes::new();
+    rule.assert(&mut again);
+    arrive(&other, session, again).await?;
+    other.refresh(session).await?;
+    commits(&other, session, "received again").await?;
+    assert_eq!(
+        values(&other, session, "user/nick", "id:ann").await?,
+        vec![],
+        "received again, it fires over what holds"
+    );
+    Ok(())
+}
+
+/// A rule that came here in its old form, by a pull after this replica ran
+/// its rules, was never run here: the upgrade installs it, and it fires over
+/// what holds.
+async fn never_run_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = labels()?;
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    arrived(&main, session, &[("user/name", "id:ann", text("Ann"))]).await?;
+    commits(&main, session, "before the rule").await?;
+    stored(&main, session, &rule, &[]).await?;
+    upgrades(&main, session, &rule).await?;
+    commits(&main, session, "after").await?;
+    assert_eq!(
+        values(&main, session, "out/label", "id:ann").await?,
+        vec![text("Ann")],
+        "a rule never run here is new"
+    );
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -556,4 +626,38 @@ async fn it_fires_no_rule_two_replicas_each_installed_on_a_filesystem_branch() -
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     installed_twice_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_rule_revoked_and_received_again_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    revoked_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_a_rule_revoked_and_received_again_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_rule_revoked_and_received_again_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    revoked_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_an_upgraded_rule_never_run_here_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    never_run_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_an_upgraded_rule_never_run_here_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_upgraded_rule_never_run_here_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    never_run_scenario(&session, &peer).await
 }
