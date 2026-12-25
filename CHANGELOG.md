@@ -3139,8 +3139,8 @@ What this changes for you:
   no row shows: an author with the tags of a message once for each message,
   and not once more for what else that message shares with the author.
 - A row gives up to a list inside it what that list shows or needs, where all
-  that the row shows still hangs together without it, and with the page. So
-  the row stands with an empty list too, and a list inside can change which
+  that the row shows still hangs together without it, and with the row it
+  stands in, or the page where it stands in none. So the row stands with an empty list too, and a list inside can change which
   rows there are: an author who has to have written a message and pinned one,
   `(?p :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)`, stands for
   the pin alone once the messages are listed inside. With a list of the pins
@@ -3149,6 +3149,10 @@ What this changes for you:
   a page that shows its name, `(?p :p/name ?n) (?p :p/by ?a) (?a :a/name ?n)`,
   stands with a list of the author's tags inside, empty where the author has
   another name.
+- A list keeps every row above that its ways lead to, whatever stands beside
+  it. In the row of a room `?r` over `(?p :p/block* ?r) (?p :p/has* ?m) (?m
+  :m/to* ?t) (?t :t/by ?r) (?m :m/name ?x)`, the names are of the room's own
+  messages, also beside a list of the topics `?t`, and with one inside.
 - A row stands once where a list inside it leads back to it, a room with the
   messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
   (?m :m/by ?o) (?m :m/text ?x)`.

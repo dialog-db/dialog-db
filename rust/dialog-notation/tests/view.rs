@@ -2952,6 +2952,84 @@ async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Re
     Ok(())
 }
 
+/// A list is of the row it stands in and of the page, whatever a list beside
+/// it or inside it shows on the way there. Two rooms of a page with three
+/// messages: a message has topics, a topic is of one room, and the third has
+/// none.
+#[dialog_common::test]
+async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> Result<()> {
+    let page = r#"
+    (assert (page:1 :s/title "Home"))
+    (assert (page:1 :s/block* e:1))
+    (assert (page:1 :s/block* e:2))
+    (assert (page:1 :s/has* m:1))
+    (assert (page:1 :s/has* m:2))
+    (assert (page:1 :s/has* m:3))
+    (assert (m:1 :s/to* t:1))
+    (assert (m:2 :s/to* t:2))
+    (assert (t:1 :s/by e:1))
+    (assert (t:2 :s/by e:2))
+    (assert (m:1 :s/name "one"))
+    (assert (m:2 :s/name "two"))
+    (assert (m:3 :s/name "three"))"#;
+    let row = [
+        ("#{[:p ?x]}", "<p>one</p>", "<p>two</p>"),
+        // A topic beside the names, on their way to the room.
+        (
+            "#{[:p ?x]}] [:div ... #{[:p ?t]}",
+            "<p>one</p></div><div><p>t:1</p>",
+            "<p>two</p></div><div><p>t:2</p>",
+        ),
+        (
+            "#{[:p ?m]}] [:div ... #{[:p ?t]}",
+            "<p>m:1</p></div><div><p>t:1</p>",
+            "<p>m:2</p></div><div><p>t:2</p>",
+        ),
+        // And inside each: a name holds on to the room by it.
+        (
+            "#{[:p ?x [:div ... #{[:p ?t]}]]}",
+            "<p>one<div><p>t:1</p></div></p>",
+            "<p>two<div><p>t:2</p></div></p>",
+        ),
+    ];
+    for (lists, one, two) in row {
+        let view = format!("(?view = [:main ... #{{[:p [:b ?r] [:div ... {lists}]]}}])");
+        finds_in(
+            page,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/block* ?r)",
+                "(?p :s/has* ?m)",
+                "(?m :s/to* ?t)",
+                "(?t :s/by ?r)",
+                "(?m :s/name ?x)",
+                &view,
+            ],
+            &format!(
+                "<main><p><b>e:1</b><div>{one}</div></p><p><b>e:2</b><div>{two}</div></p></main>"
+            ),
+        )
+        .await?;
+    }
+    // Of the messages in a log that lead to a room, one is of the page: the
+    // key it has in the page's log stands beside the key it has the room by.
+    finds_in(
+        r#"
+    (assert (page:1 :s/title "Home"))
+    (assert (page:1 :s/log {"a" m:1}))
+    (assert (m:1 :s/log {"b" e:1}))
+    (assert (m:2 :s/log {"c" e:1}))"#,
+        &[
+            "(?p :s/title _)",
+            "(?p :s/log {?k ?m})",
+            "(?m :s/log {?j ?r})",
+            "(?view = [:main ... #{[:p [:b ?r] [:div ... #{[:p ?j]}] [:div ... #{[:p ?k]}]]}])",
+        ],
+        "<main><p><b>e:1</b><div><p>b</p></div><div><p>a</p></div></p></main>",
+    )
+    .await
+}
+
 /// Rows whose variables hang together through what a list inside or beside
 /// uses: each program is the smallest that once drew a row too many, or one
 /// too few, or was refused.

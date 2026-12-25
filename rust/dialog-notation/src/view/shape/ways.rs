@@ -37,8 +37,27 @@ pub(super) struct Reads {
     asked: BTreeSet<String>,
 }
 
+/// How the ends of a part's ways hang together: the groups that hang on no
+/// row above, and each other end with how deep the rows stand that it hangs
+/// on.
+type Ties<'a> = (
+    BTreeSet<BTreeSet<Stop<'a>>>,
+    BTreeSet<(Stop<'a>, BTreeSet<usize>)>,
+);
+
+/// The ties of a part to the innermost row that holds each. One that hangs
+/// on the row it stands in and on the page hangs on the row: the page alone
+/// would have the same of it in every row.
+fn innermost((loose, above): Ties<'_>) -> Ties<'_> {
+    let last = |depths: BTreeSet<usize>| depths.last().copied().into_iter().collect();
+    let above = above.into_iter().map(|(end, depths)| (end, last(depths)));
+    (loose, above.collect())
+}
+
 /// What a part has of the parts above it.
 struct Line {
+    /// How deep the row stands that has each of `known`, the page's at 0.
+    depth: BTreeMap<String, usize>,
     /// What tells their rows apart, but what the part shows itself.
     known: BTreeSet<String>,
     /// The premises they read.
@@ -323,17 +342,21 @@ impl<'a> Ways<'a> {
             let mut more = false;
             for (at, both) in both.iter().enumerate() {
                 let (known, _) = &lines[at];
+                let depth = parts[at]
+                    .parent
+                    .map(|parent| self.depth(parts, &given, parent))
+                    .unwrap_or_default();
                 let ends = self.stops(&given[at].tells);
                 let mut begins = self.stops(known);
                 begins.insert(Stop::Constant);
                 let begins = begins.difference(&ends).copied().collect();
-                let whole = self.tied(&ends, &begins, &BTreeSet::new());
+                let whole = innermost(self.tied(&ends, &begins, &depth, &BTreeSet::new()));
                 let spare: BTreeSet<String> = both
                     .iter()
                     .filter(|name| !inside[at].left.contains(*name))
                     .filter(|name| {
                         let without = BTreeSet::from([name.to_string()]);
-                        self.tied(&ends, &begins, &without) == whole
+                        innermost(self.tied(&ends, &begins, &depth, &without)) == whole
                     })
                     .cloned()
                     .collect();
@@ -408,27 +431,75 @@ impl<'a> Ways<'a> {
         found
     }
 
-    /// Which of `ends` hang together, and which with the rows above, whose
-    /// `begins` are one, where no way goes through what `shut` names.
+    /// Which of `ends` hang together, and which on the rows above, whose
+    /// `begins` are as deep as `depth` says, where no way goes through what
+    /// `shut` names.
     fn tied(
         &self,
         ends: &BTreeSet<Stop<'a>>,
         begins: &BTreeSet<Stop<'a>>,
+        depth: &BTreeMap<String, usize>,
         shut: &BTreeSet<String>,
-    ) -> BTreeSet<BTreeSet<Stop<'a>>> {
-        let mut groups = BTreeSet::new();
-        let mut with_above: BTreeSet<Stop<'a>> = BTreeSet::from([Stop::Constant]);
+    ) -> Ties<'a> {
+        let (mut loose, mut above) = (BTreeSet::new(), BTreeSet::new());
         for end in ends {
             let (inside, met) = self.piece(*end, begins, shut);
-            let group: BTreeSet<Stop<'a>> = inside.intersection(ends).copied().collect();
             if met.is_empty() {
-                groups.insert(group);
-            } else {
-                with_above.extend(group);
+                loose.insert(inside.intersection(ends).copied().collect());
+                continue;
             }
+            let depths = met.iter().map(|begin| match begin {
+                Stop::Name(name) => depth.get(*name).copied().unwrap_or_default(),
+                _ => 0,
+            });
+            above.insert((*end, depths.collect()));
         }
-        groups.insert(with_above);
-        groups
+        (loose, above)
+    }
+
+    /// Those of `names` that no way goes through, beside what is `shut`
+    /// already, where `ties` says how the part's ends hang together. One that
+    /// changes that by itself is open, and where several do it together, all
+    /// that are on a way between two of `stops`.
+    fn shut(
+        &self,
+        mut names: BTreeSet<String>,
+        stops: &BTreeSet<Stop<'a>>,
+        shut: &BTreeSet<String>,
+        ties: &dyn Fn(&BTreeSet<String>) -> Ties<'a>,
+    ) -> BTreeSet<String> {
+        let whole = ties(shut);
+        let with = |names: &BTreeSet<String>| ties(&shut.union(names).cloned().collect());
+        if with(&names) != whole {
+            names.retain(|name| with(&BTreeSet::from([name.clone()])) == whole);
+        }
+        if with(&names) != whole {
+            names.retain(|name| {
+                // An entry's key is on no way, and the entry is on one.
+                let Some((name, read)) = self.of.get_key_value(name.as_str()) else {
+                    return true;
+                };
+                let of = read.iter().map(|premise| Stop::Premise(*premise));
+                !of.chain([Stop::Name(name)])
+                    .any(|stop| self.is_between(stop, stops, shut))
+            });
+        }
+        names
+    }
+
+    /// How deep the row of `at` or above it stands that each variable tells
+    /// apart, the page's at 0.
+    fn depth(&self, parts: &[Part], given: &[Reads], at: usize) -> BTreeMap<String, usize> {
+        let mut line = vec![at];
+        while let Some(parent) = parts[line[line.len() - 1]].parent {
+            line.push(parent);
+        }
+        line.iter()
+            .rev()
+            .enumerate()
+            .flat_map(|(depth, part)| given[*part].tells.iter().map(move |name| (name, depth)))
+            .map(|(name, depth)| (name.clone(), depth))
+            .collect()
     }
 
     fn give_leaving(
@@ -485,6 +556,10 @@ impl<'a> Ways<'a> {
                 .map(|name| name.to_string())
                 .collect();
             let line = Line {
+                depth: part
+                    .parent
+                    .map(|parent| self.depth(parts, &given, parent))
+                    .unwrap_or_default(),
                 known,
                 taken,
                 lent,
@@ -508,6 +583,7 @@ impl<'a> Ways<'a> {
         inside: &Inside,
     ) -> Reads {
         let Line {
+            depth,
             known,
             taken,
             had,
@@ -533,38 +609,30 @@ impl<'a> Ways<'a> {
         let one: BTreeSet<String> = settled.difference(&inside.shown).cloned().collect();
         let begins: BTreeSet<Stop<'a>> = above.difference(&ends).copied().collect();
         let open = BTreeSet::new();
-        let mut shut: BTreeSet<String> = others
+        // What a part inside shows or hangs on is on no way of this one, as
+        // long as the row it stands in holds it without. What another part
+        // shows is on none either, as long as that costs it no row above.
+        let (within, beside): (BTreeSet<String>, BTreeSet<String>) = others
             .difference(&one)
-            .chain(&inside.left)
             .cloned()
-            .collect();
+            .partition(|name| inside.shown.contains(name));
         others.extend(inside.left.iter().cloned());
         // Nor what it reads for those inside.
         let mut lends: BTreeSet<String> = tells.difference(&own).cloned().collect();
         lends.retain(|name| !inside.kept.contains(name));
-        shut.extend(lends.iter().cloned());
-        // What another part shows, or a part inside hangs on, is on no way
-        // of this one, unless what this one shows would not hang together
-        // as it does: one that alone is on every way is open, and all that
-        // are on a way where each is on some.
-        let whole = self.tied(&ends, &begins, &open);
-        if self.tied(&ends, &begins, &shut) != whole {
-            shut.retain(|other| {
-                self.tied(&ends, &begins, &BTreeSet::from([other.clone()])) == whole
-            });
-        }
+        let within: BTreeSet<String> = within
+            .into_iter()
+            .chain(inside.left.iter().cloned())
+            .chain(lends.iter().cloned())
+            .collect();
         let stops: BTreeSet<Stop<'a>> = ends.union(&begins).copied().collect();
-        if self.tied(&ends, &begins, &shut) != whole {
-            shut.retain(|other| {
-                // An entry's key is on no way, and the entry is on one.
-                let Some((name, read)) = self.of.get_key_value(other.as_str()) else {
-                    return true;
-                };
-                let of = read.iter().map(|premise| Stop::Premise(*premise));
-                !of.chain([Stop::Name(name)])
-                    .any(|stop| self.is_between(stop, &stops, &open))
-            });
-        }
+        let within = self.shut(within, &stops, &open, &|shut| {
+            innermost(self.tied(&ends, &begins, depth, shut))
+        });
+        let beside = self.shut(beside, &stops, &within, &|shut| {
+            self.tied(&ends, &begins, depth, shut)
+        });
+        let shut: BTreeSet<String> = within.union(&beside).cloned().collect();
         let is_shut = |stop: &Stop| matches!(stop, Stop::Name(name) if others.contains(*name));
         let mut premises = BTreeSet::new();
         let mut on_way: BTreeSet<String> = tells.clone();

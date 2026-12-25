@@ -185,7 +185,11 @@ of the premises nor how far one thing is from another plays a part.
    author whom two messages lead to stands once in `... #{[:li ?a]}`,
    whether `:m/by` holds one value or many. Two lists beside each other may
    go the same way, and neither knows of the other: a way does not go through
-   what a repeat beside shows, unless there is no other way. What the rows
+   what a repeat beside shows, unless the repeat would lose a row above it
+   without. Over `(?p :p/block* ?r) (?p :p/has* ?m) (?m :m/to* ?t) (?t
+   :t/by ?r) (?m :m/name ?x)`, in a row of `?r`, the names `?x` stand beside a
+   list of the topics `?t` and are of the room's messages all the same: the
+   page alone would have every message in every room. What the rows
    above determine is one value, whoever shows it, and a way may go
    through it, but none begins there. So a premise that ties a
    repeat to it is read in each repeat whose way it hangs on, `unless` and a
@@ -201,9 +205,12 @@ of the premises nor how far one thing is from another plays a part.
    difference. Nor so for what lies beyond the thing it hangs on: two tags
    that a message and an item share make one row of the item, since the
    repeat needs the message alone. Nor so where all that the row shows hangs
-   together without it, with each other and with the page, as it does with
-   it: the row gives it up to the repeat then, whether there are many of it
-   or the rows above determine it. The page does so too. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
+   together without it, with each other and with the row it stands in, or
+   with the page where it stands in none: the row gives it up to the repeat
+   then, whether there are many of it or the rows above determine it. The
+   page does so too. In the rooms of the third point, a name with its topics
+   inside does not: without the topic, the name would hang on the page alone.
+   Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
    :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
    stands once, with the messages its owner wrote and with none too, though
    its way to `?o` could go through a message.
@@ -212,7 +219,8 @@ of the premises nor how far one thing is from another plays a part.
    never comes apart. So over `(?p
    :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)` an author with
    the messages `?m` inside has pinned something, and may have written
-   nothing; with a second repeat of `?k` beside it, the author did both.
+   nothing; with a second repeat of `?k` beside it, the author did both. What
+   a row asks for holds for the repeats inside it as well.
 5. A variable that the rows above determine (§3.1) and that several repeats
    inside go through is read once, above them; so is one that is no further
    from what the row above shows than from what a repeat inside does (so the
