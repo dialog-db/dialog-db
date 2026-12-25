@@ -40,6 +40,7 @@ use dialog_search_tree::{
     Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
     Value as TreeValue,
 };
+use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, TryStreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
@@ -1981,8 +1982,11 @@ const WRITE_LOOKAHEAD: usize = 256;
 /// [`WRITE_LOOKAHEAD`] of them, and what they all read is read together
 /// before any is written. What each then finds comes from the write target,
 /// which has the writes of the instructions before it.
-struct Lookahead<'a, I> {
-    instructions: Pin<&'a mut I>,
+struct Lookahead<'a, I: Stream> {
+    /// Fused, since the end is met by filling the window and asked for again
+    /// once it is empty.
+    instructions: Fuse<Pin<&'a mut I>>,
+    scope: WriteScope,
     /// The instructions in hand, whose cells have been read for.
     window: VecDeque<Instruction>,
     manifest: &'a Manifest,
@@ -2015,7 +2019,13 @@ where
         while self.window.len() + 1 < WRITE_LOOKAHEAD
             && let Poll::Ready(Some(instruction)) = poll!(self.instructions.next())
         {
+            // The batch ends at a fact it refuses: nothing after it is
+            // written, so nothing is read for it.
+            let refused = refused(&instruction, self.scope).is_some();
             self.window.push_back(instruction);
+            if refused {
+                break;
+            }
         }
         // One look-up has nothing to be read beside.
         if self.window.is_empty() {
@@ -2025,6 +2035,7 @@ where
         cells.extend(
             self.window
                 .iter()
+                .filter(|next| refused(next, self.scope).is_none())
                 .filter_map(|next| cell_read(next, self.manifest, self.versioned)),
         );
         target.open_ahead(&cells, storage).await;
@@ -2113,6 +2124,14 @@ fn cell_range(entity_key: &EntityKey<Key>) -> (Key, Key) {
     (start, end)
 }
 
+/// The relation `instruction` may not write under `scope`, if it names one.
+/// The `dialog.` namespace is reserved for machinery: see [`is_reserved`] for
+/// what of it an application may write.
+fn refused(instruction: &Instruction, scope: WriteScope) -> Option<&crate::Relation> {
+    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+    (scope == WriteScope::Application && is_reserved(fact.the.as_str())).then_some(&fact.the)
+}
+
 /// What `instruction` reads of the tree before it writes: the claim of one
 /// value, or every claim of its cell. Nothing for an assertion that is not
 /// `versioned`, which has no standing claim to take in.
@@ -2182,19 +2201,15 @@ where
 
     tokio::pin!(instructions);
     let mut ahead = Lookahead {
-        instructions,
+        instructions: instructions.fuse(),
+        scope,
         window: VecDeque::new(),
         manifest,
         versioned: version.is_some(),
     };
     while let Some(instruction) = ahead.next().await {
-        // The `dialog.` namespace is reserved for machinery: see
-        // [`is_reserved`] for what of it an application may write.
-        if scope == WriteScope::Application {
-            let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
-            if is_reserved(fact.the.as_str()) {
-                return Err(DialogCorpusError::ReservedRelation(fact.the.to_string()));
-            }
+        if let Some(relation) = refused(&instruction, scope) {
+            return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
         }
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => {

@@ -878,7 +878,10 @@ where
     /// of that key.
     ///
     /// Each node is read once, however many ranges go through it, and no node
-    /// is read that the look-ups would not read themselves. This is advisory,
+    /// is read that the look-ups would not read themselves. A range takes
+    /// part in at most [`RANGE_NODES`] reads, so what this reads at once is
+    /// bounded by the number of ranges and not by what they hold; the scan of
+    /// a wider one reads the rest. This is advisory,
     /// as [`integrate`](TransientTree::integrate)'s opening of paths is: the
     /// reads are the environment's ordinary node reads, so an environment that
     /// keeps nodes has them when the look-ups follow, and a node that is
@@ -889,7 +892,10 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        let mut ahead = Ahead::default();
+        let mut ahead = Ahead {
+            asked: vec![0; ranges.len()],
+            ..Ahead::default()
+        };
         for (at, range) in ranges.iter().enumerate() {
             match &self.root {
                 HitchhikerRoot::Empty => return,
@@ -1574,6 +1580,11 @@ fn collect_stored_plan<Key, Value, R>(
     }
 }
 
+/// How many nodes [`HitchhikerTree::open_ahead`] reads for one range: the
+/// path to its first key, and what a cell of a few values more than a leaf
+/// holds spreads over.
+const RANGE_NODES: usize = 16;
+
 /// The stored nodes that some ranges still have to go through, as
 /// [`HitchhikerTree::open_ahead`] reads them.
 #[derive(Default)]
@@ -1582,12 +1593,18 @@ struct Ahead {
     stopped: HashMap<Blake3Hash, Vec<usize>>,
     /// The nodes not yet asked for, in the order the ranges came to them.
     queue: Vec<Blake3Hash>,
+    /// How many nodes each range has waited for, by position.
+    asked: Vec<usize>,
 }
 
 impl Ahead {
     /// Range `at` waits for the node `hash` names, which is queued if nobody
     /// waits for it yet.
     fn stop(&mut self, at: usize, hash: &Blake3Hash) {
+        if self.asked[at] == RANGE_NODES {
+            return;
+        }
+        self.asked[at] += 1;
         let waiting = self.stopped.entry(hash.clone()).or_default();
         if waiting.is_empty() {
             self.queue.push(hash.clone());
@@ -1808,7 +1825,7 @@ mod tests {
     use dialog_common::Blake3Hash;
     use futures_util::TryStreamExt as _;
 
-    use super::{FlushPolicy, FlushTrigger, HitchhikerTree};
+    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES};
     use crate::helpers::{
         DistributionSimulator, SpecKey, TestStorage as SpecStorage, encode_key, test_storage,
     };
@@ -1956,7 +1973,7 @@ mod tests {
         let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
             crate::helpers::test_subject(),
             Manifest {
-                max_segment: 200,
+                max_segment: 2_000,
                 frame_ceiling_factor: 0,
                 ..Manifest::default()
             },
@@ -1972,7 +1989,7 @@ mod tests {
         for at in 0..40u32 {
             let start = at * 200;
             // Points, and ranges of several leaves.
-            let end = if at % 2 == 0 { start } else { start + 30 };
+            let end = if at % 2 == 0 { start } else { start + 130 };
             ranges.push((start.to_be_bytes(), end.to_be_bytes()));
         }
         // The same path again, for which nothing more is read.
@@ -2007,6 +2024,37 @@ mod tests {
             }
             assert_eq!(read[0], read[1], "the same nodes, each once");
         }
+        Ok(())
+    }
+
+    /// A range over the whole tree does not read the whole tree ahead.
+    #[dialog_common::test]
+    async fn it_opens_a_bounded_part_of_a_wide_range() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..2000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        let storage = Holding::new(&blocks);
+        let live = HitchhikerTree::open(&tree);
+        let all = (0u32.to_be_bytes(), u32::MAX.to_be_bytes());
+        blocks.reset();
+        live.open_ahead(&[all], &storage).await;
+        assert_eq!(blocks.read_log().len(), RANGE_NODES);
+        let found = look_up(&live, all.0, all.1, &storage).await?;
+        assert_eq!(found.len(), 2000);
+        assert!(blocks.read_log().len() > 4 * RANGE_NODES);
         Ok(())
     }
 

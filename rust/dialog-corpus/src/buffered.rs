@@ -1427,6 +1427,66 @@ mod tests {
         Ok(())
     }
 
+    /// The instructions may come from a stream that may not be asked again
+    /// once it has ended.
+    #[dialog_common::test]
+    async fn it_does_not_ask_for_instructions_past_their_end() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let held = (0..2).map(|at| assert_of(&format!("user:{at}"), "a"));
+        commit(&mut tree, &blocks, 1, stream::iter(held)).await?;
+
+        let batch = stream::unfold(0, |at| async move {
+            (at < 2).then(|| (replace_of(&format!("user:{at}"), "b"), at + 1))
+        });
+        commit(&mut tree, &blocks, 2, batch).await?;
+        for at in 0..2 {
+            let (of, the) = (format!("user:{at}").parse()?, "test/field".parse()?);
+            let rows = tree.select_record(blocks.clone(), &of, &the).await?;
+            let values: Vec<Value> = rows.into_iter().map(|fact| fact.is).collect();
+            assert_eq!(values, vec![Value::String("b".into())]);
+        }
+        Ok(())
+    }
+
+    /// Nothing is read for the facts that follow one the batch refuses.
+    #[dialog_common::test]
+    async fn it_reads_nothing_for_what_follows_a_refused_fact() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let held = (0..4_000).map(|at| assert_of(&format!("user:{at}"), &format!("{at:0>120}")));
+        commit(&mut tree, &blocks, 1, stream::iter(held)).await?;
+        let root = tree.root().clone();
+
+        let batch = || {
+            let mut batch: Vec<Instruction> = (0..200)
+                .map(|at| replace_of(&format!("user:{}", at * 20), "b"))
+                .collect();
+            let reserved = Fact {
+                the: "dialog.branch/revision".parse().unwrap(),
+                of: "user:1".parse().unwrap(),
+                is: Value::String("b".into()),
+            };
+            batch.insert(1, Instruction::Assert(reserved, crate::Cardinality::One));
+            batch
+        };
+        let mut reads = Vec::new();
+        for together in [true, false] {
+            blocks.reset();
+            let refused = if together {
+                commit(&mut tree, &blocks, 2, stream::iter(batch())).await
+            } else {
+                commit(&mut tree, &blocks, 2, one_at_a_time(batch())).await
+            };
+            let error = refused.unwrap_err().downcast::<DialogCorpusError>()?;
+            assert!(matches!(error, DialogCorpusError::ReservedRelation(_)));
+            assert_eq!(tree.root(), &root);
+            reads.push(blocks.read_log());
+        }
+        assert_eq!(reads[0], reads[1]);
+        Ok(())
+    }
+
     /// A batch whose reads go out together stores the tree of one that reads
     /// for one instruction at a time, block for block, from the same nodes:
     /// over batches longer than the instructions held at once, of facts that
