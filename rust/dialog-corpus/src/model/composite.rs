@@ -166,6 +166,49 @@ impl CompositeKind {
     }
 }
 
+/// A value described with the values nested in it, to be made at once.
+///
+/// [`Composite::tuple`] and its like take values that are made already, and
+/// write each nested composite again into the one around it. So a value made
+/// from the inside out is written once for each level it has. A `Draft` is
+/// written once.
+#[derive(Clone, Debug)]
+pub enum Draft {
+    /// A value as it is.
+    Value(Value),
+    /// What [`Composite::map`] makes.
+    Map(Vec<(Value, Draft)>),
+    /// What [`Composite::tuple`] makes.
+    Tuple(Vec<Draft>),
+    /// What [`Composite::list`] makes.
+    List(Vec<Draft>),
+    /// What [`Composite::set`] makes.
+    Set(Vec<Draft>),
+}
+
+impl Draft {
+    /// The value this describes.
+    pub fn value(&self) -> Result<Value, CompositeError> {
+        Composite::drafted(self)
+    }
+
+    fn node(&self) -> Result<Node, CompositeError> {
+        let nodes = |items: &[Draft]| items.iter().map(Draft::node).collect::<Result<_, _>>();
+        Ok(match self {
+            Draft::Value(value) => node(value)?,
+            Draft::Map(entries) => Node::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((scalar(key)?, value.node()?)))
+                    .collect::<Result<_, CompositeError>>()?,
+            ),
+            Draft::Tuple(items) => Node::Tuple(nodes(items)?),
+            Draft::List(items) => Node::List(nodes(items)?),
+            Draft::Set(members) => Node::Set(nodes(members)?),
+        })
+    }
+}
+
 /// A map, a tuple, a list or a set of values: a view over the buffer that holds
 /// it.
 #[derive(Clone)]
@@ -183,12 +226,29 @@ thread_local! {
     /// How many scalars this thread has decoded out of composites, so a test
     /// can say that a read decoded only what it returned.
     static DECODED: Cell<usize> = const { Cell::new(0) };
+    /// How many bytes this thread has encoded composites into, so a test can
+    /// say that a write encoded each part once.
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many scalars this thread has decoded out of composites so far.
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) fn decoded() -> usize {
     DECODED.with(Cell::get)
+}
+
+/// How many bytes this thread has encoded composites into so far.
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) fn encoded() -> usize {
+    ENCODED.with(Cell::get)
+}
+
+/// Counts `bytes` as encoded.
+fn written(bytes: &[u8]) {
+    #[cfg(any(test, feature = "helpers"))]
+    ENCODED.with(|count| count.set(count.get() + bytes.len()));
+    #[cfg(not(any(test, feature = "helpers")))]
+    let _ = bytes;
 }
 
 fn counted() {
@@ -269,8 +329,18 @@ impl Composite {
         Self::of(&Node::Set(members))
     }
 
+    /// The value `draft` describes.
+    fn drafted(draft: &Draft) -> Result<Value, CompositeError> {
+        match draft {
+            Draft::Value(value) => Ok(value.clone()),
+            draft => Self::of(&draft.node()?).map(Value::Composite),
+        }
+    }
+
     fn of(node: &Node) -> Result<Self, CompositeError> {
-        Ok(Self::root(canonical(node)?.into()))
+        let bytes = canonical(node)?;
+        written(&bytes);
+        Ok(Self::root(bytes.into()))
     }
 
     /// The composite at the root of `buffer`, which holds one.

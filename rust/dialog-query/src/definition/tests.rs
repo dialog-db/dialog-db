@@ -1,5 +1,6 @@
 use super::*;
 use crate::corpus::{Composite, Type as ValueType};
+use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
@@ -404,7 +405,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("[1 ... [?1]]", Part::Rest),
         ("{?1 2}", Part::Key),
         ("`#{1}", Part::Shape),
-        ("`(1 ~?1 ~)", Part::Shape),
+        ("`(1 ~(text ?1) ~)", Part::Shape),
     ] {
         // `~` alone cannot be typed in the test's own text.
         let is = is.replace(" ~)", " (unquote))");
@@ -675,37 +676,77 @@ fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
     assert!(refused.len() < 1_000, "{} bytes", refused.len());
 }
 
-/// One definition has one value: what says it in another way is refused, and
-/// the refusal says how it is written.
+/// One definition has one value: what says it in another way is refused where
+/// it stands.
 #[dialog_common::test]
 fn it_refuses_another_way_to_write_a_definition() {
-    for (is, found, written) in [
-        ("'1", "(quote 1)", "1"),
-        ("`1", "(quasiquote 1)", "1"),
-        ("`?1", "(quasiquote ?1)", "?1"),
-        ("`[?1]", "(quasiquote [?1])", "[?1]"),
-        ("`{:a ?1}", "(quasiquote {\"a\" ?1})", "{\"a\" ?1}"),
-        ("`~?1", "(quasiquote (unquote ?1))", "?1"),
-        ("`(~?1)", "(unquote ?1)", "?1"),
-        ("`(~[?1])", "(unquote [?1])", "[?1]"),
-        ("`(~`(?1))", "(unquote (quasiquote (?1)))", "(?1)"),
-        ("([:todo :done] ?1)", ":todo", ":done"),
-        ("([:done :done] ?1)", "[:done :done]", "[:done]"),
+    for (is, at) in [
+        ("'1", "(quote 1)"),
+        ("[?1 '1]", "(quote 1)"),
+        ("`(1 ~'2)", "(quote 2)"),
+        ("`1", "(quasiquote 1)"),
+        ("`?1", "(quasiquote ?1)"),
+        ("`[?1]", "(quasiquote [?1])"),
+        ("`{:a ?1}", "(quasiquote {\"a\" ?1})"),
+        ("`~(text ?1)", "(quasiquote (unquote (text ?1)))"),
+        ("`(~?1)", "(unquote ?1)"),
+        ("`(~1)", "(unquote 1)"),
+        ("`(~[?1])", "(unquote [?1])"),
+        ("`(~`(?1))", "(unquote (quasiquote (?1)))"),
+        ("`(f unquote)", "unquote"),
+        ("([:todo :done] ?1)", "[:todo :done]"),
+        ("([:done :done] ?1)", "[:done :done]"),
     ] {
         let refused = Definition::read(&reading(is));
-        let Err(ReadError::Spelling {
-            found: at,
-            written: other,
-        }) = &refused
-        else {
-            panic!("{is}: {refused:?}");
-        };
-        // Where the difference is under a set, the whole set is shown.
         assert!(
-            at.contains(found) && other.contains(written),
+            matches!(&refused, Err(ReadError::Spelling { found, .. }) if found == at),
             "{is}: {refused:?}"
         );
     }
+    let name = "/f/f".parse().map(Value::Symbol);
+    if let Ok(name) = name {
+        let premise = list(vec![value("?0"), name, value("?1")]);
+        let head = "#{(_ claim/one {:the :c/d :of ?0 :is true})}";
+        let set = Value::Composite(Composite::set([premise]).expect("a set"));
+        let body = Composite::map([
+            (Value::String("when".into()), set),
+            (Value::String("assert".into()), value(head)),
+        ]);
+        let rule = list(vec![
+            symbol("deduce"),
+            Value::Composite(body.expect("a map")),
+        ]);
+        let refused = Definition::read(&rule);
+        assert!(
+            matches!(refused, Err(ReadError::Spelling { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A large value under many levels is read and written as one under a few is:
+/// no level encodes or decodes again what it holds.
+#[dialog_common::test]
+fn it_reads_and_writes_a_deep_value_once() {
+    const HELD: usize = 5_000;
+    let items = |first: Vec<Shape>| Items { first, rest: None };
+    let text = |at: usize| Shape::Term(Term::Constant(Value::String(format!("item {at}"))));
+    let under = |levels: usize| {
+        let mut deep = Shape::Tuple(items((0..HELD).map(text).collect()));
+        for _ in 0..levels {
+            deep = Shape::Tuple(items(vec![deep, variable("1")]));
+        }
+        let encoded = composite_bytes_encoded();
+        let written = shape_written(deep.clone());
+        let encoded = composite_bytes_encoded() - encoded;
+        let decoded = composite_decodes();
+        assert_eq!(read_back(&written), deep);
+        (encoded, composite_decodes() - decoded)
+    };
+    let (few, many) = (under(2), under(100));
+    // What is held is far more than the hundred levels have of their own.
+    assert!(many.0 < 2 * few.0, "encoded: {few:?} and {many:?}");
+    assert!(many.1 < 2 * few.1, "decoded: {few:?} and {many:?}");
 }
 
 /// Definitions are equal where they are one rule's value, whatever order the
@@ -807,5 +848,56 @@ fn it_holds_a_type_that_has_a_word() {
         ValueType::List,
     ] {
         assert_eq!(TypeWord::new(kind), None, "{kind}");
+    }
+}
+
+/// What a rule's identity tells apart since #1621, its form does too: whether
+/// a read of an entry asks for written or concluded facts, and the layer of
+/// each fact the target of a read is checked by. The form has no concept and
+/// so no name of a field: it holds what a concept reads as facts, and a layer
+/// two of them share is one variable.
+#[dialog_common::test]
+fn it_tells_apart_what_a_rules_identity_does() {
+    let entry = |deduced: &str| {
+        format!("(_ claim/one {{:the {{:domain :a.list :name ?1}} :of ?0 :is ?2 {deduced}}})")
+    };
+    let pattern =
+        |deduced: &str| format!("(_ claim/one {{:the :a/b :of ?0 :is {{:c ?1 ... _}} {deduced}}})");
+    let asked = ["", ":deduced true", ":deduced false", ":deduced ?3"];
+    let read = |layer: &str, the: &str, of: &str, is: &str| {
+        format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+    };
+    let checked = |title: &str, body: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read(title, ":doc/title", "?1", "(text _)")
+            + &read(body, ":doc/body", "?1", "(text _)")
+    };
+    let nested = |title: &str| {
+        read("_", ":cmd/target", "?0", "?1")
+            + &read("_", ":doc/owner", "?1", "?2")
+            + &read(title, ":doc/title", "?2", "(text _)")
+    };
+    let mut premises: Vec<String> = asked.iter().map(|asked| entry(asked)).collect();
+    premises.extend(asked.iter().map(|asked| pattern(asked)));
+    premises.extend([
+        checked("_", "_"),
+        checked(":memory", "_"),
+        checked("session:tab", "_"),
+        checked("channel:mail", "_"),
+        checked("_", ":memory"),
+        checked("?2", "?2"),
+        checked("?2", "?3"),
+        nested("_"),
+        nested(":memory"),
+        nested("session:tab"),
+    ]);
+    let read: Vec<Definition> = premises
+        .iter()
+        .map(|premises| Definition::read(&holding(premises)).expect("a definition"))
+        .collect();
+    for (at, one) in read.iter().enumerate() {
+        for (other, premises) in read[..at].iter().zip(&premises) {
+            assert_ne!(one, other, "{premises}");
+        }
     }
 }

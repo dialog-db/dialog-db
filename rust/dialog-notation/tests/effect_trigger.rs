@@ -960,6 +960,97 @@ where
     Ok(())
 }
 
+/// Two replicas of a branch with `memory:a`, `rule` stored: `main`, and
+/// `two`, which tracks it and holds what it held.
+async fn replicas<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    repository: &Repository,
+    rule: &str,
+) -> Result<[Notebook<Peer<S, Session>>; 2]>
+where
+    Peer<S, Session>: Writer,
+{
+    use dialog_repository::{Download, LayerDeclaration, LayerType};
+    let main = holding(operator, repository, rule, Installed::Live).await?;
+    let stack = main.branch.stack().perform(operator).await?;
+    let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+    stack.assert(layer).perform(operator).await?;
+    main.branch.refresh(operator).await?;
+    let two = holding(operator, repository, "", Installed::Live).await?;
+    let upstream = two.branch.set_upstream(&main.branch);
+    upstream.perform(operator).await?;
+    let pull = two.branch.pull(Download::MinimalRanges);
+    pull.perform(operator).await?;
+    two.branch.refresh(operator).await?;
+    Ok([main, two])
+}
+
+/// `changes` committed through a stack of `branch` opened for it.
+async fn stacked<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    branch: &dialog_repository::Branch,
+    changes: dialog_corpus::Changes,
+) -> Result<()> {
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    stack.assert(changes).perform(operator).await?;
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// A trigger row a pull brings in a durable layer fires its effect once,
+/// at the next commit through the stack, whether or not a commit on the
+/// branch alone, which reads no layer, comes first (#1370).
+async fn fires_after_a_commit_on_the_branch<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    use dialog_corpus::Update as _;
+    use dialog_repository::Download;
+    let rule = "(effect (?x :c/done ?k :in memory:a) @name :app/copy (?x :o/v* ?v)
+        (assert (?x :o/out* ?v)))";
+    for alone in [0, 1, 2] {
+        let case = format!("{alone} commits on the branch alone");
+        let [main, mut two] = replicas(&operator, &repository, rule).await?;
+        stacked(&operator, &two.branch, text(None, "app.o/v", "x:1", "v")?).await?;
+        let done = text(Some("memory:a"), "app.c/done", "x:1", "d")?;
+        stacked(&operator, &main.branch, done).await?;
+        let pull = two.branch.pull(Download::MinimalRanges);
+        pull.perform(&operator).await?;
+        two.branch.refresh(&operator).await?;
+        for at in 0..alone {
+            let note = text(None, "app.c/note", "x:8", &at.to_string())?;
+            let transaction = two.branch.transaction().assert(note);
+            transaction.commit().publish().perform(&operator).await?;
+            two.branch.refresh(&operator).await?;
+        }
+        stacked(
+            &operator,
+            &two.branch,
+            text(None, "app.c/note", "x:9", "j")?,
+        )
+        .await?;
+        assert_eq!(out(&mut two).await?, [r#"(x:1 :o/out* "v")"#], "{case}");
+
+        // Taken away, what it wrote does not come back: it fired once.
+        let mut taken = text(None, "app.c/note", "x:9", "k")?;
+        let v = dialog_corpus::Value::String("v".into());
+        taken.dissociate("app.o/out".parse()?, "x:1".parse()?, v);
+        stacked(&operator, &two.branch, taken).await?;
+        stacked(
+            &operator,
+            &two.branch,
+            text(None, "app.c/note", "x:9", "l")?,
+        )
+        .await?;
+        assert_eq!(out(&mut two).await?, Vec::<String>::new(), "{case}: once");
+    }
+    Ok(())
+}
+
 /// What a commit does with a rule it retracts itself. The rule still
 /// answers within that commit, until dialog-db/dialog-db#1356 is closed:
 /// a derived row that holds without it fires nothing, then or later, and
@@ -1055,6 +1146,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    fires_after_a_commit_on_the_branch:
+        it_fires_after_a_commit_on_the_branch_on_a_volatile_branch,
+        it_fires_after_a_commit_on_the_branch_on_a_filesystem_branch;
     fires_on_the_written_type_in_every_layer:
         it_fires_on_the_written_type_in_every_layer_on_a_volatile_branch,
         it_fires_on_the_written_type_in_every_layer_on_a_filesystem_branch;

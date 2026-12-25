@@ -74,6 +74,7 @@ use dialog_search_tree::{CACHE_CAPACITY, Cache, NODE_CACHE_BUDGET, NodeCache, Sc
 use dialog_varsig::Did;
 
 use super::branch::dropped::Dropped;
+use super::branch::induction::Clear;
 use super::branch::{LayerMetadataMemo, Writer, Writers};
 use super::source::Caches;
 use crate::BranchReference;
@@ -219,6 +220,15 @@ impl CacheBudget {
     }
 }
 
+/// What the handles of one branch share.
+type Lane = (
+    SharedRuleCache,
+    WeakSpineSlot,
+    LayerMetadataMemo,
+    Clear,
+    Dropped,
+);
+
 /// What the branches of one repository share, and what each keeps to
 /// itself.
 struct Repository {
@@ -231,7 +241,7 @@ struct Repository {
     rewrites: Cache<Blake3Hash, Blake3Hash>,
     /// By branch name: its rule cache, its live spine (held by its open
     /// handles, not here), and the metadata its queries fold in.
-    branches: Mutex<HashMap<String, (SharedRuleCache, WeakSpineSlot, LayerMetadataMemo, Dropped)>>,
+    branches: Mutex<HashMap<String, Lane>>,
 }
 
 impl Repository {
@@ -485,7 +495,7 @@ impl HeldCaches {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .values()
-                    .filter(|(_, spine, _, _)| spine.upgrade().is_some_and(|slot| slot.is_held()))
+                    .filter(|(_, spine, ..)| spine.upgrade().is_some_and(|slot| slot.is_held()))
                     .count()
             })
             .unwrap_or(0)
@@ -549,18 +559,19 @@ impl HeldCaches {
             .entry(branch.of().to_string())
             .or_insert_with(|| Arc::new(Repository::new(&self.limits)))
             .clone();
-        let (rules, spine, metadata, dropped) = {
+        let (rules, spine, metadata, owed, dropped) = {
             let mut branches = repository
                 .branches
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let (rules, weak, metadata, dropped) = branches
+            let (rules, weak, metadata, owed, dropped) = branches
                 .entry(branch.name().to_string())
                 .or_insert_with(|| {
                     (
                         Arc::new(RuleCache::sharing(shared.content.clone())),
                         WeakSpineSlot::new(),
                         LayerMetadataMemo::default(),
+                        Clear::default(),
                         Dropped::default(),
                     )
                 });
@@ -571,7 +582,13 @@ impl HeldCaches {
                 *weak = slot.downgrade();
                 slot
             });
-            (rules.clone(), spine, metadata.clone(), dropped.clone())
+            (
+                rules.clone(),
+                spine,
+                metadata.clone(),
+                owed.clone(),
+                dropped.clone(),
+            )
         };
         Caches {
             nodes: self.nodes.scoped(scope(branch.of())),
@@ -584,6 +601,7 @@ impl HeldCaches {
             rewrites: repository.rewrites.clone(),
             spine,
             metadata,
+            owed,
             dropped,
             limits: self.limits,
         }
@@ -615,6 +633,7 @@ impl HeldCaches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
             dropped: Dropped::default(),
             limits: self.limits,
         }
