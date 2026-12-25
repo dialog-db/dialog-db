@@ -967,6 +967,8 @@ Branch `fix/set-pattern-review`, from `30bc2079`, against
   reason both ways, where each way had words of its own, and a rule of
   today's expander is refused where it matched nothing. Two runs that
   share a variable are left as they were.
+  Since the settled meaning (below) a part holds no variable at all, and
+  the variant is gone.
 - **F9, rules one way accepts and the other refuses.** Not mended. The
   four cases are now cases of `tests/syntax_differential.rs` (`accepted/…`
   and `parted/map-of-both`), listed in its table under reasons 14 and 15,
@@ -1452,6 +1454,206 @@ perf and replication gates, and the benchmark by the clock on the head.
    the engine alone].
 8. A run read only by `collection/member` is kept a fact a member [only
    leaving out the empty matches, which recovered half].
+
+## What a pattern with dots means, as settled
+
+Issues #1659 and #1685, built on `49581136` as branch
+`feat/set-pattern-meaning`, then `claude/project-thread-fkceaa`. The maintainer's answers are in
+`design/macros/design-clauses.md` on `claude/spec-001-inner-forms`; this
+section says what was built, the calls taken while building, and what was
+measured. It replaces what "A set pattern parts a set" above says of a
+part written alone and of what may read a run's variables.
+
+### What it means
+
+- A set pattern gives one row. A part without `...` is a member written
+  out, a constant. One that holds a variable or a blank is refused where
+  the rule is defined (`SetPatternError::VariablePart`, raised by
+  `SetPattern::new` and by the notation's `pattern::parts`), and the
+  message says to write `... PATTERN`, or `... ?rest` and a premise
+  `(?rest collection/member ?member)`.
+- `... PATTERN` takes every member that fits. Its variables are collected:
+  written back under `...` in what the rule concludes, and read nowhere
+  else. `... ?rest` alone is one ordinary value, the set of the members no
+  other part took (a list in a list).
+- The variables of one part stay side by side under one `...`. What a
+  set's part collected is not written into a list or a tuple; what a
+  list's or a tuple's part collected is written anywhere, in its order.
+- A row for each member is asked for by a formula over the set:
+  `#{... ?effects}`, `(?effects collection/member ?effect)`, and
+  ``(?effect = `(assert ?fact))``.
+- A key written in a map pattern, and a named part of a call, has to be
+  there. `(option PATTERN)` under it marks one that may be left out.
+
+### Where each is refused
+
+`rust/dialog-notation/src/pattern/collected.rs` checks the premises and the
+conclusions of a rule as written, for a rule over data
+(`phase/expand.rs`, every core form after its parts are placed) and for a
+rule about syntax under both evaluators (`syntax_rules::lower::read`), and
+for today's rules about syntax. Its variants are `Premise`, `Bare`,
+`Ordered`, `Whole`, `TwoParts`, `Unaligned` and `MayBeNothing` of
+`CollectedError`, reported as `Error::Collected`.
+
+`rust/dialog-query/src/rule/collected.rs` checks the same of every rule as
+it is compiled from its author's spelling: through the Rust API, from the
+notation, and from a stored body (`TypeError::Collected`). So a rule a peer
+stored that reads what a set's part took in some order is set aside on
+every replica that receives it, and does not answer by an order on one and
+not on another.
+
+The rules the driver generates for a rule about syntax are compiled with
+the second check only (`Analyzer::for_lowered`): the engine-alone lowering
+holds the members of a set as a list, and reads variables it collected of
+that list in other premises. The author's rule was checked before it was
+lowered.
+
+### Calls taken, with what was not taken
+
+1. A collected variable is still bound to an aligned list underneath, in
+   the engine (`Pattern::every`) and in the notation's matcher; what
+   changed is that no rule can read it but under `...`. Not taken: a new
+   kind of binding. It would have changed what a stored rule's pattern
+   binds, and the static check gives the same observable meaning.
+2. The engine's own check is of what a *set's* part collected. What a
+   list's or a tuple's part collected it lets be, and the notation alone
+   refuses that use to an author. Not taken: the same rule in both. A
+   list's order is the same on every replica, so nothing answers apart, and
+   the rules the engine-alone lowering generates read such variables.
+3. `... ?rest` taken of a set is a set, in the matcher too
+   (`Binding::Set`), and is put in the set's canonical order at the one
+   place an order is asked for: `[... ?rest]`, or the parts of a call, in
+   what a rule about syntax concludes. The order is of what the members
+   are, so a form written in either order gives one expansion. The engine
+   builds no list of a set, so a rule over data that writes it is refused
+   (`Ordered`), where it would conclude nothing. Not taken: refusing it in
+   both; today's fixtures write `(all ... ?effects)`.
+4. Two parts' variables under one `...` are refused (`TwoParts`), where
+   the fill refused them only when they took different numbers of members.
+5. Where a key under `(option PATTERN)` is left out, what `PATTERN`
+   collects under `...` is nothing (and `... ?rest` alone is the empty
+   collection), and every other variable of it is bound to nothing
+   (`Binding::Nothing`). Nothing is no form, so `{:a (option ?x) :b ?x}`
+   does not fit `{:b 1}`, and a premise that reads `?x` does not hold. A
+   conclusion that writes `?x`, where nothing that must hold names it as
+   well, is refused where the rule is defined (`MayBeNothing`), which is
+   what a rule over data does ("only an optional premise binds"). Before
+   the review the inversion wrote a variable of its own making there and
+   the engine alone concluded nothing. Not taken: #1685's proposal that a
+   conclusion that shows it "gives nothing for it". A template has a place
+   to fill, and dropping the place, the entry around it or the whole
+   conclusion are three meanings an author cannot tell apart on the page.
+   A run, `(option #{... ?w})`, still spreads to nothing.
+6. In a rule over data `(option ?x)` under a key is the engine's optional
+   member, of any type. `(option PATTERN)` for a larger pattern is refused
+   as unsupported there: a stored rule has no encoding for "this member
+   may be missing, and is this pattern where it is not", and this work was
+   not to add one. The engine now also lets an optional member that names
+   nothing (a variable the rule reads nowhere else) be left out.
+7. In a rule over data a record that is read takes the entries it does not
+   name. So `#{... {:a ?x} ... {:b ?y}}` there is two open records one
+   member can fit, and stays refused (`EqualSpecificity`). In a rule about
+   syntax a record is closed and the two are apart, as #1685 asks.
+8. Under a key the list `(option x)` is always the mark. A form that
+   holds that list under a key is matched by writing it quoted,
+   `{:a '(option x)}` (`phase::under_key`). So a form that holds the quoted
+   list itself, `'(option x)`, is not matched by writing it.
+9. A part without `...` that is a number read through a sized type,
+   `(float32 0.1)`, is refused as `VariablePart`. The message does not fit
+   it. Left.
+10. F11 of the review: a rule's reference now includes `deduced` of a
+    pattern read when it is a constant, so the rule that asks for deduced
+    facts and the one that does not are two entities.
+11. A set in a template of the engine-alone way is written with what is
+    spread last, since its members have no order, and a rest may be written
+    where one form stands, `(app/out ?rest)`: both were refused there and
+    are not now. A named part beside a run, `(assert {:the ?t})` in a part,
+    lowers to a rule that compiles.
+
+12. A variable under `(option …)` inside `... PATTERN` is refused
+    (`Unaligned`), in a set and in a list. A member without the key would
+    leave its column short, and the match used to fail for every member.
+    Not taken: skipping the member's value, which pairs the wrong ones. The
+    engine refuses it for a set only, as in call 2.
+13. A set a rule builds keeps its parts by how each is written, names
+    among it. The labelling that names a rule's variables read the place
+    of each in that order, so `#{?a ?b}` was labelled by its names: two
+    entities for one rule, and a stored body that did not hash to its own.
+    `Pattern::places` now gives parts that differ only in their variables
+    one place. A pattern that holds no such set has the places it had, so
+    no other rule's entity moves.
+
+### The inversion and the rule with a member formula
+
+The inversion kept a run as one fact for each member and read it back by
+`collection/member`, which is why `#{... (assert ?facts) ...}` with
+`(?facts collection/member ?fact)` cost what it did. That spelling is now
+refused, and its replacement is three premises. `lower::matched_members`
+rewrites the replacement, for the inversion only, into the run it was:
+where a rule reads `#{… ... ?set}`, `(?set collection/member ?m)` and
+``(?m = `T)``, with `?set` and `?m` read nowhere else, `T` naming one
+variable once and holding no `...` or `(option …)` of its own, and the
+set's other members constants, the form premise is
+matched as `#{… ... T ... _}` and the member premise reads what `T` took.
+Any other equality with a backtick pattern is taken apart by the engine's
+own pattern (`whole::Apart`), under both evaluators.
+
+### Gaps left
+
+`GAPS` of `tests/syntax_differential.rs` lists each case. Those of this
+piece:
+
+- **`(option PATTERN)` in a rule over data**, for a pattern that is more
+  than a variable: refused as unsupported. A stored rule has no encoding
+  for a member that may be missing and is that pattern where it is not, so
+  it needs an addition to the stored form.
+- **`(option PATTERN)` under a key of a form inside the form read**, and
+  more than three such keys in one rule: the inversion takes both, the
+  engine alone refuses both (reason 6).
+- **The rest of a set read as one value by a premise**, `(?rest = ?other)`:
+  the inversion gives a set, the engine alone refuses it, since it holds
+  the list of the members. `(?rest collection/member ?m)` is read by both.
+- **A part of a set that holds an open map or a set**, beside others: the
+  engine alone tells a part by one pattern over a member (reason 14).
+- **`(option _)` under a key of a part of a set**: the inversion takes it,
+  the engine alone refuses it, and so does a rule over data, for which
+  `...` at the end of the map lets other keys be.
+- **A set's part spread into the entries of a map**, `#{... (kv ?k ?v)}`
+  to `{... {?k ?v}}`: the inversion writes it, the engine alone and a rule
+  over data refuse it as not supported yet.
+- **One variable for a set's rest and for another thing**, `?r #{... ?r}`:
+  refused under both, though a form could fit it.
+- **`...` inside a pattern written after `...`**, `#{... [?a ... ?r]}`: the
+  engine alone takes it and the matcher does not (reason 15).
+
+One thing reads oddly and is not changed. A rest is a value whose members
+are forms, not the form `[…]`, so a premise takes the rest of a list apart
+by `(?rest = [?first ... _])`, and the same pattern after a backtick fits
+nothing. A member is a form, and is taken apart after a backtick.
+
+### What it costs
+
+Millions of instructions, by callgrind, on the test binary of
+`syntax_rules_engine`: `it_reports_what_the_port_costs` and
+`it_reports_what_the_slice_costs`, 200 forms in the inversion and 100 on
+the engine alone.
+
+| | `f0957ec5` | `49581136` | this branch |
+| --- | --- | --- | --- |
+| inversion, port | 4,582 | 6,244 | 4,475 |
+| inversion, slice | 4,476 | 5,734 | 4,355 |
+| engine alone, port | 8,585 | not measured | 8,389 |
+| engine alone, slice | 7,386 | not measured | 6,986 |
+
+The rules measured are not written alike in the three columns: where the
+earlier ones named a member in the pattern, `#{(assert ?fact) ... ?rest}`,
+these take the set and read its members by a premise. The figures compare
+what the same documents cost to expand, not one rule text. The first two
+columns were measured by the earlier sessions and not repeated here.
+
+### What was run
+
+The counts are filled in at the last commit of this branch.
 
 ## What was run, and what was not
 

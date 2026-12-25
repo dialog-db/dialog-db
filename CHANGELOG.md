@@ -14,6 +14,103 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a part of a set pattern without `...` is a member written out, and a key written in a map pattern has to be there
+
+Issues [#1659](https://github.com/dialog-db/dialog-db/issues/1659) and
+[#1685](https://github.com/dialog-db/dialog-db/issues/1685); the note is
+`design/macros/engine-gaps.md`, "What a pattern with dots means, as
+settled". It lands with [#1409](https://github.com/dialog-db/dialog-db/pull/1409).
+
+A set pattern gives one row. A part written without `...` is one member
+written out, a constant; a part written `... PATTERN` takes every member
+that fits `PATTERN`; `... ?rest` alone is the set of the members no other
+part took. What `... PATTERN` collects is written back under `...` in what
+the rule concludes and read nowhere else. A row for each member is asked
+for by a formula: `#{... ?effects}` with `(?effects collection/member
+?effect)` and an equality that takes the member apart, ``(?effect =
+`(assert ?fact))``. In a map pattern a key that is written has to be in the
+map; one that may be left out is written `(option PATTERN)`.
+
+What this changes for you:
+
+- `#{?x}`, `#{?x ...}`, `#{(assert ?a) ...}` and any other part without
+  `...` that holds a variable or a blank are refused where the rule is
+  defined, `SetPatternError::VariablePart` (in the notation
+  `Error::SetPattern`), with a message that says what to write. This
+  replaces "a part written alone holds exactly one member" of the entry
+  below. `SetPatternError::PartAndRun` arises only where a run says the
+  member written out, and `SharedVariable` is gone: it was about a part that
+  holds a variable.
+- A variable of `... PATTERN`, in a set, a list or a tuple, is refused
+  where the rule is defined when it is read by another premise
+  (`CollectedError::Premise`), written in a conclusion outside `...`
+  (`CollectedError::Bare`), written under `...` in a list or a tuple when a
+  set's part collected it (`CollectedError::Ordered`), or written under one
+  `...` beside a variable of another part (`CollectedError::TwoParts`). The
+  notation reports them as `Error::Collected`, code `collected-variable`.
+  The variables of one part stay side by side: `... (?op ?x)` is written
+  back as `#{... (?x ?op)}`. What a list's or a tuple's part collects is
+  written back anywhere, in its order.
+- The same is refused of what a set's part collected in a rule built
+  through the Rust API and in one read from storage:
+  `TypeError::Collected`, with `dialog_query`'s own
+  `rule::collected::CollectedError`. A rule a peer stored that breaks it is
+  set aside and listed under `dialog.rule/invalid`. What a list's part
+  collected is let be there: its order is the list's, the same on every
+  replica.
+- `... ?rest` of a set is a set wherever the rule names it. In a rule about
+  syntax `[... ?rest]` writes its members in the set's own order, the order
+  of what they are and not of how they were written. In a rule over data
+  that is refused (`Ordered`), and so is `?rest` inside a template under
+  `...` (`Whole`): the engine builds those from a list.
+- `{:a ?x}`, and a named part `a: ?x` of a call, fit only where `:a` is
+  there, whatever the pattern under it is; "a part of variables matches a
+  key left out", and "a set or a list that is a rest alone matches a key
+  left out", are gone from the notation's matcher and from both ways of
+  running rules about syntax. `{:a (option PATTERN)}` fits with or without
+  `:a`. Where `:a` is left out, what `PATTERN` collects under `...` is
+  nothing, and any other variable of it is bound to nothing, which no
+  value is: a premise, or another place of the pattern, that names the
+  variable does not hold of that form. A rule about syntax that concludes
+  such a variable, where nothing else has to bind it, is refused
+  (`CollectedError::MayBeNothing`), as a rule over data already was.
+- A variable under `(option …)` inside a part with `...`,
+  `#{... {:a ?x :b (option ?y)}}`, is refused (`CollectedError::Unaligned`):
+  a member that leaves the key out gives nothing to line up with the
+  others. The Rust API and a stored rule are refused the same for a set.
+- In a rule over data `{:a (option ?x)}` is a member the record may leave
+  out (an optional member of any type, as `(option (text ?x))` was of one
+  type), also where the rule reads `?x` nowhere else. `(option PATTERN)`
+  for any other pattern is refused there as unsupported: a stored rule has
+  no encoding for it.
+- Under a key of a map pattern the list `(option x)` is the mark, also
+  inside a backtick. A form that holds that list under a key is matched by
+  writing it quoted, `{:a '(option x)}`.
+- A rule that builds a set of several variables, `#{?a ?b}` or
+  `#{... ?a ... ?b}`, is one rule whatever they are called, and can be
+  stored under every naming. Its identity saw the order the names gave the
+  set's parts, so some namings were refused as forged when they were
+  installed.
+- A rule that reads a pattern and asks whether the fact was deduced by a
+  constant, `deduced: true` or `false`, was given the entity of the rule
+  that does not ask. It now has its own.
+
+Why: "exactly one member that fits" made a set pattern give a row for each
+choice or none, and nobody could say which from the page; and a key that
+matched when left out made `{:effect #{... (assert ?a)}}` fit a form with
+no `:effect` while `{:effect #{... (assert ?a) ... (retract ?r)}}` did
+not. One row, and a key that is there, are what a reader assumes.
+
+#### Compatibility and migration
+
+- A stored rule whose set pattern holds a variable in a part without `...`
+  no longer decodes, and one that reads what a set's part collected outside
+  a run no longer compiles: each is set aside as any such rule is, and
+  answers nothing. No release wrote one (set patterns are unreleased).
+- The entity of a stored rule that reads a pattern with a constant
+  `deduced` changes; rules that do not are unchanged. Nothing is
+  rewritten, and no format number moves.
+
 ### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
 
 Design: `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`,
@@ -81,8 +178,11 @@ supplies it.
 ### A set pattern parts a set
 
 A pattern may be a set of patterns (`dialog-query`, `Pattern::Set`,
-`SetPattern`, `SetPart`). It parts the members of a set: a part written
-alone holds exactly one member, a run, `... PATTERN`, holds every member
+`SetPattern`, `SetPart`). What a part written alone means, and what may
+read a run's variables, changed before any release: see the entry "a part
+of a set pattern without `...` is a member written out" above, which
+replaces what this one says of them. It parts the members of a set: a part
+written alone holds exactly one member, a run, `... PATTERN`, holds every member
 that fits its pattern, and a member is in one part only. `#{... (assert ?a)
 ... (?op ?x)}` over `#{(assert 1) (retract 2) (assert 3)}` binds `?a` to
 `[1 3]`, `?op` to `[retract]` and `?x` to `[2]`: `assert` is taken by the
@@ -114,12 +214,6 @@ What this changes for you:
   its own only where that tells the two apart (its `maps`), and that part
   is found inside lists written alike, which is how a rule about syntax
   writes a part.
-- `SharedVariable` where a part written alone and a run name one variable,
-  `#{["assert" ?a] ... ["retract" ?a]}`: the part binds it to a value and
-  the run to a list, so it matched nothing, or one set by accident. It is
-  refused, and not read as "the same value in each", because a set pattern
-  parts by how its parts are written and joins nothing; say how the two
-  compare by a premise over two names.
 - A run of a variable binds the set of its members. A run of a pattern
   binds each of its variables to a list, of what it took of each member in
   the order the set keeps its members in, which is by their content and
