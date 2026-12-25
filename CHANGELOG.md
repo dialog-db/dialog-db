@@ -685,8 +685,8 @@ What this changes for you:
   three layers of 200 rules, a stored relation takes 1 where it took 5, and
   one three rules away 2 where it took 11.
 - A read that fetches ahead can fetch a few blocks that it does not use, by
-  how many relations and rules it reaches and never by how many facts or
-  rules there are. One guess is made before it knows its rules: where the
+  how many relations and rules it reaches, in each durable layer, and never
+  by how many facts or rules there are. One guess is made before it knows its rules: where the
   bodies of all rules, and the nodes above them, take 4 blocks or fewer,
   they are fetched with the first lookup.
 - `PreloadRequest` has a field `extent`, which says how much of the range is
