@@ -6,8 +6,7 @@ use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
-use futures_util::future::join_all;
-use futures_util::join;
+use futures_util::{StreamExt as _, join, stream};
 use thiserror::Error;
 
 use crate::repository::branch::attributes::Declarations;
@@ -21,6 +20,10 @@ use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError,
     Revision, Routes, Stack, StackEnv, Upstream, once_asked,
 };
+
+/// How many layers a sync merges at once. A peer may declare any number of
+/// them, and each merge holds what it reads until it ends.
+const MERGED_TOGETHER: usize = 32;
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
 /// dispatch needs, and what a pull and a push need.
@@ -372,7 +375,8 @@ async fn merge_layers<Env: SyncEnv>(
     // All are waited for, and the first of the layers that fails is the
     // failure, whichever answers first.
     let mut merged = Changes::new();
-    for pointers in join_all(merging).await {
+    let merging = stream::iter(merging).buffered(MERGED_TOGETHER);
+    for pointers in merging.collect::<Vec<_>>().await {
         merged.merge(pointers?);
     }
     Ok(merged)
