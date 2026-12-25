@@ -37,9 +37,11 @@ Why: two replicas with the same commits must answer the same.
 
 #### Compatibility and migration
 
-- The record of a replacement holds 32 bytes more, and so does its coverage
-  record, in a slot every release so far keeps and leaves empty. Nothing
-  stored is rewritten, and there is nothing to run.
+- The record of a replacement and its coverage record fill 32 bytes that every
+  record has held empty so far, so neither gets longer. The tree weighs a filled
+  slot as 40 bytes, as every release does, so nodes that hold many such records
+  split a little sooner. Nothing stored is rewritten, and there is nothing to
+  run.
 - An older release reads such a record as one without it: it takes out all that
   the named commits wrote, as it did, and hands the record on as it came.
 - A record an older release wrote does not say it, and takes out all that the
