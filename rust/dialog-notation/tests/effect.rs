@@ -727,6 +727,64 @@ where
     Ok(())
 }
 
+/// Another effect's body a peer stored beside an effect's own takes no
+/// part in what a revoke takes: each of two effects holds the other's
+/// body too, so for one of them the other's is read first, and each is
+/// revoked by its own trigger and name.
+async fn another_body_hides_no_effect<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let rename = desk.install(RENAME).await?;
+    let mut changes = dialog_corpus::Changes::new();
+    for (of, body) in [
+        (&flip, one_induced(RENAME)?.encode()),
+        (&rename, one_induced(FLIP)?.encode()),
+    ] {
+        changes.record(
+            "dialog.rule/source".parse()?,
+            of.clone(),
+            Value::Bytes(body),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
+    desk.branch.refresh(&desk.operator).await?;
+    for (trigger, rule) in [(":todo/toggle!", flip), (":todo/rename!", rename)] {
+        assert_eq!(desk.stored(&rule, "source").await?.len(), 2);
+        let (did, _) = desk
+            .apply(&format!("(retract (effect {trigger} :name _))"))
+            .await?;
+        assert_eq!(revoked(&did), vec![rule.clone()], "{trigger}");
+        assert!(strayed(&did).is_empty(), "{did:?}");
+        assert!(desk.stored(&rule, "source").await?.is_empty());
+    }
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_revokes_an_effect_beside_another_body_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    another_body_hides_no_effect(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_revokes_an_effect_beside_another_body_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    another_body_hides_no_effect(operator, branch).await
+}
+
 /// A session and the `main` branch of a fresh repository, on the volatile
 /// provider.
 async fn volatile() -> Result<(
