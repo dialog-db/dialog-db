@@ -325,7 +325,9 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
 /// A select whose own first fact is one of the premises answers as a rule of
 /// them does, in every order that starts with a fact: also where the number
 /// divides, and beside a read that may be missing. There what a formula makes
-/// is met in its own number type alone, and the check says why.
+/// or the greatest of a relation is met in its own number type alone, and the
+/// check says why. So does it where a greatest divides beside a read of
+/// another type, as two reads of claims are no one operand.
 #[dialog_common::test]
 async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
     let mut wrong = Vec::new();
@@ -346,7 +348,13 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                     if divides {
                         premises.push("({:of 6 :by ?n} math/quotient ?q)".to_string());
                     }
-                    let refused = made == "length" && optional && matches!(read, "i" | "f");
+                    let refused = if made == "greatest" && divides && read != "n" {
+                        Some("no one number type")
+                    } else if made != "count" && optional && matches!(read, "i" | "f") {
+                        Some("may be missing")
+                    } else {
+                        None
+                    };
                     let mut notebook = Notebook::open_with(renderers()).await?;
                     notebook.submit(FACTS).await?;
                     for (at, order) in orders(&premises).into_iter().enumerate() {
@@ -358,7 +366,11 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));
                         // An optional read first is no select yet (#1124).
-                        if order[0].starts_with("(?c :c/") && !order[0].contains("option") {
+                        // A greatest read first is that of the select's rows.
+                        let first = order[0].starts_with("(?c :c/")
+                            && !order[0].contains("option")
+                            && !order[0].contains("(max");
+                        if first {
                             asked.push((format!("(select {body})"), None));
                         }
                         for (select, rule) in asked {
@@ -368,17 +380,25 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                                 }
                                 notebook.submitted(&select).await
                             };
-                            let right = match found.await {
-                                Ok((rows, _)) => {
-                                    !refused && rows.len() == 1 && rows[0].contains("c:1")
+                            let wrongly = match found.await {
+                                Ok((rows, _))
+                                    if refused.is_none()
+                                        && rows.len() == 1
+                                        && rows[0].contains("c:1") =>
+                                {
+                                    continue;
                                 }
+                                Ok((rows, _)) => format!("{rows:?}"),
                                 Err(error) => {
-                                    refused && format!("{error:#}").contains("may be missing")
+                                    let said = format!("{error:#}").replace('\n', " ");
+                                    if refused.is_some_and(|refused| said.contains(refused)) {
+                                        continue;
+                                    }
+                                    said
                                 }
                             };
-                            if !right {
-                                wrong.push(rule.unwrap_or(select));
-                            }
+                            let form = rule.unwrap_or(select);
+                            wrong.push(format!("{made} | {read} | {form} | {wrongly}"));
                         }
                     }
                 }

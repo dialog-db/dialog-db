@@ -4152,14 +4152,17 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
-    // The number type a formula makes each value of, the first by its text.
+    // The number type a formula makes each value of, or the greatest or the
+    // least of a relation is, the first by its text.
     let mut numbers: std::collections::BTreeMap<String, Read> = Default::default();
     let mut formulas: Vec<(String, usize, String, String)> = premises
         .iter()
         .enumerate()
         .filter_map(|(at, premise)| {
-            let (name, word) = super::view::number_made(premise)?;
-            Some((premise.to_string(), at, name.to_string(), word))
+            let (name, word) = super::view::number_made(premise)
+                .map(|(name, word)| (name.to_string(), word))
+                .or_else(|| number_kept(premise, relations))?;
+            Some((premise.to_string(), at, name, word))
         })
         .collect();
     formulas.sort();
@@ -4216,6 +4219,22 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     None
+}
+
+/// The variable `premise` binds to the greatest or the least of a relation,
+/// `(?c :c/m* (max ?n))`, and the number type its claim keeps it in.
+fn number_kept(premise: &Syntax, relations: &Relations) -> Option<(String, String)> {
+    let (subject, relation, value) = fact_parts(premise)?;
+    let Syntax::Variable(name) =
+        super::wrapped(&value, "max").or_else(|| super::wrapped(&value, "min"))?
+    else {
+        return None;
+    };
+    let claim = relations.fitting(relation.as_label()?, subject?, &value, false);
+    match claim.ok()?.value {
+        Type::Word(word) if super::claim::number(&word) => Some((name.clone(), word)),
+        _ => None,
+    }
 }
 
 /// Whether a fact's value as written may be missing: an `option` at any
