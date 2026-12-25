@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a replacement takes out the value it replaced, and none that was written with it
 
-Second half of [#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+[#1794](https://github.com/dialog-db/dialog-db/pull/1794), the second half of [#1419](https://github.com/dialog-db/dialog-db/issues/1419).
 
 A record of a replacement named what it took out by commit. Where one commit
 had written several values of a cell and another replaced one of them, every
