@@ -336,7 +336,8 @@ with it whoever checks each new revision before admitting it.
 
 The writer's next revision now carries the record of the merge it dropped, in a
 branch and in a durable layer alike. So does a commit built on that merge by
-another process, when it merges with the head that won. A history that already
+another process, when it merges with the head that won or is tried again on it.
+A history that already
 has such a hole is read past it, and the answer names what is missing.
 
 What this changes for you:
@@ -351,6 +352,8 @@ What this changes for you:
   do about those missing.
 - `PreparedPull::recovered` asks a later pull for the revisions that were
   missing from an earlier one.
+- `common_ancestor` still fails with `IncompleteHistory` where its walk meets a
+  missing revision.
 
 Why: one missing record made a head unreadable for good to whoever checks what
 it admits, and nothing said which one it was.
