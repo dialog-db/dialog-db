@@ -1837,9 +1837,11 @@ read, and it was refused as a sentinel that is not built.
 What this changes for you:
 
 - It is refused still, `Error::TypesNoRead` in place of `Error::Unbuilt`, by the
-  code `types-no-read`. The message names the listing and its variable, and says
-  to write the variable there and the listing in the premise that reads it.
-- A listing in the head of a concept keeps `Error::Unbuilt`.
+  code `types-no-read`. The message names the listing and says what to write
+  instead: its variable there and the listing in the premise that reads it, or
+  the value, in an `assert` or a `retract` that is a statement of its own.
+- A listing in the head of a concept, or typing a layer, keeps
+  `Error::Unbuilt`.
 
 Why: a refusal says what its author can do about it.
 
