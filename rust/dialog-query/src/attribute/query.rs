@@ -14,7 +14,7 @@ pub use typed::StaticAttributeQuery;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -114,12 +114,12 @@ where
     /// The next row, with the rows at hand after it buffered.
     pub(crate) async fn next(&mut self) -> Result<Option<Match>, EvaluationError> {
         let base = match (self.window.pop_front(), &self.ended) {
-            (Some(base), _) => base,
-            (None, Some(_)) => return self.end().await,
-            (None, None) => match self.selection.next().await {
-                Some(candidate) => candidate?,
-                None => return self.end().await,
-            },
+            (Some(base), _) => Some(base),
+            (None, Some(_)) => None,
+            (None, None) => self.selection.next().await.transpose()?,
+        };
+        let Some(base) = base else {
+            return self.end().await;
         };
         let env = self.env;
         if self.offered.is_none() && !self.refused {
@@ -157,9 +157,8 @@ where
         // upstream would starve the row in hand, and the hints of those
         // already buffered, behind an await they do not need.
         if self.looks_ahead() {
-            let mut fill = pin!(self.fill());
             poll_fn(|context| {
-                let _ = fill.as_mut().poll(context);
+                self.fill_now(context);
                 Poll::Ready(())
             })
             .await;
@@ -169,29 +168,32 @@ where
     }
 
     /// `probing`, a wait of the row in hand, while rows that arrive in the
-    /// meantime are buffered. One that need not wait costs nothing more.
-    pub(crate) async fn during<F: Future>(&mut self, probing: F) -> F::Output {
-        let mut probing = pin!(probing);
-        if let Poll::Ready(output) = poll_fn(|cx| Poll::Ready(probing.as_mut().poll(cx))).await {
-            return output;
-        }
-        if !self.looks_ahead() {
-            return probing.await;
-        }
-        let mut fill = pin!(self.fill().fuse());
-        poll_fn(|context| {
-            if let Poll::Ready(output) = probing.as_mut().poll(context) {
-                return Poll::Ready(output);
+    /// meantime are buffered. It holds nothing but `probing`, so a wait that
+    /// is over at once, as each is where the facts are at hand, costs no more.
+    pub(crate) fn during<F: Future + Unpin>(
+        &mut self,
+        mut probing: F,
+    ) -> impl Future<Output = F::Output> {
+        poll_fn(move |context| {
+            let probed = probing.poll_unpin(context);
+            if probed.is_pending() && self.looks_ahead() {
+                self.fill_now(context);
             }
-            let _ = fill.as_mut().poll(context);
-            Poll::Pending
+            probed
         })
-        .await
     }
 
     /// Whether another row is to be buffered.
     fn looks_ahead(&self) -> bool {
         self.offered.is_some() && self.ended.is_none() && self.window.len() < self.hold
+    }
+
+    /// Buffer the rows at hand. The [`fill`](Self::fill) it polls is made for
+    /// the one poll, so that no join keeps room for it: what it waits for
+    /// wakes `context`, and the next call goes on from the rows held.
+    #[inline(never)]
+    fn fill_now(&mut self, context: &mut Context<'_>) {
+        let _ = pin!(self.fill()).poll(context);
     }
 
     /// Buffer rows, each with its probe offered, until enough are held.
