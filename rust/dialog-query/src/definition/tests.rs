@@ -992,13 +992,14 @@ fn fact(layer: &str, the: &str, of: &str, is: &str) -> String {
 /// `count` names, in an order that `turn` decides.
 fn names(count: usize, turn: usize) -> Vec<String> {
     let mut left: Vec<usize> = (0..count).collect();
-    let mut seed = turn;
+    let mut seed = turn as u64;
     let mut names = Vec::new();
     while !left.is_empty() {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963);
-        names.push(format!("v{}", left.remove((seed >> 33) % left.len())));
+        let at = (seed >> 33) % left.len() as u64;
+        names.push(format!("v{}", left.remove(at as usize)));
     }
     names
 }
@@ -1189,6 +1190,11 @@ fn it_says_each_part_in_one_way() {
             "(_ claim/one {:the :x/y :of {1} :is _ :deduced {3}})",
             "(_ claim/one {:the :x/y :of {1} :is _})",
         ),
+        ("({1} = {2}) ({2} = {1})", "({1} = {2})"),
+        (
+            "(unless ({1} = {2})) (unless ({2} = {1}))",
+            "(unless ({1} = {2}))",
+        ),
         // One premise, once the variables that each names once are blanks.
         (
             "(_ claim/one {:the :x/y :of {1} :is {3}}) (_ claim/one {:the :x/y :of {1} :is {4}})",
@@ -1236,21 +1242,68 @@ fn it_numbers_as_the_format_says() {
     assert_eq!(
         [ring, read].map(|value| value.reference().to_string()),
         [
-            "5b76c893e265b15d0614821d4dd3dc4c093123d64851f9c21179af5dd334ba25",
+            "4c289b1b83856cbe44baa43d22a4dc79767aea8bab07c3286ba38366bb5fc074",
             "fdb9d45d876206750d539d8d1a99b9da6804961ed58389eb77eef291b3e9251f",
         ]
     );
 }
 
-/// Variables that nothing tells apart and that are no mirrors of each other
-/// have each of their orders tried, up to a bound.
+/// The items of `{0}`, named from `from`, each of three tags that differ. With
+/// `linked` no two items are the same either.
+fn tagged(from: usize, items: usize, linked: bool) -> (String, usize) {
+    let mut said = String::new();
+    let differ = |one: usize, other: usize| format!("(unless ({{{one}}} = {{{other}}})) ");
+    for item in 0..items {
+        let at = from + item * 4;
+        said.push_str(&fact("_", ":l/item", "{0}", &format!("{{{at}}}")));
+        for tag in at + 1..at + 4 {
+            said.push_str(&fact(
+                "_",
+                ":i/tag",
+                &format!("{{{at}}}"),
+                &format!("{{{tag}}}"),
+            ));
+            for other in at + 1..tag {
+                said.push_str(&differ(other, tag));
+            }
+        }
+        for other in (0..item).filter(|_| linked) {
+            said.push_str(&differ(from + other * 4, at));
+        }
+    }
+    (said, from + items * 4)
+}
+
+/// Many variables that do the same are numbered without each of their orders
+/// tried: in pieces of their own, joined, and one beside the other.
 #[dialog_common::test]
-fn it_refuses_a_rule_with_too_many_orders_to_try() {
-    let sizes: Vec<usize> = (3..10).collect();
-    let (premises, count) = rings(&sizes);
-    let mut said = premises;
-    for (at, name) in names(count, 0).iter().enumerate() {
-        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+fn it_numbers_many_variables_that_do_the_same() {
+    let (branches, from) = branches(100, 2);
+    let (items, count) = tagged(from, 6, false);
+    for (premises, count) in [
+        tagged(1, 12, false),
+        tagged(1, 8, true),
+        rings(&[3, 4, 5, 6, 7, 8, 9]),
+        rings(&[100]),
+        (branches + &items, count),
+    ] {
+        let one = canonical_of(&premises, &names(count, 0));
+        assert_eq!(canonical_of(&premises, &names(count, 5)), one);
+    }
+}
+
+/// What is done to number one rule has a bound.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_takes_too_much_to_number() {
+    let mut said = String::new();
+    for at in 0..3_000 {
+        let next = (at + 1) % 3_000;
+        said.push_str(&fact(
+            "_",
+            ":ring/next",
+            &format!("?{at}"),
+            &format!("?{next}"),
+        ));
     }
     let definition = Definition::read(&holding(&said)).expect("a definition");
     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));

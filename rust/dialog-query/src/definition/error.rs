@@ -255,11 +255,11 @@ pub enum CanonicalError {
     /// It holds what no value says.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// Too many of its variables do the same in it, so that nothing tells
-    /// which comes first.
+    /// Telling its variables apart takes more than is done for one rule: it
+    /// is very large, or many of them do the same.
     #[error(
-        "too many variables of the rule do the same in it to number them: remove premises that \
-         say again what others say"
+        "it takes too much to number the variables of the rule: split it, or remove premises \
+         that say again what others say"
     )]
     Alike,
 }
