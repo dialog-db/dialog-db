@@ -977,9 +977,6 @@ What this changes for you:
 
 - A rule that joins the branch's metadata fires in every link of a batch, as it
   does when the links are published one at a time, each with its own revision.
-- A rule that joins a session fact still loses rows in the later links of a
-  batch on a branch without a stack
-  ([#1633](https://github.com/dialog-db/dialog-db/issues/1633)).
 - `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
   the batch's next transaction, answer the branch's metadata, with the tip of
   the batch as its revision. This holds for a batch of a stack from its first
@@ -4551,6 +4548,36 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+
+### Every link of a batch reads the session
+
+[#1683](https://github.com/dialog-db/dialog-db/pull/1683), for [#1633](https://github.com/dialog-db/dialog-db/issues/1633).
+
+A transaction batch of a branch without a stack read the session in its first
+link only. A rule that joins a session fact stored rows for that link and none
+for the later ones, and one with an `unless` over such a fact stored rows it
+should not have, with no error.
+
+What this changes for you:
+
+- Each link reads the branch's session overlay as it stands when the link is
+  opened, with what the links before it wrote into `session:` and without what
+  they retracted. A batch stores, link by link, what its links store when they
+  are published one at a time, and what a batch of a stack stores.
+- `TransactionBatch::query` and `TransactionBatch::select` answer session
+  facts too, on a branch without a stack.
+- A session fact that one link writes and a later link retracts is gone once
+  the batch is published. On a branch without a stack it came back.
+- What a batch writes into the session still shows to other readers only once
+  the batch is published.
+- A batch's session writes land last, at its publish. Where something else writes
+  a one-valued session fact that a link wrote, before the batch is published, the
+  batch's value stands, for its later links' rules too. Links published one at a
+  time would have left the other's.
+- Rows an earlier release left out are not added, and rows it should not have
+  stored are not taken out: rules fire on writes made from now on.
+
+Why: a rule that loses rows with no error is a wrong answer nothing reports.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 
