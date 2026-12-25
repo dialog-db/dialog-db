@@ -1639,3 +1639,65 @@ async fn it_reads_no_more_late_in_a_long_scroll() -> Result<()> {
     assert_eq!(rows_read(&kept)?, before, "the edit is out of the window");
     Ok(())
 }
+
+/// A window of `WIDTH` over 10,000 messages walks down for `far` moves and
+/// jumps back to the start: rows read and milliseconds of each poll.
+#[dialog_common::test]
+async fn zz_jump() -> Result<()> {
+    for shape in [Shape::Field, Shape::Keyed] {
+        for far in std::env::var("FAR").map_or(vec![4u64, 40, 120], |far| vec![far.parse().unwrap_or(4)]) {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let list = List {
+                shape,
+                model: MODEL.to_string(),
+                size: std::env::var("SIZE").ok().and_then(|n| n.parse().ok()).unwrap_or(10_000),
+                order: Order::Written,
+            };
+            list.write(&branch, &operator).await?;
+            list.bound(&branch, &operator, 0, WIDTH).await?;
+            let mut transaction = branch.transaction();
+            for rule in list.rules(if std::env::var("EACH").is_ok() { Held::FactEachWindowOfList } else { Held::Fact }, 0, 0)? {
+                transaction = transaction.assert(&rule);
+            }
+            transaction.commit().publish().perform(&operator).await?;
+            let mut kept = branch.subscribe(list.query()?).counting();
+            polled(&mut kept, &operator).await?;
+            let mut steps = Vec::new();
+            for round in 0..5u64 {
+                let walk = (1..=far).map(|at| at * WIDTH + round);
+                for lower in walk.chain([round]) {
+                    list.bound(&branch, &operator, lower, lower + WIDTH).await?;
+                    let before = rows_read(&kept)?;
+                    let begun = std::time::Instant::now();
+                    polled(&mut kept, &operator).await?;
+                    let took = begun.elapsed().as_secs_f64() * 1e3;
+                    steps.push((lower < WIDTH, rows_read(&kept)? - before, took));
+                }
+            }
+            for back in [false, true] {
+                let of: Vec<_> = steps.iter().filter(|step| step.0 == back).collect();
+                let mut ms: Vec<f64> = of.iter().map(|step| step.2).collect();
+                ms.sort_by(f64::total_cmp);
+                let rows: std::collections::BTreeSet<usize> = of.iter().map(|step| step.1).collect();
+                println!(
+                    "JUMP {shape:?} after {far}: {} polls {}: rows {rows:?}, ms median {:.1} most {:.1}",
+                    if back { "back" } else { "on" },
+                    ms.len(),
+                    ms[ms.len() / 2],
+                    ms[ms.len() - 1]
+                );
+            }
+            let mut fresh = branch.subscribe(list.query()?).counting();
+            let begun = std::time::Instant::now();
+            polled(&mut fresh, &operator).await?;
+            println!(
+                "JUMP {shape:?} fresh: rows {}, ms {:.1}",
+                rows_read(&fresh)?,
+                begun.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
+    Ok(())
+}

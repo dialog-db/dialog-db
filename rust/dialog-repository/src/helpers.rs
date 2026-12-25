@@ -131,7 +131,7 @@ pub async fn flaky_session_with_peer() -> (Peer<FlakySpace, Session>, Peer<Flaky
 use crate::registry::RegistryEnv;
 #[cfg(test)]
 use crate::{Branch, RepositoryMemoryExt as _};
-#[cfg(test)]
+
 use crate::{ConnectedReplica, PeersEnv, Repository, SiteAddress, contact, peer_did};
 #[cfg(test)]
 use base58::ToBase58 as _;
@@ -153,7 +153,7 @@ use dialog_storage::provider::storage::Storage;
 use dialog_storage::provider::storage::VolatileSpace;
 #[cfg(test)]
 use dialog_storage::provider::{Space, Volatile};
-#[cfg(test)]
+
 use dialog_varsig::Did;
 #[cfg(test)]
 use std::iter::once;
@@ -165,7 +165,6 @@ use std::path::Path;
 /// creating a named remote. The peer's DID is derived from the address,
 /// and connecting goes by it: names are the host's, so two tests' peers
 /// may share one.
-#[cfg(test)]
 pub async fn connect<Env: PeersEnv>(
     name: &str,
     address: impl Into<SiteAddress>,
@@ -940,6 +939,7 @@ impl<P> Counting<P> {
         // the round: the reader may be gone by then, and the block has been
         // fetched and may have been read all the same.
         let answer = async {
+        if (name.contains("hydrate::Hydrate") || name.contains("fork::Fork")) && DELAY_MS.load(std::sync::atomic::Ordering::SeqCst) > 0 { tokio::time::sleep(std::time::Duration::from_millis(DELAY_MS.load(std::sync::atomic::Ordering::SeqCst))).await; }
             let output = self.inner.execute(input).await;
             if name == type_name::<crate::Hydrate>()
                 && let Some(Ok(Some(block))) =
@@ -1579,3 +1579,6 @@ mod prune_tests {
         Ok(())
     }
 }
+
+/// probe
+pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
