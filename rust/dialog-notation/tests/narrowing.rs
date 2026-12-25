@@ -491,8 +491,10 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
 }
 
 /// What a `coalesce` takes its fallback from, each a value of `any`: read
-/// alone, taken out by a pattern or by an equality, and each renamed.
-const FALLBACKS: [&str; 6] = [
+/// alone, by two reads tied, taken out by a pattern or by an equality, and each
+/// renamed.
+const FALLBACKS: [&str; 7] = [
+    "(?x :any/one* ?f) (?x :any/two* ?g) (?f = ?g)",
     "(?x :any/one* ?f)",
     "(?x :any/one* ?g) (?f = ?g)",
     "(?x :any/odd* {:a ?f})",
@@ -505,6 +507,7 @@ const FALLBACKS: [&str; 6] = [
 /// The fallback is no text of the first two, and one of the last two.
 const FALLING: &str = r#"
 (claim (:any/one* any) :demo.any/one)
+(claim (:any/two* any) :demo.any/one)
 (claim (:any/odd* any) :demo.any/odd)
 (claim (:out/o text) :demo.out/none)
 (claim (:out/t* {:v text}) :demo.out/t)
@@ -654,7 +657,12 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
     };
     let open = "(?x :any/odd* {:a ?f})";
     assert_ne!(identity("text", open)?, identity("any", open)?);
-    for typed in ["(?x :ty/t* {:a ?f})", "(?x :ty/t* ?w) (?w = {:a ?f})"] {
+    for typed in [
+        "(?x :ty/t* {:a ?f})",
+        "(?x :ty/t* ?w) (?w = {:a ?f})",
+        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text/concatenate ?f)",
+        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text/concatenate ?f)",
+    ] {
         assert_eq!(identity("text", typed)?, identity("any", typed)?, "{typed}");
     }
     Ok(())
