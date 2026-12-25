@@ -4125,7 +4125,7 @@ mod tests {
         use crate::selective::{Ranking, Selective};
         use crate::{Match, Value};
 
-        fn candidate((entity, value): (&str, u64)) -> Candidate {
+        fn candidate((entity, value): (&str, u128)) -> Candidate {
             Candidate {
                 entity: entity.as_bytes().to_vec(),
                 this: Value::String(entity.into()),
