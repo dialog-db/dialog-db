@@ -521,14 +521,10 @@ fn checked_without(
             .iter()
             .any(|rule| laid.contains(&(*origin, rule.clone())))
     });
-    let revoked = steps
-        .iter()
-        .flat_map(|step| trial.retracting(step))
-        .collect();
     let electing = stored
         .iter()
         .map(|(origin, tree, rules)| (*origin, tree, rules.clone()));
-    let electing = electors(&trial, electing, &revoked);
+    let electing = electors(&trial, electing);
     for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees)
         .into_iter()
         .chain(electing)
@@ -1228,17 +1224,12 @@ fn read_forms(
         let steps = compiled
             .iter()
             .flat_map(|(origin, _, steps)| steps.iter().map(|step| (step, *origin)));
-        let revoked = compiled
-            .iter()
-            .flat_map(|(_, _, steps)| steps)
-            .flat_map(|step| analyzer.retracting(step))
-            .collect();
         let electing = compiled
             .iter()
             .map(|(origin, tree, steps)| (*origin, tree, installed(steps)));
         let clashing = clashes(steps, &trees)
             .into_iter()
-            .chain(electors(analyzer, electing, &revoked));
+            .chain(electors(analyzer, electing));
         late.extend(clashing.map(|(origin, error)| {
             let written = trees.get(origin).cloned();
             Diagnostic::refused(written, vec![Segment::Item(origin)], error)
@@ -1416,14 +1407,17 @@ fn names(trees: &[Syntax]) -> BTreeMap<String, String> {
 }
 
 /// Each form of `document` whose rule says a relation elects otherwise
-/// than another of its rules does: one kept before the document that
-/// `revoked` does not name, or one of an earlier form. The later is
-/// refused, naming both electors. A rule kept before and written again is
-/// the rule it is, whatever else says how the relation elects.
+/// than another of its rules does: one kept before the document, or one of
+/// an earlier form. The later is refused, naming both electors. A rule kept
+/// before and written again is the rule it is, whatever else says how the
+/// relation elects.
+///
+/// A rule the document retracts is not among those `analyzer` keeps
+/// ([`Analyzer::retract_first`]), and one a revoke takes is an `induce`,
+/// whose head never elects.
 fn electors<'t>(
     analyzer: &Analyzer,
     document: impl IntoIterator<Item = (usize, &'t Syntax, Vec<dialog_corpus::Entity>)>,
-    revoked: &BTreeSet<dialog_corpus::Entity>,
 ) -> Vec<(usize, Error)> {
     let of = |tree: &Syntax| -> Vec<(The, Elector)> {
         Definition::read(tree)
@@ -1454,10 +1448,8 @@ fn electors<'t>(
     let mut held: Vec<(The, Elector)> = Vec::new();
     let mut kept: BTreeSet<dialog_corpus::Entity> = BTreeSet::new();
     for (rules, tree) in analyzer.kept_rules() {
-        if !rules.iter().all(|rule| revoked.contains(rule)) {
-            held.extend(of(tree));
-            kept.extend(rules.iter().cloned());
-        }
+        held.extend(of(tree));
+        kept.extend(rules.iter().cloned());
     }
     let mut document: Vec<_> = document.into_iter().collect();
     document.sort_by_key(|(origin, _, _)| *origin);
