@@ -147,10 +147,10 @@ mod tests {
     use dialog_repository::Branch;
     use dialog_storage::provider::storage::VolatileSpace;
 
+    use super::super::lower;
     use super::super::stored::{attributes, defined, stored};
-    use super::super::{check, lower};
     use super::*;
-    use crate::{Analyzer, Syntax, apply, phase};
+    use crate::{Analyzer, Syntax, apply, check, phase};
 
     type Env = Peer<VolatileSpace, Session>;
 
