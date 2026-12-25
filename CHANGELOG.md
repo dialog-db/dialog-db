@@ -4220,6 +4220,27 @@ binds the subject is the planner's choice, which may not change an answer.
   command already sent: send the command again. A deduction is computed as
   it is read, and answers at once.
 
+### A read after a write that landed finds it, also when writers race
+
+[#1673](https://github.com/dialog-db/dialog-db/pull/1673), for [#1387](https://github.com/dialog-db/dialog-db/issues/1387).
+
+A cell, a
+branch's head among them, keeps what its store last answered. The store can
+answer the requests callers make at the same time in another order than it
+applied them, and the last answer was kept: that of an older write could
+put an older head back over a newer one.
+
+What this changes for you:
+
+- A branch or a stack that callers write through at the same time stands
+  at the newest head they published. Until its next write or refresh it
+  could stand at an older one, and a read then missed a write that had
+  reported it landed. Nothing was lost from the store.
+- A durable layer of the stack, and the revision of the primary that
+  `session:` records, follow the newest head in the same way.
+
+Why: a write that reports it landed is there for the next read.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the
