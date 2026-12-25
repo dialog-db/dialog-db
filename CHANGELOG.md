@@ -745,6 +745,10 @@ What this changes for you:
 - Writing again the value stored already, where a rule concludes another over
   it, is a change once. Written again after that it makes no revision, so
   replicas whose effects write back what they read come to rest.
+- An effect on an entry fires no more for a write of the value a read answers
+  already, where a rule concludes entries of the collection, as an effect on an
+  attribute some rule concludes did not. Where no rule does, it fires for each
+  such write, as before (#1439).
 - In a session layer too, an inductive rule's write of a value the layer holds
   under a newer one makes it the newest, and a retraction another rule makes in
   the same round does not take it out. Rules that write over each other there
