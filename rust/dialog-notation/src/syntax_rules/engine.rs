@@ -2899,7 +2899,12 @@ impl Rules {
                 let Some(Value::String(reason)) = record.get("reason") else {
                     return None;
                 };
-                Some(match record.get("at").and_then(|part| tree(part).ok()) {
+                // At the form itself, `{:at ?form …}`, the entity is one the
+                // driver made up, and the form is told beside the text.
+                let part = record.get("at").filter(
+                    |at| !matches!(at, Value::Entity(at) if at.to_string().starts_with("form:")),
+                );
+                Some(match part.and_then(|part| tree(part).ok()) {
                     Some(part) => format!("{part}: {reason}"),
                     None => reason.clone(),
                 })

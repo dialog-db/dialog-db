@@ -3485,6 +3485,13 @@ async fn an_error_says_its_reason_of_its_part() -> Result<()> {
         )],
     )
     .await?;
+    let itself = r#"(deduce (?f :syntax/error* {:at ?f :reason "has no head"})
+         (?f :syntax/form `(app/ask _)))"#;
+    comes_to(
+        &BOTH,
+        &[(itself, "(app/ask 4)", Err("(app/ask 4): has no head"))],
+    )
+    .await?;
     let warning = r#"(deduce (?f :syntax/warning* {:at ?w :reason "a greeting is text"})
          (?f :syntax/form `(app/ask ?w)))
          (deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `(app/ask _)))"#;
@@ -3619,6 +3626,12 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
             "({:of 1 :with 1} math/sum ?z) (unless (?x = ?z))",
             "what a formula gives",
         ),
+        (
+            "",
+            "(app/a ?x)",
+            "({:of 1 :with 1} math/sum ?w) (?z = ?w) (unless (?x = ?z))",
+            "what a formula gives",
+        ),
         ("", "(app/a ?x)", "(?x collection/member 1)", "one part"),
         ("", "(app/a [... ?x])", "(?x = 1)", "takes several parts"),
         (
@@ -3708,6 +3721,7 @@ async fn a_key_a_pattern_takes_is_a_keyword() -> Result<()> {
 #[dialog_common::test]
 async fn a_run_is_told_from_an_empty_one() -> Result<()> {
     let empty = told_apart("(app/a [... ?xs])", "(?xs = [])");
+    let quoted = told_apart("(app/a [... ?xs])", "(?xs = `[])");
     let named = "(deduce (?f :syntax/expansion* `(app/some))
          (?f :syntax/form `(app/a [... ?xs])) (?z = []) (unless (?xs = ?z)))
          (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))";
@@ -3718,6 +3732,8 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
         &[
             (&empty, "(app/a [])", Ok(&["(app/is)"])),
             (&empty, "(app/a [1])", Ok(&["(app/not)"])),
+            (&quoted, "(app/a [])", Ok(&["(app/is)"])),
+            (&quoted, "(app/a [1])", Ok(&["(app/not)"])),
             (named, "(app/a [])", Ok(&["(app/any)"])),
             (named, "(app/a [1])", Ok(&["(app/any)", "(app/some)"])),
             (blank, "(app/a 1)", Ok(&["(app/any)"])),
