@@ -30,24 +30,21 @@ fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("its owner sets it");
 }
 
-/// A provider over a directory of its own, whose keys and site secrets lie in
-/// directories of `mode`.
+/// A provider over a directory of its own. The directories of its keys and
+/// its site secrets are made as dialog makes them, under the umask.
 struct Kept {
     root: tempfile::TempDir,
     provider: FileSystem,
 }
 
 impl Kept {
+    /// The directory the app was given, of `mode`.
     async fn within(mode: u32) -> anyhow::Result<Self> {
         let root = tempfile::tempdir()?;
+        set_mode(root.path(), mode);
         let directory = Directory::At(root.path().to_string_lossy().into_owned());
         let provider = FileSystem::open(&Location::new(directory, "space")).await?;
-        let kept = Self { root, provider };
-        for directory in [kept.keys(), kept.sites()] {
-            fs::create_dir_all(&directory)?;
-            set_mode(&directory, mode);
-        }
-        Ok(kept)
+        Ok(Self { root, provider })
     }
 
     fn keys(&self) -> PathBuf {
@@ -95,17 +92,27 @@ async fn it_shares_a_secret_with_the_group_that_shares_its_directory() -> anyhow
     let kept = Kept::within(0o2775).await?;
     let plain = kept.root.path().join("plain");
     fs::write(&plain, b"")?;
-    unique_did()
-        .await
-        .credential()
-        .key("app")
+    let shared = 0o600 | (mode(&plain) & 0o040);
+    let key = unique_did().await.credential().key("app");
+    key.clone()
         .create(test_credential().await)
         .perform(&kept.provider)
         .await?;
-    assert_eq!(
-        mode(&kept.keys().join("app")),
-        0o600 | (mode(&plain) & 0o040)
-    );
+    assert_eq!(mode(&kept.keys().join("app")), shared);
+
+    // The directories dialog makes under umask 022, which leaves the group no
+    // right to write to them.
+    for directory in [
+        kept.keys(),
+        kept.root.path().join("space/credential"),
+        kept.root.path().join("space"),
+    ] {
+        set_mode(&directory, 0o2755);
+    }
+    key.save(test_credential().await)
+        .perform(&kept.provider)
+        .await?;
+    assert_eq!(mode(&kept.keys().join("app")), shared);
     Ok(())
 }
 
@@ -151,6 +158,8 @@ async fn it_takes_a_secret_from_everyone_once_it_is_loaded() -> anyhow::Result<(
         (0o755, 0o400, 0o400),
         // Everyone may write to the directory: shared with everyone.
         (0o777, 0o644, 0o644),
+        // As in `/tmp`, everyone may, but none to what is another's.
+        (0o1777, 0o644, 0o600),
     ] {
         let kept = Kept::within(directory).await?;
         let did = unique_did().await;
@@ -166,6 +175,9 @@ async fn it_takes_a_secret_from_everyone_once_it_is_loaded() -> anyhow::Result<(
             .perform(&kept.provider)
             .await?;
         let path = kept.keys().join("app");
+        for made in [kept.keys(), kept.sites()] {
+            set_mode(&made, 0o755);
+        }
         set_mode(&path, left);
         set_mode(&kept.site(), left);
 
@@ -183,6 +195,7 @@ async fn it_takes_a_secret_from_everyone_once_it_is_loaded() -> anyhow::Result<(
 #[dialog_common::test]
 async fn it_leaves_a_file_that_is_no_credential() -> anyhow::Result<()> {
     let kept = Kept::within(0o755).await?;
+    fs::create_dir_all(kept.keys())?;
     let path = kept.keys().join("app");
     fs::write(&path, b"no credential")?;
     set_mode(&path, 0o644);

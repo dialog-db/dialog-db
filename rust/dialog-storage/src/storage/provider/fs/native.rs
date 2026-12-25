@@ -332,8 +332,9 @@ pub(super) async fn write_atomic(
 enum Kept {
     /// Whoever the process's umask lets read what it writes.
     Plain,
-    /// Its owner, and the group of a directory that the group may write to:
-    /// one shared on purpose, whose users open the same key. Never everyone.
+    /// Its owner, and its group where a directory above it is one that the
+    /// group may write to: shared on purpose, by users who open the same key.
+    /// Never everyone.
     /// Of no effect but on Unix: on Windows a file takes the permissions of
     /// its directory.
     Secret,
@@ -354,7 +355,7 @@ impl FileSystemHandle {
 
     /// Take from everyone the right to read the secret kept here, which an
     /// earlier release may have left them. A file everyone may not read is
-    /// left as it is, whatever else it allows, and so is one in a directory
+    /// left as it is, whatever else it allows, and so is one below a directory
     /// everyone may write to. Where the permissions cannot be changed, as on
     /// a filesystem that is read only, nothing is, and the secret can be used
     /// as before.
@@ -366,12 +367,42 @@ impl FileSystemHandle {
     }
 }
 
-/// Whether the group of `directory` may write to it, and the files of
-/// `group` are that group's.
+/// Who else has a file at `path`, by the directories above it.
+///
+/// All of them are asked, not the file's own alone: dialog makes that one,
+/// and the umask it runs under may take the group's right to write to it,
+/// however the directory it is made in is shared.
 #[cfg(unix)]
-fn shared_with(directory: &std::fs::Metadata, group: u32) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    directory.mode() & 0o020 != 0 && directory.gid() == group
+struct Shared {
+    /// Its group: one of the directories is of that group, which may write
+    /// to it.
+    group: bool,
+    /// Everyone: anyone may write to one of the directories.
+    everyone: bool,
+}
+
+#[cfg(unix)]
+impl Shared {
+    fn above(path: &Path, group: u32) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut shared = Self {
+            group: false,
+            everyone: false,
+        };
+        for directory in path.ancestors().skip(1) {
+            if let Ok(directory) = std::fs::metadata(directory) {
+                let mode = directory.mode();
+                // As `/tmp`: open to everyone, and none may remove or rename
+                // what is another's. Each has their own there.
+                if mode & 0o1002 == 0o1002 {
+                    continue;
+                }
+                shared.group |= mode & 0o020 != 0 && directory.gid() == group;
+                shared.everyone |= mode & 0o002 != 0;
+            }
+        }
+        shared
+    }
 }
 
 /// See [`FileSystemHandle::narrow_secret`]. Goes by the open file, so that one
@@ -384,11 +415,14 @@ fn narrow(path: &Path) -> io::Result<()> {
     }
     let file = std::fs::File::open(path)?;
     let held = file.metadata()?;
-    let directory = std::fs::metadata(path.parent().unwrap_or(path))?;
-    if held.mode() & 0o004 == 0 || directory.mode() & 0o002 != 0 {
+    if held.mode() & 0o004 == 0 {
         return Ok(());
     }
-    let kept = match shared_with(&directory, held.gid()) {
+    let shared = Shared::above(path, held.gid());
+    if shared.everyone {
+        return Ok(());
+    }
+    let kept = match shared.group {
         true => 0o770,
         false => 0o700,
     };
@@ -651,7 +685,7 @@ fn open_staged(
             let directory = std::fs::metadata(path.parent().unwrap_or(path))?;
             // The umask may take the group's right away, as it may from any
             // file.
-            options.mode(match shared_with(&directory, directory.gid()) {
+            options.mode(match Shared::above(path, directory.gid()).group {
                 true => 0o640,
                 false => 0o600,
             });

@@ -2289,11 +2289,14 @@ one that everyone may read is narrowed when it is opened.
 
 What this changes for you:
 
-- Another user can no longer read a key or a site secret, unless the directory
-  it lies in is writable by a group they are in: a directory shared on purpose
-  keeps working.
-- A program that reads these files as another user needs to be in that group,
-  or to be given the right by hand. A file that everyone may not read keeps the
+- Another user can no longer read a key or a site secret, unless it is their
+  group's and lies below a directory that this group may write to: a directory
+  shared on purpose keeps working.
+- A program that opens these files as another user needs to share a directory
+  so, or to be given the right by hand. One case is a key that root made when
+  something was installed, for a service that runs as a user of its own: once
+  root has opened it with this release the service gets "Permission denied",
+  until it owns the file (`chown`). A file that everyone may not read keeps the
   permissions it has.
 - Whoever could read a key before may have it still. On a machine others use,
   consider making a new one.
