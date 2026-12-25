@@ -2519,6 +2519,36 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: two reads of one variable each round a number in their own way
+
+[#1779](https://github.com/dialog-db/dialog-db/pull/1779), for [#1759](https://github.com/dialog-db/dialog-db/issues/1759).
+
+Where a read of a sized number, `natural8` to `natural128`, `integer8` to
+`integer128` or a decimal of so many places, met another number type in one
+variable, both reads were given both types. A stored `1.5` read as a `float`
+was read through the `natural8` beside it, as `1`, and met the `1` that read
+gave. Tied by `=`, the answer followed the order of the premises.
+
+What this changes for you:
+
+- `(?p :a/n8 ?v) (?p :a/f ?v)`, a `natural8` and a `float`, no longer holds of
+  a stored `1.5`. It holds of a `4.0` and of a `4`. The same goes for a sized
+  number beside a `decimal` or a read of `any`, and for a `natural`, an
+  `integer` or a `float` beside a decimal of so many places.
+- It answers alike in every order, tied by `=` or not, read directly, as a
+  field of a concept or as a member of a record.
+- Two types that round a number alike still meet: a `natural8` and an
+  `integer` both read `1.5` as `1`.
+- A `float32` or a `float64` still gives its reading to the reads beside it.
+
+Why: which numbers are equal does not depend on what else a rule reads.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins two such reads no longer answers for a
+  number they read differently.
+
 ### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
 
 [#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
