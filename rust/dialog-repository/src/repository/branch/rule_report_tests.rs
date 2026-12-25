@@ -8,19 +8,23 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_capability::Subject;
+use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
+use dialog_effects::archive::prelude::*;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::statement::source_attr;
-use dialog_query::{AttributeQuery, DeductiveRule, Premise, Proposition, Term};
+use dialog_query::{AttributeQuery, DeductiveRule, EvaluationError, Premise, Proposition, Term};
+use dialog_varsig::Did;
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, arrive, test_repo};
+use crate::helpers::{Counting, arrive, reachable_blocks, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::{LayerDeclaration, LayerType, QueryLayer, Revision, Subscription};
 
@@ -432,4 +436,141 @@ async fn it_reports_the_rules_of_a_layer_the_query_does_not_name() -> Result<()>
 async fn it_reports_the_rules_of_a_layer_the_query_does_not_name_polled_while_empty() -> Result<()>
 {
     a_layer_declared_late(true, true).await
+}
+
+/// Every fact of `the` in the layer `layer`.
+fn facts_in(the: &str, layer: &str) -> Result<PremiseQuery> {
+    let facts = AttributeQuery::new(
+        Term::from(QueryRelation::from(the.parse::<Relation>()?)),
+        Term::<Entity>::var("of"),
+        Term::var("is"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    )
+    .with_layer(Term::Constant(Value::Entity(layer.parse()?)));
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Attribute(Box::new(facts)))],
+        ["of", "is"],
+    )?)
+}
+
+/// Every relation answered over the rules of every layer.
+const ANSWERED: [&str; 5] = [
+    "dialog.rule/error",
+    "dialog.rule/invalid",
+    "dialog.rule/quarantined",
+    "dialog.rule/dormant",
+    "dialog.source/invalid",
+];
+
+/// A layer is pointed at a tree whose blocks are not held here. Every report
+/// says so, to a read and to a subscription, and what lies in the primary
+/// answers. The blocks then arrive, with this stack's own commit after them
+/// (`commits`) or with nothing after them: the stack that was open all along,
+/// and what was subscribed to through it, answer what one opened then does.
+async fn a_layer_not_held<S: PeerSpace>(
+    (env, peer): &(Peer<S, Session>, Peer<S>),
+    commits: bool,
+) -> Result<()> {
+    let away = test_repo(env, peer).await;
+    let donor = away.branch("donor").open().perform(env).await?;
+    arrive(&donor, env, refused()?).await?;
+    donor.refresh(env).await?;
+    let with = donor.revision().expect("a revision");
+    let repo = test_repo(env, peer).await;
+    assert_ne!(repo.did(), away.did());
+    let notes: Entity = "memory:notes".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    let mut said = at(&notes, None, &with);
+    said.associate(
+        "doc/said".parse()?,
+        "doc:1".parse()?,
+        Value::String("kept".into()),
+        Cardinality::Many,
+    );
+    arrive(&branch, env, said).await?;
+    branch.refresh(env).await?;
+
+    let stack = branch.stack().perform(env).await?;
+    let read = async |the: &str| {
+        let query = stack.query();
+        let rows = query.select(report_of(the)?).perform(env).try_vec().await;
+        Ok::<Result<Vec<PremiseRow>, _>, anyhow::Error>(rows)
+    };
+    let unread = |error: &EvaluationError| matches!(error, EvaluationError::UnreadLayer { layer, .. } if *layer == notes);
+    let mut subscriptions = Vec::new();
+    for the in ANSWERED {
+        let mut subscription = stack.subscription(report_of(the)?);
+        for _ in 0..2 {
+            let answered = read(the).await?;
+            assert!(answered.as_ref().is_err_and(unread), "{the}: {answered:?}");
+            let polled = subscription.poll(env).await;
+            assert!(
+                polled.as_ref().is_err_and(unread),
+                "{the}: polled {polled:?}"
+            );
+        }
+        subscriptions.push(subscription);
+    }
+    let primary: Vec<PremiseRow> = stack
+        .query()
+        .select(facts_in("doc/said", "memory:")?)
+        .perform(env)
+        .try_vec()
+        .await?;
+    assert_eq!(rows_of(&primary).len(), 1, "the primary answers");
+
+    let index = |did: Did| ArchiveScope::new(Subject::from(did)).index();
+    let root = Blake3Hash::from(*with.tree.hash());
+    for block in reachable_blocks(env, &away.did(), [root]).await? {
+        let bytes = index(away.did()).get(block).perform(env).await?;
+        let bytes = bytes.expect("the donor holds it");
+        index(repo.did()).put(bytes).perform(env).await?;
+    }
+    if commits {
+        let mut said = Changes::new();
+        said.associate(
+            "doc/said".parse()?,
+            "doc:2".parse()?,
+            Value::String("later".into()),
+            Cardinality::Many,
+        );
+        stack.assert(said).perform(env).await?;
+    }
+    let opened = branch.stack().perform(env).await?;
+    for (subscription, the) in subscriptions.iter_mut().zip(ANSWERED) {
+        subscription.poll(env).await?;
+        let fresh = opened.query();
+        let fresh = fresh.select(report_of(the)?).perform(env).try_vec().await;
+        let fresh = rows_of(&fresh?);
+        assert_eq!(!fresh.is_empty(), REPORTS.contains(&the), "{the}");
+        assert_eq!(rows_of(&read(the).await??), fresh, "{the}: read");
+        assert_eq!(rows_of(subscription.results()), fresh, "{the}: held");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_a_layer_is_unread_until_its_blocks_arrive() -> Result<()> {
+    for commits in [false, true] {
+        a_layer_not_held(&test_session_with_peer().await, commits).await?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_a_layer_is_unread_until_its_blocks_arrive_on_the_filesystem() -> Result<()> {
+    for commits in [false, true] {
+        let root = tempfile::tempdir()?;
+        a_layer_not_held(&filesystem_session_with_peer(root.path()).await?, commits).await?;
+    }
+    Ok(())
 }

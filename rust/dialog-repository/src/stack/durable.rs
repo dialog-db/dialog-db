@@ -1676,13 +1676,30 @@ impl Durables {
         Ok(moved)
     }
 
+    /// Whether what a layer of `pinned` held as blocked stands at is in the
+    /// local archive by now, which is all that is asked. A tree held as not
+    /// reading through ([`fault`](Self::fault)) waits for the next sync.
+    async fn arrived(&self, pinned: &Pinned, store: &dyn TreeEnv) -> Result<bool, CommitError> {
+        let archive = self.archive();
+        let local = Local(store);
+        for (claim, _) in pinned.blocked.iter().flatten() {
+            if !self.is_faulted(&claim.tree) && read_claim(&archive, claim, &local).await?.is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Where `primary` points the layers: as held, when they were read
     /// at `primary`; read again otherwise, and held unless another
     /// reader or a dispatch held them somewhere else meanwhile. Answers
     /// it with whether holding it moved a layer. A read of the layers
     /// at the head they were read at costs a comparison of two trees and
     /// a copy of the revisions; only a head that moved under the stack,
-    /// through another stack or another handle, reads a pointer.
+    /// through another stack or another handle, reads a pointer. A layer
+    /// held as blocked is asked for again in the local archive alone, and
+    /// read again once what it stands at is held there, by whatever way it
+    /// came: no remote is asked while it is not.
     pub(crate) async fn at(
         &self,
         primary: Option<&Revision>,
@@ -1692,6 +1709,10 @@ impl Durables {
         let current = {
             let held = self.pinned.read();
             (self.layers.is_empty() || held.at == at).then(|| held.clone())
+        };
+        let current = match current {
+            Some(held) if self.arrived(&held, store).await? => None,
+            current => current,
         };
         if let Some(mut held) = current {
             // A dispatch of this stack's own may have moved a layer since

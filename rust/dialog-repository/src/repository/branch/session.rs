@@ -2256,24 +2256,8 @@ impl<'a> QueryEnv<'a> {
         async move {
             #[cfg(test)]
             self.note_selected(&input);
-            if input.attribute() == Some(&*QUARANTINED) {
-                let rows = Box::pin(self.select_quarantined(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*INVALID) {
-                let rows = Box::pin(self.select_invalid(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*ERROR) {
-                let rows = Box::pin(self.select_error(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*SOURCE_INVALID) {
-                let rows = Box::pin(self.select_source_invalid(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*DORMANT) {
-                let rows = Box::pin(self.select_dormant(input)).await?;
+            if input.attribute().is_some_and(is_report) {
+                let rows = Box::pin(self.select_report(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
             // A relation of the notation's own answers what its rules,
@@ -4318,6 +4302,14 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
+/// Whether `the` is answered over the rules every layer holds, and nothing
+/// stored under it is read.
+fn is_report(the: &CorpusRelation) -> bool {
+    [&QUARANTINED, &INVALID, &ERROR, &SOURCE_INVALID, &DORMANT]
+        .iter()
+        .any(|report| *the == ***report)
+}
+
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.
     fn rule_key(&self) -> RuleKey {
@@ -4344,6 +4336,26 @@ impl<'a> QueryEnv<'a> {
                 .filter_map(held)
                 .collect(),
             earlier: self.earlier(),
+        }
+    }
+
+    /// The rows of a report ([`is_report`]). It is said of the rules every
+    /// layer holds, so one that does not read fails it, naming the layer, as
+    /// it fails a read that takes the layer: rows without that layer's would
+    /// say that nothing is wrong there.
+    async fn select_report(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        if let Some(unread) = self.sources.iter().find_map(Source::unread) {
+            return Err(unread);
+        }
+        match input.attribute() {
+            Some(the) if *the == *QUARANTINED => self.select_quarantined(input).await,
+            Some(the) if *the == *INVALID => self.select_invalid(input).await,
+            Some(the) if *the == *ERROR => self.select_error(input).await,
+            Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
+            _ => self.select_dormant(input).await,
         }
     }
 
