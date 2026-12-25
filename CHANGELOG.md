@@ -461,6 +461,42 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+
+[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+
+`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
+both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
+leaves out a `?t` that holds either.
+
+What this changes for you:
+
+- A select, a rule, a concept, an effect and an `induce` with such an `unless`
+  answer more: what holds one of its relations and not all is kept. For the
+  former answer write an `unless` for each.
+- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
+  as each says something of one relation. The error says to conclude the fact
+  in a rule of its own and to read that under `unless`.
+- Each relation of such a fact is asked for by itself, all at once, so it takes
+  no more round trips than an `unless` for each. A named concept of several
+  required fields under `unless` is read so too: it answers what it did, in a
+  few round trips where it took one for each subject and more.
+- From 16 subjects on such a fact is read in more than one way at a time, and
+  the first to end answers: up to 128 rows of each relation for each subject
+  beside looking the subjects up, and, where the storage is waited for, the
+  relations joined as before.
+- A relation of one value written twice in it with two values is refused,
+  `Error::Refused`, as it could never leave anything out.
+
+Why: a fact means the same wherever it is written, and outside `unless` its
+relations are all to hold.
+
+Compatibility: an `unless` of one relation, and several of them, keep their
+stored form and their identity. A rule of this spelling gets another identity
+when it is written again. No release takes the spelling, but a branch written by
+a pre-release may hold such a rule: it goes on answering as two `unless` until
+it is retracted, so retract it before writing it again.
+
 ### A premise that reads a member of a record holds only where the record has it
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
@@ -607,42 +643,6 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
-
-### Breaking: one fact of several relations under `unless` leaves out what holds all of them
-
-[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
-
-`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
-both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
-leaves out a `?t` that holds either.
-
-What this changes for you:
-
-- A select, a rule, a concept, an effect and an `induce` with such an `unless`
-  answer more: what holds one of its relations and not all is kept. For the
-  former answer write an `unless` for each.
-- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
-  as each says something of one relation. The error says to conclude the fact
-  in a rule of its own and to read that under `unless`.
-- Each relation of such a fact is asked for by itself, all at once, so it takes
-  no more round trips than an `unless` for each. A named concept of several
-  required fields under `unless` is read so too: it answers what it did, in a
-  few round trips where it took one for each subject and more.
-- From 16 subjects on such a fact is read in more than one way at a time, and
-  the first to end answers: up to 128 rows of each relation for each subject
-  beside looking the subjects up, and, where the storage is waited for, the
-  relations joined as before.
-- A relation of one value written twice in it with two values is refused,
-  `Error::Refused`, as it could never leave anything out.
-
-Why: a fact means the same wherever it is written, and outside `unless` its
-relations are all to hold.
-
-Compatibility: an `unless` of one relation, and several of them, keep their
-stored form and their identity. A rule of this spelling gets another identity
-when it is written again. No release takes the spelling, but a branch written by
-a pre-release may hold such a rule: it goes on answering as two `unless` until
-it is retracted, so retract it before writing it again.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
