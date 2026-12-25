@@ -1,11 +1,12 @@
 //! A relation only the notation's laid rules conclude
 //! (`dialog_query::notation::is_laid_only`: a select's report, a view
-//! layer's rows, anything under `dialog.n` but a fold's count) is concluded by no stored rule: a commit writing
-//! one is refused, `RuleError::Reserved`, and writes nothing; a peer's is
-//! set aside and reported, answers nothing, and every other rule answers
-//! as before. The same rule laid over a query answers, as the notation's
-//! own report rules do. A stored rule concluding a fold's count,
-//! `dialog.n.f.<hash>/…`, is accepted.
+//! layer's rows, anything under `dialog.n` but a fold's count) is concluded
+//! by no stored rule: a commit writing one is refused,
+//! `RuleError::Reserved`, and writes nothing; a peer's is set aside and
+//! reported, answers nothing, and every other rule answers as before. The
+//! same rule laid over a query answers, as the notation's own report rules
+//! do. A stored fold, `dialog.n.f.<hash>/count`, is accepted where the name
+//! is made from it, and any other rule under such a name is refused.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -32,7 +33,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A select's report relation, as the notation names one.
 const REPORT: &str = "dialog.n.report.qabc123/c0";
 
-/// A fold's count, in the family a stored rule may conclude.
+/// A relation in the family of a fold's count, named for no rule.
 const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A deduction concluding `attribute`'s text from `doc/title`.
@@ -47,6 +48,27 @@ fn concluding(attribute: &str) -> Result<DeductiveRule> {
             }
         }]
     }))?)
+}
+
+/// The fold counting the titles of a thing, under the name made from it.
+fn counting() -> Result<DeductiveRule> {
+    let under = |attribute: &str| -> Result<DeductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": attribute, "as": "natural:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "title" } }
+                }
+            }],
+            "reduce": {
+                "text": { "apply": "count", "of": { "?": { "name": "title" } } }
+            }
+        }))?)
+    };
+    let name = dialog_query::notation::fold::name(&under("dialog.n.f.a/count")?);
+    under(&name.expect("a fold by count has a name"))
 }
 
 /// What a read of `rule`'s conclusion answers on `branch`, `rule` laid
@@ -139,7 +161,8 @@ async fn laid_conclusion_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let report = concluding(REPORT)?;
-    let derived = concluding(FOLDED)?;
+    let counted = counting()?;
+    let misnamed = concluding(FOLDED)?;
     let unrelated = concluding("mail/subject")?;
     let hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
 
@@ -175,16 +198,41 @@ async fn laid_conclusion_scenario<S: PeerSpace>(
     // Laid over a query, as the notation lays its report, it answers.
     assert_eq!(answered(&branch, session, &report, true).await?, hello);
 
-    // A fold's count stays in a family a stored rule concludes.
+    // A rule under a fold's name that is not that fold is refused too.
+    let before = branch.revision();
+    let committed = branch
+        .transaction()
+        .assert(&misnamed)
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &committed,
+            Err(crate::CommitError::InvalidRule {
+                rule,
+                reason: crate::RuleError::Reserved { attribute },
+            }) if *rule == misnamed.this() && attribute == FOLDED
+        ),
+        "{committed:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    // The fold itself is stored, and counts.
     branch
         .transaction()
-        .assert(&derived)
+        .assert(&counted)
         .assert(&unrelated)
         .commit()
         .publish()
         .perform(session)
         .await?;
-    assert_eq!(answered(&branch, session, &derived, false).await?, hello);
+    let rows = answered(&branch, session, &counted, false).await?;
+    assert!(
+        matches!(rows.as_slice(), [(of, Value::UnsignedInt(1))] if *of == hello[0].0),
+        "{rows:?}"
+    );
 
     // A peer's rule concluding the report, arriving already written and
     // pulled: set aside and reported, answering nothing, and the rules

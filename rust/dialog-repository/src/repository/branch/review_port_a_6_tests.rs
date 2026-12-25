@@ -5,9 +5,9 @@
 //!   wholly below or above `dialog.n` skips the per-row filter that hides
 //!   a peer's stored fact under a relation only the notation lays. Every
 //!   range around the namespace's edges, with and without an entity, a
-//!   value and a prefix beside it, still answers no laid fact, and still
-//!   answers the facts under a stored family (`dialog.n.f`), under
-//!   `dialog.notes`, and under relations on either side of the namespace.
+//!   value and a prefix beside it, still answers no laid fact and none
+//!   under a stored family (`dialog.n.f`), and still answers the facts under
+//!   `dialog.notes` and under relations on either side of the namespace.
 //! - 5e8136a1e: a commit writing a value that is not bytes under
 //!   `dialog.rule/source` is refused as a write into what Dialog-DB keeps,
 //!   `CommitError::Fact(ReservedRelation)`, whatever the value, a valid
@@ -25,7 +25,7 @@ use dialog_corpus::{
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::DeductiveRule;
-use dialog_query::notation::is_laid_only;
+use dialog_query::notation::is_own;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,7 +54,8 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A fold's count: the stored family.
+/// A fold's count: a family of stored rules, under which a
+/// stored fact answers nothing either (#1055).
 const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
@@ -180,7 +181,7 @@ async fn range_edges_scenario<S: PeerSpace>(
         };
         let mut expected: Vec<String> = every
             .iter()
-            .filter(|the| covers(the) && !is_laid_only(the))
+            .filter(|the| covers(the) && !is_own(the))
             .map(ToString::to_string)
             .collect();
         expected.sort();

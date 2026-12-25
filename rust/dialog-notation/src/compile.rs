@@ -60,6 +60,10 @@ use crate::syntax::{self, Parameters, Syntax};
 pub enum Step {
     /// Facts to assert.
     Assert(ConceptStatement),
+    /// A fact about a definition under `dialog.meta/`, said on its form
+    /// with a key of no namespace, `@name :todo/card`: the engine's own to
+    /// write.
+    Relate(crate::relate::Meta),
     /// Facts to retract.
     Retract(ConceptStatement),
     /// A command to issue: facts that hold for one round.
@@ -2393,7 +2397,7 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
-            Syntax::Application(..) => {
+            Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
                      is quoted, `'(todo ?t)`"

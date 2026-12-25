@@ -82,7 +82,7 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Local, Pinned, judge as judge_read};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, Moment, RemoteSite, Row, Snapshot, Staged};
-use dialog_query::notation::{NAMESPACE, is_laid_only};
+use dialog_query::notation::{NAMESPACE, is_own};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
 };
@@ -2101,15 +2101,16 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_dormant(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
-            // A relation only the notation's laid rules conclude answers
-            // what those rules derive and no stored fact, in any layer: a
-            // fact a peer wrote under a select's report changes nothing it
-            // answers. A commit writes none ([`refuse_laid_facts`]).
+            // A relation of the notation's own answers what its rules,
+            // stored or laid, derive and no stored fact, in any layer: a
+            // fact a peer wrote under a select's report or a stored fold's
+            // count changes nothing it answers. A commit writes none
+            // ([`refuse_laid_facts`], and any `dialog.` fact is refused).
             //
             // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
             if input
                 .attribute()
-                .is_some_and(|attribute| is_laid_only(attribute.as_str()))
+                .is_some_and(|attribute| is_own(attribute.as_str()))
             {
                 let rows: FactStream<'a> = Box::pin(stream::empty());
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -2365,7 +2366,7 @@ impl<'a> QueryEnv<'a> {
                 };
             // A read naming no relation (its relation unbound, a prefix
             // of one, a name or a range) answers no stored fact under a
-            // relation only the notation lays, as a read naming one does
+            // relation of the notation's own, as a read naming one does
             // not: each row's relation is compared with the namespace,
             // borrowed from the row, and the rare one under it is told.
             if unnamed_may_reach_laid(&input) {
@@ -2431,14 +2432,13 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
-/// Whether `row` is a stored fact under a relation only the notation lays
-/// ([`is_laid_only`]): its relation's bytes, borrowed from the row, are
+/// Whether `row` is a stored fact under a relation of the notation's own
+/// ([`is_own`]): its relation's bytes, borrowed from the row, are
 /// compared with the namespace first, so a row under any other relation
 /// costs one comparison.
 fn laid_row(row: &FactView) -> bool {
-    row.the_bytes().is_ok_and(|the| {
-        the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_laid_only)
-    })
+    row.the_bytes()
+        .is_ok_and(|the| the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_own))
 }
 
 /// A write `fact` pending at `edition`, read from `layer` when that is
@@ -5068,9 +5068,6 @@ impl<'a> QueryEnv<'a> {
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut every: Option<Box<ConceptRules>> = None;
             let mut bundle = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
-            for head in builtin_deriving(&concept) {
-                bundle.install(head);
-            }
             // The one source rule every head comes from, if it is one
             // and none of them folds: while nothing is stored under the
             // attribute, that rule re-headed onto the concept is its
@@ -5096,14 +5093,30 @@ impl<'a> QueryEnv<'a> {
             let single = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
                 field.descriptor().clone().plain(),
             ));
-            if let Some(on) = derives_keys(&single).into_iter().next() {
+            let on = derives_keys(&single).into_iter().next();
+            let builtins = on.as_ref().map(builtin_deriving).unwrap_or_default();
+            // A built-in head is found and narrowed by its type as any
+            // other is.
+            let kind = field.content_type();
+            if builtins.iter().any(|head| !head.concludes_for(kind)) {
+                let mut all = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
+                for head in builtins {
+                    all.install(head.clone());
+                }
+                every = Some(Box::new(all));
+            }
+            for head in builtins {
+                if head.concludes_for(kind) {
+                    bundle.install(head.clone());
+                }
+            }
+            if let Some(on) = on {
                 // A rule reading a keyed collection some rule concludes
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 // Only the keys the body's own reads name are asked.
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
                     let heads = match self.head_for(&rule, &on) {
@@ -5152,7 +5165,7 @@ impl<'a> QueryEnv<'a> {
             }
             // A verdict evaluates nothing, so it asks for no covering rule.
             if self.verdict_on().is_none()
-                && builtin_deriving(&concept).is_empty()
+                && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
                 && let Some(covering) = source
@@ -5192,14 +5205,20 @@ impl<'a> QueryEnv<'a> {
             // Keyed by the relation's own attribute concept, read
             // plainly, which is what a legacy rule concluded.
             let entity = relation_concept(field);
-            let builtins = builtin_deriving(&entity);
-            let mut rules = builtins.clone();
+            let keys = derives_keys(&attribute);
+            let kind = field.content_type();
+            let mut rules: Vec<DeductiveRule> = keys
+                .iter()
+                .flat_map(builtin_deriving)
+                .filter(|head| head.concludes_for(kind))
+                .cloned()
+                .collect();
+            let from_builtin = !rules.is_empty();
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
-            for on in derives_keys(&attribute) {
+            for on in keys {
                 let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
@@ -5230,7 +5249,7 @@ impl<'a> QueryEnv<'a> {
             if !rules.is_empty() {
                 let candidate = match (&sole, field.the().attribute()) {
                     (Some(None), _) | (_, None) => None,
-                    _ if !builtins.is_empty() => None,
+                    _ if from_builtin => None,
                     (current, Some(attribute)) => {
                         let mut found: Option<(DeductiveRule, Vec<dialog_corpus::Relation>)> =
                             current.clone().flatten();

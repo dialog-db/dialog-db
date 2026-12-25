@@ -818,11 +818,24 @@ impl Claim {
             return Err(refused(Path::new(), shape()));
         }
         // A `:description` read from the comment above is about the
-        // claim, and no part of what it declares.
+        // claim, and no part of what it declares. It is held to what any
+        // form's is: text, said once.
         let mut items: Vec<(usize, &Syntax)> = Vec::new();
+        let mut described = false;
         let mut at = 0;
         while at < operand.items.len() {
             if at > 0 && operand.items[at].as_label() == Some("description") {
+                if std::mem::replace(&mut described, true) {
+                    let message = format!("{tree} says `:description` twice");
+                    return Err(refused(vec![Segment::Item(at)], message));
+                }
+                if !matches!(
+                    operand.items.get(at + 1),
+                    Some(Syntax::Constant(dialog_corpus::Value::String(_)))
+                ) {
+                    let unread = Error::Unread(vec!["`:description`".into()]);
+                    return Err((vec![Segment::Item(at)], unread));
+                }
                 at += 2;
                 continue;
             }
@@ -1325,7 +1338,7 @@ pub(crate) fn shape(one: &Type, other: &Type) -> Type {
 /// where they share a member it can read in both, `{:m ?v}`, whatever else
 /// either has, since a pattern names some members only, or where each may be
 /// empty.
-fn meets(one: &Type, other: &Type) -> bool {
+pub(crate) fn meets(one: &Type, other: &Type) -> bool {
     match (one, other) {
         (Type::Any, _) | (_, Type::Any) => true,
         (Type::Record(members), Type::Record(others)) => {
@@ -1444,6 +1457,9 @@ pub struct Relations {
     /// no more of them than one document asks, however many selects it
     /// runs ([`crate::phase::fold`]).
     transient: Vec<(String, String)>,
+    /// Each fold a document read, by the domain it was read as, and the
+    /// domain its rule is stored under ([`store_fold`](Self::store_fold)).
+    stored_folds: BTreeMap<String, String>,
     /// Every definition of a concept held, a document's or an earlier
     /// one's: what a read of the concept binds is found from all of them.
     defined: Uncompared<BTreeMap<Concept, Vec<Arc<Defined>>>>,
@@ -1989,6 +2005,27 @@ impl Relations {
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
         self.folded.insert(fold, (domain, name));
+    }
+
+    /// The fold read as Dialog-DB's domain `read` is stored under
+    /// `stored`, the name made from its rule
+    /// ([`renamed_by_rule`](super::fold::renamed_by_rule)), and a select
+    /// reporting it answers it as before.
+    pub(crate) fn store_fold(&mut self, read: String, stored: String) {
+        if let Some(answered) = self.folded.get(&read).cloned() {
+            self.folded.insert(stored.clone(), answered);
+        }
+        self.stored_folds.insert(read, stored);
+    }
+
+    /// `tree`, resolved, with each fold it reads named as it is stored
+    /// ([`store_fold`](Self::store_fold)). A shape a document before this
+    /// one kept names its folds as they were read.
+    pub(crate) fn fold_as_stored(&self, tree: Syntax) -> Syntax {
+        match self.stored_folds.is_empty() {
+            true => tree,
+            false => super::fold::redomained_all(tree, &self.stored_folds),
+        }
     }
 
     /// Begin reading a document: the claims the last one's folds declared

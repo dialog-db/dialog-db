@@ -23,7 +23,7 @@ use dialog_corpus::{
     Value,
 };
 use dialog_query::attribute::The;
-use dialog_query::notation::is_laid_only;
+use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{ElectedCycle, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
@@ -71,7 +71,9 @@ pub enum RuleError {
     /// `dialog.` namespace an application may not write
     /// ([`dialog_corpus::tree::is_reserved`]): what it concludes every
     /// reader of the relation would see, a branch's reports of its rules
-    /// (`dialog.rule/invalid`) among them, so it answers nothing.
+    /// (`dialog.rule/invalid`) among them, so it answers nothing. So is
+    /// a rule concluding the relation of a fold it is not
+    /// ([`dialog_query::notation::fold`]).
     Reserved {
         /// The attribute it concludes.
         attribute: String,
@@ -601,14 +603,21 @@ const NOTATION: &str = "dialog.n.";
 /// domain, under a name no carve-out holds. The notation's own
 /// relations, under `dialog.n.`, are concluded by the rules it builds,
 /// laid or stored, and are not asked here: one only a laid rule may
-/// conclude is refused where a rule is stored ([`stored`]).
+/// conclude is refused where a rule is stored ([`stored`]). But the
+/// relation a stored fold derives, `dialog.n.f.<hash>/count`, is the one
+/// fold's its name is made from ([`fold::names`]): any other rule
+/// concluding it would change what every reader of that fold answers.
 fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
     rule.concluded().into_iter().find_map(|field| {
         let attribute = match field.the() {
             The::Relation(relation) => relation.to_string(),
             The::Collection { domain, .. } => format!("{domain}/_"),
         };
-        (is_reserved(&attribute) && !attribute.starts_with(NOTATION)).then_some(attribute)
+        let refused = match attribute.starts_with(NOTATION) {
+            true => fold::is_fold(&attribute) && !fold::names(rule),
+            false => is_reserved(&attribute),
+        };
+        refused.then_some(attribute)
     })
 }
 

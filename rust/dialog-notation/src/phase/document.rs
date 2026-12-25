@@ -101,6 +101,7 @@ fn label(part: &Syntax) -> Option<&str> {
 fn notation_names(name: &str) -> bool {
     let name = name.strip_suffix(':').unwrap_or(name);
     matches!(crate::syntax::named(name), Named::Reserved | Named::Derived)
+        || super::fold::is_short(name)
         || PRELUDE_NAMES.contains(name)
 }
 
@@ -182,13 +183,22 @@ fn hold(trees: &[Syntax], which: impl Fn(&Syntax) -> bool) -> (Vec<Syntax>, Vec<
 /// rule is no clause of its word: the word's other clauses are kept
 /// ([`Rules::define_all`]).
 fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
-    let written: Vec<(usize, &Syntax)> = trees
+    let mut written: Vec<(usize, &Syntax)> = trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| Rule::is(tree))
         .collect();
     let defined = written.iter().map(|(at, _)| *at).collect();
-    let refused = rules.define_all(written);
+    let mut refused = Vec::new();
+    written.retain(|(at, tree)| match resolve::unread_by_syntax(tree) {
+        Some(refusal) => {
+            refused.push((*at, refusal));
+            false
+        }
+        None => true,
+    });
+    refused.extend(rules.define_all(written));
+    refused.sort_by_key(|(at, _)| *at);
     (defined, refused)
 }
 
@@ -1344,6 +1354,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                                 continue;
                             }
                         }
+                    } else {
+                        for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                            relations.store_fold(read, stored);
+                        }
                     }
                     phased.folds.insert(at, laid);
                 }
@@ -1354,7 +1368,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
         if let Some(lowered) = asked {
-            phased.primitive.insert(at, vec![lowered]);
+            phased
+                .primitive
+                .insert(at, vec![relations.fold_as_stored(lowered)]);
             continue;
         }
         // A form may stand for several rules, each its primitive form,
@@ -1380,7 +1396,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                     at,
                     resolved
                         .iter()
-                        .map(|resolved| resolved.primitive.form())
+                        .map(|resolved| relations.fold_as_stored(resolved.primitive.form()))
                         .collect(),
                 );
             }

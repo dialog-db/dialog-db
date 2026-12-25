@@ -385,9 +385,10 @@ fn defines(rule: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
-/// record, of any relation the fact says: in a premise of a definition or
-/// of a select, and within `unless` there. In a head, a write or a macro's
-/// clause the same form types no read.
+/// record, of any relation the fact says: in a premise of a definition, of
+/// a view or of a select, within `unless` there, and in the `:when` of a
+/// definition written by its clauses. In a head, a write or a
+/// macro's clause the same form types no read.
 fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
     fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         let written = crate::phase::option(written).unwrap_or(written);
@@ -421,7 +422,31 @@ fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
     };
     let read = match tree.applies() {
         Some("select" | "effect") => operand.items.as_slice(),
-        Some("deduce" | "concept") => operand.items.get(1..).unwrap_or_default(),
+        Some("deduce" | "induce" | "concept") => {
+            // `{:when #{…}}` and `when: #{…}`.
+            let within = match operand.items.first() {
+                Some(Syntax::Map(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            let clauses = within
+                .iter()
+                .map(|(key, clause)| (key.as_label(), clause))
+                .chain(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(key, clause)| (Some(key.as_str()), clause)),
+                );
+            for (key, clause) in clauses {
+                if key == Some("when") {
+                    let premises = crate::phase::members(clause).unwrap_or_default();
+                    premises.into_iter().for_each(|item| premise(item, found));
+                }
+            }
+            operand.items.get(1..).unwrap_or_default()
+        }
+        // A display macro's view, `(view/html head premise…)`.
+        Some(word) if word.starts_with("view/") => operand.items.get(1..).unwrap_or_default(),
         _ => return,
     };
     read.iter().for_each(|item| premise(item, found));
@@ -1244,6 +1269,19 @@ impl Analyzer {
     /// the tree that makes it and the attribute it writes.
     pub(crate) fn sent(&self) -> &[(usize, String)] {
         &self.state.sent
+    }
+
+    /// Whether `name` is a name of the relation kept under `attribute`: the
+    /// attribute itself, or a claim's of it, with its star or without.
+    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
+        let bare = |name: &str| name.trim_end_matches('*').to_string();
+        name == attribute
+            || self
+                .state
+                .relations
+                .kept_under(attribute)
+                .iter()
+                .any(|claim| bare(&claim.name) == bare(name))
     }
 
     /// Whether a rule kept on a branch through this analyzer, and not
