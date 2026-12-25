@@ -77,9 +77,13 @@ maintainer said this again on 2026-12-24: "without :in it's :memory by default i
 there is ! suffix than it's :channel and only cross layer read is `:in ?layer` or
 `:in _`".
 
-Open: the premises of a concept that is itself read `:in :session`. The code reads
-a premise with no `:in` in the session then, and not in the memory. Agents took
-this on 2026-12-20 and it was not confirmed (#1261).
+The rule holds for a premise inside a definition too. A premise of a concept, a
+view or a `deduce` with no `:in` reads `:memory`, or `:channel` where the relation
+ends with `!`. It MUST NOT take the layer the definition is read in. The
+maintainer on 2026-12-25: "General rule was that read without :in means read from
+:memory unless relation ends with ! in which case it means read from :channel".
+The code still does otherwise: it reads such a premise in the layer the definition
+is read in, which agents took on 2026-12-19 (#1261, changed in #1591).
 
 ## What `!` means
 
