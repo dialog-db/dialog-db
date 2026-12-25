@@ -103,6 +103,15 @@ pub enum ReadError {
         /// How it is written.
         instead: &'static str,
     },
+    /// A part the grammar is to have and this release does not read: one a
+    /// newer release wrote. The rule is not malformed.
+    #[error("{found} has {what}, which a newer release writes and this one does not read")]
+    Newer {
+        /// The part, cut short where it is long.
+        found: String,
+        /// What it has.
+        what: &'static str,
+    },
     /// A struct of the grammar lacks a key.
     #[error("{form} has no `:{key}`")]
     Missing {
@@ -128,6 +137,13 @@ impl ReadError {
         ReadError::Expected {
             expected,
             found: shown(found),
+        }
+    }
+
+    pub(super) fn newer(found: &Value, what: &'static str) -> Self {
+        ReadError::Newer {
+            found: shown(found),
+            what,
         }
     }
 
@@ -210,6 +226,29 @@ pub enum WriteError {
         /// What the definition holds there.
         found: String,
     },
+    /// A list with a variable in it holds what has no spelling there. Under a
+    /// backtick `?0`, `_` and `...` are a variable, a blank and the rest, and
+    /// any other part is data.
+    #[error(
+        "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, and no part is \
+         optional"
+    )]
+    Quoted(String),
+    /// A list with a variable in it holds one with a type, which is data under
+    /// a backtick.
+    #[error(
+        "{0} cannot stand under a backtick: name the variable there, `?0`, and say its type in a \
+         premise beside it, `(text ?0)`"
+    )]
+    QuotedType(String),
+    /// [`WriteError::QuotedType`] under `unless`. It holds one premise, and
+    /// outside it the type would say something else.
+    #[error(
+        "{0} cannot stand under a backtick, and `unless` has no room for a premise of its type: \
+         conclude the list and the type in a rule of their own, and say `unless` of what that \
+         concludes"
+    )]
+    AbsentQuotedType(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]
@@ -223,4 +262,25 @@ pub enum WriteError {
     /// The value is one the store does not hold.
     #[error(transparent)]
     Composite(#[from] CompositeError),
+}
+
+/// Why a rule has no canonical value.
+#[derive(Debug, PartialEq, Error)]
+pub enum CanonicalError {
+    /// It holds what no value says.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// Telling its variables apart takes more than is done for one rule: it
+    /// is very large, or many of them do the same.
+    #[error(
+        "it takes too much to number the variables of the rule: split it, or remove premises \
+         that say again what others say"
+    )]
+    Alike,
+}
+
+impl From<CompositeError> for CanonicalError {
+    fn from(error: CompositeError) -> Self {
+        CanonicalError::Write(error.into())
+    }
 }

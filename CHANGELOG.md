@@ -267,6 +267,26 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
+### A quotient of a sized whole number is the quotient of the number
+
+[#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
+
+A quotient divides the number a `natural8`, an `integer16` or any other sized
+whole number holds, as it does a `natural` or an `integer`. The quotient and
+the number divided were read through the size, so both were cut to whole
+numbers.
+
+What this changes for you:
+
+- `({:of ?x :by 2} math/quotient ?r)` with `?x` a `natural8` 3 gives `1.5`. It
+  gave `1.0`. By `?x`, `2` divided gives `0.6666666666666666` and gave `0.0`.
+- A select that divides such a number answers the field as it is stored, `3`.
+  It answered `3.0`.
+
+Why: `=` gives two variables one type. A sized whole number is read from a
+number of any type, so what it shared with the float of a quotient was a float
+read as a whole number.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -354,6 +374,34 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
+
+### A composite costs what its bytes do, however deep it nests
+
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1001,6 +1049,28 @@ change an answer.
 
 - Nothing a replica stores changes, and nothing is rewritten.
 
+### A composite reads a scalar once, however often it names it
+
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
+
 ### A batch on a branch reads the branch's metadata
 
 [#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
@@ -1023,6 +1093,60 @@ What this changes for you:
 
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
+
+### Breaking: two first starts at once end with one key and one home
+
+[#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
+
+Two processes, or two tabs, that opened an app for the first time at the same
+moment each made a key under one name, and the later one replaced the
+earlier. The home space was made the same way, so it could end up belonging
+to the key that was lost, and the app never opened again. A create now looks
+and saves in one step that fails where something is kept: a hard link on the
+filesystem, one transaction in IndexedDB, one lock in memory. The start that
+comes second goes on with the key and the space of the first.
+
+In a browser, one of two tabs that opened an app for the first time together
+could also fail to open, with "VersionError: The requested version (2) is less
+than the existing version (3)", until it was loaded again. Both open now.
+
+What this changes for you:
+
+- `OpenCredential::open`, a peer's first start and `Repository::open` that run
+  in several processes or tabs at once never make two identities. An open of
+  a repository can still be refused, as before, while another process writes
+  the same branch; opening it again works.
+- A `create` of a key or a space answers `AlreadyExists` where another
+  process was quicker. `storage::Create` also answers it for a space on disk
+  that this process had not loaded; before, it silently replaced the space's
+  identity. Where that identity cannot be read, the error says why.
+- There is a new effect, `credential::Create<Credential>`, and a new
+  `CredentialError::AlreadyExists`. A storage provider of your own has to
+  implement the effect to serve as a space.
+- A `match` on `CredentialError` that names every variant no longer compiles.
+  One that asks whether a credential is missing, as `credential_is_missing` in
+  tonk does, needs `CredentialError::AlreadyExists(_) => false,`.
+- A file that is being written has a random name beside its target until it is
+  whole, `<name>.<16 hex digits>.tmp`, where it was named by process id. On a
+  filesystem without hard links a directory of keys also holds an empty
+  `.create.lock`, which may stay.
+
+Why: a load followed by a save that replaces leaves a gap between the two,
+and a first start is when two processes most easily meet in it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes its shape, and there is nothing to run.
+  Both releases read what the other writes.
+- A tab of 0.5 and a tab of this release can be open on one app together,
+  whichever opened first: both are one peer and read what the other writes.
+- Only a first start of 0.5 at the same moment as a first start of this
+  release can still replace the key this one made, since 0.5 saves as it
+  always did. An app that was opened before is not at risk.
+- An app that already fails to open with "is …, not the home …" is not
+  repaired: the key its home belongs to is gone, and what only that home
+  holds can no longer be written to as its peer. Move the directory aside, or
+  delete its databases in a browser, and start anew.
 
 ### Breaking: a member taken out of a value of `any` is narrowed to where it is written
 
@@ -1279,7 +1403,7 @@ What this changes for you:
 - **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
 - **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
-- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, compares the number the claim's type reads: a stored `3.5` is within it under `integer` and not under `float`, and `3.0` bounds as `3` does (#1174).
 
 Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
 
@@ -1289,6 +1413,24 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+
+### A concept that gathers the keys of a collection has each of them
+
+[#1733](https://github.com/dialog-db/dialog-db/pull/1733), for [#1717](https://github.com/dialog-db/dialog-db/issues/1717).
+
+`(concept (?p :z/keys {:n (distinct ?k)}) (?p :z/log {?k ?m}))` left out a key
+where an entity stands under two: of the keys `a` and `b` of one entity it had
+`b` alone. A key that is itself what a field gathers now tells its rows apart.
+
+What this changes for you:
+
+- `(distinct ?k)` and `(count ?k)` of a collection's key, in a concept or a
+  view, have every key, whatever else the premises read. Some answers grow.
+- An entity gathered from the same rows is still there once, and a list a view
+  draws still shows it once.
+
+Why: a view draws an entity under two keys once, so its key does not tell two
+rows apart. Where the key is the value asked for, that dropped it.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
@@ -3273,6 +3415,31 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A cold read waits for fewer round trips: its scans set out at once
+
+[#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
+
+A read of a relation waited to learn whether a rule derives it before it read
+the facts stored for it, which it reads whatever the answer. The scan now sets
+out while that question is on its way. And the size of a range, which the plan
+goes by, is read along both its ends together.
+
+What this changes for you:
+
+- A read on a replica that has yet to fetch what it asks for waits for one or
+  two round trips fewer: 5 where it waited for 6 over three relations and one
+  layer, 2 where it waited for 3 when it reads ahead, and 3 where it waited
+  for 5 for the one entity with two values over three layers. It answers the
+  same.
+- Where no rule derives a relation it reads, it fetches the same blocks. Where
+  one does, the scan that set out may have asked for a few blocks the read
+  does not need: in 8 of 396 reads drawn at random.
+- A read that its reader lets go of no longer keeps the other reads of its
+  query from looking ahead: they held 16 rows ahead where they may hold 256.
+
+Why: the answer decides how the read goes on, and never whether the stored
+facts are read.
+
 ### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
 
 [#1140](https://github.com/dialog-db/dialog-db/pull/1140) (target notation
@@ -3367,6 +3534,31 @@ would refuse is refused at the check.
   describes. v0.5.0, and a build of this line from before #1125, cannot
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
+
+### A rule that compares a `float` read finds a number that rounds to the bound
+
+[#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
+
+A `float` read gives a number as the float nearest it, so it gives a stored
+natural `9007199254740993` as `9007199254740992`. With the comparison
+`(?v <= 9007199254740992)` a select answered that row, and a `deduce`, a rule
+or a concept with the same body did not.
+
+What this changes for you:
+
+- Such a rule or concept answers the row, as the select does. Only a number
+  that no `float` holds, beside a bound that is the float it reads as, is
+  affected: a whole number past 2^53, or a long decimal.
+- A store begun on 0.2 or earlier and not migrated keys each number type
+  apart, and is read only until `Branch::migrate` runs. There a comparison
+  over a `float` read now reads the whole relation; before, it missed the
+  numbers held as another type. A store begun on 0.3.0 or later is not
+  affected.
+
+Why: the comparison was also used to narrow what is read from the store, as if
+each stored number were the float it reads as. The store is now read up to the
+float beyond the bound, and the comparison decides, as it already did for
+`float32` and `float64`.
 
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
@@ -3552,6 +3744,40 @@ What this changes for you:
   `dialog.n.h.<hash>/max`, shows another hash.
 
 Why: an identity follows what a thing means, never how it is written.
+
+### Breaking: a rule that wraps its own answer again is refused where it is saved
+
+[#1656](https://github.com/dialog-db/dialog-db/pull/1656), for [#1563](https://github.com/dialog-db/dialog-db/issues/1563).
+
+`(concept (?t :k/n {:left ?n}) (?t :k/n ?n))`, beside `(claim (:k/n any) :app.k/n)`,
+puts what `:k/n` holds in a value of `:k/n`, which it then reads again, a level
+deeper each time. It was saved without a word, and every read then set its rule
+aside. The commit now refuses it.
+
+What this changes for you:
+
+- A commit that closes such a cycle is refused, `CommitError::InvalidRule` with
+  the new `RuleError::Deepens`, and nothing is written. The message names the
+  relation. Conclude under another name, or read from a relation of another
+  name. The cycle may go through other rules, stored before or written with it.
+  Which keys a value is put under and read from is not compared, so a cycle
+  that would come to an end after a round is refused too.
+- A match over `RuleError` needs an arm for `Deepens`.
+- Nothing that answered in full is refused. Two rules of which one wraps a value
+  and the other takes it out again are saved as before.
+- Not covered yet: a cycle through an absence test that makes no value deeper is
+  still saved, and a rule of it set aside by every read
+  ([#1638](https://github.com/dialog-db/dialog-db/issues/1638)).
+
+Why: a rule that can never answer should be refused while its author can still
+change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A rule of this
+shape that a replica already holds, or that a peer sends, is set aside and
+reported as before. It refuses no commit, not even one that writes it again. A
+new rule that closes such a cycle with it is refused.
 
 ### Breaking: a variable is checked by everything `=` ties it to, at any distance
 
@@ -4480,6 +4706,32 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### A concept a rule concludes whole from itself answers one value for a field of one value
+
+[#1674](https://github.com/dialog-db/dialog-db/pull/1674), for [#1292](https://github.com/dialog-db/dialog-db/issues/1292).
+
+A rule may conclude a concept of several fields from the same concept of
+another entity: `{mark, value}` of `?x` from `{mark, value}` of the `?y` next
+to it. Each field of one value now answers the value its relation answers, as
+it does where no rule goes round.
+
+What this changes for you:
+
+- Where a value was stored and a second derived, such a concept answered a row
+  for each, and with two such fields a row for each pairing. It answers one.
+- A value passed on through the concept is as new as it was where it came
+  from. It was taken to be as new as the newest field beside it, so a mark
+  written later could bring an older value back.
+
+Why: how a concept is derived says nothing of how many values its field
+holds.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
 
 ### A credential store keeps every key when threads open it at once
 
