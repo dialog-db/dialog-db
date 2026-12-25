@@ -25,10 +25,10 @@ async fn refused(texts: &[&str], relation: &str) -> Result<()> {
     let (last, before) = texts.split_last().expect("a text");
     let mut book = Notebook::open().await?;
     for text in before {
-        book.submitted(text).await?;
+        book.submit(text).await?;
     }
-    let answers = book.submitted(HELD).await?.0;
-    let refused = match book.submitted(last).await {
+    let answers = book.submit(HELD).await?.0;
+    let refused = match book.submit(last).await {
         Ok(answer) => panic!("{last} is refused: {answer:?}"),
         Err(refused) => format!("{refused:#}"),
     };
@@ -39,7 +39,7 @@ async fn refused(texts: &[&str], relation: &str) -> Result<()> {
         )) && refused.contains("another name"),
         "{refused}"
     );
-    let (rows, said) = book.submitted(HELD).await?;
+    let (rows, said) = book.submit(HELD).await?;
     assert_eq!(rows, answers, "{last}: nothing is written");
     assert!(said.is_empty(), "{last}: {said:?}");
     Ok(())
@@ -103,9 +103,9 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
     ] {
         let mut book = Notebook::open().await?;
         for text in texts {
-            book.submitted(text).await?;
+            book.submit(text).await?;
         }
-        let (rows, said) = book.submitted(ask).await?;
+        let (rows, said) = book.submit(ask).await?;
         assert_eq!(rows, [answer]);
         assert!(said.is_empty(), "{said:?}");
     }
@@ -124,15 +124,15 @@ async fn it_saves_what_ran_before() -> Result<()> {
         "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
         "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
     ] {
-        book.submitted(text).await?;
+        book.submit(text).await?;
     }
-    let (rows, _) = book.submitted("(select (?t :k/a ?v))").await?;
+    let (rows, _) = book.submit("(select (?t :k/a ?v))").await?;
     assert_eq!(rows, ["(t:1 :k/a 3)"]);
 
     let mut book = Notebook::open().await?;
-    book.submitted("(claim (:k/n* any) :app.k/n)\n(assert (t:1 :k/n* 3))")
+    book.submit("(claim (:k/n* any) :app.k/n)\n(assert (t:1 :k/n* 3))")
         .await?;
-    book.submitted("(concept (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
+    book.submit("(concept (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
         .await?;
     Ok(())
 }
