@@ -321,7 +321,7 @@ impl TransactionBatch {
         written
             .iter()
             .filter_map(|(of, the, change)| match change {
-                Change::Assert(is, _) => Some(Fact {
+                Change::Assert(is, _) | Change::AssertThrough(is, _) => Some(Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
@@ -1614,16 +1614,14 @@ pub(super) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
     for change in changes {
-        match change {
-            Change::Assert(dialog_corpus::Value::Float(float), _) if float.is_nan() => {
+        match change.asserted() {
+            Some(dialog_corpus::Value::Float(float)) if float.is_nan() => {
                 return Err(dialog_corpus::DialogCorpusError::InvalidValue(
                     "NaN is not a value".into(),
                 )
                 .into());
             }
-            Change::Assert(dialog_corpus::Value::Decimal(decimal), _)
-                if decimal.exceeds_decimal_places() =>
-            {
+            Some(dialog_corpus::Value::Decimal(decimal)) if decimal.exceeds_decimal_places() => {
                 return Err(dialog_corpus::DialogCorpusError::InvalidValue(format!(
                     "a decimal has at most {} places after the point",
                     dialog_corpus::MAX_DECIMAL_PLACES
@@ -1997,7 +1995,7 @@ where
     // A write of the link's own into one is refused, nothing written. A
     // retraction from one loses nothing.
     let lost = shares.iter().filter(|(layer, _)| dropped.contains(layer));
-    if let Some(refused) = unbound(lost, |change| matches!(change, Change::Assert(..))) {
+    if let Some(refused) = unbound(lost, |change| change.asserted().is_some()) {
         return Err(refused);
     }
     // What a rule asserted into one stays in it, and is reported: a
@@ -2296,7 +2294,7 @@ async fn without_deduced_retractions(
             .iter()
             .filter_map(|(of, the, change)| match change {
                 Change::Retract(is) => Some((of.clone(), the.clone(), is.clone())),
-                Change::Assert(..) => None,
+                Change::Assert(..) | Change::AssertThrough(..) => None,
             })
             .collect();
         for (of, the, is) in retracted {

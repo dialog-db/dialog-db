@@ -368,14 +368,15 @@ pub(crate) fn without_any(written: &Syntax, record: bool) -> Syntax {
     }
 }
 
-/// `(float32 0.1)`: a number read where a sized float stands, typed by
-/// it ([`resolve`](self::resolve)), as its type word and the number.
+/// `(integer 4)`: a number read or written where a number type stands,
+/// typed by it ([`resolve`](self::resolve)), as its type word and the
+/// number.
 pub(crate) fn typed_number(written: &Syntax) -> Option<(&str, &Syntax)> {
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
             match (&**operator, operand.items.as_slice()) {
                 (Syntax::Reference(word), [inner @ Syntax::Constant(constant)])
-                    if resolve::sized_float(word) && constant.data_type().is_number() =>
+                    if claim::number(word) && constant.data_type().is_number() =>
                 {
                     Some((word, inner))
                 }

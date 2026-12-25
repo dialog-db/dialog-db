@@ -1,0 +1,196 @@
+//! A number is written through its claim's type: over a stored 4.3, an
+//! integer 4 changes nothing, since that is what the claim reads there
+//! already, and a 5 replaces it (#1510). An assert, an effect and an
+//! `induce` write alike, into the primary and the session, and a stored rule
+//! writes the same on a replica that has the rule and not the claim.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Result, anyhow};
+use dialog_notation::{Analyzer, Step, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// One relation claimed as each type, and a command.
+const CLAIMS: &str = "(claim (:i/score integer) :demo.p/score)
+    (claim (:n/score natural) :demo.p/score)
+    (claim (:f/score float) :demo.p/score)
+    (claim (:a/score any) :demo.p/score)
+    (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+
+/// The number stored, the claim it is written over through, the number
+/// written, and the number then stored.
+const WRITES: [(&str, &str, &str, &str); 10] = [
+    ("4.3", ":i/score", "4", "4.3"),
+    ("4.3", ":n/score", "4", "4.3"),
+    ("4.3", ":f/score", "4", "4"),
+    ("4.3", ":a/score", "4", "4"),
+    ("4.3", ":i/score", "5", "5"),
+    ("4.3", ":n/score", "5", "5"),
+    ("-4.3", ":i/score", "-5", "-4.3"),
+    ("-4.3", ":i/score", "-4", "-4"),
+    ("-4.3", ":a/score", "-5", "-5"),
+    ("4", ":i/score", "4", "4"),
+];
+
+/// The documents that write `number` to `p:1` through `claim`, in `layer`,
+/// in each way there is.
+fn ways(claim: &str, number: &str, layer: &str) -> [(&'static str, Vec<String>); 5] {
+    let write = |of: &str, is: &str| format!("({of} {claim} {is}{layer})");
+    let effect = |premises: &str, is: &str| {
+        format!(
+            "(effect (_ :p/touch! {{:item ?p :to ?to}}) @name :demo.p/touched {premises}
+               (assert {}))",
+            write("?p", is)
+        )
+    };
+    let touch = format!("(:p/touch! {{:item p:1 :to {number}}})");
+    [
+        (
+            "assert",
+            vec![format!("(assert {})", write("p:1", number))],
+        ),
+        (
+            "effect of a number",
+            vec![effect("", number), touch.clone()],
+        ),
+        (
+            "effect of a tied variable",
+            vec![effect(&format!("(?n = {number})"), "?n"), touch.clone()],
+        ),
+        (
+            "effect of a variable",
+            vec![effect("", "?to"), touch.clone()],
+        ),
+        (
+            "induce",
+            vec![
+                format!(
+                    "(induce {{:when #{{(_ :p/touch! {{:item ?p :to ?to}})}}
+                               :assert #{{{}}}}})",
+                    write("?p", number)
+                ),
+                touch,
+            ],
+        ),
+    ]
+}
+
+/// The numbers `p:1` holds, as they are stored.
+async fn stored(notebook: &mut Notebook) -> Result<Vec<String>> {
+    Ok(notebook.submit("(select (p:1 :a/score ?n))").await?.0)
+}
+
+#[dialog_common::test]
+async fn it_writes_a_number_through_its_claims_type_in_every_form() -> Result<()> {
+    let mut wrong = Vec::new();
+    for layer in ["", " :in :session"] {
+        for (held, claim, number, after) in WRITES {
+            for (way, documents) in ways(claim, number, layer) {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(CLAIMS).await?;
+                notebook
+                    .submit(&format!("(assert (p:1 :a/score {held}{layer}))"))
+                    .await?;
+                for document in &documents {
+                    if let Err(error) = notebook.submit(document).await {
+                        wrong.push(format!("{way}: {document}: {error:#}"));
+                    }
+                }
+                let select = match layer {
+                    "" => "(select (p:1 :a/score ?n))",
+                    _ => "(select (p:1 :a/score ?n :in :session))",
+                };
+                let found = notebook.submit(select).await?.0;
+                if found.len() != 1 || !found[0].contains(&format!(" :a/score {after}")) {
+                    wrong.push(format!(
+                        "{way}: {number} through {claim} over {held}{layer}: {found:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Everything `from` holds, on the branch of `into`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// The same on a replica that pulled the rule and knows no claim but `any`:
+/// the stored rule says the type it writes through.
+#[dialog_common::test]
+async fn it_writes_through_the_type_a_stored_rule_says() -> Result<()> {
+    const THEIRS: &str = "(claim (:a/score any) :demo.p/score)
+        (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+    let mut wrong = Vec::new();
+    for (held, claim, number, after) in WRITES {
+        for (way, documents) in ways(claim, number, "") {
+            let [rule, touch] = documents.as_slice() else {
+                continue;
+            };
+            let (mut ours, mut theirs) = Notebook::open_two().await?;
+            ours.submit(CLAIMS).await?;
+            ours.submit(&format!("(assert (p:1 :a/score {held}))"))
+                .await?;
+            ours.submit(rule).await?;
+            pull(&mut theirs, &ours).await?;
+            theirs.submit(THEIRS).await?;
+            theirs.submit(touch).await?;
+            let found = stored(&mut theirs).await?;
+            if found != [format!("(p:1 :a/score {after})")] {
+                wrong.push(format!(
+                    "{way}: {number} through {claim} over {held}: {found:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Two rules that write 4 through two types are two rules, since they leave
+/// a 4.3 differently, and one written twice is one.
+#[dialog_common::test]
+fn it_tells_rules_apart_by_the_type_they_write_through() -> Result<()> {
+    let named = |claim: &str| -> Result<String> {
+        let text = format!(
+            "{CLAIMS} (induce {{:when #{{(_ :p/touch! {{:item ?p :to ?to}})}}
+                               :assert #{{(?p {claim} 4)}}}})"
+        );
+        let checked = check(&Analyzer::new()?, &text);
+        let mut rules = checked.steps().iter().filter_map(|step| match step {
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        });
+        rules.next().ok_or_else(|| anyhow!("no rule: {text}"))
+    };
+    let integer = named(":i/score")?;
+    assert_eq!(integer, named(":i/score")?);
+    assert_ne!(integer, named(":n/score")?);
+    assert_ne!(integer, named(":a/score")?);
+    Ok(())
+}

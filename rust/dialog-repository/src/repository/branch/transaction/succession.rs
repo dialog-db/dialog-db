@@ -41,7 +41,7 @@ use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation as CorpusRelation, Select,
-    Selector, Value,
+    Selector, Settled, Value, ValueDataType,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -213,10 +213,8 @@ impl ReadSettlement {
                 }
                 self.cells.insert(key.clone(), cell);
             }
-            let derived = match change {
-                Change::Assert(_, cardinality)
-                    if cardinality.elects() && self.derives.at(&line, the).await? =>
-                {
+            let derived = match change.elects() {
+                true if self.derives.at(&line, the).await? => {
                     let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
                         .with_layers(vec![self.prefix.clone()]);
                     let candidates = derived_candidates(&view, the, of).await?;
@@ -431,23 +429,26 @@ async fn claims_in(
     Ok(claims)
 }
 
-/// Whether a read of one value of the cell of `fact` in `layer`, as
-/// `view` holds it, returns its value: whether a write of it there under
-/// cardinality one would change nothing.
-pub(crate) async fn reads_as(
+/// The value the cell of `fact` holds in `layer`, as `view` holds it, where
+/// a write of the fact there under cardinality one, through the number type
+/// `lens` if any, would change nothing: a read of it returns the fact's
+/// value already.
+pub(crate) async fn read_as(
     view: &QueryEnv<'_>,
     layer: &Entity,
     fact: &Fact,
-) -> Result<bool, CommitError> {
+    lens: Option<ValueDataType>,
+) -> Result<Option<Value>, CommitError> {
     let stratum = fact.is.stratum();
     let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
     claims.retain(|claim| claim.value.stratum() == stratum);
-    let newest = Cardinality::One.elect(
-        claims
-            .iter()
-            .map(|claim| (&claim.value, claim.standing.as_ref())),
-    );
-    Ok(newest.is_some_and(|index| claims[index].value.reads_as(&fact.is)))
+    let contenders = claims
+        .iter()
+        .map(|claim| (&claim.value, claim.standing.as_ref()));
+    Ok(match Cardinality::settle(contenders, &fact.is, lens) {
+        Settled::Held(index) => Some(claims.swap_remove(index).value),
+        Settled::Succeeds(_) => None,
+    })
 }
 
 /// The stored claims a cell holds as `view` reads them, each with its
@@ -520,7 +521,7 @@ impl Derives {
     /// relation a rule the prefix installs derives.
     fn gained(&mut self, the: &CorpusRelation, change: &Change) {
         if *the == derives_attr()
-            && let Change::Assert(Value::Entity(on), _) = change
+            && let Some(Value::Entity(on)) = change.asserted()
         {
             self.staged.insert(on.clone());
         }
@@ -653,7 +654,7 @@ impl Cell {
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
         let written = self.write(change, derived, edition)?;
-        if let Change::Assert(value, _) = change
+        if let Some(value) = change.asserted()
             && !written.is_empty()
             && !self.restaged.contains(value)
         {
@@ -701,7 +702,7 @@ impl Cell {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
             }
-            Change::Assert(value, Cardinality::One) => {
+            Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
                 // The claim a read returns, the newest, among the live
                 // claims (the written value's own claim included, when
                 // the cell holds it) and the derived candidates, of the
@@ -716,25 +717,30 @@ impl Cell {
                     }))
                     .filter(|candidate| candidate.value.stratum() == stratum)
                     .collect();
-                let elected = Cardinality::One
-                    .elect(
-                        pool.iter()
-                            .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
-                    )
-                    .map(|index| (pool[index].value.clone(), pool[index].claim));
-                // The read returns a claim of the written value's number,
-                // in whatever type: the write changes nothing, as writing
-                // the integer 4 over a held 4.0 does; over a held 4.3 it
-                // writes (#1145). An overlay row or a derived candidate of
-                // the value is not a claim, and the write lands beside it.
-                if let Some((elected, true)) = &elected
-                    && elected.reads_as(value)
-                {
-                    if !self.kept.contains(elected) {
-                        self.kept.push(elected.clone());
+                // A read through the write's type returns a claim of the
+                // written value's number: the write changes nothing, as an
+                // integer 4 over a held 4.0 or 4.3 does (#1510); through no
+                // type a 4 is written over 4.3 (#1145). An overlay row or a
+                // derived candidate of the value is not a claim, and the
+                // write lands beside it.
+                let settled = Cardinality::settle(
+                    pool.iter()
+                        .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
+                    value,
+                    change.lens(),
+                );
+                let elected = match settled {
+                    Settled::Held(index) if pool[index].claim => {
+                        let held = pool[index].value.clone();
+                        if !self.kept.contains(&held) {
+                            self.kept.push(held);
+                        }
+                        return Ok(Vec::new());
                     }
-                    return Ok(Vec::new());
+                    Settled::Held(index) => Some(index),
+                    Settled::Succeeds(index) => index,
                 }
+                .map(|index| (pool[index].value.clone(), pool[index].claim));
                 let mut settled = Vec::with_capacity(2);
                 if let Some((elected, true)) = elected {
                     self.live.retain(|claim| claim.value != elected);

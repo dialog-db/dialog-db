@@ -307,7 +307,9 @@ async fn received(
             let mut added = Vec::new();
             for row in rows {
                 match row {
-                    Instruction::Assert(fact, _) => added.push(fact),
+                    Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                        added.push(fact)
+                    }
                     Instruction::Retract(fact) => any.push(fact),
                 }
             }

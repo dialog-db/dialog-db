@@ -472,7 +472,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role, unmarked)?;
+            let (mut fact, mut used, claim) = resolved(member, relations, role, unmarked)?;
+            if role == Role::Write {
+                fact.is = through(fact.is, &claim.value);
+            }
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -3007,6 +3010,29 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
         (Role::Write | Role::Conclude, Some(word), Syntax::Constant(constant))
             if constant.data_type().is_number() && sized_float(word) =>
         {
+            super::apply(word, vec![written])
+        }
+        _ => written,
+    }
+}
+
+/// `written`, the value an effect or an assert stores in a field of
+/// `kind`, said to be of the field's type where that is a number type,
+/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
+/// number with the one its cell holds through the type it is written
+/// through, so that an integer 4 leaves a 4.3 as it is (#1510), and a
+/// stored rule keeps no claim to learn the type from.
+fn through(written: Syntax, kind: &Type) -> Syntax {
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Some(word) = kind.word().filter(|word| super::claim::number(word)) else {
+        return written;
+    };
+    match &written {
+        Syntax::Variable(_) => super::apply(word, vec![written]),
+        Syntax::Constant(constant) if constant.data_type().is_number() => {
             super::apply(word, vec![written])
         }
         _ => written,

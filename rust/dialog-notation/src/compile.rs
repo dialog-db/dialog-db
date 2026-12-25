@@ -2118,7 +2118,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .map(Json::from)
             .map_err(|_| not("float")),
         Some((other, _)) => Err(not(other)),
-        None if text.contains('.') => text
+        None if text.contains(['.', 'e']) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("a number")),

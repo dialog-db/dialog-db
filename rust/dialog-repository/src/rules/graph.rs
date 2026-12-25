@@ -190,7 +190,7 @@ impl RuleEdit {
             let edit = match (change, edit) {
                 (_, Some(Self::Unread)) => return None,
                 (Change::Assert(_, Cardinality::Many), edit) => edit,
-                (Change::Assert(..), _) => return None,
+                (Change::Assert(..) | Change::AssertThrough(..), _) => return None,
                 (Change::Retract(_), edit) => edit.map(|_| Self::Withdrawn),
             };
             if indexed.last() == Some(&of) {

@@ -34,6 +34,11 @@ pub struct Attribution {
     /// one field's write succeeds the newest claim the cell holds, a
     /// cardinality many field's lands beside the others.
     pub cardinality: Cardinality,
+    /// The type the attribute declares, if any. A number of a cardinality
+    /// one field is compared with what its cell holds through it, so
+    /// writing back what the field read changes nothing.
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Type>,
     /// The layer the write lands in (`in:`), when the descriptor names
     /// one or the instance binds the descriptor's variable; the primary
     /// otherwise.
@@ -741,6 +746,7 @@ impl AttributeDescriptor {
                     _ => value,
                 },
                 cardinality: self.cardinality,
+                lens: self.content_type(),
                 layer: self.constant_layer(),
             })
         } else {

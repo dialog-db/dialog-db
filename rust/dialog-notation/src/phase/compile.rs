@@ -469,9 +469,18 @@ fn rules(
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::new();
     for fact in &definition.assert {
+        let mut read = head(fact)?;
+        // How a number is spelled types no write: one a claim of a number
+        // type writes stands typed by it, and any other is stored as it
+        // is, compared with nothing but itself (#1510).
+        if definition.kind != Kind::Deduce && bare_number(&fact.is) {
+            for field in &mut read.fields {
+                field.kind = None;
+            }
+        }
         heads.push(Written {
             retract: false,
-            read: head(fact)?,
+            read,
         });
     }
     for fact in &definition.retract {
@@ -588,6 +597,12 @@ fn carried(constant: &Value) -> Option<&'static str> {
     }
 }
 
+/// Whether `is` is a number written out and typed by nothing.
+fn bare_number(is: &Syntax) -> bool {
+    let is = option(is).unwrap_or(is);
+    matches!(is, Syntax::Constant(number) if number.data_type().is_number())
+}
+
 /// A value's term, its type and whether it may be missing: `(option
 /// (boolean ?x))` is `?x`, boolean, optional. A record is the record as
 /// written, each member's type, `(boolean ?done)`, and `(option …)` kept
@@ -604,9 +619,9 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
-    // A number a sized float reads is its nearest value of the type,
-    // however the number came to stand there (written in, or put in for
-    // a variable `=` ties to it).
+    // A number typed by its claim is the value of that type, a sized
+    // float's nearest, however the number came to stand there (written in,
+    // or put in for a variable `=` ties to it).
     if let Some((word, number)) = super::typed_number(is) {
         let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
         return (near, Some(word.to_string()), false);
