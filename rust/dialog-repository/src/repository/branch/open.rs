@@ -80,11 +80,13 @@ impl OpenBranch {
             spine: caches.spine,
             identity_cache: Arc::new(Mutex::new(None)),
             metadata_cache: Arc::new(Mutex::new(None)),
+            dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
             answers: Arc::default(),
             routes: held.routes(),
         };
+        branch.load_dropped();
         // From here on a miss of this repository's blocks through `env`
         // hydrates from what the branch tracks, for as long as a handle of
         // it is open.
