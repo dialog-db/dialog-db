@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A composite costs what its bytes do, however deep it nests
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
 
 Two composites beside each other in a set, or under one key of a map, are kept
 in the order of their bytes, and each was written again for every comparison.
