@@ -28,8 +28,8 @@ What this changes for you:
 
 - 1,000 entities with four cases each read in 3.9% fewer instructions and
   1,000 fewer allocations. The answers and their order are the same.
-- `FactView::cell_bytes` gives a row's attribute and entity together, as
-  `the_bytes` and `of_bytes` give each.
+- `FactView::shares_cell` tells whether two rows are claims of one attribute
+  on one entity.
 
 Why: costs too small to fail the Perf gate one at a time had used up nearly
 all of what it allows this read.
