@@ -3670,22 +3670,25 @@ impl QueryEnv<'_> {
     /// adopted a head seldom holds it. The `derives` claims lie together in
     /// the index by attribute, beside the relations a query scans. A leaf
     /// read for one of those often holds them all, or shows that there are
-    /// none.
+    /// none. It answers only that no rule is filed under the key: a rule that
+    /// is has to be read next, by the key's own path, which is then better
+    /// asked for here than one step later.
     async fn derives_here(&self, line: usize, source: &Source, on: &Entity) -> Option<bool> {
         if self.verdict.is_some() {
             return None;
         }
         let local = Local(self.env);
         let held: &dyn TreeEnv = &local;
+        // A row that does not decode answers nothing here, so that the read
+        // that reports it is made.
         let stands = |rows: Vec<FactView>| {
-            rows.iter().any(|row| match row.to_owned() {
-                Ok(claim) => {
-                    matches!(&claim.is, Value::Entity(key) if key == on)
-                        && self.stands(line, &claim.of)
-                }
-                // Reported where the row is read for its rule.
-                Err(_) => false,
-            })
+            let mut stands = false;
+            for row in rows {
+                let claim = row.to_owned().ok()?;
+                stands |= matches!(&claim.is, Value::Entity(key) if key == on)
+                    && self.stands(line, &claim.of);
+            }
+            Some(stands)
         };
         let rows = async |selector| {
             let select = crate::Select::from_view(source.as_view(), selector);
@@ -3693,7 +3696,7 @@ impl QueryEnv<'_> {
             rows.try_collect::<Vec<_>>().await.ok()
         };
         if let Some(rows) = rows(derives_selector(on)).await {
-            return Some(stands(rows));
+            return stands(rows);
         }
         let every = Selector::new().the(derives_attr());
         let few = crate::Select::from_view(source.as_view(), every.clone())
@@ -3701,10 +3704,10 @@ impl QueryEnv<'_> {
             .await
             .ok()?
             .is_none_or(|claims| claims <= FEW_DERIVES);
-        match few {
-            true => rows(every).await.map(stands),
-            false => None,
+        if !few {
+            return None;
         }
+        stands(rows(every).await?).filter(|stands| !stands)
     }
 
     /// What `ask` returns once every key it asks about is answered by
