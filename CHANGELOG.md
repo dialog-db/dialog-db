@@ -14,6 +14,49 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a number written in a read is seen through the claim's type
+
+For [#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
+
+`(?p :a/i 4)` under a claim of `integer` finds every stored number an
+`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
+only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
+
+What this changes for you:
+
+- **The two spellings mean one thing**, and are one rule: in a select, a
+  `deduce`, a `concept`, an effect, under `unless`, and in a live query.
+- **Under `any`** nothing changes: a number is found as it is stored.
+- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
+  which a `float` reads as the float nearest it. No number written out found
+  it.
+- **A number the type does not hold** is refused where it is written, as
+  before: `4.3` under `integer`, `-4` under `natural`.
+- **A `concept`** that ties a number to what it reads, and reads it again under
+  `unless` by a claim that cannot hold it, is accepted, as in a select and a
+  `deduce`: `(?p :a/any ?v) (unless (?p :a/i ?v)) (?v = 4.3)`. The `unless`
+  hides nothing.
+- **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
+  that holds a `4.3` where the claim says `integer`: such a record does not fit
+  its claim, and a variable in the member does not find it either.
+- **Cost.** A read under cardinality one waits one round trip more on a new
+  replica where a stored number is not the one written: the cell it is in is
+  read to see which value wins. A read that finds only whole numbers waits no
+  longer and asks for no more.
+
+Why: a type says how a relation's numbers are seen. That a written `4` and a
+variable that is `4` found different rows was a surprise in every form.
+
+#### Compatibility and migration
+
+- **Facts** are as they were.
+- **A rule stored before** keeps its identity and its meaning: a number in its
+  body finds the numbers that are that number.
+- **The same text submitted again** is another rule, for its body names the
+  type. The older one stays and answers beside it until it is retracted. Under
+  `any` it is the rule it was.
+
 ### Breaking: a float has no size
 
 [#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
@@ -1301,18 +1344,18 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. This is what the engine asks of a number in a rule's body. The notation gives a number under a claim of a number type that type: see "a number written in a read is seen through the claim's type" above.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
 
-- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
+- **A number written in a read** of a `float`, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
 - **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before. Where the two values are both stored, and some rule concludes into the field too, those forms still miss the older one ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)).
 - **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
-- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
-- **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is therefore found by no literal under that claim, while a variable reads it as 2^53. A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
+- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is read by a variable as `4`, and found by a written `4` (#1592). A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
+- **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is found by either literal, and a variable reads it as 2^53 (#1592). A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
 - **A literal not covered, yet.** A concept that ties a literal to a `float` read, `(concept (?p :k/d {:x ?p :v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`, concludes the number as written, and so does a `coalesce` that falls back to one. Neither is the float 2^53, so neither joins a stored one. A `deduce` of the same body concludes the float. This is as before; changing it moves identities (#1281).
-- **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
+- **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it does too (#1592).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
