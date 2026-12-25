@@ -2497,6 +2497,29 @@ in").
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
+### A push lands after a pull took another replica's merge in place of ours
+
+[#1642](https://github.com/dialog-db/dialog-db/pull/1642), for [#1490](https://github.com/dialog-db/dialog-db/issues/1490).
+
+Two replicas that merge the same writes at the same moment hold the same facts
+in two merges, and a pull keeps the greater. A replica that had pushed its own
+merge, or had taken it from the upstream, was then refused its next push,
+though the upstream held nothing that it lacked.
+
+What this changes for you:
+
+- That push lands. It failed with `PushError::NonFastForward`, "expected
+  upstream tree X, found X", until the replica pulled once more.
+- A push that would drop a fact is refused as before, and no push, pull or
+  commit asks for more than it did.
+
+Why: a push is refused only where the upstream holds something the replica
+lacks.
+
+Compatibility: nothing stored is rewritten, and what replicas exchange is the
+same. A replica that is in this state when it is upgraded pulls once more, as
+it had to.
+
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
