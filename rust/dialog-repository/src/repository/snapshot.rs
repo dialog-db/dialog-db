@@ -198,10 +198,10 @@ pub struct Snapshot {
     caches: Caches,
     overlay: Ephemeral,
     /// The branch this view is a staged revision of, when it is the
-    /// inside of a [`TransactionBatch`](crate::TransactionBatch) a later
-    /// link through a stack reads: what is read of the branch beside its
-    /// tree, its schema metadata, is read of this one at this view's
-    /// revision, as it is of the branch once the chain publishes. `None`
+    /// inside of a [`TransactionBatch`](crate::TransactionBatch): what is
+    /// read of the branch beside its tree, its schema metadata, is read of
+    /// this one at this view's revision, as it is of the branch once the
+    /// chain publishes. `None`
     /// for every other snapshot (see [`stage_on`](Self::stage_on)).
     staged_on: Option<Arc<Branch>>,
 }
@@ -370,13 +370,11 @@ impl Snapshot {
     }
 
     /// Read `branch`'s schema metadata, at this view's revision, as its
-    /// own: this view is a revision staged on it. Said only once a later
-    /// link of a chain through a stack is opened, which is what reads it:
-    /// a commit of one link pays nothing for it.
+    /// own: this view is a revision staged on it. Said of a batch its
+    /// caller holds, whose reads and later links read it, and not of one
+    /// published as it is committed, which pays nothing for it.
     pub(crate) fn stage_on(&mut self, branch: &Branch) {
-        if self.staged_on.is_none() {
-            self.staged_on = Some(Arc::new(branch.clone()));
-        }
+        self.staged_on = Some(Arc::new(branch.clone()));
     }
 
     /// The branch this view is a staged revision of, if one was said.
