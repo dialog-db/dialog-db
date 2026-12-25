@@ -2306,6 +2306,10 @@ impl Relations {
     /// [`Error::Contested`], unless a type tells the claims apart and only
     /// has to be written.
     ///
+    /// A retraction may be of any claim of the name, whatever types it, by
+    /// the next rule. So it is contested wherever one of several came from
+    /// the database.
+    ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
@@ -2331,6 +2335,13 @@ impl Relations {
             listed.sort();
             listed
         };
+        if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
+        {
+            return Err((
+                None,
+                Error::Contested(format!(":{name}"), listed(&claims, &Claim::line)),
+            ));
+        }
         let fits: Vec<&Claim> = claims
             .iter()
             .copied()
