@@ -7,7 +7,6 @@
 use anyhow::Result;
 use dialog_corpus::Composite;
 use dialog_notation::{Error, Syntax};
-use dialog_query::attribute::Relation;
 use dialog_query::{AttributeStatement, Cardinality, Entity, Value, the};
 use dialog_repository::CommitError;
 
@@ -73,7 +72,7 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     let mut notebook = open().await?;
     let list = Value::Composite(Composite::list([1u128, 2, 3].map(Value::UnsignedInt))?);
     let statement = AttributeStatement {
-        the: Relation::from(the!("xyz.t/pair")),
+        the: the!("xyz.t/pair"),
         of: "x:list".parse::<Entity>()?,
         is: list.clone(),
         cardinality: Some(Cardinality::One),
