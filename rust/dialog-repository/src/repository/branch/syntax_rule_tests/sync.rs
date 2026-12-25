@@ -156,3 +156,52 @@ async fn it_settles_a_rule_withdrawn_here_and_written_there_whole() -> Result<()
     assert_eq!((used.len(), aside), (usize::from(left > 0), vec![]));
     Ok(())
 }
+
+/// Two replicas each store a rule that is good beside what they hold, and the
+/// two rest on each other's absence. No commit was refused, so the merge holds
+/// both: every replica sets the same one aside, says so, and goes on using the
+/// other and the rest. It takes part once the one it was set aside for goes.
+#[dialog_common::test]
+async fn it_sets_one_aside_of_a_cycle_two_replicas_wrote_half_of() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let main = repo.branch("main").open().perform(&session).await?;
+    let other = repo.branch("other").open().perform(&session).await?;
+    let greet = expands("app/greet", "app/say")?;
+    commit(&main, &session, greet.clone()).await?;
+    other.set_upstream(&main).perform(&session).await?;
+    other
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?;
+
+    let (here, there) = joint()?;
+    commit(&main, &session, here.clone()).await?;
+    commit(&other, &session, there.clone()).await?;
+    other
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?;
+    let operators = ["app/pair", "app/greet"];
+    let (used, aside) = taken(&other, &session, &operators).await?;
+    let (kept, left) = match used.contains(here.entity()) {
+        true => (&here, &there),
+        false => (&there, &here),
+    };
+    assert_eq!(used, entities([&greet, kept]));
+    assert_eq!(aside, vec![(left.entity().clone(), "cycle")]);
+    // Each reads the merge the same way.
+    other.push().perform(&session).await?;
+    let main = repo.branch("main").open().perform(&session).await?;
+    let read = taken(&main, &session, &operators).await?;
+    assert_eq!(read, (used, aside));
+
+    #[allow(deprecated)]
+    (main.transaction().retract(kept.clone()).commit())
+        .publish()
+        .perform(&session)
+        .await?;
+    let read = taken(&main, &session, &operators).await?;
+    assert_eq!(read, (entities([&greet, left]), vec![]));
+    Ok(())
+}
