@@ -942,7 +942,7 @@ mod write_pair_tests;
 mod convergence_tests;
 
 #[cfg(test)]
-mod merge_history_tests;
+pub(crate) mod merge_history_tests;
 
 #[cfg(test)]
 mod merge_order_tests;

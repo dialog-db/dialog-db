@@ -264,7 +264,7 @@ async fn measure_depth(depth: usize, samples: &mut Vec<Sample>) -> Result<()> {
         env,
         depth,
         "context_of alone",
-        context_of(&head.version(), &history).await?
+        context_of(&head.version(), &history).await?.whole()?
     );
 
     Ok(())

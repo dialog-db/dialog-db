@@ -13,9 +13,7 @@ use std::{
 };
 
 use crate::Blake3Hash;
-use crate::{
-    Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
-};
+use crate::{Composite, DialogCorpusError, Entity, Relation, TypeError, make_reference};
 use base58::{FromBase58, ToBase58};
 use dialog_number::{Number, Rounding};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -613,6 +611,7 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List => {
                     let composite: Composite = map.next_value()?;
                     let value = Value::Composite(composite);
@@ -717,12 +716,7 @@ impl Value {
             Value::Decimal(_) => ValueDataType::Decimal,
             Value::Record(_) => ValueDataType::Record,
             Value::Symbol(_) => ValueDataType::Symbol,
-            Value::Composite(composite) => match composite.kind() {
-                CompositeKind::Map => ValueDataType::Map,
-                // A set is typed as the list it is kept as, in its members'
-                // order, each once.
-                CompositeKind::List | CompositeKind::Set => ValueDataType::List,
-            },
+            Value::Composite(composite) => composite.kind().data_type(),
         }
     }
 
@@ -1034,6 +1028,7 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
             ValueDataType::Composite
             | ValueDataType::Map
             | ValueDataType::CompositeRecord
+            | ValueDataType::Tuple
             | ValueDataType::List => {
                 let value = Value::Composite(Composite::from_bytes(&value)?);
                 if !value_data_type.holds(&value) {
@@ -1703,7 +1698,7 @@ pub enum ValueDataType {
     F32 = 20,
     /// A number read as the nearest double-precision float: `float:64`.
     F64 = 21,
-    /// Any composite, a map or a list: `composite:` (see [`Composite`]).
+    /// Any composite, a map, a tuple, a list or a set: `composite:` (see [`Composite`]).
     /// The band every composite is keyed under, as every number is keyed
     /// under [`Number`](Self::Number).
     Composite = 22,
@@ -1713,13 +1708,15 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`, and a set, a list kept in its members'
+    /// A list: `composite:list`, and a set, its members in their
     /// order, each once. Types a slot, never a key.
     List = 25,
     /// Any finite decimal, including whole numbers.
     Decimal = 27,
     /// Decimal view with a specified number of fractional places.
     DecimalPlaces(u32) = 28,
+    /// A tuple, `[a b]`: `composite:tuple`. Types a slot, never a key.
+    Tuple = 29,
 }
 
 /// No variant takes [`ValueDataType::ATOM_REFERENCE`]'s byte.
@@ -1773,11 +1770,12 @@ impl ValueDataType {
             Self::CompositeRecord => 24,
             Self::List => 25,
             Self::Decimal | Self::DecimalPlaces(_) => 27,
+            Self::Tuple => 29,
         }
     }
 
     /// Every unparameterized type, in discriminant order.
-    pub const ALL: [ValueDataType; 27] = [
+    pub const ALL: [ValueDataType; 28] = [
         ValueDataType::Bytes,
         ValueDataType::Entity,
         ValueDataType::Boolean,
@@ -1805,6 +1803,7 @@ impl ValueDataType {
         ValueDataType::CompositeRecord,
         ValueDataType::List,
         ValueDataType::Decimal,
+        ValueDataType::Tuple,
     ];
 
     /// The entity that names this type, such as `text:`.
@@ -1838,6 +1837,7 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
@@ -1873,6 +1873,7 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
@@ -1913,6 +1914,7 @@ impl ValueDataType {
             "composite:map" => Self::Map,
             "composite:record" => Self::CompositeRecord,
             "composite:list" => Self::List,
+            "composite:tuple" => Self::Tuple,
             "decimal:" => Self::Decimal,
             _ => return None,
         })
@@ -2020,13 +2022,14 @@ impl ValueDataType {
     }
 
     /// Whether this is one of the composite types: `composite:` and the
-    /// map, the record and the list in its band.
+    /// map, the record, the tuple and the list in its band.
     pub fn is_composite(self) -> bool {
         matches!(
             self,
             ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List
         )
     }
@@ -2071,6 +2074,7 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
+            ValueDataType::Tuple => composite.is_tuple(),
             ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
@@ -2105,7 +2109,9 @@ impl ValueDataType {
             }
             // Every composite is keyed in the composite's band (a record's
             // storage is the map's).
-            ValueDataType::Map | ValueDataType::List => ValueDataType::Composite,
+            ValueDataType::Map | ValueDataType::Tuple | ValueDataType::List => {
+                ValueDataType::Composite
+            }
             other => other,
         }
     }
@@ -2157,6 +2163,7 @@ impl Display for ValueDataType {
             ValueDataType::Map => write!(f, "Map"),
             ValueDataType::CompositeRecord => write!(f, "CompositeRecord"),
             ValueDataType::List => write!(f, "List"),
+            ValueDataType::Tuple => write!(f, "Tuple"),
             view => write!(f, "{}", view.uri()),
         }
     }
@@ -2188,6 +2195,7 @@ impl From<&u8> for ValueDataType {
             24 => ValueDataType::CompositeRecord,
             25 => ValueDataType::List,
             27 => ValueDataType::Decimal,
+            29 => ValueDataType::Tuple,
             // A lossy fallback for infallible callers; the key-parse path
             // rejects unknown discriminants before reaching this (see
             // `varkey::value_payload_len`), so no persisted-byte path relies

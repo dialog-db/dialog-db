@@ -734,26 +734,28 @@ fn written_claim(concept: &Claim, known: &Members, read: &Read) -> Option<String
 /// ... ?v}`: the variable and a record of the members the pattern does not
 /// name.
 pub(crate) fn rests(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
-    let rest = |key: &Syntax| matches!(key, Syntax::Reference(name) if name == REST);
     premises
         .iter()
         .filter_map(|premise| {
             let (_, _, value) = fact_parts(premise)?;
-            let Syntax::Map(entries) = &value else {
-                return None;
-            };
-            let (_, Syntax::Variable(variable)) = entries.iter().find(|(key, _)| rest(key))? else {
-                return None;
-            };
-            let Type::Record(members) = claim_of(premise, relations)?.written() else {
-                return None;
-            };
-            let left = members
-                .iter()
-                .filter(|(name, _)| !entries.iter().any(|(key, _)| member(key) == Some(name)))
-                .cloned()
-                .collect();
-            Some((variable.clone(), Type::Record(left)))
+            rest_of(&value, claim_of(premise, relations)?.written())
         })
         .collect()
+}
+
+/// What `pattern` leaves of a record of type `kind`, where it keeps it.
+pub(super) fn rest_of(pattern: &Syntax, kind: &Type) -> Option<(String, Type)> {
+    let (Syntax::Map(entries), Type::Record(members)) = (pattern, kind) else {
+        return None;
+    };
+    let rest = |key: &Syntax| matches!(key, Syntax::Reference(name) if name == REST);
+    let (_, Syntax::Variable(variable)) = entries.iter().find(|(key, _)| rest(key))? else {
+        return None;
+    };
+    let left = members
+        .iter()
+        .filter(|(name, _)| !entries.iter().any(|(key, _)| member(key) == Some(name)))
+        .cloned()
+        .collect();
+    Some((variable.clone(), Type::Record(left)))
 }
