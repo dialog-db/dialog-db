@@ -50,8 +50,87 @@ fn written(part: &Part<'_>) -> String {
 ///
 /// The order is the same in whatever order the members are written:
 /// they are ranked first, as the members of a stored set are.
+///
+/// The order of a pattern is worked out once and kept ([`ORDERS`]): a
+/// rule's pattern is matched against every form of a document, and
+/// telling each part from every other costs several times what parting
+/// a small set by them does.
 pub(crate) fn parts<'p>(wanted: &[&'p Syntax]) -> Result<Vec<Part<'p>>, SetPatternError> {
-    let mut parts: Vec<Part<'p>> = wanted
+    let part = |member: &'p Syntax| match rest_of(member) {
+        Some(repeated) => Part {
+            pattern: repeated,
+            run: true,
+        },
+        None => Part {
+            pattern: member,
+            run: false,
+        },
+    };
+    if wanted.len() < 2 {
+        return Ok(wanted.iter().map(|member| part(member)).collect());
+    }
+    let number = numbered(wanted);
+    let kept = ORDERS.with_borrow(|orders| {
+        orders.get(&number).and_then(|known| {
+            known
+                .iter()
+                .find(|(written, _)| {
+                    written.len() == wanted.len()
+                        && written
+                            .iter()
+                            .zip(wanted)
+                            .all(|(kept, asked)| kept == *asked)
+                })
+                .map(|(_, order)| order.clone())
+        })
+    });
+    let order = match kept {
+        Some(order) => order,
+        None => {
+            let order = ordered(wanted)?;
+            ORDERS.with_borrow_mut(|orders| {
+                if orders.len() >= KEPT {
+                    orders.clear();
+                }
+                orders.entry(number).or_default().push((
+                    wanted.iter().map(|member| (*member).clone()).collect(),
+                    order.clone(),
+                ));
+            });
+            order
+        }
+    };
+    Ok(order.into_iter().map(|at| part(wanted[at])).collect())
+}
+
+/// How many set patterns have their order kept at once ([`ORDERS`]):
+/// past it the orders kept are dropped, and worked out again when asked.
+const KEPT: usize = 4096;
+
+thread_local! {
+    /// The order of the parts of each set pattern met, as places among
+    /// its members as written, found by the number of those members
+    /// ([`numbered`]) and told from another of the same number by the
+    /// members themselves. A pattern [`ordered`] refuses is not kept.
+    static ORDERS: std::cell::RefCell<std::collections::HashMap<u64, Vec<(Vec<Syntax>, Vec<usize>)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A number two lists of the same members have the same.
+fn numbered(wanted: &[&Syntax]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    wanted.len().hash(&mut state);
+    for member in wanted {
+        crate::syntax::numbered(member).hash(&mut state);
+    }
+    state.finish()
+}
+
+/// The order of [`parts`], as the place of each part among `wanted`,
+/// worked out.
+fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
+    let mut placed: Vec<(usize, Part<'_>)> = wanted
         .iter()
         .map(|member| match rest_of(member) {
             Some(repeated) => Part {
@@ -63,11 +142,10 @@ pub(crate) fn parts<'p>(wanted: &[&'p Syntax]) -> Result<Vec<Part<'p>>, SetPatte
                 run: false,
             },
         })
+        .enumerate()
         .collect();
-    if parts.len() < 2 {
-        return Ok(parts);
-    }
-    parts.sort_by_cached_key(|part| (rank(part.pattern), part.run));
+    placed.sort_by_cached_key(|(_, part)| (rank(part.pattern), part.run));
+    let parts: Vec<Part<'_>> = placed.iter().map(|(_, part)| *part).collect();
     let shaped = |anything: bool| -> (Vec<SetPart>, usize) {
         let mut shape = Shape {
             anything,
@@ -117,7 +195,7 @@ pub(crate) fn parts<'p>(wanted: &[&'p Syntax]) -> Result<Vec<Part<'p>>, SetPatte
         }
     }
     let order = SetPattern::order(&open).map_err(refused)?;
-    Ok(order.into_iter().map(|at| parts[at]).collect())
+    Ok(order.into_iter().map(|at| placed[at].0).collect())
 }
 
 /// Refuse `pattern` where a set pattern in it, at any depth, is one
@@ -385,4 +463,90 @@ fn is_struct_call(pattern: &Syntax) -> bool {
         && entries
             .iter()
             .all(|(key, _)| field_name(key).is_some_and(|name| !name.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The members of the set `text` writes.
+    fn members(text: &str) -> Vec<Syntax> {
+        let set = crate::parse(text)
+            .expect("reads")
+            .into_iter()
+            .next()
+            .expect("one form");
+        match set {
+            Syntax::Map(entries) => entries.into_iter().map(|(_, member)| member).collect(),
+            other => panic!("{other} is no set"),
+        }
+    }
+
+    /// The parts of the set pattern `text` writes, each as written, in
+    /// the order a member is put.
+    fn order(text: &str) -> Result<Vec<String>, SetPatternError> {
+        let members = members(text);
+        let wanted: Vec<&Syntax> = members.iter().collect();
+        Ok(parts(&wanted)?.iter().map(written).collect())
+    }
+
+    #[test]
+    fn it_gives_one_order_asked_again_and_however_the_parts_are_written() {
+        let expected = ["(assert ?a)", "... (?op ?x)", "... ?others"];
+        for text in [
+            "#{(assert ?a) ... (?op ?x) ... ?others}",
+            "#{... ?others (assert ?a) ... (?op ?x)}",
+            "#{... (?op ?x) ... ?others (assert ?a)}",
+        ] {
+            // The second answer is the one kept from the first.
+            for _ in 0..2 {
+                assert_eq!(order(text).expect("ordered"), expected, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn it_keeps_the_order_of_one_pattern_apart_from_another() {
+        // Two patterns that differ in one word, each asked twice and in
+        // turn: neither is answered by what was kept of the other.
+        for _ in 0..2 {
+            assert_eq!(
+                order("#{... (?op ?x) (assert ?a)}").expect("ordered"),
+                ["(assert ?a)", "... (?op ?x)"]
+            );
+            assert_eq!(
+                order("#{... (?op ?x) (retract ?a)}").expect("ordered"),
+                ["(retract ?a)", "... (?op ?x)"]
+            );
+        }
+    }
+
+    #[test]
+    fn it_refuses_a_pattern_each_time_it_is_asked() {
+        for _ in 0..2 {
+            assert!(matches!(
+                order("#{?first ... ?rest}"),
+                Err(SetPatternError::PartAndRun { .. })
+            ));
+            assert!(matches!(
+                order("#{?p ?q}"),
+                Err(SetPatternError::EqualSpecificity { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn it_drops_what_it_kept_past_its_bound_and_answers_the_same() {
+        for at in 0..KEPT + 8 {
+            assert_eq!(
+                order(&format!("#{{... (?op ?x) (word{at} ?a)}}")).expect("ordered"),
+                [format!("(word{at} ?a)"), "... (?op ?x)".to_string()]
+            );
+        }
+        assert!(ORDERS.with_borrow(|orders| orders.len()) <= KEPT);
+        assert_eq!(
+            order("#{... (?op ?x) (word0 ?a)}").expect("ordered"),
+            ["(word0 ?a)", "... (?op ?x)"]
+        );
+    }
 }
