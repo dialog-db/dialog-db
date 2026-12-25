@@ -2957,7 +2957,7 @@ async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Re
 /// too few, or was refused.
 #[dialog_common::test]
 async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result<()> {
-    let cases: [(&str, &[&str], &str); 19] = [
+    let cases: [(&str, &[&str], &str); 20] = [
         // What a row shows is tied together by a message alone, and by
         // nothing to the page.
         (
@@ -3285,6 +3285,25 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?view = [:main [:div ... #{[:p [:b ?m] [:div ... #{[:p ?k]}] [:div ... #{[:p ?x]}]]}]])",
             ],
             "<main><div><p><b>e:1</b><div><p>a</p></div><div><p>e:5</p></div></p></div></main>",
+        ),
+        // The row asks for the entry, and the list inside for its key.
+        (
+            r#"(assert (page:1 :s/title "Home"))
+               (assert (page:1 :s/by e:9))
+               (assert (page:1 :s/log {"a" e:1}))
+               (assert (page:1 :s/log {"b" e:2}))
+               (assert (e:1 :s/by e:9))
+               (assert (e:3 :s/by e:9))
+               (assert (e:9 :s/tag* "r"))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/log {?k ?m})",
+                "(?m :s/by ?a)",
+                "(?p :s/by ?a)",
+                "(?a :s/tag* ?t)",
+                "(?view = [:main [:div ... #{[:p [:b ?m] [:div ... {?k [:i ?k [:div ... #{[:p ?t]}]]}]]}]])",
+            ],
+            "<main><div><p><b>e:1</b><div><i>a<div><p>r</p></div></i></div></p></div></main>",
         ),
     ];
     let mut wrong = Vec::new();

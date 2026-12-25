@@ -725,8 +725,20 @@ impl<'a> Ways<'a> {
             }
         }
         // A part whose ways are all read above it reads them again: its
-        // rows are what the line's premises leave open.
-        let own: BTreeSet<usize> = premises.difference(taken).copied().collect();
+        // rows are what the line's premises leave open. So it does one that
+        // names what the part shows and those give no value, an entry's key.
+        let shows_one = |premise: &usize| {
+            let names = &self.read[*premise];
+            self.binds[*premise]
+                && names
+                    .iter()
+                    .any(|name| own.contains(name) && !had.contains(name))
+        };
+        let own: BTreeSet<usize> = premises
+            .iter()
+            .filter(|premise| !taken.contains(premise) || shows_one(premise))
+            .copied()
+            .collect();
         if !own.is_empty() {
             premises = own;
         }
