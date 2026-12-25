@@ -29,7 +29,7 @@ pub enum Part {
     Term,
     /// What stands where a value does.
     Shape,
-    /// A constant that is no composite.
+    /// A constant that is no composite, or a variable under a quasiquote.
     Key,
     /// What stands after `...`, and last.
     Rest,
@@ -43,7 +43,7 @@ impl fmt::Display for Part {
             Part::Definition => "a definition, `(deduce {…})` or `(induce {…})`",
             Part::Set => "a set",
             Part::Premise => {
-                "a premise: a fact `(layer pick {…})`, `(input name output)` or `(type term)`"
+                "a premise: a fact `(layer pick {…})`, `(input name output)`, `(type term)` or a node of a form, `(keyword term)`"
             }
             Part::Write => "a fact to write, `(layer pick {:the … :of … :is …})`",
             Part::Layer => {
@@ -58,8 +58,8 @@ impl fmt::Display for Part {
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
-            Part::Key => "a key of a record, a constant that is no composite",
-            Part::Rest => "`...` before the last item, with a variable or `_` after it",
+            Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
+            Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
                  in a retraction"

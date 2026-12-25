@@ -2,8 +2,8 @@
 
 use super::word::{self, word};
 use super::{
-    Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer, Member, Part,
-    Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+    Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
+    Member, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -143,14 +143,32 @@ fn member(value: &Value) -> Result<Member, ReadError> {
 
 fn premise(value: &Value) -> Result<Premise, ReadError> {
     match list(value).as_deref() {
-        Some([_, _]) => match typed(value)? {
-            Some(term) => Ok(Premise::Typed(term)),
-            None => expected(Part::Premise, value),
+        Some([opens, of]) => match (word(opens).and_then(word::NodeWord::new), word(of)) {
+            (Some(kind), Some(of)) if of == word::BLANK || is_variable(of) => {
+                Ok(Premise::Node { kind, of: mark(of) })
+            }
+            (Some(_), _) => expected(Part::Premise, value),
+            (None, _) => match typed(value)? {
+                Some(term) => Ok(Premise::Typed(term)),
+                None => expected(Part::Premise, value),
+            },
         },
         Some([layer, pick, body]) if word::pick(pick).is_some() => {
             let pick = word::pick(pick).unwrap_or(Pick::One);
             let [the, of, is, deduced] =
                 fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
+            if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
+                if deduced.is_some() || matches!(is, Fold::List { .. }) {
+                    return expected(Part::Premise, value);
+                }
+                return Ok(Premise::Gathered(Gathered {
+                    layer: self::layer(layer)?,
+                    pick,
+                    the: relation(&present(FACT, "the", the)?)?,
+                    of: term(&present(FACT, "of", of)?)?,
+                    is,
+                }));
+            }
             Ok(Premise::Fact(Fact {
                 layer: self::layer(layer)?,
                 pick,
@@ -238,10 +256,18 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
 }
 
 fn written(value: &Value) -> Result<Written, ReadError> {
+    Ok(match fold(value)? {
+        Some(fold) => Written::Fold(fold),
+        None => Written::Each(shape(value)?),
+    })
+}
+
+/// The fold `value` is. `None` where it opens with no word of one.
+fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
     let parts = list(value).unwrap_or_default();
     let fold = parts.first().and_then(word);
     let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
-        return shape(value).map(Written::Each);
+        return Ok(None);
     };
     let variable = |value: &Value| match term(value)? {
         held @ Term::Variable { .. } => Ok(held),
@@ -256,7 +282,18 @@ fn written(value: &Value) -> Result<Written, ReadError> {
         },
         _ => return expected(Part::Fold, value),
     };
-    Ok(Written::Fold(fold))
+    Ok(Some(fold))
+}
+
+/// The variable or the blank `word` is, of no type.
+fn mark(word: &str) -> Term {
+    match word::variable(word) {
+        Some(name) => Term::Variable {
+            name: name.to_string(),
+            kind: None,
+        },
+        None => Term::Blank { kind: None },
+    }
 }
 
 fn layer(value: &Value) -> Result<Layer, ReadError> {
@@ -424,9 +461,11 @@ fn quoted(value: &Value) -> Result<Shape, ReadError> {
         Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
             rest.is_none() && first.iter().all(constant)
         }
-        Shape::Record { entries, rest } => {
-            rest.is_none() && entries.iter().all(|(_, held)| constant(held))
-        }
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => each.is_none() && rest.is_none() && entries.iter().all(|(_, held)| constant(held)),
         _ => false,
     };
     Ok(match whole {
@@ -565,17 +604,39 @@ fn record(
     mode: Mode,
 ) -> Result<Shape, ReadError> {
     let mut entries = Vec::new();
+    let mut each = None;
     let mut taken = None;
+    let quoted = matches!(mode, Mode::Quoted);
     for (key, item) in held {
         if word(&key) == Some(word::REST) {
-            let Some(rest) = rest(&item, mode)? else {
-                return expected(Part::Rest, &item);
+            let rest = match rest(&item, mode)? {
+                Some(rest) => Shape::Term(rest),
+                None if quoted => match part(&item, mode)? {
+                    rest if rest.is_each() => rest,
+                    _ => return expected(Part::Rest, &item),
+                },
+                None => return expected(Part::Rest, &item),
             };
-            if taken.replace(rest).is_some() {
+            if taken.replace(Box::new(rest)).is_some() {
                 return expected(Part::Rest, value);
             }
         } else if word::is_mark(&key) {
-            return expected(Part::Key, &key);
+            let Some(any) = word(&key).filter(|_| quoted) else {
+                return expected(Part::Key, &key);
+            };
+            if any != word::BLANK && !is_variable(any) {
+                return expected(Part::Key, &key);
+            }
+            // Two would say nothing of which takes an entry.
+            if each
+                .replace(Box::new((mark(any), part(&item, mode)?)))
+                .is_some()
+            {
+                return Err(ReadError::Twice {
+                    form: "a record",
+                    key: super::error::shown(&key),
+                });
+            }
         } else if entries.last().is_some_and(|(last, _)| *last == key) {
             // As data a key may have several values.
             if matches!(mode, Mode::Quoted) && !word::holds_mark(value) {
@@ -592,6 +653,7 @@ fn record(
     }
     Ok(Shape::Record {
         entries,
+        each,
         rest: taken,
     })
 }

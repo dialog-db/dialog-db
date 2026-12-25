@@ -299,6 +299,7 @@ fn it_holds_every_value_as_a_constant() {
             Shape::Tuple(items(vec![constant(), variable("1")])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
+                each: None,
                 rest: None,
             },
             Shape::Optional(Box::new(constant())),
@@ -460,7 +461,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
     for (is, part) in [
         ("(f 1)", Part::Shape),
         ("()", Part::Shape),
-        ("(count ?1)", Part::Shape),
+        ("(count 1)", Part::Fold),
         ("#{1}", Part::Shape),
         ("(quote)", Part::Shape),
         ("(unquote ?1)", Part::Shape),
@@ -621,6 +622,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         let entry = |name: &str| (Value::String("a".into()), variable(name));
         fact.is = Shape::Record {
             entries: vec![entry("1"), entry("2")],
+            each: None,
             rest: None,
         }
     });
@@ -629,6 +631,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         with(&|fact, _| {
             fact.is = Shape::Record {
                 entries: vec![(symbol("..."), variable("1"))],
+                each: None,
                 rest: None,
             }
         }),

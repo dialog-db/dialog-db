@@ -54,6 +54,118 @@ fn it_reads_and_writes_what_stands_in_a_form() {
     }
 }
 
+/// A rule that reads by `when` and concludes what a premise can read.
+fn reads(when: &str) -> Value {
+    value(&format!(
+        "(deduce {{:when #{{{when}}}
+                  :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y ?0 ?1)}})}}}})"
+    ))
+}
+
+/// A map whose key is not named: an entry of a form for each, and the entries
+/// that are left, a map of its own under `...`.
+#[dialog_common::test]
+fn it_reads_and_writes_an_entry_whose_key_is_a_variable() {
+    for form in [
+        "`(app/each {?0 ?1})",
+        "`(app/each {:when ?2 ?0 ?1})",
+        "`(app/each {:when ?2 ... {?0 ?1}})",
+        "`(app/each {?0 (x ?1)})",
+    ] {
+        let written = rule(form, "`(y ?0 ?1)");
+        assert_eq!(read(&written).write().as_ref(), Ok(&written), "{form}");
+        let canonical = read(&written).canonical().expect("a canonical value");
+        assert_eq!(read(&canonical).canonical().as_ref(), Ok(&canonical));
+        for (first, second) in [("b", "a"), ("key", "value"), ("1", "0")] {
+            let named = |text: &str| {
+                text.replace("?0", "?_0")
+                    .replace("?1", &format!("?{second}"))
+                    .replace("?_0", &format!("?{first}"))
+            };
+            assert_eq!(
+                read(&rule(&named(form), &named("`(y ?0 ?1)")))
+                    .canonical()
+                    .as_ref(),
+                Ok(&canonical),
+                "{form} with {first} and {second}"
+            );
+        }
+        // Which of the two is the key is part of what the rule says.
+        assert_ne!(
+            read(&rule(form, "`(y ?1 ?0)")).canonical().as_ref(),
+            Ok(&canonical),
+            "{form}"
+        );
+    }
+}
+
+/// Outside a quasiquote a record's keys are its inputs, which are named, and
+/// one map has one key that is not.
+#[dialog_common::test]
+fn it_refuses_a_key_that_is_a_variable_where_none_can_stand() {
+    let found = Definition::read(&rule("{?0 ?1}", "`(y ?0 ?1)"));
+    assert!(
+        matches!(
+            found,
+            Err(ReadError::Expected {
+                expected: Part::Key,
+                ..
+            })
+        ),
+        "{found:?}"
+    );
+    let found = Definition::read(&rule("`(app/x {?0 ?1 ?2 ?3})", "`(y ?0 ?1)"));
+    assert!(matches!(found, Err(ReadError::Twice { .. })), "{found:?}");
+}
+
+/// What a form is, asked of a variable, and values gathered in a premise.
+#[dialog_common::test]
+fn it_reads_and_writes_premises_that_ask_a_kind_and_that_gather() {
+    let from = "(?0 claim/one {:the :a/of :of _ :is ?1})";
+    for when in [
+        "(keyword ?0) (list ?1)",
+        "(map ?0) (unless (set ?1))",
+        "(?0 claim/many {:the :a/tag :of ?1 :is (distinct ?2)})",
+        "(?0 claim/many {:the :a/tag :of ?1 :is (count ?2)})",
+    ] {
+        let written = reads(&format!("{from} {when}"));
+        let found = read(&written);
+        assert_eq!(found.write().as_ref(), Ok(&written), "{when}");
+        let canonical = found.canonical().expect("a canonical value");
+        assert_eq!(read(&canonical).canonical().as_ref(), Ok(&canonical));
+        let other = format!("{from} {when}").replace("?2", "?z");
+        assert_eq!(read(&reads(&other)).canonical().as_ref(), Ok(&canonical));
+    }
+}
+
+/// A premise that asks what no kind is, asks a kind of a constant, or gathers
+/// by what is no fold of a premise is refused where it stands.
+#[dialog_common::test]
+fn it_refuses_a_premise_that_asks_or_gathers_what_nothing_does() {
+    for (premise, part) in [
+        ("(tensor ?0)", Part::Premise),
+        ("(keyword 1)", Part::Premise),
+        (
+            "(?0 claim/many {:the :a/tag :of ?1 :is (median ?2)})",
+            Part::Shape,
+        ),
+        (
+            "(?0 claim/many {:the :a/tag :of ?1 :is (count 1)})",
+            Part::Fold,
+        ),
+        (
+            "(?0 claim/many {:the :a/tag :of ?1 :is (list ?2 by ?0)})",
+            Part::Premise,
+        ),
+    ] {
+        let found = Definition::read(&reads(premise));
+        assert!(
+            matches!(&found, Err(ReadError::Expected { expected, .. }) if *expected == part),
+            "{premise}: {found:?}"
+        );
+    }
+}
+
 /// `...` with nothing after it, or another `...`, is nothing. A set stands
 /// under a quasiquote alone.
 #[dialog_common::test]
