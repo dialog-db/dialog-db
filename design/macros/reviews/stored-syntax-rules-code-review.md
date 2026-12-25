@@ -159,3 +159,28 @@ listing a peer took away comes back when the rule is written, and beside a
 value that is no rule the rule is written. A rule in a session layer is
 refused, so none is left out of the branch for one held there. No fault
 found.
+
+## Approval joined, at `bd527a33a`
+
+The merge of the approval of two rules (#1691, `0d90746dd`) with stored rules.
+The probe is `probes/stored-approvals.rs`, on the volatile store; it ran. No new
+fault.
+
+- Two stored rules are warned of until approved, by a text before or beside the
+  form, either way round, and with one of the two rules in the text. An
+  approval retracted by an earlier text warns again, and one an earlier text
+  wrote into `:session` approves nothing.
+- A rule whose template names the relation is refused by `stored`. One that
+  writes it by an alias of the reader's own claims is stored, and `check_on`
+  refuses what it makes, with no step left.
+- `expand_stored` does not refuse that form: it hands it back, for whoever
+  calls it to check. Nothing in the crates calls it. Its doc comment should say
+  so, or it should refuse as `check_on` does.
+
+The head still has V1 to V3 of `rules-approved-together-review.md`, fixed since
+at `6d159697b`. That fix changes the check in `checked.rs` that this branch
+moved into `compiled`, so the merge has to carry `unwritten` there: kept as it
+is, the old test by mention would let V1 stand for stored rules, and a merge
+that compiles would not show it.
+
+Not run: a replica that holds part of the space, the filesystem store, wasm.
