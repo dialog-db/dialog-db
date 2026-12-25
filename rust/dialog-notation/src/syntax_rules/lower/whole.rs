@@ -1366,6 +1366,9 @@ impl Lowering {
                 )));
             }
             None => {
+                if let Some(conclusion) = Conclusion::of(label) {
+                    conclusion.written_as_syntax(label, written)?;
+                }
                 self.no_rest_of_a_set(written)?;
                 written.clone()
             }

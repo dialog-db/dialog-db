@@ -68,7 +68,7 @@ const WRITTEN: &str = "syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
-    let read = lower::read(rule, &phase::Rules::prelude())?;
+    let read = lower::read(rule, &phase::Words::new())?;
     // The name is no part of the rule, and is held to what any rule's is.
     let named = read.core.keys.iter().find(|(key, _)| key == "name");
     if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {

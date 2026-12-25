@@ -2266,7 +2266,7 @@ impl Relations {
     /// {…}) {…})`, its members the variables of the head: it is declared
     /// with each typed. It names its relation in full, which a claim a
     /// document declares may not ([`Claim::read`]): this one is the
-    /// concept's own, which the prelude's rule of a concept or a view
+    /// concept's own, which the word of a concept or a view
     /// written in full gives beside its `deduce`, never a form a document
     /// writes, so it is read here and not refused.
     pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {

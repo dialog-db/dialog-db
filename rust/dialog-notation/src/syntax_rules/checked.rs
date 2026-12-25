@@ -414,6 +414,15 @@ impl Own {
                 own.refused.push(refusal(*at, Error::Reserved(name)));
             }
         }
+        // What a template names that no document may, no use of its rule
+        // could write.
+        for at in &about {
+            if let Some((_, name)) = phase::document::reserved(&trees[*at])
+                && lower::owned(&trees[*at]).is_none()
+            {
+                own.refused.push(refusal(*at, Error::Reserved(name)));
+            }
+        }
         if !own.refused.is_empty() {
             return own;
         }
@@ -526,7 +535,7 @@ fn parted(trees: &[Syntax]) -> Parted {
     // and then every rule that concludes what one of them reads.
     // A relation is what its claim keeps it under, whatever it is called.
     let kept = Kept::of(trees);
-    let prelude = phase::Rules::prelude();
+    let prelude = phase::Words::new();
     let said: Vec<Option<lower::Said>> = trees
         .iter()
         .map(|tree| lower::written_as_rule(tree).then(|| lower::said(tree, &prelude)))
@@ -749,7 +758,7 @@ fn compiled(
         .any(|diagnostic| diagnostic.severity() == Severity::Error);
     let parsed = Parsed {
         written: written.of_made(&origin),
-        trees: made,
+        trees: made.clone(),
         diagnostics: Vec::new(),
     };
     let mut checked = match by {
@@ -763,7 +772,7 @@ fn compiled(
     // What the compiler said of a form the rules made is said of the
     // form it was made of: a way into a form that stands as written is
     // a way into the text, and a way into one a rule made ends at the
-    // form.
+    // part its author wrote ([`written_part`]).
     let written_at = |at: &mut usize| {
         if let Some((from, _)) = origin.get(*at) {
             *at = *from;
@@ -787,11 +796,14 @@ fn compiled(
             continue;
         };
         if let Some((from, as_written)) = origin.get(at) {
-            diagnostic.path[0] = Segment::Item(*from);
             if !as_written {
+                let part =
+                    written_part(&trees[*from], &made[at], &diagnostic.path[1..], diagnostic);
                 diagnostic.path.truncate(1);
+                diagnostic.path.extend(part);
                 diagnostic.span = None;
             }
+            diagnostic.path[0] = Segment::Item(*from);
         }
     }
     // Several forms may be made of one, and what is said alike of two is
@@ -1071,6 +1083,43 @@ fn by_form(
         }
         without.extend(beside);
     }
+}
+
+/// The way into `written`, a form of the text, to what its author wrote of
+/// the part at `path` of `made`, a form the rules made of it: the part
+/// itself where the rules carried it over as it stands, and otherwise the
+/// innermost form around it that both hold in one place, which is the form
+/// a rule took. The whole form where there is none.
+fn written_part(
+    written: &Syntax,
+    made: &Syntax,
+    path: &[Segment],
+    said: &Diagnostic,
+) -> Vec<Segment> {
+    // A constant or a variable may stand in several places, and nothing says
+    // which of them a rule carried over.
+    if let Some(part @ (Syntax::Application(..) | Syntax::Map(_) | Syntax::Tuple(_))) = &said.form
+        && let Some(path) = phase::expand::placed(written, part)
+    {
+        return path;
+    }
+    let alike = |one: &Syntax, other: &Syntax| match (one, other) {
+        (Syntax::Application(one, _), Syntax::Application(other, _)) => one == other,
+        (Syntax::Map(one), Syntax::Map(other)) => one.len() == other.len(),
+        (Syntax::Tuple(one), Syntax::Tuple(other)) => one.len() == other.len(),
+        _ => false,
+    };
+    let mut shared = 0;
+    for length in 0..=path.len() {
+        let Some(at) = phase::node_at(written, &path[..length]) else {
+            break;
+        };
+        shared = length;
+        if !phase::node_at(made, &path[..length]).is_some_and(|made| alike(at, made)) {
+            break;
+        }
+    }
+    path[..shared].to_vec()
 }
 
 /// Say where in the text each diagnostic of `checked` is, by `written`,

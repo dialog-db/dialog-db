@@ -36,7 +36,7 @@ fn wanted(case: &Case, kept: &Outcome) -> Result<Outcome> {
 /// of the notation's own spelling as it is, a `concept` or an `effect`,
 /// and the prelude brings it to its core form while there is a prelude.
 fn finished(given: &[dialog_notation::Syntax]) -> Outcome {
-    let prelude = phase::Rules::prelude();
+    let prelude = phase::Words::new();
     let mut finished = Vec::new();
     for form in given {
         if form.applies() == Some("claim") {

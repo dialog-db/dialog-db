@@ -1328,17 +1328,15 @@ pub enum Error {
     Inert(String),
     /// A word a built-in macro expands, or would, taken by something
     /// else that expands it: the word, and why. A host's macro for a word
-    /// a rule about syntax already expands, or a built-in macro already
+    /// of Dialog's own, or a built-in macro already
     /// registered expands (`Analyzer::with_macro`); a document's rule
-    /// about syntax for a built-in macro's word, or named by it, or for a
-    /// namespaced word of the prelude, which every replica holds. The
-    /// macro is tried first, so the other would never apply, or a step
-    /// it took would be read as the macro's.
+    /// about syntax for a built-in macro's word. The macro is tried first,
+    /// so the other would never apply.
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
     /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
-    /// namespace is the core's, the prelude's written forms among them,
+    /// namespace is the core's, the written forms of the notation among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]
     Unnamespaced(String, String),
