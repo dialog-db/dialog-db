@@ -412,6 +412,13 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             return Err(refused);
         }
     }
+    if core.kind != Kind::Deduce {
+        for member in core.assert.iter().chain(&core.retract) {
+            if let Some(error) = unusable_key(member, &premises, relations) {
+                return Err((member.written(&[Segment::Item(1)]), error));
+            }
+        }
+    }
     // Arithmetic not of one number type is refused once what the rule
     // writes is checked, so a write refused before is refused as it was.
     let writes: Vec<Syntax> = core
@@ -1273,6 +1280,97 @@ pub(crate) fn tied_to<'a>(
         }
     }
     tied
+}
+
+/// The constants the text of `premises` gives `variable`, each once and in
+/// the order of its text, whatever order the premises are in: those an
+/// equality ties it to, directly or through other variables, and those a
+/// `coalesce` gives it as its source or its fallback.
+fn constants_given<'a>(variable: &'a str, premises: &'a [Syntax]) -> Vec<&'a Syntax> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut asked = std::collections::BTreeSet::new();
+    let mut open = vec![variable];
+    while let Some(name) = open.pop() {
+        if asked.contains(name) {
+            continue;
+        }
+        let tied = tied_to(name, premises);
+        let is_tied =
+            |term: &Syntax| matches!(term, Syntax::Variable(name) if tied.contains(name.as_str()));
+        let (mut constants, mut given) = (Vec::new(), Vec::new());
+        for premise in premises {
+            match formula_parts(premise) {
+                Some((left, "=", right)) => {
+                    for (one, other) in [(left, right), (right, left)] {
+                        if is_tied(one) && matches!(other, Syntax::Constant(_)) {
+                            constants.push(other);
+                        }
+                    }
+                }
+                Some((Syntax::Map(entries), "coalesce", result)) if is_tied(result) => {
+                    given.extend(entries.iter().map(|(_, value)| value));
+                }
+                _ => {}
+            }
+        }
+        asked.extend(tied);
+        for value in given {
+            match value {
+                Syntax::Variable(name) => open.push(name),
+                Syntax::Constant(_) => constants.push(value),
+                // Not a term a `coalesce` takes: refused as that, or for
+                // what it is, where the premise is read.
+                _ => {}
+            }
+        }
+        found.extend(
+            constants
+                .into_iter()
+                .map(|value| (value.to_string(), value)),
+        );
+    }
+    found.into_values().collect()
+}
+
+/// The refusal of `write`, a fact a rule with `premises` writes or retracts,
+/// where the rule's own text gives the entry it names a key the collection
+/// cannot hold, in place or as [`constants_given`] says: a match with that
+/// key would be set aside as the rule fires. The refusal is the one a write
+/// of that entry with no premise meets. A key the data gives is judged as
+/// the rule fires, and a match with a wrong one is set aside and reported
+/// (`dialog.rule/set-aside`). A deduction stores no entry, so its head is
+/// not asked this.
+fn unusable_key(write: &Member, premises: &[Syntax], relations: &Relations) -> Option<Error> {
+    let (Some(subject), relation, value) = fact_parts(&write.form)? else {
+        return None;
+    };
+    let claim = relations
+        .fitting(relation.as_label()?, subject, &value, false)
+        .ok()?;
+    let (Type::Keyed { .. }, Syntax::Map(entries)) = (&claim.value, &value) else {
+        return None;
+    };
+    let [(key, _)] = entries.as_slice() else {
+        return None;
+    };
+    let keys = match key {
+        Syntax::Variable(name) => constants_given(name, premises),
+        // No key at all, which the write itself is refused for.
+        Syntax::Blank => return None,
+        key => vec![key],
+    };
+    keys.into_iter()
+        .find_map(|key| match claim.value.positional() {
+            true => super::compile::position(key)
+                .is_none()
+                .then(|| Error::Unpositioned(write.form.to_string(), key.to_string())),
+            false => match super::compile::key_name(key) {
+                Ok(name) => {
+                    crate::compile::entry(&claim.the, dialog_query::Keyed::Dictionary, &name?).err()
+                }
+                Err(error) => Some(error),
+            },
+        })
 }
 
 /// The constant an equality among `premises` gives `variable`, directly or

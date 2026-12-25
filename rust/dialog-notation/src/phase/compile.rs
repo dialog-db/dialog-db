@@ -720,7 +720,7 @@ pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 /// is a fractional position (`dialog_corpus::position`), as the
 /// `dialog/position` formula makes one. Anything else is refused where it
 /// is written, so no write stores a member at a key no read orders.
-fn position(key: &Syntax) -> Option<String> {
+pub(crate) fn position(key: &Syntax) -> Option<String> {
     match key {
         Syntax::Constant(Value::String(text))
             if dialog_corpus::position::Position::try_from(text.as_str()).is_ok() =>
