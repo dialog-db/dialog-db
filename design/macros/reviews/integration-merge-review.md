@@ -62,3 +62,69 @@ The rule that is accepted and cannot be stored (P0 of
   look.
 - `dialog-perf`, `dialog-soak`, `CHANGELOG.md`, wasm, a release build, cost.
 - What becomes of `@name` on a form that a rule about syntax expands.
+
+# The second merge, `037faa26f` to `00dfd40e6` (#1653, #1668, #1692)
+
+Ran `probes/tests-of-a-part.rs` on `00dfd40e6` and on `50cff6612`, which
+has neither #1653 nor `tested.rs`. Read the places that name a tuple or a
+list in `pattern.rs`, `pattern/set.rs`, `constraint/partition.rs`,
+`composite/encode.rs`, `composite/draft.rs` and `together`.
+
+**T1. A test of a part that reaches the test through another premise never
+holds, and under `unless` always does.** Ran, both evaluators. New: before,
+such a rule was refused.
+
+```clj
+(claim (:my/part* any) :my.form/part)
+(deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))
+(deduce (?f :syntax/expansion* `(app/o ?x))
+  (?f :syntax/form `(app/a ?y)) (?f :my/part* ?x) (unless (keyword ?x)))
+```
+
+`(app/a :k)` comes to `(app/o :k)`. With `(keyword ?x)` and no `unless`
+nothing says what `(app/a :k)` is. The same with `(?z = ?x)` and a test of
+`?z`. `tested` leaves such a test as written, where it asks what the engine
+asks of the value, and that is a tree. The rule is accepted and answers
+wrongly. Either the test is read wherever the variable holds a part, or the
+rule is refused where it is read, as a test of a run is.
+
+**T2. A key of a map is no keyword to a test.** Ran, inverted (the other
+evaluator refuses the pattern). New in the same way. `(app/a 0 {?k ?v})` with
+`(keyword ?k)` does not take `(app/a 0 {:k 1})`, and with
+`(unless (keyword ?k))` it does. `parts` says the key is the keyword; what
+the pattern binds is the bare name, which a template writes as `k`.
+
+**T3. A form with an `@` part inside it cannot be read back.** Ran.
+`syntax_rules::engine::tree` has no arm for `said`, which `Syntax::value`
+writes and `syntax.rs` reads. By the engine every rule that carries such a
+part fails: `(app/a (foo 1 @name :add))` under `` `(app/a ?x) `` gives
+"a node of no type this reads: said". Inverted, which is the default, it
+fails where the part is tested itself, `(unless (keyword ?x))`. `Said` came
+with integration, so this may be of the first merge, whose review above
+missed it. I did not run it there.
+
+**T4. The default evaluator reads no member of the rest of a call.** Ran.
+Older than the merge: `50cff6612` does the same.
+
+```clj
+(deduce (?f :syntax/expansion* `(app/o ?x))
+  (?f :syntax/form `(app/a ... ?xs)) (?xs collection/member ?x))
+```
+
+On `(app/a 1 :k)` the engine gives `(app/o 1)` and `(app/o :k)`, as it
+should, and the inversion nothing. `[... ?xs]` and `#{... ?xs}` are right in
+both. From reading: the rest of a call takes its named parts too, so it is
+kept as a map of the two, and `collection/member` gives nothing of a map.
+`engine-gaps.md` does not list the difference. It also means that the way
+the refusal of a tested run advises, `(?xs collection/member ?one)`, does
+not work for the rest of a call.
+
+No fault found in which places say tuple and which list: `every`,
+`repeated`, `parted`, the drafts, the names of a set's parts (a list has a
+mark of its own) and the overlap of two patterns keep the kind. Members of
+a list, a set and `#{... (foo ?xs)}` come out right by both evaluators, and
+tests of numbers agree (`4`, `4.0`, `-4`, `4.5`, `natural8`). `together`
+takes the relation from `TypedRecursion` rightly, from reading.
+
+Set patterns (#1659, #1685) are not joined at this commit, so
+`(option ?x)` is not looked at here.
