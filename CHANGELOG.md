@@ -2569,9 +2569,13 @@ What this changes for you:
 - A row stands once where a list inside it leads back to it, a room with the
   messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
   (?m :m/by ?o) (?m :m/text ?x)`.
-- **Results differ: a condition on the page that no list needs**, `(?v
-  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
-  could be drawn with an empty list.
+- **Results differ: what the page itself asks leaves the page out where it
+  does not hold, also where only an `unless` ties it to a list.** Over `(?p
+  :p/title ?t) (?p :p/has* ?m) (?p :p/to* ?s) (unless (?s :s/block* ?m))`,
+  `[:main [:b ?t] [:ul ... #{[:li ?m]}]]` is not there for a page with no
+  `?s`. It was drawn with an empty list. Without the `unless` it was left out
+  before too. To keep the page, ask for `?s` in the condition: `(unless (?p
+  :p/blocks* ?m))`, with a rule that derives `:p/blocks`.
 - A set may show the key of an entry and spread what the entry holds, `#{[:li
   ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
   which was `ShapeError::Ordered`. A table whose row names the key its cells

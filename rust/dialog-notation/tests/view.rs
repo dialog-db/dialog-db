@@ -3069,6 +3069,23 @@ async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> 
     Ok(())
 }
 
+/// What the page itself asks leaves the page out where it does not hold,
+/// whether nothing ties it to the list or an `unless` alone does.
+#[dialog_common::test]
+async fn it_leaves_out_a_page_whose_own_condition_does_not_hold() -> Result<()> {
+    let page = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/has* e:1))"#;
+    let linked = format!("{page} (assert (page:1 :s/to* e:2))");
+    for tie in ["", "(unless (?s :s/block* ?m))"] {
+        let mut premises = vec!["(?p :s/title ?t)", "(?p :s/has* ?m)", "(?p :s/to* ?s)"];
+        premises.extend(Some(tie).filter(|tie| !tie.is_empty()));
+        premises.push("(?view = [:main [:b ?t] [:div ... #{[:p ?m]}]])");
+        finds_in(page, &premises, "").await?;
+        let drawn = "<main><b>Home</b><div><p>e:1</p></div></main>";
+        finds_in(&linked, &premises, drawn).await?;
+    }
+    Ok(())
+}
+
 /// The page's author has none of its tags for a name: a list of what they
 /// have is empty, and the page stands. A second list beside it asks the same,
 /// and takes nothing away, whatever the variables are called.
