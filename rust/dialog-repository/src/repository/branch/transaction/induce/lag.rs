@@ -29,7 +29,7 @@ use crate::repository::archive::erased;
 use crate::repository::source::{Source, View};
 use crate::rules::derives_attr;
 use crate::stack::durable::{
-    Local, Pointed, Unread, cell, judge, read_claim, read_failure, standing, tree_named,
+    Local, Pointed, Unread, cell, first_standing, judge, read_claim, read_failure, tree_named,
 };
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
@@ -301,7 +301,7 @@ async fn received(
         let mut any: Vec<Fact> = Vec::new();
         let differences = try_join_all(differences).await?;
         for install in installs(&differences) {
-            newest(&mut dated, install);
+            oldest(&mut dated, install);
         }
         for Difference { rows, .. } in differences {
             let mut added = Vec::new();
@@ -342,7 +342,7 @@ async fn received(
 }
 
 /// The installs that left the trees `differences` compare one tree with, the
-/// newest where several held a rule. A rule one of them holds as that tree
+/// oldest where several held a rule. A rule one of them holds as that tree
 /// does is left out: it was installed when the tree says.
 fn installs(differences: &[Difference]) -> Vec<Dated> {
     let mut dated = Vec::new();
@@ -365,19 +365,20 @@ fn installs(differences: &[Difference]) -> Vec<Dated> {
                 .iter()
                 .any(|difference| !entered(difference) && !left(difference));
         if !stands {
-            newest(&mut dated, install.clone());
+            oldest(&mut dated, install.clone());
         }
     }
     dated
 }
 
-/// `install` among `dated`, one an index row: the newest.
-fn newest(dated: &mut Vec<Dated>, install: Dated) {
+/// `install` among `dated`, one an index row: the oldest, as a rule held
+/// already and written again is no newer for it.
+fn oldest(dated: &mut Vec<Dated>, install: Dated) {
     match dated
         .iter_mut()
         .find(|(rule, key, _)| (rule, key) == (&install.0, &install.1))
     {
-        Some(held) => held.2 = held.2.clone().max(install.2),
+        Some(held) => held.2 = held.2.clone().min(install.2),
         None => dated.push(install),
     }
 }
@@ -471,10 +472,10 @@ async fn difference(
             let (rule, key) = (fact.of.clone(), key.clone());
             match arriving {
                 true => entered.push((rule, key)),
-                false => left.push((rule, key, {
+                false => {
                     let versions: Vec<_> = datum.versions().copied().collect();
-                    Standing::new(standing(&versions))
-                })),
+                    left.push((rule, key, Standing::new(first_standing(&versions))));
+                }
             }
         }
         rows.push(if arriving {

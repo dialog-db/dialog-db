@@ -2,7 +2,9 @@
 //! fires on the rows of the rules that answer, and on no row of the one
 //! set aside, whether a commit wrote the fact behind the row or a pull
 //! brought it in a layer. A pull that retracts what set a rule aside
-//! brings its rows, which fire then, and so does one that dates it anew.
+//! brings its rows, which fire then, and so does one that retracts and
+//! writes anew the rule closing the cycle. One that only writes that rule
+//! again dates it no later, and brings nothing.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -72,16 +74,26 @@ async fn touch<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>, is: &
     Ok(())
 }
 
-/// What a pull does to the rule that closes the cycle, after which the
-/// text rule answers.
+/// What a pull does to the rule that closes the cycle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pulled {
-    /// It is retracted.
+    /// It is retracted, and the text rule answers.
     Retracted,
-    /// It is written again, which makes it the newest, so it is set aside.
+    /// It is retracted and written anew, which makes it the newest: it is
+    /// set aside, and the text rule answers.
+    Renewed,
+    /// It is written again while it stands, which leaves its place and the
+    /// text rule set aside.
     Rewritten,
     /// Its index row alone is written again, which does the same.
     Reindexed,
+}
+
+impl Pulled {
+    /// Whether the text rule answers after it.
+    fn opens(self) -> bool {
+        matches!(self, Pulled::Retracted | Pulled::Renewed)
+    }
 }
 
 async fn effect_scenario<S: PeerSpace>(
@@ -89,17 +101,27 @@ async fn effect_scenario<S: PeerSpace>(
     peer: &Peer<S>,
     order: Order,
 ) -> Result<()> {
-    for pulled in [Pulled::Retracted, Pulled::Rewritten, Pulled::Reindexed] {
-        pulled_scenario(operator, peer, order, pulled).await?;
+    for pulled in [
+        Pulled::Retracted,
+        Pulled::Renewed,
+        Pulled::Rewritten,
+        Pulled::Reindexed,
+    ] {
+        for saved in [false, true] {
+            pulled_scenario(operator, peer, order, pulled, saved).await?;
+        }
     }
     Ok(())
 }
 
+/// `saved` has the rule closing the cycle written a second time, after the
+/// text rule, before anything is read: it counts from the first.
 async fn pulled_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     order: Order,
     pulled: Pulled,
+    saved: bool,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
@@ -108,6 +130,9 @@ async fn pulled_scenario<S: PeerSpace>(
     let closing = copy(order, "x/v", None, "x/v", None)?;
     for rule in [&integers, &closing, &texts] {
         plant(&branch, operator, &[rule]).await?;
+    }
+    if saved {
+        plant(&branch, operator, &[&closing]).await?;
     }
     branch.refresh(operator).await?;
     let notes: Entity = NOTES.parse()?;
@@ -162,6 +187,12 @@ async fn pulled_scenario<S: PeerSpace>(
     closing.clone().assert(&mut again);
     match pulled {
         Pulled::Retracted => closing.clone().retract(&mut opened),
+        Pulled::Renewed => {
+            let mut gone = Changes::new();
+            closing.clone().retract(&mut gone);
+            arrive(&other, operator, gone).await?;
+            opened = again;
+        }
         Pulled::Rewritten => opened = again,
         Pulled::Reindexed => {
             for row in again.into_instructions() {
@@ -180,29 +211,39 @@ async fn pulled_scenario<S: PeerSpace>(
     touch(&branch, operator, "opened").await?;
     let left: Vec<Entity> = match pulled {
         Pulled::Retracted => Vec::new(),
-        _ => vec![closing.this()],
+        Pulled::Renewed => vec![closing.this()],
+        Pulled::Rewritten | Pulled::Reindexed => vec![texts.this()],
     };
-    assert_eq!(aside(&branch).await?, left, "{pulled:?}");
-    expected.insert(1, "id:b text:b".to_string());
-    expected.push("id:d text:d".to_string());
-    assert_eq!(seen(&branch).await?, expected, "{pulled:?}");
+    assert_eq!(aside(&branch).await?, left, "{pulled:?}, saved: {saved}");
+    if pulled.opens() {
+        expected.insert(1, "id:b text:b".to_string());
+        expected.push("id:d text:d".to_string());
+    }
+    assert_eq!(seen(&branch).await?, expected, "{pulled:?}, saved: {saved}");
 
     // By a pull that sets the rule closing the cycle aside: nothing comes
-    // to hold, and both types go on firing.
+    // to hold, and every rule that answers goes on firing.
     if pulled == Pulled::Retracted {
         pull(&other, &branch, operator).await?;
         plant(&other, operator, &[&closing]).await?;
         pull(&branch, &other, operator).await?;
         touch(&branch, operator, "closed").await?;
     }
-    assert_eq!(aside(&branch).await?, [closing.this()]);
+    let last = match pulled.opens() {
+        true => closing.this(),
+        false => texts.this(),
+    };
+    assert_eq!(aside(&branch).await?, [last]);
     assert_eq!(seen(&branch).await?, expected, "nothing came to hold");
     let stack = branch.stack().perform(operator).await?;
     stack.assert(number("id:e", 5)?).perform(operator).await?;
     stack.assert(text("id:f", "f")?).perform(operator).await?;
     branch.refresh(operator).await?;
-    expected.extend(["id:e natural:5".to_string(), "id:f text:f".to_string()]);
-    assert_eq!(seen(&branch).await?, expected, "both types");
+    expected.push("id:e natural:5".to_string());
+    if pulled.opens() {
+        expected.push("id:f text:f".to_string());
+    }
+    assert_eq!(seen(&branch).await?, expected, "what answers");
     Ok(())
 }
 
