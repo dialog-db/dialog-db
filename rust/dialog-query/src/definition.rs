@@ -49,8 +49,9 @@
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
-//! what it takes is what [`Definition::write`] gives, and a rule cannot stand
-//! under two values by how its parts are quoted.
+//! what it takes is what [`Definition::write`] gives. A composite of constants
+//! is taken both as its parts, `[0]`, and as one constant, `'[0]`. The
+//! canonical value has the second.
 //!
 //! The grammar is to have more: items after a rest, `[?0 ... ?1 ?2]`, a
 //! pattern for each item left, `[... [?0 ?1]]`, and patterns of a set. A value
@@ -330,8 +331,8 @@ pub enum Shape {
     /// A variable, a blank or a constant.
     Term(Term),
     /// `{:name ?0 ... ?1}`: a map, taken apart by its keys. With no rest it is
-    /// the map of these entries alone, but in the read of a fact, which takes
-    /// one that holds more, as it does with `... _`.
+    /// the map of these entries alone, in the read of a fact too. Who makes a
+    /// definition of what an author wrote says `... _` where more may be held.
     Record {
         /// Its entries. A key is a constant that is no composite.
         entries: Vec<(Value, Shape)>,

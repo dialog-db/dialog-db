@@ -3,9 +3,6 @@
 //!
 //! First each part that can be said in several ways is said in one:
 //!
-//! - A record that a fact is read through takes one that holds more, and says
-//!   so: `{:k 1}` is `{:k 1 ... _}` there. Under a backtick one with no
-//!   variable in it is data, and stays.
 //! - A composite with no variable in it is a constant: `[1 2]` is `'[1 2]`.
 //! - A comparison has a constant after what is none, and else is `<` or `<=`.
 //!   Of the other sides of an `=` the one with the lesser reference is first,
