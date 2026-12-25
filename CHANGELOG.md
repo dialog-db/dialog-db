@@ -4245,9 +4245,10 @@ What this changes for you:
   found: define it again in the document that reads it, which the refusal of a
   name now says. Neither is one named by its relation in full,
   `(concept (?t :app.todo/card …) …)`.
-- A document that does nothing but make a rule that reads a concept waits one
-  round trip more on a replica that holds none of the database than with the
-  concept's claim written in it.
+- The first time a replica uses the name of a concept, a document that does
+  nothing but make a rule that reads it can wait two round trips more than with
+  the concept's claim written in it. Once the replica holds the name it waits no
+  more.
 
 Why: the name of a concept was known only to the document that defined it, and
 the refusal's advice, to declare a claim, answered nothing.

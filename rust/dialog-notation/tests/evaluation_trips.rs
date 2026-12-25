@@ -432,10 +432,10 @@ async fn it_waits_no_longer_with_the_claim_of_a_concept_written() -> Result<()> 
 /// nothing yet, since what they read next is known by the name alone: every
 /// fact of a relation, by the relation; where a rule is stored, by what the
 /// rule says; and what a write of a relation a rule reads fires. With the
-/// claims written in the document none does. A rule that reads a concept
-/// waits twice: the name gives the concept's rules, their bodies say it is
-/// one, and only then is the relation known
-/// ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
+/// claims written in the document none does
+/// ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]). A rule that
+/// reads a concept waits for two more: the name gives the concept's rules,
+/// their bodies say it is one, and only then is the relation known.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_names_only_where_they_alone_say_what_to_read() -> Result<()> {
     let _alone = REMOTE.lock().await;
