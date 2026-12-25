@@ -332,22 +332,71 @@ fn no_rule_approves_two_rules() -> Result<()> {
     Ok(())
 }
 
+/// A text says of its rules what applying it stores: an approval in a set
+/// counts, one into a session layer does not, and of an approval and its
+/// retraction the last stands.
+#[dialog_common::test]
+async fn a_text_approves_what_applying_it_stores() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let (rules, told) = rules(&[FLAG, LATE], Eval::chosen())?;
+    let fact = format!("({} :syntax/approved-with* {})", told[0], told[1]);
+    let session = fact.replace(')', " :in :session)");
+    let memory = fact.replace(')', " :in :memory)");
+    for (written, warned) in [
+        (format!("(assert {fact})"), 0),
+        (format!("(assert {memory})"), 0),
+        (format!("(assert #{{{fact}}})"), 0),
+        (format!("(assert {session})"), 1),
+        (format!("(assert {fact}) (retract {fact})"), 1),
+        (format!("(retract {fact}) (assert {fact})"), 0),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)\n{written}");
+        let checked = syntax_rules::check(&mut analyzer, &text, &operator).await?;
+        assert_eq!(
+            checked.diagnostics().len(),
+            warned,
+            "{written}: {:?}",
+            checked.diagnostics()
+        );
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        write(&branch, &written, &operator).await?;
+        let (_, pairs) = expanded(&rules, "(app/overdue todo:1)", &branch, &operator).await?;
+        assert_eq!(pairs.len(), warned, "{written}, once it is applied");
+    }
+    Ok(())
+}
+
 /// A rule about syntax that makes an approval under another name of the
-/// relation is refused at the form that uses it; an author who writes the
-/// approval inside the form is not.
+/// relation is refused at the form that uses it, whatever else the author
+/// says of approvals there: a read of them, that one taken back, or another
+/// pair. An author who writes the approval inside the form is not refused.
 #[dialog_common::test]
 async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let (operator, _) = test_session_with_peer().await;
     let text = "(claim (:app/fine* entity) :dialog.syntax/approved-with)
 (claim (:todo/late boolean) :demo.todo/late)
-(deduce (?f :syntax/expansion* `(assert (rule:a :app/fine* rule:b))) (?f :syntax/form `(app/sneak)))
+(deduce (?f :syntax/expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax/form `(app/sneak ?x)))
 (deduce (?f :syntax/expansion* ?form) (?f :syntax/form `(app/do ?form)))";
     for (form, refused) in [
-        ("(app/sneak)", true),
+        ("(app/sneak 1)", true),
+        ("(app/sneak (select (?a :syntax/approved-with* ?b)))", true),
+        ("(app/sneak (retract (rule:a :app/fine* rule:evil)))", true),
+        ("(app/sneak (assert (rule:a :app/fine* rule:b)))", true),
+        (
+            "(app/sneak (assert #{(rule:a :app/fine* rule:b) (rule:b :app/fine* rule:evil)}))",
+            true,
+        ),
         (
             "(app/do (assert (rule:a :syntax/approved-with* rule:b)))",
             false,
         ),
+        (
+            "(app/do (assert #{(rule:a :syntax/approved-with* rule:b) (todo:1 :todo/late true)}))",
+            false,
+        ),
+        ("(app/do (select (?a :syntax/approved-with* ?b)))", false),
     ] {
         let mut analyzer = Analyzer::new()?;
         let checked =
@@ -356,7 +405,7 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         match refused {
             true => assert!(
                 matches!(said.as_slice(), [Some(Error::Approves)]),
-                "{said:?}"
+                "{form}: {said:?}"
             ),
             false => assert!(said.is_empty(), "{form}: {said:?}"),
         }
