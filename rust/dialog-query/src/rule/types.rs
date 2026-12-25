@@ -35,7 +35,7 @@ use crate::pattern::Pattern;
 use crate::planner::fit::{self, Typed};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
-use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
+use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -56,13 +56,41 @@ pub struct Narrowing {
     pub to: Kind,
 }
 
-/// A signed formula output awaiting its type: the scheme variable it
-/// is the signed image of, its own variable, and the name the error
-/// names when the two cannot agree.
-struct SignedImage {
-    scheme: VarId,
-    output: VarId,
-    name: String,
+/// The cells of one formula that share a scheme label: the numbers it is
+/// computed of, and what it makes of them. The variables are typed by the
+/// premises that read them; the scheme only types one that nothing else
+/// does ([`TypeEnv::settle_schemes`]), so what it says does not follow the
+/// order the premises are written in.
+struct Scheme {
+    /// The formula, as the narrowing it causes is explained.
+    premise: String,
+    /// The types the scheme ranges over.
+    bound: Primitive,
+    /// The variables the formula is computed of.
+    operands: Vec<VarId>,
+    /// The variables it makes in the type of the operands.
+    results: Vec<VarId>,
+    /// The variables it makes in that type read as a number that may be
+    /// negative: a natural minus a natural is an integer.
+    signed: Vec<VarId>,
+    /// The numbers written into it.
+    literals: Vec<Literal>,
+    /// The variables among them whose read may find nothing, which meet
+    /// what is beside them in one number type only, as they meet another
+    /// read.
+    missing: Vec<VarId>,
+}
+
+/// A number written into a formula's cell.
+struct Literal {
+    /// The cell.
+    slot: String,
+    /// The number.
+    value: Numeric,
+    /// Whether the cell is what the formula makes.
+    made: bool,
+    /// Whether the cell is the signed image of the scheme.
+    signed: bool,
 }
 
 /// A dead-optionality finding: a premise declared the variable
@@ -186,11 +214,9 @@ impl TypeEnv {
         // slot whose content type admits `Nothing`) — the lint's
         // evidence of *declared* optionality.
         let mut widened: Vec<(String, String)> = Vec::new();
-        // Signed formula outputs whose type follows their scheme's
-        // instantiation: settled as each formula is inferred and again
-        // once every premise has contributed, so an operand a later
-        // premise types still decides the output.
-        let mut signed: Vec<SignedImage> = Vec::new();
+        // The formulas over a number type of their operands' own, settled
+        // once every premise has contributed (see [`Self::settle_schemes`]).
+        let mut schemes: Vec<Scheme> = Vec::new();
         // Variables tied by positive equalities (`?a = ?b`), settled once
         // every premise has contributed so premise order never decides
         // which side narrows the other.
@@ -235,8 +261,7 @@ impl TypeEnv {
             // directly, so formulas take this arm instead of the
             // generic schema walk below.
             if let Proposition::Formula(formula) = proposition {
-                Self::infer_formula(&mut ctx, formula, &mut signed, slots, &missing)?;
-                Self::settle_signed(&mut ctx, &signed)?;
+                Self::infer_formula(&mut ctx, premise, formula, &mut schemes, &missing, slots)?;
                 Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
                 continue;
             }
@@ -343,8 +368,14 @@ impl TypeEnv {
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
-        Self::settle_signed(&mut ctx, &signed)?;
-        Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
+        Self::settle_equalities(
+            &mut ctx,
+            &equalities,
+            &schemes,
+            &mut current,
+            &mut narrowings,
+        )?;
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -413,15 +444,28 @@ impl TypeEnv {
             });
             current.insert(field.clone(), narrowed);
         }
-        Self::settle_signed(&mut ctx, &signed)?;
-        Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
+        Self::settle_equalities(
+            &mut ctx,
+            &equalities,
+            &schemes,
+            &mut current,
+            &mut narrowings,
+        )?;
         // Last, so a type the head gives has reached every variable tied to
         // its own: a constant narrows what the types leave open, and
         // conflicts with none.
         if !constants.is_empty() {
             Self::settle_constants(&mut ctx, &constants);
-            Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+            Self::settle_equalities(
+                &mut ctx,
+                &equalities,
+                &schemes,
+                &mut current,
+                &mut narrowings,
+            )?;
         }
+        Self::check_schemes(&ctx, &schemes)?;
 
         let tied = Self::tied_to_constants(&ctx, &constants, &equalities);
         let mut by_name = HashMap::new();
@@ -563,40 +607,371 @@ impl TypeEnv {
         }
     }
 
-    /// Type each signed formula output from what its scheme has
-    /// resolved to so far: `SignedInt` when the scheme's operands are
-    /// integers (naturals included), `Float` when they are floats, and
-    /// left at the signed bound while the operands are still open.
-    fn settle_signed(ctx: &mut Context, signed: &[SignedImage]) -> Result<(), InferenceError> {
-        for image in signed {
-            // The scheme's root carries its constraint; the image's
-            // own id may have been linked under another variable.
-            let operands = match ctx.resolve(&Inferred::Variable(image.scheme)) {
-                Inferred::Static(kind) => kind.primitive_part(),
-                Inferred::Variable(root) => ctx.constraint(root),
-            };
-            let Some(numeric) = operands.intersect(Primitive::NUMERIC) else {
-                continue;
-            };
-            let float = Primitive::singleton(ValueType::Float);
-            let output = if numeric.intersect(float).is_none() {
-                ValueType::SignedInt
-            } else if numeric == float {
-                ValueType::Float
-            } else {
-                continue;
-            };
-            if let Err(reason) = ctx.unify(
-                &Inferred::Variable(image.output),
-                &Inferred::Static(Kind::from(output)),
-            ) {
-                return Err(InferenceError::Conflict {
-                    variable: image.name.clone(),
-                    reason: reason.to_string(),
+    /// What `var` has been found to hold so far, as it was typed: an
+    /// integer proven non-negative is an integer still.
+    fn held(ctx: &Context, var: VarId) -> Kind {
+        match ctx.resolve(&Inferred::Variable(var)) {
+            Inferred::Static(kind) => kind,
+            Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
+        }
+        .required()
+    }
+
+    /// The one number type `kind` reads its numbers in, that of its view
+    /// where it is sized, or `None` where it is still open.
+    fn number(kind: &Kind) -> Option<ValueType> {
+        match kind.sized_view() {
+            Some(view) => Value::UnsignedInt(0)
+                .viewed_as(view)
+                .map(|zero| zero.data_type()),
+            None => kind.primitive_part().as_singleton().filter(|one| {
+                Primitive::singleton(*one)
+                    .intersect(Primitive::NUMERIC)
+                    .is_some()
+            }),
+        }
+    }
+
+    /// Where `number` stands among the number types, each of which holds
+    /// the values of those before it.
+    fn rank(number: ValueType) -> usize {
+        match number {
+            ValueType::UnsignedInt => 0,
+            ValueType::SignedInt => 1,
+            _ => 2,
+        }
+    }
+
+    /// Type every variable of `schemes` that nothing else types.
+    ///
+    /// An operand the premises read in one number type keeps it, as a
+    /// formula computes with the numbers as they are read. One still open
+    /// is of the type of the others, or else of that a read of the result
+    /// asks for. A result is of the widest type among the operands, met by
+    /// value with a read of it: a natural sum read as a float is a natural.
+    ///
+    /// Each round works out what every scheme says from the same types and
+    /// applies all of it at once, so what is found does not follow the
+    /// order of the premises.
+    fn settle_schemes(
+        ctx: &mut Context,
+        schemes: &[Scheme],
+        current: &mut HashMap<String, Kind>,
+        narrowings: &mut Vec<Narrowing>,
+    ) {
+        if schemes.is_empty() {
+            return;
+        }
+        let mut names: Vec<(String, VarId)> = ctx
+            .named_vars()
+            .map(|(name, var)| (name.clone(), *var))
+            .collect();
+        names.sort_by(|(a, _), (b, _)| a.cmp(b));
+        loop {
+            let mut found: HashMap<VarId, (Kind, &str)> = HashMap::new();
+            for scheme in schemes {
+                for (var, kind) in Self::proposed(ctx, scheme) {
+                    let met = match found.get(&var) {
+                        // Two that hold nothing in common are refused by
+                        // the check of the schemes.
+                        Some((met, by)) => (met.meet_values(&kind).unwrap_or(met.clone()), *by),
+                        None => (kind, scheme.premise.as_str()),
+                    };
+                    found.insert(var, met);
+                }
+            }
+            let mut changed = false;
+            for (name, var) in &names {
+                let Some((kind, premise)) = found.remove(var) else {
+                    continue;
+                };
+                let before = Self::held(ctx, *var);
+                if before.meet_values(&kind).is_none_or(|met| met == before) {
+                    continue;
+                }
+                // The two meet, so this conflicts with nothing.
+                if ctx
+                    .unify_values(&Inferred::Variable(*var), &Inferred::Static(kind))
+                    .is_err()
+                {
+                    continue;
+                }
+                changed = true;
+                let to = Self::resolve(ctx, *var);
+                narrowings.push(Narrowing {
+                    variable: name.clone(),
+                    premise: premise.to_string(),
+                    from: current.insert(name.clone(), to.clone()),
+                    to,
                 });
             }
+            if !changed {
+                return;
+            }
         }
-        Ok(())
+    }
+
+    /// What `scheme` says of its variables, from what they hold so far.
+    fn proposed(ctx: &Context, scheme: &Scheme) -> Vec<(VarId, Kind)> {
+        // What the numbers written among the operands may be.
+        let open = scheme
+            .literals
+            .iter()
+            .filter(|literal| !literal.signed)
+            .try_fold(scheme.bound, |open, literal| {
+                open.intersect(literal.value.admissible())
+            })
+            .unwrap_or(scheme.bound);
+        let signed = |numbers: Primitive| {
+            let whole = Primitive::singleton(ValueType::UnsignedInt)
+                .union(Primitive::singleton(ValueType::SignedInt));
+            let float = Primitive::singleton(ValueType::Float);
+            match (numbers.intersect(whole), numbers.intersect(float)) {
+                (Some(_), None) => Primitive::singleton(ValueType::SignedInt),
+                (None, Some(_)) => float,
+                _ => Primitive::SIGNED_NUMERIC,
+            }
+        };
+        let read: Vec<Kind> = scheme
+            .operands
+            .iter()
+            .map(|var| Self::held(ctx, *var).without_interval())
+            .filter(|kind| Self::number(kind).is_some())
+            .collect();
+        // Of two as wide, the one that is not sized holds the other's.
+        let widest = read
+            .iter()
+            .max_by_key(|kind| {
+                (
+                    Self::number(kind).map(Self::rank),
+                    kind.sized_view().is_none(),
+                )
+            })
+            .cloned();
+        let of = match widest.clone() {
+            Some(kind) => kind,
+            // No operand is of one type yet: a read of the result says
+            // which, where the numbers written in may be of it.
+            None => scheme
+                .results
+                .iter()
+                .map(|var| Self::held(ctx, *var).without_interval())
+                .filter(|kind| Self::number(kind).is_some())
+                .filter_map(|kind| kind.intersect(&Kind::from(open)))
+                .reduce(|a, b| a.meet_values(&b).unwrap_or(a))
+                .unwrap_or_else(|| Kind::from(open)),
+        };
+        let mut proposed: Vec<(VarId, Kind)> = Vec::new();
+        let open_one = |var: &VarId| Self::number(&Self::held(ctx, *var)).is_none();
+        proposed.extend(
+            scheme
+                .operands
+                .iter()
+                .filter(|var| open_one(var))
+                .map(|var| (*var, of.clone())),
+        );
+        if read.len() == scheme.operands.len() || widest.is_none() {
+            // A sized operand leaves it open whether the result is whole.
+            let image = Kind::from(signed(of.primitive_part()));
+            let results = scheme.results.iter().map(|var| (var, &of));
+            let images = scheme.signed.iter().map(|var| (var, &image));
+            proposed.extend(
+                results
+                    .chain(images)
+                    // One read in a type of its own holds the numbers of
+                    // that type that the formula makes.
+                    .filter(|(var, made)| {
+                        open_one(var)
+                            || Self::number(made).is_some()
+                                && made.sized_view().is_none()
+                                && !scheme.missing.contains(var)
+                    })
+                    .map(|(var, made)| (*var, made.clone())),
+            );
+        }
+        // A sized read says how far its numbers go and not in which type
+        // they are held, so it is held in one the literals are of.
+        for var in &scheme.operands {
+            let held = Self::held(ctx, *var);
+            if held.sized_view().is_some() && held.primitive_part().intersect(open).is_some() {
+                proposed.push((*var, Kind::from(open)));
+            }
+        }
+        proposed
+    }
+
+    /// The number type of each variable that is made of numbers written out
+    /// alone, `1 + 2` or what that is computed into. Its type is open, as a
+    /// number written out is of any type that holds it, and its value is
+    /// the one those numbers are written in.
+    fn written(schemes: &[Scheme]) -> HashMap<VarId, ValueType> {
+        let mut written: HashMap<VarId, ValueType> = HashMap::new();
+        loop {
+            let before = written.len();
+            for scheme in schemes {
+                let numbers = scheme.literals.iter().filter(|literal| !literal.made);
+                let of: Option<Vec<ValueType>> = numbers
+                    .map(|literal| Some(Value::from(literal.value).data_type()))
+                    .chain(scheme.operands.iter().map(|var| written.get(var).copied()))
+                    .collect();
+                let Some(widest) =
+                    of.and_then(|of| of.into_iter().max_by_key(|of| Self::rank(*of)))
+                else {
+                    continue;
+                };
+                for var in &scheme.results {
+                    written.entry(*var).or_insert(widest);
+                }
+                for var in &scheme.signed {
+                    written.entry(*var).or_insert(match widest {
+                        ValueType::UnsignedInt => ValueType::SignedInt,
+                        of => of,
+                    });
+                }
+            }
+            if written.len() == before {
+                return written;
+            }
+        }
+    }
+
+    /// Refuse a formula with a number written into it that is none of the
+    /// type its operands are read in: `-1` beside a natural. The number
+    /// takes the type of the row's operand, and has no form in it, so the
+    /// formula would hold of no row.
+    fn check_schemes(ctx: &Context, schemes: &[Scheme]) -> Result<(), InferenceError> {
+        let mut named: Vec<(&String, &VarId)> = ctx.named_vars().collect();
+        named.sort_by_key(|(name, _)| name.as_str());
+        let called = |var: VarId| {
+            named
+                .iter()
+                .find_map(|(name, id)| (**id == var).then_some(name.as_str()))
+                .unwrap_or("_")
+        };
+        let conflict = |variable: &str, reason: String| {
+            Err(InferenceError::Conflict {
+                variable: variable.to_string(),
+                reason,
+            })
+        };
+        let written = Self::written(schemes);
+        let mut refusals: Vec<(&str, String)> = Vec::new();
+        for scheme in schemes {
+            for var in &scheme.operands {
+                let Some(number) = written.get(var) else {
+                    continue;
+                };
+                let kind = Primitive::singleton(*number);
+                for literal in scheme.literals.iter().filter(|literal| !literal.made) {
+                    if literal.value.admissible().intersect(kind).is_none() {
+                        refusals.push((
+                            &literal.slot,
+                            format!(
+                                "`{}` is {}, and {} is made of numbers written as {}",
+                                literal.value,
+                                Kind::from(literal.value.admissible()),
+                                called(*var),
+                                Kind::from(kind),
+                            ),
+                        ));
+                    }
+                }
+            }
+            let read: Vec<(&str, ValueType, Kind)> = scheme
+                .operands
+                .iter()
+                .filter_map(|var| {
+                    let kind = Self::held(ctx, *var);
+                    Some((called(*var), Self::number(&kind)?, kind))
+                })
+                .collect();
+            let widest = read
+                .iter()
+                .max_by_key(|(_, number, _)| Self::rank(*number))
+                .cloned();
+            let image = |signed: bool, of: ValueType| match (signed, of) {
+                (true, ValueType::UnsignedInt) => ValueType::SignedInt,
+                _ => of,
+            };
+            for literal in &scheme.literals {
+                let Some((name, number, kind)) = &widest else {
+                    continue;
+                };
+                // A sized read may be held in several types, one of which
+                // the number is of.
+                let of = match kind.sized_view() {
+                    Some(_) => kind.primitive_part(),
+                    None => Primitive::singleton(image(literal.signed, *number)),
+                };
+                if literal.value.admissible().intersect(of).is_none() {
+                    let whole = literal.value.admissible().contains(ValueType::SignedInt);
+                    refusals.push((
+                        &literal.slot,
+                        format!(
+                            "`{}` is {}, and {name} is read as {}: read {name} as {} to compute \
+                             with both",
+                            literal.value,
+                            Kind::from(literal.value.admissible()),
+                            Kind::from(*number),
+                            if whole { "an integer" } else { "a float" },
+                        ),
+                    ));
+                }
+            }
+            // A whole number and a float are not computed together, as what
+            // they make can be rounded (R41 of the notation's requirements,
+            // #1079). A sized read is of any type its numbers are held in.
+            let whole = Primitive::singleton(ValueType::UnsignedInt)
+                .union(Primitive::singleton(ValueType::SignedInt));
+            for (name, number, kind) in &read {
+                for (other, beside, held) in &read {
+                    let (of, with) = (kind.primitive_part(), held.primitive_part());
+                    if Self::rank(*number) < Self::rank(*beside)
+                        && of.intersect(with).is_none()
+                        && with.intersect(whole).is_none()
+                    {
+                        refusals.push((
+                            name,
+                            format!(
+                                "{name} is read as {} and {other} as {}, which are not computed \
+                                 together: read {name} as a float, or make {other} whole with \
+                                 math/floor, math/round or math/truncate",
+                                Kind::from(*number),
+                                Kind::from(*beside)
+                            ),
+                        ));
+                    }
+                }
+            }
+            for var in &scheme.missing {
+                let Some(number) = Self::number(&Self::held(ctx, *var)) else {
+                    continue;
+                };
+                let made = widest
+                    .as_ref()
+                    .map(|(_, of, _)| image(scheme.signed.contains(var), *of));
+                let beside = match scheme.operands.contains(var) {
+                    true => read.iter().map(|(_, of, _)| *of).find(|of| *of != number),
+                    false => made.filter(|of| *of != number),
+                };
+                if let Some(beside) = beside {
+                    refusals.push((
+                        called(*var),
+                        format!(
+                            "its read may find nothing, and is {} beside {}",
+                            Kind::from(number),
+                            Kind::from(beside)
+                        ),
+                    ));
+                }
+            }
+        }
+        // One rule is refused with one message, whatever its order.
+        refusals.sort();
+        match refusals.into_iter().next() {
+            Some((variable, reason)) => conflict(variable, reason),
+            None => Ok(()),
+        }
     }
 
     /// Tie the types of variables linked by positive equalities: each
@@ -611,7 +986,9 @@ impl TypeEnv {
     fn settle_equalities(
         ctx: &mut Context,
         equalities: &[(VarId, VarId)],
-        signed: &[SignedImage],
+        schemes: &[Scheme],
+        current: &mut HashMap<String, Kind>,
+        narrowings: &mut Vec<Narrowing>,
     ) -> Result<(), InferenceError> {
         if equalities.is_empty() {
             return Ok(());
@@ -649,7 +1026,7 @@ impl TypeEnv {
                 let Some(first) = iter.next() else {
                     continue;
                 };
-                let Some(meet) = iter.try_fold(first, |acc, next| acc.intersect(&next)) else {
+                let Some(meet) = iter.try_fold(first, |acc, next| Self::shared(&acc, &next)) else {
                     continue;
                 };
                 for &v in members {
@@ -672,9 +1049,29 @@ impl TypeEnv {
             if !changed {
                 break;
             }
-            Self::settle_signed(ctx, signed)?;
+            Self::settle_schemes(ctx, schemes, current, narrowings);
         }
         Ok(())
+    }
+
+    /// What two variables set equal are both read as, or `None` where they
+    /// are read apart, each through its own type.
+    ///
+    /// A sized whole number is read from a number of any type, so what it
+    /// shares with a type that holds floats and no whole number is a float
+    /// read as a whole one, of which no value is. The two are read apart, as
+    /// a `natural:` and a `float:` are, which share nothing: the quotient of
+    /// a `natural:8` is the quotient of its number.
+    fn shared(a: &Kind, b: &Kind) -> Option<Kind> {
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        a.intersect(b).filter(|shared| {
+            shared.sized_view().is_none_or(|view| {
+                let held = Primitive::singleton(view.storage());
+                held.intersect(whole).is_none()
+                    || shared.primitive_part().intersect(whole).is_some()
+            })
+        })
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -965,118 +1362,113 @@ impl TypeEnv {
 
     /// Contribute one formula premise to the unification context.
     ///
-    /// Scheme-labeled cells sharing a label share one fresh type
-    /// variable bounded by the cell's kind (the per-use
-    /// instantiation of the formula's scheme); concrete cells
-    /// contribute their kinds as before. Constant arguments unify
-    /// too — a literal narrows the scheme it instantiates, and a
-    /// literal outside a concrete cell's bound is a compile-time
-    /// conflict.
-    ///
-    /// What a formula makes into a concrete cell is a value as one a read
-    /// binds is: joined with a read of another number type it meets it by
-    /// value, a length with an integer, as the row does
-    /// ([`Bindings::write`](crate::formula::bindings::Bindings::write)).
+    /// A cell of a type of its own contributes it, met by value as a read
+    /// is. A cell labeled with a scheme contributes only that it holds a
+    /// number, and the scheme is left to be settled once every premise has
+    /// contributed ([`Self::settle_schemes`]). A literal outside a cell's
+    /// bound is a compile-time conflict.
     fn infer_formula(
         ctx: &mut Context,
+        premise: &Premise,
         formula: &FormulaQuery,
-        signed: &mut Vec<SignedImage>,
-        slots: Slots,
+        schemes: &mut Vec<Scheme>,
         missing: &HashSet<String>,
+        slots: Slots,
     ) -> Result<(), InferenceError> {
         let params = formula.parameters();
-        let mut schemes: HashMap<String, VarId> = HashMap::new();
+        let mut labeled: BTreeMap<String, Scheme> = BTreeMap::new();
 
         for (slot_name, cell) in slots.of(formula.cells().iter()) {
             let Some(param) = params.get(slot_name) else {
                 continue;
             };
-
-            let slot_ty = match cell.scheme_label() {
-                // A signed image gets a variable of its own, bounded by
-                // the signed numeric types, tied to its scheme's
-                // variable for `settle_signed` to type it from. The
-                // scheme's variable is allocated here when the image is
-                // met first; every numeric scheme ranges over NUMERIC.
-                Some(label) if cell.is_signed() => {
-                    let scheme = *schemes
-                        .entry(label.to_string())
-                        .or_insert_with(|| ctx.fresh(Primitive::NUMERIC));
-                    let bound = cell
-                        .content_type()
-                        .as_ref()
-                        .map(|kind| kind.primitive_part())
-                        .unwrap_or(Primitive::SIGNED_NUMERIC);
-                    let output = ctx.fresh(bound);
-                    signed.push(SignedImage {
-                        scheme,
-                        output,
-                        name: param.name().unwrap_or(slot_name).to_string(),
-                    });
-                    Inferred::Variable(output)
-                }
-                Some(label) => {
-                    let var = *schemes.entry(label.to_string()).or_insert_with(|| {
-                        let bound = cell
-                            .content_type()
-                            .as_ref()
-                            .map(|kind| kind.primitive_part())
-                            .unwrap_or(Primitive::ALL);
-                        ctx.fresh(bound)
-                    });
-                    Inferred::Variable(var)
-                }
-                None => match cell.content_type() {
-                    Some(kind) => lift(kind),
-                    None => lift(&Kind::from(Primitive::ALL)),
-                },
+            let bound = match cell.content_type() {
+                Some(kind) => kind.clone(),
+                None => Kind::from(Primitive::ALL),
             };
-
-            let argument = match param.name() {
-                Some(var_name) => Inferred::Variable(ctx.var_for_name(var_name)),
-                None => match (param, cell.scheme_label()) {
-                    // A numeric constant in a *scheme* slot is a
-                    // polymorphic literal: it contributes the set of
-                    // types it instantiates to losslessly, so `1`
-                    // does not pin the scheme while `1.5` pins it to
-                    // Float. (At evaluation the literal adapts to the
-                    // row's instantiation; data never does.)
-                    (Term::Constant(value), Some(_)) => {
-                        match Numeric::try_from(value.clone()) {
-                            Ok(literal) => Inferred::Static(Kind::from(literal.admissible())),
-                            // Not numeric: its singleton kind applies
-                            // (and conflicts with a numeric bound).
-                            Err(_) => match param.kind() {
-                                Some(kind) => lift(&kind),
-                                None => continue,
-                            },
-                        }
-                    }
-                    // A constant in a concrete slot: its kind narrows
-                    // the slot.
-                    _ => match param.kind() {
-                        Some(kind) => lift(&kind),
-                        // A blank contributes nothing.
-                        None => continue,
-                    },
-                },
+            let conflict = |reason: UnifyError| InferenceError::Conflict {
+                variable: param.name().unwrap_or(slot_name).to_string(),
+                reason: reason.to_string(),
             };
-
-            let made = cell.scheme_label().is_none()
-                && !cell.requirement().is_required()
-                && param.name().is_some_and(|name| !missing.contains(name));
-            let unified = if made {
-                ctx.unify_values(&slot_ty, &argument)
-            } else {
-                ctx.unify(&slot_ty, &argument)
-            };
-            if let Err(reason) = unified {
-                return Err(InferenceError::Conflict {
-                    variable: param.name().unwrap_or(slot_name).to_string(),
-                    reason: reason.to_string(),
+            let var = param.name().map(|name| ctx.var_for_name(name));
+            if let Some(label) = cell.scheme_label() {
+                let scheme = labeled.entry(label.to_string()).or_insert_with(|| Scheme {
+                    premise: premise.to_string(),
+                    bound: Primitive::NUMERIC,
+                    operands: Vec::new(),
+                    results: Vec::new(),
+                    signed: Vec::new(),
+                    literals: Vec::new(),
+                    missing: Vec::new(),
                 });
+                if !cell.is_signed() {
+                    scheme.bound = bound.primitive_part();
+                }
+                let made = !matches!(cell.requirement(), Requirement::Required(_));
+                if let Some(var) = var {
+                    if param.name().is_some_and(|name| missing.contains(name)) {
+                        scheme.missing.push(var);
+                    }
+                    match (cell.is_signed(), made) {
+                        (true, _) => scheme.signed.push(var),
+                        (false, true) => scheme.results.push(var),
+                        (false, false) => scheme.operands.push(var),
+                    }
+                } else if let Term::Constant(value) = param
+                    && let Ok(value) = Numeric::try_from(value.clone())
+                {
+                    // A numeric constant is a polymorphic literal: `1` is
+                    // of whichever type its scheme is, `1.5` a float. (At
+                    // evaluation the literal adapts to the row's
+                    // instantiation; data never does.)
+                    ctx.unify(
+                        &lift(&bound),
+                        &Inferred::Static(Kind::from(value.admissible())),
+                    )
+                    .map_err(conflict)?;
+                    scheme.literals.push(Literal {
+                        slot: slot_name.to_string(),
+                        value,
+                        made,
+                        signed: cell.is_signed(),
+                    });
+                    continue;
+                }
             }
+            let argument = match var {
+                Some(var) => Inferred::Variable(var),
+                None => match param.kind() {
+                    Some(kind) => lift(&kind),
+                    // A blank contributes nothing.
+                    None => continue,
+                },
+            };
+            let strict = param.name().is_none_or(|name| missing.contains(name));
+            // What a scheme may be is a set of number types and no read in
+            // one: what may be negative takes a natural's place too.
+            let bound = match cell.scheme_label() {
+                Some(_) if cell.is_signed() => Kind::from(Primitive::NUMERIC),
+                _ => bound,
+            };
+            // The refusal is said of the cell and then of the argument, as
+            // it is where the argument's other premise comes later.
+            let refused = match &argument {
+                Inferred::Variable(var) => UnifyError::ConstraintConflict {
+                    left: bound.primitive_part(),
+                    right: Self::held(ctx, *var).primitive_part(),
+                },
+                Inferred::Static(kind) => UnifyError::ConstraintConflict {
+                    left: bound.primitive_part(),
+                    right: kind.primitive_part(),
+                },
+            };
+            match strict {
+                true => ctx.unify(&lift(&bound), &argument),
+                false => ctx.unify_values(&lift(&bound), &argument),
+            }
+            .map_err(|_| conflict(refused))?;
         }
+        schemes.extend(labeled.into_values());
         Ok(())
     }
 
