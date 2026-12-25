@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit reads for the layers it writes to together
+
+For [#1620](https://github.com/dialog-db/dialog-db/issues/1620).
+
+A commit that writes to several durable layers read each layer's tree in turn,
+so a replica that holds little of them waited for the remote once more for
+each. The layers are read together now, up to 16 at once.
+
+What this changes for you:
+
+- A cold commit of ten facts, one in each of ten layers, takes 4 round trips
+  where it took 40; a hundred facts over three layers take 8 and not 21. It
+  fetches the same blocks.
+- A commit stays all or nothing: refused for one layer, it moves no layer and
+  not the primary, and the error is that of the first layer that fails, in the
+  order of the writes.
+
+Why: what one layer's writes read does not depend on what another's do, so
+nothing has to wait.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).

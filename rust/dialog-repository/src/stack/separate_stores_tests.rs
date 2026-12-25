@@ -1303,7 +1303,9 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
 /// The layers are read together as the stack opens, and what each read
 /// found is applied to its own layer: the stack opens, the one layer alone
 /// is reported, and a read of it fails naming its tree and the block that is
-/// missing. The layers before it and after it read what `b` wrote.
+/// missing. The layers before it and after it read what `b` wrote. A commit
+/// into all ten is refused with [`CommitError::LayerUnread`] of the one and
+/// moves nothing, and a commit into the others lands.
 async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) -> Result<()> {
     use dialog_capability::Provider;
     use dialog_common::Blake3Hash;
@@ -1400,6 +1402,47 @@ async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) 
             .await?;
         let found: Vec<Value> = found.into_iter().map(|claim| claim.is).collect();
         assert_eq!(found, vec![Value::String(format!("in {layer}"))]);
+    }
+
+    // The layers are written together, and all or none: a commit into all
+    // ten is refused for the one, which is the fifth, and moves no other.
+    let into = |layers: &[Entity]| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for layer in layers {
+            AttributeStatement {
+                the: QueryRelation::from("doc/note".parse::<Relation>()?),
+                of: "doc:beside".parse()?,
+                is: Value::String(format!("more in {layer}")),
+                cardinality: Some(Cardinality::Many),
+            }
+            .at(layer.clone())
+            .assert(&mut changes);
+        }
+        Ok(changes)
+    };
+    let every = [&beside[..4], &[notes()], &beside[4..]].concat();
+    let head = a.stack.primary().revision();
+    let refused = a.attempt(into(&every)?).await;
+    assert!(
+        matches!(&refused, Err(CommitError::LayerUnread { layer, tree, .. })
+            if *layer == notes() && *tree == theirs.tree),
+        "{refused:?}"
+    );
+    for open in [false, true] {
+        if open {
+            a.reopen().await?;
+        }
+        assert_eq!(a.stack.primary().revision(), head);
+        for layer in &beside {
+            assert_eq!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
+        }
+    }
+
+    // Without the one it lands, in every layer it names.
+    a.commit(into(&beside)?).await?;
+    a.reopen().await?;
+    for layer in &beside {
+        assert_ne!(a.stack.pointed(layer), b.stack.pointed(layer), "{layer}");
     }
     Ok(())
 }
