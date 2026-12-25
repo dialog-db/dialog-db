@@ -469,7 +469,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
         for rule in [
             format!("(deduce {write} {read})"),
             format!("(induce {{:when #{{(_ :do/copy! {{:on ?x}}) {read}}} :assert #{{{write}}}}})"),
-            format!("(effect (_ :do/copy! {{:on ?x}}) :name :demo.do/run {read} (assert {write}))"),
+            format!("(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {read} (assert {write}))"),
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(RECORDS).await?;
@@ -607,7 +607,7 @@ fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
 async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result<()> {
     let untyped = "(claim (:out/t* {:v any}) :demo.out/t)";
     let typed = "(claim (:out/t* {:v text}) :demo.out/t)";
-    let effect = "(effect (?x :do/copy! {:on _}) :name :demo.do/run (?x :any/odd* {:a ?a}) (assert (?x :out/t* {:v ?a})))";
+    let effect = "(effect (?x :do/copy! {:on _}) @name :demo.do/run (?x :any/odd* {:a ?a}) (assert (?x :out/t* {:v ?a})))";
     let deduce = "(deduce (?x :out/t* {:v ?a}) (?x :any/odd* {:a ?a}))";
     let before =
         "(claim (:any/odd* any) :demo.any/odd) (claim (:do/copy {:on entity}) :demo.do/copy)
@@ -644,7 +644,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             if retract {
                 let gone = match &entity {
                     Some(rule) => format!("(retract {rule})"),
-                    None => "(retract (effect :do/copy! :name :demo.do/run))".to_string(),
+                    None => "(retract (effect :do/copy! @name :demo.do/run))".to_string(),
                 };
                 notebook.submit(&gone).await?;
             }
