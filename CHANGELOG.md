@@ -44,8 +44,14 @@ What this changes for you:
   needs an arm for it; `Change::asserted`, `Instruction::asserted` and
   `Instruction::fact` answer for both kinds of assertion. `Update` has
   `associate_through` and `associate_through_in`, which are `associate` and
-  `associate_in` where a type implementing it does not say otherwise, and
-  `Attribution` has a field `lens`.
+  `associate_in` where a type implementing it does not say otherwise.
+  `Attribution` has a field `lens`, and `ConceptField` a method `associate`,
+  which a derived concept writes each field with.
+- A rule whose premises read one number as two types, a natural and a float,
+  may write it as either: the number is of both. The engine refused such a
+  write as the narrower type.
+- A rule shown back says the type of a number it writes, `(integer 4)`, and of
+  a sized number it reads, `(natural8 ?n)`, which it left out.
 - A relation of many values, a member of a record, and a retraction compare
   numbers as they did, by the number stored.
 
@@ -64,8 +70,9 @@ that changes nothing the writer can see should change nothing for the others.
   and still replaces a `4.3` with a `4`. One that writes a number says the
   type the number was spelled in, `natural` for a `4`, and is compared
   through that.
-- An older release reads what this one stores. It compares a rule's writes as
-  it did before.
+- An older release reads what this one stores, and compares a rule's writes as
+  it did before. The exception is an effect that reads one number as two types
+  and writes the narrower: an older release sets it aside as invalid.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
