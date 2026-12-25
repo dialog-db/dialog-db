@@ -21,6 +21,9 @@ use crate::written::Segment;
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
 
+mod names;
+use names::Names;
+
 /// What analysis made of a document.
 ///
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
@@ -1903,8 +1906,54 @@ impl Analyzer {
             Some(Segment::Item(at)) if diagnostic.severity() == Severity::Error => Some(*at),
             _ => None,
         };
+        let keep = |refused: BTreeSet<usize>,
+                    diagnostics: &[Diagnostic],
+                    skipping: &mut BTreeMap<usize, Error>,
+                    said: &mut BTreeMap<usize, Vec<Diagnostic>>| {
+            for form in refused {
+                let of: Vec<Diagnostic> = diagnostics
+                    .iter()
+                    .filter(|diagnostic| at(diagnostic) == Some(form))
+                    .cloned()
+                    .collect();
+                skipping.insert(form, refusal(&of));
+                said.insert(form, of);
+            }
+        };
+        // Read once a form is refused, and the forms to judge in the next
+        // pass, where not all are.
+        let mut names: Option<Names> = None;
+        let mut touched: Option<BTreeSet<usize>> = None;
+        // Whether the names are those the forms expand to now.
+        let mut expanded = false;
         loop {
             crate::pattern::next_pass();
+            // A pass over what a refusal touches alone, beside the forms that
+            // define what those read, which are not judged by it: a chain of
+            // forms each refused for the one before is as many such passes,
+            // each of a few forms (#1141). One that refuses none is followed
+            // by a pass over every form, which judges what is left.
+            if let (Some(judged), Some(names)) = (touched.take(), &names) {
+                let gone = |at| skipping.contains_key(&at) || before.passing.contains(&at);
+                let read = names.beside(&judged, gone);
+                self.state = before.clone();
+                self.state.passing = (0..trees.len()).filter(|at| !read.contains(at)).collect();
+                let (_, diagnostics) = self.state.check(trees.to_vec());
+                let refused: BTreeSet<usize> = diagnostics
+                    .iter()
+                    .filter_map(at)
+                    .filter(|at| judged.contains(at))
+                    .collect();
+                if !refused.is_empty() {
+                    touched = names.touched(&refused);
+                    keep(refused, &diagnostics, &mut skipping, &mut said);
+                    expanded = touched.is_some();
+                    continue;
+                }
+                crate::pattern::next_pass();
+            }
+            self.state = before.clone();
+            self.state.skipping = skipping.clone();
             let (analyzed, diagnostics) = self.state.check(trees.to_vec());
             let refused: BTreeSet<usize> = diagnostics
                 .iter()
@@ -1931,17 +1980,16 @@ impl Analyzer {
                     diagnostics,
                 };
             }
-            for form in refused {
-                let of: Vec<Diagnostic> = diagnostics
-                    .iter()
-                    .filter(|diagnostic| at(diagnostic) == Some(form))
-                    .cloned()
-                    .collect();
-                skipping.insert(form, refusal(&of));
-                said.insert(form, of);
-            }
-            self.state = before.clone();
-            self.state.skipping = skipping.clone();
+            // The forms expand to other names once a rule about syntax is
+            // refused, which `touched` says by giving none.
+            let known = names
+                .take()
+                .filter(|_| expanded)
+                .unwrap_or_else(|| Names::of(trees, &self.state.agreed));
+            touched = known.touched(&refused);
+            expanded = touched.is_some();
+            names = Some(known);
+            keep(refused, &diagnostics, &mut skipping, &mut said);
         }
     }
 }
