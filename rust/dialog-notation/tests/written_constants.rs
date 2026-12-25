@@ -130,7 +130,7 @@ async fn missed(
 /// Two values of two kinds in a field of one value that rules conclude into,
 /// one at least of them concluded and each the newest once: a read of either,
 /// by a constant or by its type, holds in every form, and the same live and
-/// after a pull. Two that are both stored beside such a rule are #1530.
+/// after a pull. So it is where both are stored beside such a rule (#1530).
 #[dialog_common::test]
 async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result<()> {
     let mut wrong = Vec::new();
@@ -139,7 +139,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
             if first == second {
                 continue;
             }
-            for (from, to) in [("k/e", "k/x"), ("k/x", "k/e"), ("k/x", "k/y")] {
+            for (from, to) in [("k/e", "k/x"), ("k/x", "k/e"), ("k/x", "k/y"), ("k/e", "k/e")] {
                 let mut text = String::from(
                     "(claim (:c/go any) :xyz.c/go) (claim (:out/v* any) :xyz.out/v)
                      (claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
@@ -205,6 +205,108 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
             }
         }
     }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Each premise that asks a field of any type for a value or a type.
+const READS: [&str; 16] = [
+    "(?t :k/e 1)",
+    "(?t :k/e -2)",
+    "(?t :k/e 1.5)",
+    "(?t :k/e \"x\")",
+    "(?t :k/e :a)",
+    "(?t :k/e (natural _))",
+    "(?t :k/e (integer _))",
+    "(?t :k/e (float _))",
+    "(?t :k/e (text _))",
+    "(?t :k/e (entity _))",
+    "(?t :k/e ?v) (?v = 1)",
+    "(?t :k/e ?v) (?v = \"x\")",
+    "(?t :k/e ?v) (?v < 1)",
+    "(?t :k/e ?v) (?u :k/w ?v)",
+    "(?t :k/e _)",
+    "(?t :k/e :none)",
+];
+
+/// A rule that concludes a field of another entity changes no answer about
+/// an entity whose values are all stored: each read asked in each form where
+/// the rule is, and where it is not (#1530).
+#[dialog_common::test]
+async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Result<()> {
+    let values = ["1", "-2", "1.5", "\"x\"", ":a"];
+    let mut wrong = Vec::new();
+    let mut held = 0;
+    for first in values {
+        for second in values {
+            if first == second {
+                continue;
+            }
+            let mut answers = Vec::new();
+            for rule in ["", "(deduce (?x :k/e ?v) (?x :k/x ?v))"] {
+                let mut text = format!(
+                    "(claim (:c/go any) :xyz.c/go) (claim (:k/e any) :xyz.k/e)
+                     (claim (:k/x any) :xyz.k/x) (claim (:k/w any) :xyz.k/w) {rule}"
+                );
+                let mut selects = Vec::new();
+                for (at, read) in READS.iter().enumerate() {
+                    for form in ["rule", "unless", "effect"] {
+                        text += &format!("(claim (:out/{form}{at}* any) :xyz.out/{form}{at})");
+                        selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
+                    }
+                    text += &format!(
+                        "(deduce (?t :out/rule{at}* true) {read})
+                         (concept (?t :k/v{at} {{:t ?t}}) {read})
+                         (effect (?t :c/go ?g) @name :app/e{at} {read}
+                           (assert (?t :out/effect{at}* true)))"
+                    );
+                    if !read.contains("?v") {
+                        text += &format!(
+                            "(deduce (?t :out/unless{at}* true) (?t :c/go ?g) (unless {read}))"
+                        );
+                    }
+                    selects.push(format!("(select {read})"));
+                    selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
+                }
+                let mut notebook = Notebook::open().await?;
+                for line in [
+                    text.as_str(),
+                    "(assert (t:2 :k/x true)) (assert (t:3 :k/w 1))",
+                    &format!("(assert (t:1 :k/e {first}))"),
+                    &format!("(assert (t:1 :k/e {second}))"),
+                    "(assert (t:1 :c/go 1))",
+                ] {
+                    notebook.submit(line).await?;
+                }
+                let mut found = Vec::new();
+                for select in &selects {
+                    let rows = notebook.submit(select).await?.0;
+                    let mut rows: Vec<String> = rows
+                        .iter()
+                        .map(|row| format!("{row:?}"))
+                        .filter(|row| !row.contains("t:2"))
+                        .collect();
+                    rows.sort();
+                    found.push((select.clone(), rows));
+                }
+                answers.push(found);
+            }
+            for ((select, without), (_, with)) in answers[0].iter().zip(&answers[1]) {
+                held += without.len();
+                if without != with {
+                    wrong.push(format!(
+                        "{first} then {second}, {select}: {without:?}, beside a rule {with:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(held > 200, "the reads hold {held} times");
     assert!(
         wrong.is_empty(),
         "{} wrong:\n{}",

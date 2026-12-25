@@ -245,6 +245,30 @@ pub struct ConceptNarrowing {
 }
 
 impl ConceptNarrowing {
+    /// `narrowing`, with the value of an attribute of any type narrowed to
+    /// `kind`, the type the caller reads it through ([`lens`]), unless it is
+    /// narrowed already. A constant and a blank of a type narrow nothing at
+    /// plan time, and a stored scan that is not told the type elects a value
+    /// of another one and passes over the value asked for.
+    fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
+        let kind = kind.without_interval();
+        let any = matches!(kind, Kind::Primitive(p) if p == Primitive::ALL || p == Primitive::ANY);
+        let mut narrowing = narrowing.unwrap_or_else(|| {
+            Arc::new(Self {
+                fields: Vec::new(),
+                exact_fields: Vec::new(),
+                stored: false,
+            })
+        });
+        let value = ConceptDescriptor::VALUE;
+        if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
+            Arc::make_mut(&mut narrowing)
+                .fields
+                .push((value.to_string(), kind));
+        }
+        narrowing
+    }
+
     /// Whether `narrowing` reads numbers [as stored](Self::stored).
     fn reads_stored(narrowing: Option<&Self>) -> bool {
         narrowing.is_some_and(|narrowing| narrowing.stored)
@@ -1660,6 +1684,12 @@ impl ConceptQuery {
                     let election = match app.predicate.attribute_field() {
                         Some((_, field)) => Election::of(field),
                         None => Election::plain(Cardinality::One),
+                    };
+                    let narrowing = match (&lens, &declared) {
+                        (Some(kind), None) if election.elects() => {
+                            Some(ConceptNarrowing::electing(narrowing, kind))
+                        }
+                        _ => narrowing,
                     };
                     let this_term = app.terms.get("this").cloned();
                     let key_operand = entry_key();
