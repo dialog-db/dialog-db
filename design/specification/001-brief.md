@@ -135,6 +135,20 @@ Ana's rule, compiled. This listing is **[mine]**; you have not seen it:
 
 ## 6. Open, for you
 
+**Against the guide as updated for 0.6** (`guide/src/definitions.md` on `docs/guide-0.6`,
+`8bd27332`, pull request #1632; written by the session that drives 0.6, not yet read by
+you). It agrees with parts 1 to 5 here and writes the same rule about syntax. Where it
+says more, or other, than this page:
+- A list and a tuple are values in its grammar, each with `... term` for the rest. So a
+  form can stand where a value stands; what it leaves open is how a form taken as data
+  is marked (#1550). Point 1 below narrows to that.
+- `(unless premise)` is a member of `:when`. That is point 6 below, answered as the code
+  has it.
+- An `induce` has `:on attribute?`, its trigger. Not in this page before.
+- What a rule derives is in no layer, so the layer of a conclusion is `_`.
+- `selector` is called `pick`; a value has no `(option term)`.
+- It has no `:by` (point 3) and says nothing on what a version counts (point 4).
+
 1. **A quoted pattern as the value of `:is`** (the listing above). A form stands where a
    value stands, and the numbering reaches inside it. Is that the canonical form of a
    rule about syntax?
