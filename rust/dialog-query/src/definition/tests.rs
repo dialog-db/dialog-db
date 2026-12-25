@@ -1307,6 +1307,26 @@ fn tagged(from: usize, items: usize, linked: bool) -> (String, usize) {
     (said, from + items * 4)
 }
 
+/// The items of `{0}`, no two of them the same, each with one tag under 9.
+fn apart(items: usize) -> (String, usize) {
+    let mut said = String::new();
+    for item in 0..items {
+        let at = 1 + item * 2;
+        said.push_str(&fact("_", ":l/item", "{0}", &format!("{{{at}}}")));
+        said.push_str(&fact(
+            "_",
+            ":i/tag",
+            &format!("{{{at}}}"),
+            &format!("{{{}}}", at + 1),
+        ));
+        said.push_str(&format!("({{{}}} < 9) ", at + 1));
+        for other in 0..item {
+            said.push_str(&format!("(unless ({{{}}} = {{{at}}})) ", 1 + other * 2));
+        }
+    }
+    (said, 1 + items * 2)
+}
+
 /// Many variables that do the same are numbered without each of their orders
 /// tried: in pieces of their own, joined, and one beside the other.
 #[dialog_common::test]
@@ -1316,6 +1336,7 @@ fn it_numbers_many_variables_that_do_the_same() {
     for (premises, count) in [
         tagged(1, 12, false),
         tagged(1, 8, true),
+        apart(40),
         rings(&[3, 4, 5, 6, 7, 8, 9]),
         rings(&[100]),
         (branches + &items, count),

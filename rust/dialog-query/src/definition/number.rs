@@ -244,8 +244,8 @@ impl Graph {
             {
                 continue;
             }
-            if let Some(kin) = self.first_exchanged(&tried, variable, work)? {
-                join(&mut leads, kin, variable);
+            if let Some(moved) = self.first_exchanged(&tried, colours, variable, work)? {
+                joined_by(&mut leads, moved);
                 continue;
             }
             // The rounds of one that another can be exchanged with are not
@@ -260,11 +260,7 @@ impl Graph {
             for held in &tried {
                 work.rounds = usize::MAX;
                 if let Some(moved) = self.carried(part, &held.apart, &apart, work)? {
-                    for (from, to) in moved {
-                        if leads.contains_key(&from) {
-                            join(&mut leads, from, to);
-                        }
-                    }
+                    joined_by(&mut leads, moved);
                     kin = true;
                     break;
                 }
@@ -296,31 +292,95 @@ impl Graph {
         Ok(least.map(|held| held.order).unwrap_or_default())
     }
 
-    /// The first of `tried` that can be [exchanged](Self::exchanged) with
-    /// `variable`.
+    /// The [exchange](Self::exchanged) of `variable` with the first of `tried`
+    /// that has one.
     fn first_exchanged(
         &self,
         tried: &[Tried],
+        colours: &[Colour],
         variable: usize,
         work: &mut Work,
-    ) -> Result<Option<usize>, CanonicalError> {
+    ) -> Result<Option<BTreeMap<usize, usize>>, CanonicalError> {
         for held in tried {
-            if self.exchanged(held.variable, variable, work)? {
-                return Ok(Some(held.variable));
+            let moved = self.exchanged(held.variable, variable, colours, work)?;
+            if moved.is_some() {
+                return Ok(moved);
             }
         }
         Ok(None)
     }
 
-    /// Whether the rule is the same with `one` and `other` exchanged and every
-    /// other variable where it is.
-    fn exchanged(&self, one: usize, other: usize, work: &mut Work) -> Result<bool, CanonicalError> {
-        let to = |at| match at {
-            at if at == one => other,
-            at if at == other => one,
-            at => at,
-        };
-        self.same(&[one, other], to, work)
+    /// An exchange of `one` and `other` that leaves the rule the same, with
+    /// what each variable it moves goes to. Where a premise of one that moved
+    /// is not in the rule then, those beside it are exchanged with those that
+    /// stand so beside the other, if they have one colour. It takes the first
+    /// that may do, so that none is found does not say that there is none.
+    fn exchanged(
+        &self,
+        one: usize,
+        other: usize,
+        colours: &[Colour],
+        work: &mut Work,
+    ) -> Result<Option<BTreeMap<usize, usize>>, CanonicalError> {
+        let mut to = BTreeMap::from([(one, other), (other, one)]);
+        let mut left = vec![one, other];
+        while let Some(variable) = left.pop() {
+            for at in &self.places[variable] {
+                let atom = &self.atoms[at.0];
+                work.take(atom.variables().count())?;
+                let moved = atom.read(|at| to.get(&at).copied().unwrap_or(at));
+                if self.held.contains(&(atom.shape, moved)) {
+                    continue;
+                }
+                let Some(beside) = self.beside(*at, to[&variable], &to, colours, work)? else {
+                    return Ok(None);
+                };
+                for (from, into) in beside {
+                    to.extend([(from, into), (into, from)]);
+                    left.extend([from, into]);
+                }
+            }
+        }
+        let moved: Vec<usize> = to.keys().copied().collect();
+        let into = |at: usize| to.get(&at).copied().unwrap_or(at);
+        Ok(self.same(&moved, into, work)?.then_some(to))
+    }
+
+    /// What has to be exchanged beside `to` for the premise at the place `at`
+    /// to be one that holds `into` at that place.
+    fn beside(
+        &self,
+        at: (usize, usize, usize),
+        into: usize,
+        to: &BTreeMap<usize, usize>,
+        colours: &[Colour],
+        work: &mut Work,
+    ) -> Result<Option<BTreeMap<usize, usize>>, CanonicalError> {
+        for place in &self.places[into] {
+            work.take(self.atoms[at.0].variables().count())?;
+            if self.place(*place) != self.place(at) {
+                continue;
+            }
+            let mut found = BTreeMap::new();
+            let from = self.atoms[at.0].from(at.1);
+            let fits = from
+                .zip(self.atoms[place.0].from(place.1))
+                .all(
+                    |(from, into)| match to.get(&from).or_else(|| found.get(&from)) {
+                        Some(held) => *held == into,
+                        None if from == into => true,
+                        None if to.contains_key(&into) || found.contains_key(&into) => false,
+                        None => {
+                            found.extend([(from, into), (into, from)]);
+                            colours[from] == colours[into]
+                        }
+                    },
+                );
+            if fits {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether each premise that holds one of `moved` is one of the rule with
@@ -353,7 +413,7 @@ impl Graph {
         one: &[Colour],
         other: &[Colour],
         work: &mut Work,
-    ) -> Result<Option<Vec<(usize, usize)>>, CanonicalError> {
+    ) -> Result<Option<BTreeMap<usize, usize>>, CanonicalError> {
         let (mut one, mut other) = (one.to_vec(), other.to_vec());
         loop {
             let (here, there) = (classes(part, &one), classes(part, &other));
@@ -376,7 +436,7 @@ impl Graph {
             let to: BTreeMap<usize, usize> = pairs().map(|(held, by)| (held[0], by[0])).collect();
             let into = |at: usize| to.get(&at).copied().unwrap_or(at);
             return Ok(match self.same(part, into, work)? {
-                true => Some(to.into_iter().collect()),
+                true => Some(to),
                 false => None,
             });
         }
@@ -445,5 +505,14 @@ fn join(leads: &mut BTreeMap<usize, usize>, one: usize, other: usize) {
     let (into, from) = (leads[&one], leads[&other]);
     for lead in leads.values_mut().filter(|lead| **lead == from) {
         *lead = into;
+    }
+}
+
+/// Makes one kind of each that `moved` takes to another.
+fn joined_by(leads: &mut BTreeMap<usize, usize>, moved: BTreeMap<usize, usize>) {
+    for (from, into) in moved {
+        if leads.contains_key(&from) {
+            join(leads, from, into);
+        }
     }
 }
