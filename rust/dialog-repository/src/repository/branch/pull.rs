@@ -2,11 +2,10 @@ use dialog_corpus::history::{
     Record as HistoryRecord, RevisionRecord, TreeHistory, Version, novelty,
 };
 use std::collections::BTreeSet;
-use std::future::poll_fn;
 use std::mem;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
-use async_stream::stream;
 use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
@@ -22,7 +21,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::Differential;
 use futures_util::future::{Either, join_all};
-use futures_util::{StreamExt as _, TryStreamExt as _, pin_mut};
+use futures_util::{Stream as _, StreamExt as _, TryStreamExt as _, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
@@ -1533,25 +1532,31 @@ fn followed_by<'a>(
     first: impl Differential<Key, State<Datum>> + 'a,
     second: impl Differential<Key, State<Datum>> + 'a,
 ) -> impl Differential<Key, State<Datum>> + 'a {
-    stream! {
-        let second = second.peekable();
-        pin_mut!(first, second);
-        let mut started = false;
-        while let Some(change) = poll_fn(|context| {
-            let change = first.as_mut().poll_next(context);
-            if change.is_pending() && !started {
-                started = second.as_mut().poll_peek(context).is_ready();
+    // Every change passes through here, so it is handed on as it was polled:
+    // a generator would move it once more.
+    let mut first = Some(Box::pin(first));
+    let mut second = Box::pin(second);
+    let mut ahead = None;
+    stream::poll_fn(move |context| {
+        if let Some(changes) = &mut first {
+            match changes.as_mut().poll_next(context) {
+                Poll::Ready(None) => first = None,
+                Poll::Pending => {
+                    if ahead.is_none()
+                        && let Poll::Ready(change) = second.as_mut().poll_next(context)
+                    {
+                        ahead = Some(change);
+                    }
+                    return Poll::Pending;
+                }
+                change => return change,
             }
-            change
-        })
-        .await
-        {
-            yield change;
         }
-        while let Some(change) = second.next().await {
-            yield change;
+        if ahead.is_some() {
+            return Poll::Ready(ahead.take().flatten());
         }
-    }
+        second.as_mut().poll_next(context)
+    })
 }
 
 /// What [`integrate`] leaves: the merged tree, its new nodes in `delta`

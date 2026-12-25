@@ -900,7 +900,6 @@ where
         Changes: Differential<Key, Value>,
         Value: PartialEq,
     {
-        let changes = changes.fuse();
         futures_util::pin_mut!(changes);
         // The window and the changes it is joined with late, both kept from
         // one opening to the next for the room they hold.
@@ -908,7 +907,7 @@ where
         loop {
             // The next window opens when every change of the last one has
             // been applied.
-            if window.changes.is_empty() {
+            if window.changes.is_empty() && !window.ended {
                 self.open_window(&mut window, &mut late, changes.as_mut(), storage)
                     .await?;
             }
@@ -997,7 +996,10 @@ where
             }
             match poll!(changes.next()) {
                 Poll::Ready(Some(change)) => self.admit(window, change?),
-                Poll::Ready(None) => break true,
+                Poll::Ready(None) => {
+                    window.ended = true;
+                    break true;
+                }
                 Poll::Pending => break false,
             }
         };
@@ -1011,7 +1013,10 @@ where
             while !rest.is_full() {
                 match changes.next().await {
                     Some(change) => self.admit(&mut rest, change?),
-                    None => break,
+                    None => {
+                        rest.ended = true;
+                        break;
+                    }
                 }
             }
             self.open_pending(rest.changes.iter(), storage).await;
@@ -4396,6 +4401,8 @@ struct Window<Key, Value> {
     stops: HashSet<Blake3Hash>,
     /// The one the last path stopped at.
     last: Option<Blake3Hash>,
+    /// Whether the window holds the last of the changes.
+    ended: bool,
 }
 
 impl<Key, Value> Default for Window<Key, Value> {
@@ -4405,6 +4412,7 @@ impl<Key, Value> Default for Window<Key, Value> {
             before: 0,
             stops: HashSet::new(),
             last: None,
+            ended: false,
         }
     }
 }
@@ -4433,6 +4441,7 @@ impl<Key, Value> Window<Key, Value> {
             before: self.before + self.changes.len(),
             stops: mem::take(&mut self.stops),
             last: self.last.take(),
+            ended: false,
         }
     }
 
@@ -4443,7 +4452,7 @@ impl<Key, Value> Window<Key, Value> {
             mem::swap(&mut self.changes, &mut rest.changes);
         }
         self.changes.append(&mut rest.changes);
-        self.stops = rest.stops;
+        (self.stops, self.ended) = (rest.stops, rest.ended);
         rest.changes
     }
 
