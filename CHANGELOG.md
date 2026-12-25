@@ -4317,6 +4317,9 @@ What this changes for you:
 - **What a concept concludes** of a number tied to a `float` read is the float
   read, as in a `deduce`: `(concept (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
   gives `9007199254740992`, where it gave the number as written.
+- **Rust:** a number given to a concept's field is met by what the field reads:
+  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
+  nothing.
 - **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
   that holds a `4.3` where the claim says `integer`: such a record does not fit
   its claim, and a variable in the member does not find it either.
