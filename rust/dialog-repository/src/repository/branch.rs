@@ -52,6 +52,9 @@ pub use delegation::*;
 mod download;
 pub use download::*;
 
+/// The merges a branch dropped, and their records.
+pub(crate) mod dropped;
+
 mod export;
 pub use export::*;
 
@@ -131,9 +134,17 @@ mod attributes_tests;
 #[cfg(test)]
 mod cold_listing_tests;
 #[cfg(test)]
+mod cold_lookup_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
+mod cold_number_join_tests;
+#[cfg(test)]
 mod concept_layer_tests;
+#[cfg(test)]
+mod cycle_growth_tests;
+#[cfg(test)]
+mod cycle_pick_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -171,17 +182,23 @@ mod keys_tests;
 #[cfg(test)]
 mod laid_conclusion_tests;
 #[cfg(test)]
+mod laid_refusal_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
 #[cfg(test)]
 mod long_rule_tests;
 #[cfg(test)]
+mod many_negated_tests;
+#[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
 #[cfg(test)]
 mod named_layer_tests;
+#[cfg(test)]
+mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
@@ -240,9 +257,13 @@ mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
+#[cfg(test)]
+mod set_aside_tests;
 #[cfg(test)]
 mod source_map_tests;
 #[cfg(test)]
@@ -255,6 +276,8 @@ mod stratum_succession_tests;
 mod stray_entry_tests;
 #[cfg(test)]
 mod subscribe_deduced_tests;
+#[cfg(test)]
+mod subscribe_number_tests;
 #[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
@@ -293,6 +316,9 @@ pub struct Branch {
     /// The revision whose tree each sync base in `tracking` is, written
     /// after it (see `upstream::Bases`). Replica-local.
     bases: Cell<upstream::Bases>,
+    /// The merges this branch dropped, whose records its next revisions
+    /// carry.
+    dropped: dropped::Dropped,
     /// The induction watermark: the last revision through which
     /// inductive rules evaluated on this replica. A transaction commit
     /// catches up over `(watermark, head]` before processing its own
@@ -825,7 +851,6 @@ impl Branch {
     }
 
     /// This branch's bases cell.
-    #[cfg(test)]
     pub(crate) fn bases(&self) -> &Cell<upstream::Bases> {
         &self.bases
     }
@@ -848,6 +873,24 @@ impl Branch {
         resolve_readable(&self.revision, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
+        self.load_dropped();
+        Ok(())
+    }
+
+    /// Take the head another writer moved under a commit of this handle, for
+    /// the commit to try again on, with the records that writer kept of the
+    /// merges it dropped: it may write under this handle's own identity from
+    /// another process, and then this handle's next revision has them to
+    /// carry. It saved them before the head that won, so they are read after
+    /// the head: read before it, they could miss those of a head that moved
+    /// in between. Both reads are of this replica's own storage.
+    pub(crate) async fn catch_up<Env>(&self, env: &Env) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve> + ConditionalSync,
+    {
+        resolve_readable(&self.revision, env).await?;
+        self.bases.resolve().perform(env).await?;
+        self.load_dropped();
         Ok(())
     }
 
@@ -958,6 +1001,7 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            dropped: self.dropped.clone(),
             limits: self.cache_limits,
         }
     }

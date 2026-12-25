@@ -623,7 +623,7 @@ impl Bound {
 /// ([`super::resolve::met_types`]): each once, `any` left out, and the
 /// number types kept to the narrowest. A bound that is no type stands
 /// beside them. `None` of no bound.
-fn met(bounds: Vec<Bound>) -> Option<Bound> {
+pub(crate) fn met(bounds: Vec<Bound>) -> Option<Bound> {
     let first = bounds.first()?;
     if bounds.iter().all(|bound| bound == first) {
         return bounds.into_iter().next();
@@ -1237,6 +1237,8 @@ pub(crate) fn arithmetic_misfit(
             declared: misfit.declared,
             bound: misfit.bound,
             folds: false,
+            whole: None,
+            given: None,
         }));
         (written, error)
     })
@@ -2249,9 +2251,68 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// order, and more may come later, so no refusal rests on them. Each
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let mut types = types_by(premises, relations, Claim::written);
+    let rests = super::whole::rests(premises, relations);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
     meet_ties(premises, &mut types);
     types
+}
+
+/// [`types_with`], with what an equality takes out of a record too,
+/// `(?w = {:a ?a})`: of the type the member has in what `?w` holds, as if the
+/// pattern stood where `?w` is read ([`super::resolve::taken_out`]). Beside
+/// them, what the equalities take out.
+///
+/// Only the check of a write asks this. A rule compiles by [`bound_types`],
+/// as it did, so none stored is another rule for it.
+fn types_taken(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+    more: Vec<(String, Type)>,
+) -> (BTreeMap<String, Bound>, Vec<(String, Type)>) {
+    let mut taken: Vec<(String, Type)> = Vec::new();
+    let mut nothing_taken: Option<BTreeMap<String, Bound>> = None;
+    loop {
+        let read = more.iter().chain(&taken).cloned().collect();
+        let mut types = types_with(premises, relations, typed_by, read);
+        // What is taken out types what a formula makes of it, which another
+        // equality may take apart, so each is asked again until none says
+        // more.
+        let before = taken.len();
+        for read in super::resolve::taken_out(premises, &types) {
+            if !taken.contains(&read) {
+                taken.push(read);
+            }
+        }
+        if taken.len() == before {
+            for (name, bound) in unmet(&taken, nothing_taken.unwrap_or_default()) {
+                let both = types.get(&name).cloned().into_iter().chain([bound]);
+                types.extend(met(both.collect()).map(|both| (name, both)));
+            }
+            return (types, taken);
+        }
+        nothing_taken.get_or_insert(types);
+    }
+}
+
+/// Of `types`, what else binds a variable of `taken` where no value is of
+/// that and of the type it is taken out as, `(?w = {:a ?a}) (?a = 3)` with
+/// `:a` a text. A variable a claim types holds that type alone, so without
+/// this a write would no longer be asked to hold the `3`.
+fn unmet(
+    taken: &[(String, Type)],
+    mut types: BTreeMap<String, Bound>,
+) -> impl Iterator<Item = (String, Bound)> {
+    taken.iter().filter_map(move |(name, kind)| {
+        let bound = types.get(name)?;
+        // A record written out is asked of member by member.
+        let record = matches!(kind, Type::Record(_) | Type::Keyed { .. })
+            && matches!(bound, Bound::Written(Syntax::Map(_)));
+        if record || super::resolve::fit(kind, bound) != super::resolve::Fit::Not {
+            return None;
+        }
+        types.remove_entry(name)
+    })
 }
 
 /// What the check of a write asks of each variable: all that `=` ties it to
@@ -2267,7 +2328,8 @@ pub(crate) fn types_checked(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
-    let nearest = types_by(premises, relations, typed_by);
+    let rests = super::whole::rests(premises, relations);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2278,7 +2340,13 @@ pub(crate) fn types_checked(
             held.push(bound);
         }
     };
-    for (name, kind) in super::resolve::float_reads(premises, relations, typed_by) {
+    let floats_taken = taken
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
+        .into_iter()
+        .chain(floats_taken)
+    {
         read(&name, Bound::Typed(kind));
     }
     // What a formula or a fold makes, which no claim types.
@@ -2319,7 +2387,7 @@ pub(crate) fn types_checked(
 /// and nothing a rule compiles to, may rest on it: a concept can gain a
 /// definition of another type later, from a document or a peer.
 pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let mut types = types_by(premises, relations, Claim::reads);
+    let (mut types, _) = types_taken(premises, relations, Claim::reads, Vec::new());
     meet_ties(premises, &mut types);
     types
 }
@@ -2331,7 +2399,7 @@ pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap
 ///
 /// Only the check of a write asks this. A rule compiles by what binds each
 /// variable nearest, as it did, so none stored is another rule for it.
-fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
+pub(crate) fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
     let root = tied_classes(premises);
     if root.is_empty() {
         return;
@@ -2362,6 +2430,16 @@ fn types_by(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
+    types_with(premises, relations, typed_by, Vec::new())
+}
+
+/// [`types_by`], with the variables of `more` read as the types it gives too.
+fn types_with(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+    more: Vec<(String, Type)>,
+) -> BTreeMap<String, Bound> {
     // Arithmetic written infix types what it makes as the engine's
     // formula it is compiled to does.
     let (spelled, _) = spelled_arithmetic(premises);
@@ -2373,25 +2451,30 @@ fn types_by(
     // An election reads a value of the relation's own type: the read is
     // typed as the bare variable would be.
     let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
-    let mut types: BTreeMap<String, Bound> =
-        super::resolve::variable_types(&elected, relations, typed_by)
-            .into_iter()
-            .filter_map(|(name, mut kinds)| {
-                let bound = match kinds.len() {
-                    0 => return None,
-                    1 => Bound::Typed(kinds.remove(0)),
-                    // The kinds of a variable several reads type are a set:
-                    // held in the order of their written forms, so what is
-                    // said of them is the same whatever order the premises
-                    // are in.
-                    _ => {
-                        kinds.sort_by_key(|kind| kind.form().to_string());
-                        Bound::All(kinds)
-                    }
-                };
-                Some((name, bound))
-            })
-            .collect();
+    let mut read = super::resolve::variable_types(&elected, relations, typed_by);
+    for (name, kind) in more {
+        let kinds = read.entry(name).or_default();
+        kinds.push(kind);
+        *kinds = super::resolve::met_types(std::mem::take(kinds));
+    }
+    let mut types: BTreeMap<String, Bound> = read
+        .into_iter()
+        .filter_map(|(name, mut kinds)| {
+            let bound = match kinds.len() {
+                0 => return None,
+                1 => Bound::Typed(kinds.remove(0)),
+                // The kinds of a variable several reads type are a set:
+                // held in the order of their written forms, so what is
+                // said of them is the same whatever order the premises
+                // are in.
+                _ => {
+                    kinds.sort_by_key(|kind| kind.form().to_string());
+                    Bound::All(kinds)
+                }
+            };
+            Some((name, bound))
+        })
+        .collect();
     // What a fold makes is what the variable holds, whatever the claim of
     // a lifted fold's relation says.
     let mut folds: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
@@ -2875,7 +2958,17 @@ fn posted(
                             &types,
                             premises,
                             relations,
-                        ) {
+                        )
+                        .or_else(|| {
+                            super::resolve::unheld(
+                                &write,
+                                &Syntax::Variable(name.clone()),
+                                &field.kind,
+                                &types,
+                                premises,
+                                relations,
+                            )
+                        }) {
                             return Err(at(error));
                         }
                         if let Some(bound) = types.get(name)
@@ -2887,6 +2980,8 @@ fn posted(
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
                                 folds: false,
+                                whole: None,
+                                given: None,
                             }))));
                         }
                         continue;

@@ -27,7 +27,7 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
 
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let claims = check(&analyzer, CLAIMS);
     if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
@@ -93,7 +93,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(deduce (?t :out/v* ?v) {read})"),
             &format!("(deduce (?t :out/done* ?v) {read})"),
             &format!("(concept (?t :k/v* {{:v ?v}}) {read})"),
-            &format!("(effect {read} :name :app/e (assert (?t :c/one ?v)))"),
+            &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {
@@ -346,10 +346,6 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
         "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
         "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(deduce (?t :out/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(effect (?t :c/any ?v) :name :app/e (assert (?t :out/v* ([:done :todo] ?v))))",
-        "(effect (?t :c/any ?v) :name :app/e (retract (?t :out/v* ([:done :todo] ?v))))",
-        "(assert (t:1 :c/any ([:done :todo] ?v)))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
@@ -359,6 +355,77 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
         let refused = rules(text)?;
         assert!(
             matches!(refused, Err(Some(Error::Unbuilt(..)))),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// In what is written nothing is read, so a listing there is refused with a
+/// reason of its own, which says where it goes. Moved there, it is taken.
+#[dialog_common::test]
+fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
+    let listed = "([:done :todo] ?v)";
+    let advised = "write `?v` here, and `([:done :todo] ?v)` in the premise that reads it";
+    for text in [
+        "(deduce (?t :out/v* WRITTEN) (?t :c/any READ))",
+        "(deduce (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(effect (?t :c/any READ) @name :app/e (assert (?t :out/v* WRITTEN)))",
+        "(effect (?t :c/any READ) @name :app/e (retract (?t :out/v* WRITTEN)))",
+        "(induce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(induce {:when #{(?t :c/any READ)} :retract #{(?t :out/v* WRITTEN)}})",
+        "(view/html (?t :v/p [:p WRITTEN]) (?t :c/any READ))",
+        "(view/html (?t :v/p [:p {:class WRITTEN} \"a\"]) (?t :c/any READ))",
+    ] {
+        let write = |written: &str, read: &str| {
+            let rule = text.replace("WRITTEN", written).replace("READ", read);
+            format!(
+                "(claim (:out/r* {{:s [:done :todo]}}) :xyz.out/r) \
+                 (claim (:v/p {{:html any}}) :xyz.v/p) {rule}"
+            )
+        };
+        for read in ["?v", listed] {
+            let refused = rules(&write(listed, read))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == listed && instead == advised),
+                "{text}: {refused:?}"
+            );
+        }
+        // A blank names nothing to bind: the advice names a variable.
+        let refused = rules(&write("([:done :todo] _)", "?v"))?;
+        assert!(
+            matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                if form == "([:done :todo] _)"
+                    && instead == &advised.replace("write `?v` here", "write a variable here, `?v`")),
+            "{text}: {refused:?}"
+        );
+        let moved = rules(&write("?v", listed))?;
+        assert!(moved.is_ok(), "{text}: {moved:?}");
+    }
+    // A statement has no premise the listing could move to.
+    for write in ["assert", "retract"] {
+        for typed in [listed, "([:done :todo] _)"] {
+            let refused = rules(&format!("({write} (t:1 :c/any {typed}))"))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, instead)))
+                    if form == typed && instead.contains("write the value here")),
+                "{refused:?}"
+            );
+        }
+        let moved = rules(&format!("({write} (t:1 :c/any :done))"))?;
+        assert!(moved.is_ok(), "{moved:?}");
+    }
+    // A layer typed by a listing is not built, in a write as in a premise.
+    for text in [
+        "(assert (t:1 :out/v* 1 :in ([:memory :session] ?l)))",
+        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ?v :in ([:memory :session] ?l))}})",
+        "(induce {:when #{(?t :c/any ?v :in ([:memory :session] ?l))} :assert #{(?t :out/v* ?v)}})",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(&refused, Err(Some(Error::Unbuilt(..)))),
             "{text}: {refused:?}"
         );
     }
@@ -815,7 +882,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
         ("\"x\"", "entity", "e:1"),
     ] {
         let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
-        let effect = tied.replacen("?n)", "?n) :name :app/e", 1);
+        let effect = tied.replacen("?n)", "?n) @name :app/e", 1);
         for stored in [constant, other] {
             let mut notebook = open(&[
                 &format!("(deduce (?t :out/v* ?v) {tied})"),
@@ -1107,6 +1174,64 @@ fn it_is_one_rule_whichever_side_the_constant_is_on() -> Result<()> {
                 "{read} {tie}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A premise of an `induce` and of a view is typed by a listing as one of a
+/// `deduce` is: each answers for the cases listed, and under `unless` for
+/// the others.
+#[dialog_common::test]
+async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
+    let facts = "(assert (t:1 :c/any :done)) (assert (t:2 :c/any :huge)) (assert (t:3 :c/any 7))
+        (assert (t:1 :c/text* \"a\")) (assert (t:2 :c/text* \"b\")) (assert (t:3 :c/text* \"c\"))";
+    let read = "(?t :c/text* _)";
+    let listed = "(?t :c/any ([:done :todo] _))";
+    let view = "(claim (:v/p {:html any}) :xyz.v/p) (view/html (?t :v/p [:p \"x\"])";
+    let (seen, page) = ("(select (?t :out/v* :seen))", "(select (?t :v/p _))");
+    for (rule, select, answered) in [
+        (
+            format!("(deduce (?t :out/v* :seen) {read} {listed})"),
+            seen,
+            &["t:1"][..],
+        ),
+        (
+            format!("(induce {{:when #{{{read} {listed}}} :assert #{{(?t :out/v* :seen)}}}})"),
+            seen,
+            &["t:1"],
+        ),
+        (
+            format!("(induce when: #{{{read} {listed}}} assert: #{{(?t :out/v* :seen)}})"),
+            seen,
+            &["t:1"],
+        ),
+        (format!("{view} {read} {listed})"), page, &["t:1"]),
+        (
+            format!("(deduce (?t :out/v* :seen) {read} (unless {listed}))"),
+            seen,
+            &["t:2", "t:3"],
+        ),
+        (
+            format!(
+                "(induce {{:when #{{{read} (unless {listed})}} \
+                 :assert #{{(?t :out/v* :seen)}}}})"
+            ),
+            seen,
+            &["t:2", "t:3"],
+        ),
+        (
+            format!("{view} {read} (unless {listed}))"),
+            page,
+            &["t:2", "t:3"],
+        ),
+    ] {
+        let mut notebook = open(&[&rule, facts]).await?;
+        let held = notebook.submit(select).await?.0;
+        let entities: Vec<&str> = held
+            .iter()
+            .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+            .collect();
+        assert_eq!(entities, answered, "{rule}: {held:?}");
     }
     Ok(())
 }
