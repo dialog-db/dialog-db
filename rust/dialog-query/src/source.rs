@@ -179,6 +179,7 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        stalls: AtomicUsize,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -208,7 +209,15 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                stalls: AtomicUsize::new(usize::MAX),
             }
+        }
+
+        /// Have every select that names no entity answer `rows` facts and
+        /// then nothing more, never ending, as one whose next blocks a slow
+        /// link does not bring.
+        pub fn stall_after(&self, rows: usize) {
+            self.stalls.store(rows, Ordering::SeqCst);
         }
 
         /// How many facts the selects made through this env have streamed
@@ -243,12 +252,18 @@ pub(crate) mod test {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
             }
+            let stalls = self.stalls.load(Ordering::SeqCst);
+            let stalls = (input.entity().is_none() && stalls < usize::MAX).then_some(stalls);
             let stream = self
                 .branch
                 .claims()
                 .select(input)
                 .perform(self.operator)
                 .await?;
+            let stream: FactStream<'a> = match stalls {
+                Some(rows) => Box::pin(stream.take(rows).chain(futures_util::stream::pending())),
+                None => Box::pin(stream),
+            };
             let streamed = self.streamed.clone();
             Ok(Box::pin(stream.inspect(move |_| {
                 streamed.fetch_add(1, Ordering::SeqCst);

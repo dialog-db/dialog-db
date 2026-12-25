@@ -80,13 +80,15 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use super::Negation;
     use crate::error::EvaluationError;
     use crate::planner::{Conjunction, Planner};
     use crate::selection::Match;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::types::Any;
-    use crate::{Environment, Premise, Term, Value};
+    use crate::{Environment, Premise, Proposition, Term, Value, the};
+    use dialog_corpus::Entity;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use futures_util::TryStreamExt;
 
@@ -154,6 +156,55 @@ mod tests {
             "Match where a == b should be filtered out by negated equality"
         );
 
+        Ok(())
+    }
+
+    /// The look-ups of a negated concept do not wait for the reads of its
+    /// relations that go on beside them: where a relation is large and the
+    /// rest of it never comes, the look-ups answer.
+    #[dialog_common::test]
+    async fn it_answers_from_the_look_ups_where_a_read_beside_them_stalls() -> anyhow::Result<()> {
+        const ASKED: usize = 40;
+        // More than the 16 rows for each asked from which on they are
+        // looked up.
+        const STALLED: usize = ASKED * 16 + 1;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for at in 0..STALLED * 2 {
+            let of: Entity = format!("id:{at:05}").parse()?;
+            transaction = transaction.assert(the!("card/a").of(of.clone()).is(5u32));
+            if !at.is_multiple_of(4) {
+                transaction = transaction.assert(the!("card/c").of(of).is(3u32));
+            }
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        source.stall_after(STALLED);
+
+        let both: Proposition = serde_json::from_value(serde_json::json!({
+            "assert": { "with": {
+                "a": { "the": "card/a", "cardinality": "many" },
+                "c": { "the": "card/c", "cardinality": "many" }
+            } },
+            "where": { "this": { "?": { "name": "this" } }, "a": 5, "c": 3 }
+        }))?;
+        let plan = plan_negation(Premise::Unless(Negation(both)), &["this"]);
+        // The last ones by entity, which no stalled read reaches.
+        let seeds = (STALLED * 2 - ASKED..STALLED * 2)
+            .map(|at| {
+                let mut seed = Match::new();
+                let this: Entity = format!("id:{at:05}").parse()?;
+                seed.bind(&Term::<Any>::var("this"), Value::Entity(this))?;
+                Ok(Ok(seed))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let kept: Vec<Match> = plan
+            .evaluate(futures_util::stream::iter(seeds), &source)
+            .try_collect()
+            .await?;
+        assert_eq!(kept.len(), ASKED / 4);
         Ok(())
     }
 }
