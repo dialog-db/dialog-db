@@ -235,7 +235,7 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
             r#"{DECLARED}
                (claim (:todo/poke {{:item entity}}) :app.todo/poke)
                (claim (:todo/copied text) :app.todo/copied)
-               (effect (_ :todo/poke! {{:item ?t}}) :name :app.todo/copy
+               (effect (_ :todo/poke! {{:item ?t}}) @name :app.todo/copy
                  (?t :todo/title ?x)
                  (assert (?t :todo/copied ?x)))"#
         ))
@@ -269,7 +269,7 @@ async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()
         (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim (:g/poke {:node entity}) :xyz.g/poke)
         (claim (:g/seen* entity) :xyz.g/seen)
-        (effect (_ :g/poke! {:node ?x}) :name :xyz.g/see
+        (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
           (?x :g/reach* ?y)
           (assert (?x :g/seen* ?y)))"#;
     let mut notebook = titled().await?;
@@ -354,7 +354,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
     let ping = r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
         (claim (:todo/poked* entity) :app.todo/poked)
-        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/poked
+        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/poked
           (assert (cfg:main :todo/poked* ?t)))"#;
     let mut notebook = titled().await?;
     notebook.submit(ping).await?;
@@ -534,7 +534,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
         (claim (:todo/counted natural) :app.todo/counted)
         (claim (:todo/note text) :app.todo/note)
         (assert (todo:9 :todo/note "beside"))
-        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/count
+        (effect (_ :todo/poke! {:item ?t}) @name :app.todo/count
           (?t :todo/tag* (count ?n))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(

@@ -41,6 +41,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
@@ -133,6 +134,8 @@ pub struct TransactionBatch {
     /// The branch's induction watermark cell, advanced at publish (every
     /// staged commit induced, so the published head is fully induced).
     induction: Cell<Revision>,
+    /// The branch's bases cell, which keeps the records of dropped merges.
+    bases: Cell<Bases>,
     /// The staged links in chain order, for seeding the branch's
     /// verified-record memo once the head has actually advanced.
     chain: Vec<(Version, RevisionRecord)>,
@@ -362,7 +365,6 @@ impl TransactionBatch {
     /// sync's merge names, were the first link's, and are not read again.
     fn carried(&mut self) -> Option<StackContext> {
         let stack = self.stack.as_mut()?;
-        self.snapshot.stage_on(stack.layout.primary());
         let overlay = if self.overlay_retractions.is_empty() {
             self.overlay.clone()
         } else {
@@ -515,6 +517,7 @@ impl BatchPublish {
             cell,
             base_version,
             induction,
+            bases,
             chain,
             context,
             records,
@@ -608,6 +611,10 @@ impl BatchPublish {
         let base = chain
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
+        // The merges the chain leaves behind are written before the head
+        // that drops them.
+        let dropped = &snapshot.caches().dropped;
+        dropped.save::<_, CommitError>(&bases, env).await?;
         head.publish(tip.clone(), env).await?;
         settle()?;
         retract_from_overlay(&overlay, overlay_retractions)?;
@@ -824,7 +831,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let batch = Box::pin(self.commit.perform(env)).await?;
+        let batch = Box::pin(self.commit.stage(env)).await?;
         batch.publish().perform(env).await
     }
 }
@@ -890,7 +897,43 @@ impl TransactionCommit<&Branch> {
     ///
     /// Staging needs no publish capability; only
     /// [`TransactionBatch::publish`] does.
-    pub async fn perform<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
+    pub async fn perform<Env>(self, env: &Env) -> Result<TransactionBatch, CommitError>
+    where
+        Env: Provider<BlobSize>
+            + Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.line;
+        let mut batch = Box::pin(self.stage(env)).await?;
+        batch.snapshot.stage_on(branch);
+        Ok(batch)
+    }
+
+    /// [`perform`](Self::perform), without handing the batch its branch: a
+    /// commit published at once opens no later link and reads nothing of
+    /// the batch, so it pays nothing for what only they need.
+    async fn stage<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
     where
         Env: Provider<BlobSize>
             + Provider<BlobImport>
@@ -1033,6 +1076,7 @@ impl TransactionCommit<&Branch> {
                 cell,
                 base_version,
                 induction: branch.induction_cell().clone(),
+                bases: branch.bases().clone(),
                 chain: Vec::new(),
                 context: None,
                 records: branch.records(),
@@ -1070,6 +1114,7 @@ impl TransactionCommit<&Branch> {
                     cell,
                     base_version,
                     induction: branch.induction_cell().clone(),
+                    bases: branch.bases().clone(),
                     chain: vec![(version, record)],
                     context,
                     records: branch.records(),
