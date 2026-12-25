@@ -428,7 +428,7 @@ fn it_builds_a_list_that_ends_with_its_last_items() {
     assert_eq!(again.value_of("last"), Some(&text("d")));
     let blank = Pattern::List(ListPattern::tuple([var("first")]).with_after([var("last")]));
     assert_eq!(blank.build(&row), None);
-    assert_eq!(pattern.to_string(), "(?first, ...?between, ?last)");
+    assert_eq!(pattern.to_string(), "[?first, ...?between, ?last]");
 }
 
 /// The last items of a list pattern are written under `after`, beside
@@ -629,7 +629,7 @@ fn it_writes_the_pattern_of_a_run_under_each() {
     );
     assert_eq!(
         pattern.to_string(),
-        "(?first, ...each (?keys, ?values), ?last)"
+        "[?first, ...each [?keys, ?values], ?last]"
     );
     assert_eq!(pattern.variables(), vec!["first", "keys", "values", "last"]);
     // The items of a tuple are parted the same, and stay a tuple's.

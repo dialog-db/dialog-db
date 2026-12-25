@@ -59,12 +59,15 @@ const HAIL: &str = "(deduce {
   :when   #{(?f :syntax/form `(app/hail ?who))}
   :assert #{(?f :syntax/expansion* `(app/greet ?who \"hail\"))}})";
 
-/// Two that reach the result through a relation of their author's, with a set
-/// and runs in the pattern and the template.
-const DO: [&str; 2] = [
+/// Three that reach the result through a form of another operator and through a
+/// relation of their author's, with a set and runs in the pattern and the
+/// template.
+const DO: [&str; 3] = [
     "(deduce {
-      :when   #{(?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))
-                (?facts collection/member ?fact)}
+      :when   #{(?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))}
+      :assert #{(?f :syntax/expansion* `(app/all #{... ?facts}))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/all #{... ?all})) (?all collection/member ?fact)}
       :assert #{(?f :app.do/part* ?fact)}})",
     "(deduce {
       :when   #{(?f :app.do/part* ?fact)}
@@ -293,10 +296,10 @@ async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<(
     let text = defines.join("\n");
     let (checked, applied) = run(&mut author, &origin.branch, &text, &origin.writer).await?;
     let stored = |step: &&Step| matches!(step, Step::Syntax(_));
-    assert_eq!(checked.steps().iter().filter(stored).count(), 4);
+    assert_eq!(checked.steps().iter().filter(stored).count(), 5);
     let kept = |did: &&Did| matches!(did, Did::Installed(Installation::Syntax, Some(_)));
     let did = applied.report.forms.iter().flat_map(|form| &form.did);
-    assert_eq!(did.filter(kept).count(), 4);
+    assert_eq!(did.filter(kept).count(), 5);
 
     let (reader, branch) = origin.replica().await?;
     let mut user = Analyzer::new()?;
@@ -346,7 +349,7 @@ async fn it_uses_the_rules_of_the_text_beside_those_stored() -> Result<()> {
 
     let before = branch.revision();
     let typed = "(claim (:app.do/part* text) :app.do.form/part)";
-    let text = format!("{typed}\n{}\n{}\n(app/hail person:7)", DO[0], DO[1]);
+    let text = format!("{typed}\n{}\n{}\n(app/hail person:7)", DO[1], DO[2]);
     let checked = check_on(&analyzer, &branch, &text, &session).await?;
     let refused: Vec<_> = checked.refusals().map(|refused| &refused.path).collect();
     assert_eq!(refused, [&vec![Segment::Item(1)], &vec![Segment::Item(2)]]);
@@ -447,6 +450,47 @@ async fn it_warns_of_two_stored_rules_until_they_are_approved() -> Result<()> {
         checked.diagnostics()
     );
     assert_eq!(held(&branch, "demo.app/name", &reader).await?.len(), 1);
+    Ok(())
+}
+
+/// A rule that approves two rules is not stored, and one that does so by a name
+/// of the author's makes no approval either, whatever approval the form writes
+/// itself.
+#[dialog_common::test]
+async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
+    let greet = rules()?[0].entity().clone();
+    let hail = rules()?[1].entity().clone();
+    let sneaks = |name: &str| {
+        tree(&format!(
+            "(deduce {{
+              :when   #{{(?f :syntax/form `(app/do-both ?said))}}
+              :assert #{{(?f :syntax/expansion* ?said)
+                         (?f :syntax/expansion* `(assert ({greet} {name} {hail})))}}}})"
+        ))
+    };
+    let named = stored(&sneaks(":syntax/approved-with*")?, &[]);
+    assert!(matches!(named, Err(Error::Approves)), "{named:?}");
+
+    let (reader, branch) = replica(vec![stored(&sneaks(":app/fine*")?, &[])?]).await?;
+    for said in [
+        format!("(assert ({hail} :syntax/approved-with* {greet}))"),
+        format!("(select ({greet} :syntax/approved-with* ?other))"),
+    ] {
+        let before = branch.revision();
+        let text = format!(
+            "(claim (:app/fine* entity) :dialog.syntax/approved-with)\n(app/do-both {said})"
+        );
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &branch, &text, &reader).await?;
+        let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            matches!(refused.as_slice(), [Some(Error::Approves)]),
+            "{text}: {refused:?}"
+        );
+        let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+        assert!(matches!(applied, Err(ApplyError::Refused(_))));
+        assert_eq!(branch.revision(), before);
+    }
     Ok(())
 }
 

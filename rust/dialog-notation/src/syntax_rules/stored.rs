@@ -133,6 +133,9 @@ pub struct Compiled {
 ///
 /// Two rules that conclude different forms of one form are warned of unless
 /// `approvals` has them, by the entities they are stored under.
+/// An approval that a rule makes, and that the author of the form did not write,
+/// is among what the form comes to: a caller has to refuse it, as
+/// [`check_on`](super::check_on) does.
 pub async fn expand_stored<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,

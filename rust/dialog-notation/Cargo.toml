@@ -18,6 +18,7 @@ repository = [
     "dep:dialog-capability",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
+    "dep:futures-util",
     "markup",
 ]
 # A renderer's input, with no repository: a view's checked template
@@ -40,6 +41,7 @@ dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
 merkle-reference = { workspace = true }
 base58 = { workspace = true }
+futures-util = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 

@@ -1561,7 +1561,7 @@ rules compatible seems enough for now"). It changes nothing a form comes to.
   to write, with both entities. That attribute is one more under `dialog.`
   that an application may write (`dialog_corpus::tree::APPROVED_WITH`).
 - It is read as it is stored in the branch (`Approvals`), by the rules that
-  disagree, once each, and only when two do. So a compile with no such form
+  disagree, all at once, and only when two do. So a compile with no such form
   reads nothing. An approval kept in a session layer is no member's word to
   the others, and does not count.
 - It is one more premise of the last of the five rules, `(unless (?one
@@ -1570,11 +1570,14 @@ rules compatible seems enough for now"). It changes nothing a form comes to.
 - No rule says it. A deduction or an effect that would is refused where it is
   written (`Error::Approves`), at the commit, and set aside where a peer's
   arrives (`is_withheld_from_rules`). A rule about syntax may not name it, and
-  one whose expansion makes it under another name is refused at the form.
+  one whose expansion makes it under another name is refused at the form,
+  unless the author asserts the same two rules there: a read of approvals, one
+  taken back or another pair is not that.
 - An edited rule is another entity and its pairs warn again. A renamed rule
   is the same rule and they do not.
 - A text that defines and uses the rules may approve them too, since it is
-  applied whole.
+  applied whole. What it says counts as applying it would store it: not one
+  into a session layer, and the last of an approval and its retraction.
 
 An approval names the rules as the space stores them. A host that expands by
 stored rules has to tell the driver those entities, and give it the branch
@@ -1677,10 +1680,14 @@ over the baseline. That excess is the sort of set members in `pattern.rs`
 - Clippy with warnings as errors over all targets and features of
   `dialog-notation`, and `cargo fmt`.
 
-- For the approval of two rules, added last: `tests/syntax_approval.rs`, 11
+- For the approval of two rules, added last: `tests/syntax_approval.rs`, 12
   tests, both ways of evaluating; the library tests of `dialog-corpus` (364,
   1 ignored) and `dialog-repository` (1,864); and of `dialog-notation`, its
   library, `notation`, `reserved_names` and the files about syntax rules.
+- The library without its `repository` feature, warnings as errors, as
+  `notationMarkup` in `nix/rust.nix` builds it. It failed at `fc67bbc6` on
+  unused functions; `syntax_rules` is now left out with the repository, since
+  nothing runs a rule about syntax without one.
 
 Not run: anything on wasm, the perf and replication gates, the counts again
 after the approval, and a comparison by the clock.

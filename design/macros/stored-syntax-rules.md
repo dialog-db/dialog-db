@@ -217,6 +217,9 @@ Asked by the review thread. The tests are in
   premise in a named layer, a key such as `:doc` beside the body. Each is
   refused by name when the rule is stored. `:name` is left out of the rule and is
   the caller's to write as a fact.
+- **A set that is all a conclusion says**, `` `#{... ?facts} ``: the grammar has a
+  quasiquote over a list alone, so `stored` refuses it. Inside a list,
+  `` `(app/all #{... ?facts}) ``, it is stored.
 - **`check` knows of no stored rule.** It takes neither a branch nor what a read
   goes through, and does not wait. An embedder calls `check_on` (call 16) for a
   document it applies to a branch. Making it the one way is a step of replacing

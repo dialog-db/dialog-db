@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+#[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Segment, Written};
 use dialog_corpus::{Entity, Value};
@@ -59,6 +60,7 @@ pub struct Checked {
     /// The rows of `:syntax/origin*` of the compile: which rule about
     /// syntax concluded what of each form. Nothing where no rule about
     /// syntax was evaluated.
+    #[cfg(feature = "repository")]
     pub(crate) origin: Origins,
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
@@ -76,6 +78,7 @@ impl Checked {
     /// compile: the rows of `:syntax/origin*`, given by the compiler
     /// for this compile alone and held in no layer. Nothing where the
     /// text was checked with no rule about syntax evaluated.
+    #[cfg(feature = "repository")]
     pub fn origin(&self) -> &[Origin] {
         self.origin.rows()
     }
@@ -161,6 +164,7 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
+                #[cfg(feature = "repository")]
                 origin: Origins::default(),
                 landing: Landing::default(),
                 edition: analyzer.edition(),

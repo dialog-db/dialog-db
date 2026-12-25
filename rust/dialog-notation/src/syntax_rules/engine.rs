@@ -1823,23 +1823,17 @@ impl Rules {
             .iter()
             .flat_map(|(_, concluded)| concluded.iter().map(|(_, _, rule)| &told[*rule]))
             .collect();
-        for one in &disagree {
-            for other in approvals.with(one, env).await? {
-                if !disagree.contains(&other) {
-                    continue;
-                }
-                for (one, other) in [(*one, &other), (&other, *one)] {
-                    let with = Value::Entity(other.clone());
-                    let with = approved()?
-                        .resolve(with)
-                        .map_err(|error| refused("the approval of two rules", error))?;
-                    memory
-                        .assert(ConceptStatement {
-                            this: one.clone(),
-                            with: vec![with],
-                        })
-                        .map_err(|error| refused("holding an approval in memory", error))?;
-                }
+        for (one, other) in approvals.among(&disagree, env).await? {
+            for (one, other) in [(&one, &other), (&other, &one)] {
+                let with = approved()?
+                    .resolve(Value::Entity(other.clone()))
+                    .map_err(|error| refused("the approval of two rules", error))?;
+                memory
+                    .assert(ConceptStatement {
+                        this: one.clone(),
+                        with: vec![with],
+                    })
+                    .map_err(|error| refused("holding an approval in memory", error))?;
             }
         }
         for (at, concluded) in candidates {
