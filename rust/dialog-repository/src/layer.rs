@@ -297,7 +297,7 @@ where
             let (key, view) = heads[idx].take().expect("minimum chosen from filled slot");
             // Refill the winner's slot from its stream before yielding, so
             // the next round sees every live head.
-            let next = match ahead.get_mut(idx).and_then(VecDeque::pop_front) {
+            let next = match ahead.get_mut(idx).and_then(Answered::pop) {
                 Some(answered) => answered,
                 None => next_beside(&mut streams, idx, &heads, &mut ahead, order).await,
             };
@@ -330,15 +330,55 @@ where
 /// waits for another, an even share of each.
 const ROWS_AHEAD: usize = 16_384;
 
+/// How many bytes of keys and values those rows take at most, shared alike.
+/// An input passes its share by one row at most, so that a value larger than
+/// it is still read.
+const BYTES_AHEAD: usize = 8 * 1_024 * 1_024;
+
 /// What an input answered before its turn, in order: rows, and that it ended
 /// or failed, which nothing follows.
-type Answered = VecDeque<Option<Result<FactView, DialogCorpusError>>>;
+#[derive(Default)]
+struct Answered {
+    rows: VecDeque<Option<Result<FactView, DialogCorpusError>>>,
+    /// The bytes of the rows held, see [`bytes_of`].
+    bytes: usize,
+}
+
+impl Answered {
+    fn push(&mut self, row: Option<Result<FactView, DialogCorpusError>>) {
+        self.bytes += bytes_of(&row);
+        self.rows.push_back(row);
+    }
+
+    fn pop(&mut self) -> Option<Option<Result<FactView, DialogCorpusError>>> {
+        let row = self.rows.pop_front()?;
+        self.bytes -= bytes_of(&row);
+        Some(row)
+    }
+
+    /// Whether the input is asked for more, where it is one of `inputs`.
+    fn takes_more(&self, inputs: usize) -> bool {
+        self.rows.len() < ROWS_AHEAD / inputs
+            && self.bytes < BYTES_AHEAD / inputs
+            && !matches!(self.rows.back(), Some(None | Some(Err(_))))
+    }
+}
+
+/// The bytes a scanned row holds: its key, which carries a short value, and
+/// a value stored beside the tree. An owned row counts for nothing: it is a
+/// copy of a write that is held in memory anyway.
+fn bytes_of(row: &Option<Result<FactView, DialogCorpusError>>) -> usize {
+    let Some(Ok(row)) = row else {
+        return 0;
+    };
+    row.key().map_or(0, <[u8]>::len) + row.spilled().map_or(0, <[u8]>::len)
+}
 
 /// The next row of the input at `index`, of which `ahead` holds nothing.
 ///
 /// Where it has to be waited for, the other inputs of an ascending merge that
 /// have a head in `heads` are read on meanwhile, into `ahead`, for as many
-/// rows as [`ROWS_AHEAD`] allows. The merge reads those rows next whatever
+/// rows as [`ROWS_AHEAD`] and [`BYTES_AHEAD`] allow. The merge reads those rows next whatever
 /// this one brings. A scan asks for the blocks it lacks when it comes to the
 /// first of them, so without this the layers that lack some would be waited
 /// for one after another.
@@ -357,17 +397,14 @@ async fn next_beside(
         if next.is_ready() || order == Order::Descending {
             return next;
         }
-        ahead.resize_with(streams.len(), VecDeque::new);
-        let most = ROWS_AHEAD / streams.len();
+        let inputs = streams.len();
+        ahead.resize_with(inputs, Answered::default);
         for ((stream, held), head) in streams.iter_mut().zip(ahead.iter_mut()).zip(heads) {
             // The input waited for has no head, nor has one that ended. One
             // that ended or failed ahead of its turn is asked no more.
-            while head.is_some()
-                && held.len() < most
-                && !matches!(held.back(), Some(None | Some(Err(_))))
-            {
+            while head.is_some() && held.takes_more(inputs) {
                 match stream.poll_next_unpin(context) {
-                    Poll::Ready(row) => held.push_back(row),
+                    Poll::Ready(row) => held.push(row),
                     Poll::Pending => break,
                 }
             }
@@ -755,6 +792,60 @@ mod tests {
             matches!(&failed, Some(Err(DialogCorpusError::InvalidValue(reason))) if reason == "broken"),
             "{failed:?}"
         );
+        Ok(())
+    }
+
+    /// The rows read ahead are few where they are large: an input stops at
+    /// its share of the bytes, or one row past it, and the rest are read in
+    /// their turn.
+    #[dialog_common::test]
+    async fn it_reads_ahead_no_more_than_its_share_of_bytes() -> anyhow::Result<()> {
+        use dialog_corpus::Selector;
+        use dialog_corpus::tree::{CorpusExt as _, spill_cache};
+
+        // Two inputs, so each may hold half of the bytes: four such rows.
+        const LARGE: usize = BYTES_AHEAD / 2 / 4;
+        let facts = (0..20)
+            .map(|at| fact(&format!("id:{at:02}"), "test/name", &"x".repeat(LARGE)))
+            .collect();
+        let (tree, store) = tree_under(Manifest::default(), facts).await?;
+        let selector = Selector::new().the("test/name".parse()?);
+        let mut rows = Box::pin(tree.scan(store, spill_cache(), selector));
+
+        let read = Arc::new(AtomicUsize::new(0));
+        let counted = read.clone();
+        let large: FactStream<'_> = Box::pin(stream::poll_fn(move |context| {
+            let row = rows.poll_next_unpin(context);
+            if let Poll::Ready(Some(_)) = &row {
+                counted.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+            row
+        }));
+        // Waits for as long as the other takes any more.
+        let (seen, mut most, mut waits) = (read.clone(), 0, 0);
+        let held = Arc::new(AtomicUsize::new(0));
+        let ahead = held.clone();
+        let rest = stream::poll_fn(move |context| {
+            let now = seen.load(AtomicOrdering::Relaxed);
+            waits = if now > most { 0 } else { waits + 1 };
+            most = now;
+            if waits < 1_000 {
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            ahead.store(now, AtomicOrdering::Relaxed);
+            Poll::Ready(None::<Result<FactView, DialogCorpusError>>)
+        });
+        let slow = stream_of(vec![fact("id:!", "test/name", "first")]).chain(rest);
+        let merged = merge_grouped(
+            vec![Box::pin(slow), large],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        );
+        assert_eq!(collect(merged).await?.len(), 21);
+        let held = held.load(AtomicOrdering::Relaxed);
+        assert_eq!(held, 5, "the head of its input and four rows");
         Ok(())
     }
 
