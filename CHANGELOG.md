@@ -3993,7 +3993,9 @@ it goes over one of these limits:
 - 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
   than once.
 - 32 MiB of text and composites made in all. A value that holds the one before
-  it twice doubles at each step, and thirty steps ended the process.
+  it twice doubles at each step, and thirty steps ended the process. Until
+  [#1781](https://github.com/dialog-db/dialog-db/issues/1781) such a value can
+  still take 2 GB of memory natively, and 1 GB in a browser, while it is built.
 - 128 composites nested in one another. A rule on a cycle that went on past it
   answered the first 128 and reported nothing.
 
