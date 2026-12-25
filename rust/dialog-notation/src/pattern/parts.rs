@@ -21,6 +21,9 @@ use dialog_query::{
     ListPattern, MapPattern, Pattern, SetPart, SetPattern, SetPatternError, Term, Unordered, Why,
 };
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::{dots, field_name, rank, rest_of, unsaid};
 use crate::syntax::Syntax;
 use dialog_corpus::Value;
@@ -112,9 +115,12 @@ thread_local! {
     /// its members as written, found by the number of those members
     /// ([`numbered`]) and told from another of the same number by the
     /// members themselves. A pattern [`ordered`] refuses is not kept.
-    static ORDERS: std::cell::RefCell<std::collections::HashMap<u64, Vec<(Vec<Syntax>, Vec<usize>)>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static ORDERS: RefCell<HashMap<u64, Vec<Kept>>> = RefCell::new(HashMap::new());
 }
+
+/// A set pattern whose order is kept: its members as written, and the
+/// place of each part among them in the order a member is put.
+type Kept = (Vec<Syntax>, Vec<usize>);
 
 /// A number two lists of the same members have the same.
 fn numbered(wanted: &[&Syntax]) -> u64 {
