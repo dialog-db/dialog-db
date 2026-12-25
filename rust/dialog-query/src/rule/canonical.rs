@@ -58,6 +58,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -128,28 +129,27 @@ pub struct Identity {
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
     /// for nearly every rule.
     pub needs: Vec<String>,
-    /// What an inductive rule is called and the attribute that triggers
-    /// it, where its writer says ([`Label`]): part of what it is, so two
-    /// effects of one body under two names are two rules.
+    /// The attribute that triggers an inductive rule, where its writer
+    /// says ([`Label`]): part of what it is, so one body fired by two
+    /// attributes is two rules.
     pub label: Label,
 }
 
-/// What an inductive rule written as an effect is called, `name`, and
-/// the attribute it fires on, `trigger`: what a writer finds it by to
-/// revoke it. Each is a relation's name, `domain/name`; neither is set
-/// for a rule written without them, whose identity is what it was.
+/// The attribute an inductive rule written as an effect fires on,
+/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
+/// to revoke it. It is not set for a rule written without one, whose
+/// identity is what it was. What an effect is called is no part of it: a
+/// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The rule's name.
-    pub name: Option<String>,
     /// The attribute the rule fires on, by its identifier.
     pub trigger: Option<String>,
 }
 
 impl Label {
-    /// Whether the rule is written with neither.
+    /// Whether the rule is written with no trigger.
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && self.trigger.is_none()
+        self.trigger.is_none()
     }
 }
 
@@ -191,6 +191,47 @@ struct Rule<'a> {
 /// deferred, so such a rule is refused as every other is.
 pub(crate) fn reserved(conclusion: &ConceptDescriptor) -> Result<(), TypeError> {
     match conclusion.with().keys().find(|name| *name == "this") {
+        Some(field) => Err(TypeError::ReservedField {
+            field: field.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a premise applying a concept, or one whose field conforms to
+/// one at any depth, with a field that has the name of another of its
+/// parameters: `this`, its entity, or the key of a collection field beside
+/// it. Both are bound under one name, so the premise joins the two, and a
+/// stored body, which names a field by its place, has no way to say so: it
+/// would answer otherwise once read back. Of several, the one named is the
+/// least.
+pub(crate) fn reserved_in_premises(premises: &[Premise]) -> Result<(), TypeError> {
+    fn collect<'c>(concept: &'c ConceptDescriptor, found: &mut BTreeSet<&'c str>) {
+        for (name, field) in concept.with().iter() {
+            if name == "this" {
+                found.insert(name);
+            }
+            if let The::Collection { .. } = field.the() {
+                let key = concept
+                    .with()
+                    .keys()
+                    .find(|other| The::is_key_operand(other, name));
+                found.extend(key);
+            }
+            if let Some(target) = field.conforms() {
+                collect(target, found);
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    for premise in premises {
+        if let Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) = premise
+        {
+            collect(&query.predicate, &mut found);
+        }
+    }
+    match found.pop_first() {
         Some(field) => Err(TypeError::ReservedField {
             field: field.to_string(),
         }),
@@ -297,7 +338,7 @@ pub(crate) fn canonicalize(
     // slots only their variables tell apart, which most rules have not.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -305,7 +346,7 @@ pub(crate) fn canonicalize(
         }
     }
     let premises = unnamed.as_slice();
-    let plain = conclusion.without_descriptions();
+    let plain = unsaid_concept(conclusion)?;
     let conclusion = &plain;
 
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
@@ -570,7 +611,7 @@ fn respell(
     // slots only their variables tell apart.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -2198,8 +2239,7 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
         return Ok(false);
     }
     let plain = Rename::new();
-    Ok(unnamed(&without_descriptions(one), &plain)?.0
-        == unnamed(&without_descriptions(other), &plain)?.0)
+    Ok(unnamed(&unsaid(one)?, &plain)?.0 == unnamed(&unsaid(other)?, &plain)?.0)
 }
 
 /// A digest two premises [`same_premise`] finds one always share: the
@@ -2412,6 +2452,9 @@ pub(crate) fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError
 /// of spellings is one rule, and once every slot is one of its own and
 /// every bound layer one slot, no field's name and no slot's says
 /// anything, so none can order anything.
+///
+/// A concept a field's value conforms to is read as a premise that binds
+/// nothing, so its layers are read the same way, at any depth.
 fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     fn query(premise: &Premise) -> Option<&ConceptQuery> {
         match premise {
@@ -2465,7 +2508,20 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             .enumerate()
             .any(|(at, one)| bindings[at + 1..].contains(one))
     }
-    if !premises.iter().filter_map(query).any(joins) {
+    /// Whether a concept a field of `concept` conforms to, or one below it,
+    /// has a slot that [`joins`].
+    fn conforms_joined(concept: &ConceptDescriptor) -> bool {
+        concept
+            .with()
+            .iter()
+            .filter_map(|(_, field)| field.conforms())
+            .any(|target| joins(&read_alone(target)) || conforms_joined(target))
+    }
+    if !premises
+        .iter()
+        .filter_map(query)
+        .any(|query| joins(query) || conforms_joined(&query.predicate))
+    {
         return Ok(None);
     }
     // Names no author's parameter has, each tried until free.
@@ -2479,9 +2535,22 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     };
     let mut unjoined = Vec::with_capacity(premises.len());
     for premise in premises {
-        let Some(query) = query(premise).filter(|query| joins(query)) else {
+        let Some(query) =
+            query(premise).filter(|query| joins(query) || conforms_joined(&query.predicate))
+        else {
             unjoined.push(premise.clone());
             continue;
+        };
+        let conformed;
+        let query = match conforms_joined(&query.predicate) {
+            false => query,
+            true => {
+                conformed = ConceptQuery {
+                    predicate: conforming_unjoined(&query.predicate)?,
+                    terms: query.terms.clone(),
+                };
+                &conformed
+            }
         };
         let free = |name: &str| query.terms.contains(name) || parameter(query, name);
         let mut terms = query.terms.clone();
@@ -2540,6 +2609,36 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         });
     }
     Ok(Some(unjoined))
+}
+
+/// `concept` as it is read where a field's value conforms to it: by its
+/// entity alone, so as a premise that binds nothing.
+fn read_alone(concept: &ConceptDescriptor) -> ConceptQuery {
+    ConceptQuery {
+        predicate: concept.clone(),
+        terms: Parameters::new(),
+    }
+}
+
+/// `concept` with each concept a field of it conforms to read as
+/// [`unjoined`] reads a premise.
+fn conforming_unjoined(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+    let fields = concept
+        .with()
+        .iter()
+        .map(|(name, field)| {
+            let Some(target) = field.conforms() else {
+                return Ok((name.to_string(), field.clone()));
+            };
+            let read = Premise::Assert(Proposition::Concept(read_alone(target)));
+            let target = match unjoined(&[read])?.as_deref() {
+                Some([Premise::Assert(Proposition::Concept(query))]) => query.predicate.clone(),
+                _ => target.clone(),
+            };
+            Ok((name.to_string(), field.conforming_as(target)))
+        })
+        .collect::<Result<Vec<_>, TypeError>>()?;
+    ConceptDescriptor::try_from(fields)
 }
 
 /// The layer a slot bound to `pattern` reads in, when the pattern is a
@@ -2893,21 +2992,61 @@ fn tied(classes: Rename) -> Option<Rename> {
     (distinct.len() < classes.len()).then_some(classes)
 }
 
-/// A premise with its concepts' descriptions dropped.
-fn without_descriptions(premise: &Premise) -> Premise {
-    let strip = |query: &ConceptQuery| ConceptQuery {
-        predicate: query.predicate.without_descriptions(),
-        terms: query.terms.clone(),
+/// A premise with what is no part of any identity dropped from its
+/// concepts: descriptions, and the names of the concepts their fields
+/// conform to (see [`unsaid_concept`]).
+fn unsaid(premise: &Premise) -> Result<Premise, TypeError> {
+    let strip = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
+        Ok(ConceptQuery {
+            predicate: unsaid_concept(&query.predicate)?,
+            terms: query.terms.clone(),
+        })
     };
-    match premise {
+    Ok(match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            Premise::Assert(Proposition::Concept(strip(query)))
+            Premise::Assert(Proposition::Concept(strip(query)?))
         }
         Premise::Unless(Negation(Proposition::Concept(query))) => {
-            Premise::Unless(Negation(Proposition::Concept(strip(query))))
+            Premise::Unless(Negation(Proposition::Concept(strip(query)?)))
         }
         other => other.clone(),
+    })
+}
+
+/// `concept` without descriptions, each concept a field of it conforms to
+/// spelled by what it reads.
+///
+/// Such a concept is read by its entity alone, so nothing outside it names
+/// its fields or the slots of its variable layers, and what it calls them
+/// says nothing. Left in, the names would reach the labelling, which reads
+/// a premise's encoding, and number the variables of one rule two ways.
+fn unsaid_concept(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+    fn spelled(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+        if concept
+            .with()
+            .iter()
+            .all(|(_, field)| field.conforms().is_none())
+        {
+            return Ok(concept.clone());
+        }
+        let fields = concept
+            .with()
+            .iter()
+            .map(|(name, field)| {
+                let field = match field.conforms() {
+                    None => field.clone(),
+                    Some(target) => {
+                        let (read, _) =
+                            rekey(&read_alone(&spelled(target)?), &Term::clone, &Rename::new())?;
+                        field.conforming_as(read.predicate)
+                    }
+                };
+                Ok((name.to_string(), field))
+            })
+            .collect::<Result<Vec<_>, TypeError>>()?;
+        ConceptDescriptor::try_from(fields)
     }
+    spelled(&concept.without_descriptions())
 }
 
 /// A premise's encoding: its polarity, then its proposition. `None`
@@ -3345,6 +3484,49 @@ mod tests {
             ),
             "{compiled:?}"
         );
+    }
+
+    /// A field a premise's concept, or a concept one conforms to, names as
+    /// it names its entity or a collection field's key is refused: the rule
+    /// joined the two, and its stored body did not, so it answered
+    /// otherwise once read back.
+    #[dialog_common::test]
+    fn it_refuses_a_premise_field_named_as_another_parameter() {
+        let entries = json!({ "the": { "domain": "doc.part", "keyed": "dictionary" },
+            "as": "entity:" });
+        let title = json!({ "the": "doc/title", "as": "text:" });
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let compile = |with: serde_json::Value, conformed: bool| {
+            let (with, field) = match conformed {
+                false => (with, "parts"),
+                true => (
+                    json!({ "parts": { "the": "doc/owner", "as": "entity:",
+                        "conforms": { "with": with } } }),
+                    "parts",
+                ),
+            };
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [{ "assert": { "with": with },
+                    "where": { "this": var("this"), field: var("friend") } }],
+            }))
+            .expect("descriptor parses");
+            descriptor.compile()
+        };
+        for conformed in [false, true] {
+            for named in ["this", "parts/key"] {
+                let refused = compile(json!({ "parts": entries, named: title }), conformed);
+                assert!(
+                    matches!(&refused, Err(TypeError::ReservedField { field }) if field == named),
+                    "{named}, conformed {conformed}: {refused:?}"
+                );
+            }
+            // The key of no collection field beside it is a name like any other.
+            for named in ["title", "other/key"] {
+                compile(json!({ "parts": entries, named: title }), conformed)
+                    .unwrap_or_else(|error| panic!("{named}, conformed {conformed}: {error}"));
+            }
+        }
     }
 
     /// Calling a local `x` or `a` does not make another rule.
