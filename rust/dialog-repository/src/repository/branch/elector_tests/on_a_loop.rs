@@ -16,6 +16,22 @@ fn back() -> Result<DeductiveRule> {
     )
 }
 
+/// [`shown`], reading what is elected by an attribute premise under
+/// cardinality one: a read that only passes the value along.
+fn passed() -> Result<DeductiveRule> {
+    rule(
+        json!({
+            "attribute": { "the": SHOWN, "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("r")
+        }),
+        vec![json!({
+            "assert": { "the": { "symbol:": LATEST }, "cardinality": "one" },
+            "where": { "of": variable("p"), "is": variable("r") }
+        })],
+    )
+}
+
 /// `(?p :app/shown {:at ?t})` for each `p/dflt`, unless that is the record
 /// elected: a reader that tests for what is elected.
 fn unless() -> Result<DeductiveRule> {
@@ -108,7 +124,11 @@ async fn refusing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         let name = format!("b{branches}");
         repo.branch(name.as_str()).open().perform(session).await
     };
-    for (kind, reader) in [("reads", shown()?), ("tests", unless()?)] {
+    for (kind, reader) in [
+        ("reads", shown()?),
+        ("passes", passed()?),
+        ("tests", unless()?),
+    ] {
         let elector = greatest()?;
         let rules = [elector.clone(), reader.clone(), back()?];
         let last = rules.iter().map(DeductiveRule::this).max();
@@ -137,19 +157,16 @@ async fn refusing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             together(&fresh().await?, session, &rules).await?;
         }
     }
-    let branch = fresh().await?;
-    write(&branch, session, &FACTS).await?;
-    together(
-        &branch,
-        session,
-        &[latest("e/at", None)?, shown()?, back()?],
-    )
-    .await?;
-    assert_eq!(
-        set_aside(&branch, session).await?,
-        0,
-        "a loop that elects nothing"
-    );
+    for reader in [shown()?, passed()?] {
+        let branch = fresh().await?;
+        write(&branch, session, &FACTS).await?;
+        together(&branch, session, &[latest("e/at", None)?, reader, back()?]).await?;
+        assert_eq!(
+            set_aside(&branch, session).await?,
+            0,
+            "a loop that elects nothing"
+        );
+    }
     Ok(())
 }
 
@@ -158,13 +175,21 @@ async fn refusing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 /// beside goes on: a rule apart lands, and so does one of the loop written
 /// again. One more on the loop is refused, and lands once the elector is
 /// retracted.
-async fn meeting_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+///
+/// Whether `reader` reads what is elected through a concept or by an
+/// attribute premise: a commit is refused for the relation the loop elects,
+/// but the rule set aside is found by how each read is judged.
+async fn meeting<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    reader: DeductiveRule,
+) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let mine = repo.branch("mine").open().perform(session).await?;
     let theirs = repo.branch("theirs").open().perform(session).await?;
     write(&mine, session, &FACTS).await?;
     write(&theirs, session, &FACTS).await?;
-    together(&mine, session, &[greatest()?, shown()?]).await?;
+    together(&mine, session, &[greatest()?, reader.clone()]).await?;
     together(&theirs, session, &[back()?]).await?;
     pull(&mine, &theirs, session).await?;
     pull(&theirs, &mine, session).await?;
@@ -181,7 +206,7 @@ async fn meeting_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         vec![each("p/lo", "t")],
     )?;
     together(&mine, session, &[apart]).await?;
-    together(&mine, session, &[greatest()?, shown()?, back()?]).await?;
+    together(&mine, session, &[greatest()?, reader.clone(), back()?]).await?;
     let more = rule(
         json!({
             "attribute": { "the": SHOWN, "cardinality": "one" },
@@ -202,6 +227,13 @@ async fn meeting_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .perform(session)
         .await?;
     assert_eq!(set_aside(&mine, session).await?, 0);
+    Ok(())
+}
+
+async fn meeting_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for reader in [shown()?, passed()?] {
+        meeting(session, peer, reader).await?;
+    }
     Ok(())
 }
 
