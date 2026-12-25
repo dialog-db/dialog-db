@@ -630,26 +630,10 @@ impl DeductiveRule {
             return Ok(None);
         }
 
-        let mut unpaired: Vec<(&str, &ConceptFieldDescriptor)> =
-            self.conclusion().with().iter().collect();
-        let mut map = Rename::new();
-        for (name, field) in target.with().iter() {
-            let Some(index) = unpaired.iter().position(|(_, mine)| {
-                same_attribute(mine, field) && mine.is_optional() == field.is_optional()
-            }) else {
-                return Ok(None);
-            };
-            let (mine, _) = unpaired.remove(index);
-            if mine != name {
-                map.insert(mine.to_string(), name.to_string());
-                if matches!(field.the(), The::Collection { .. }) {
-                    map.insert(The::key_operand(mine), The::key_operand(name));
-                }
-            }
-        }
-        if !unpaired.is_empty() || map.is_empty() {
+        let Some(mut map) = names_onto(self.conclusion(), target).filter(|map| !map.is_empty())
+        else {
             return Ok(None);
-        }
+        };
         let premises = &self.analysis.premises;
         let taken = variables(premises);
         let targets: BTreeSet<&String> = map.values().collect();
@@ -1671,6 +1655,30 @@ fn split(premises: &[Premise]) -> (Vec<Proposition>, Vec<Proposition>) {
         }
     }
     (when, unless)
+}
+
+/// What each operand of `own` whose name differs is called in `target`,
+/// their fields paired one to one by attribute; `None` where they do not
+/// pair so.
+pub(crate) fn names_onto(
+    own: &ConceptDescriptor,
+    target: &ConceptDescriptor,
+) -> Option<rename::Rename> {
+    let mut unpaired: Vec<(&str, &ConceptFieldDescriptor)> = own.with().iter().collect();
+    let mut names = rename::Rename::new();
+    for (name, field) in target.with().iter() {
+        let index = unpaired.iter().position(|(_, mine)| {
+            same_attribute(mine, field) && mine.is_optional() == field.is_optional()
+        })?;
+        let (mine, _) = unpaired.remove(index);
+        if mine != name {
+            names.insert(mine.to_string(), name.to_string());
+            if matches!(field.the(), The::Collection { .. }) {
+                names.insert(The::key_operand(mine), The::key_operand(name));
+            }
+        }
+    }
+    unpaired.is_empty().then_some(names)
 }
 
 /// Whether two fields are the same attribute: the same relation,

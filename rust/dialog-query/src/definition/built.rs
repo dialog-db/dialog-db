@@ -1,0 +1,1093 @@
+//! A rule built in Rust to a [`Definition`].
+//!
+//! The premises are taken as their author wrote them, not as the analysis
+//! leaves them. Two things are said another way than they were written:
+//!
+//! - A premise over a concept is the facts it reads: one for each required
+//!   field, whether the premise binds it or not, one for each optional field
+//!   it binds, and those of the concept a field's value conforms to.
+//! - A type a fact already gives a variable is not said of it again. In Rust
+//!   a variable carries its type wherever it stands.
+//! - The type of a part of a list is a premise beside it, since what stands
+//!   in a list is data. Of a write too: the engine builds what a write holds
+//!   by a premise of the body.
+//!
+//! What a rule says that the grammar does not have is refused, by a
+//! [`BuildError`] that names the premise or the write.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::error::{BuildError, Unsayable, shown};
+use super::{
+    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
+    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+};
+use crate::Aggregator;
+use crate::attribute::{self, Keyed, The as Read, layer};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
+use crate::constraint::Constraint as EngineConstraint;
+use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::notation::fold::is_fold;
+use crate::pattern::Pattern;
+use crate::proposition::Proposition;
+use crate::proposition::shaped::{Selected, Shaped};
+use crate::reduce::ReduceEntry;
+use crate::rule::deductive::rename;
+use crate::rule::write::{Polarity, Write as EngineWrite, Writes};
+use crate::rule::{DeductiveRule, InductiveRule};
+use crate::schema::Schema;
+use crate::selective::{Ranking, Selective};
+use crate::type_system::{Primitive, Type as EngineType};
+use crate::types::{Any, Typed};
+use crate::{Cardinality, Parameters, Premise as EnginePremise, Term as EngineTerm};
+use dialog_corpus::Relation;
+
+type Said<T> = Result<T, Unsayable>;
+
+/// The formula `coalesce` is, which the engine holds as a constraint.
+const COALESCE: &str = "coalesce";
+/// The cell a formula answers in, where it has one of the name.
+const IS: &str = "is";
+
+impl TryFrom<&DeductiveRule> for Definition {
+    type Error = BuildError;
+
+    /// The definition `rule` is, as it was written.
+    fn try_from(rule: &DeductiveRule) -> Result<Self, BuildError> {
+        let analysis = rule.analysis();
+        let authored = analysis.authored.as_deref();
+        let premises = authored.map_or(&analysis.premises, |authored| &authored.premises);
+        let folds = authored.map_or(&analysis.reduce, |authored| &authored.reduce);
+        let written = authored
+            .and_then(|authored| authored.writes.as_deref())
+            .or(rule.writes());
+        let concluded;
+        let (writes, folds) = match written {
+            Some(writes) => (writes, [].as_slice()),
+            None => {
+                concluded = Writes::of_concept(rule.conclusion(), Polarity::Assert);
+                (&concluded, folds.as_slice())
+            }
+        };
+        let mut body = Body::new(premises, writes);
+        let mut when = body.members(premises)?;
+        needing(rule.needs(), &when)?;
+        let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
+            Layer::Unsaid => Ok(layer),
+            _ => Err(Unsayable::LayeredConclusion),
+        })?;
+        Ok(Definition::Deduce(Deduce { when, assert }))
+    }
+}
+
+impl TryFrom<&InductiveRule> for Definition {
+    type Error = BuildError;
+
+    /// The definition `rule` is, as it was written. The name an effect is
+    /// found by is not part of it.
+    fn try_from(rule: &InductiveRule) -> Result<Self, BuildError> {
+        let analysis = rule.analysis();
+        let authored = analysis.authored.as_deref();
+        let premises = authored.map_or(&analysis.premises, |authored| &authored.premises);
+        let writes = authored
+            .and_then(|authored| authored.writes.as_deref())
+            .unwrap_or(rule.writes());
+        let mut body = Body::new(premises, writes);
+        let mut when = body.members(premises)?;
+        needing(rule.needs(), &when)?;
+        // A write that names no layer lands where `:memory` does.
+        let stored = |layer| {
+            Ok(match layer {
+                Layer::Unsaid => Layer::Named(dialog_corpus::memory_layer()),
+                layer => layer,
+            })
+        };
+        let assert = body.writes(&mut when, &writes.assert, &[], stored)?;
+        let retract = body.writes(&mut when, &writes.retract, &[], stored)?;
+        let on = rule
+            .label()
+            .trigger
+            .as_deref()
+            .map(|trigger| {
+                trigger
+                    .parse::<Relation>()
+                    .map_err(|_| BuildError::Rule(Unsayable::Trigger(trigger.to_string())))
+            })
+            .transpose()?;
+        Ok(Definition::Induce(Induce {
+            when,
+            assert,
+            retract,
+            on,
+        }))
+    }
+}
+
+/// Refuses a rule that needs another to derive what no part of its form says.
+/// A fold's relation is derived by the rule its name is made of and by no
+/// other, so to read it is to need it.
+fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
+    let reads = |need: &str| {
+        when.iter().any(|member| {
+            let (Member::Holds(premise) | Member::Unless(premise)) = member;
+            matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
+                if the.to_string() == need)
+        })
+    };
+    let unsaid = needs
+        .iter()
+        .filter(|need| !(is_fold(need.as_str()) && reads(need.as_str())));
+    match unsaid.cloned().collect::<Vec<_>>().as_slice() {
+        [] => Ok(()),
+        unsaid => Err(BuildError::Rule(Unsayable::Needs(unsaid.join(", ")))),
+    }
+}
+
+/// What is known of a rule while its parts are read.
+struct Body {
+    /// Every variable the rule names, and each made for it here.
+    taken: BTreeSet<String>,
+    /// The types the facts that must hold give their variables.
+    given: BTreeMap<String, Kind>,
+    /// The patterns the compile took out of a premise over a concept, each by
+    /// the variable it put there ([`parted`]).
+    parted: BTreeMap<String, Pattern>,
+}
+
+impl Body {
+    fn new(premises: &[EnginePremise], writes: &Writes) -> Self {
+        let mut taken = rename::variables(premises);
+        taken.extend(writes.variables());
+        Body {
+            taken,
+            given: BTreeMap::new(),
+            parted: parted(premises),
+        }
+    }
+
+    /// A variable nothing else in the rule names.
+    fn fresh(&mut self, base: &str) -> Term {
+        let name = rename::fresh_name(base, &self.taken, &rename::Rename::new());
+        self.taken.insert(name.clone());
+        Term::Variable { name, kind: None }
+    }
+
+    /// `:when`: each member once, in the order the premises are written.
+    fn members(&mut self, premises: &[EnginePremise]) -> Result<Vec<Member>, BuildError> {
+        let mut members = Vec::new();
+        // The premise each member is of.
+        let mut of = Vec::new();
+        for premise in premises {
+            if whole(premise).is_some_and(|(name, _)| self.parted.contains_key(name)) {
+                continue;
+            }
+            let refused = |why| BuildError::Premise {
+                premise: premise.to_string(),
+                why,
+            };
+            let read = match premise {
+                EnginePremise::Assert(proposition) => self
+                    .premises(proposition)
+                    .map_err(refused)?
+                    .into_iter()
+                    .map(Member::Holds)
+                    .collect(),
+                EnginePremise::Unless(negation) => {
+                    let mut read = Vec::new();
+                    for premise in self.premises(&negation.0).map_err(refused)? {
+                        if !read.contains(&premise) {
+                            read.push(premise);
+                        }
+                    }
+                    if read.len() > 1 {
+                        return Err(refused(Unsayable::Together(relations(&read))));
+                    }
+                    read.into_iter().map(Member::Unless).collect::<Vec<_>>()
+                }
+            };
+            members.extend(read);
+            of.resize(members.len(), premise);
+        }
+        for member in &members {
+            if let Member::Holds(Premise::Fact(fact)) = member {
+                each_term(&fact.is, &mut |term| {
+                    if let Term::Variable {
+                        name,
+                        kind: Some(kind),
+                    } = term
+                    {
+                        self.given
+                            .entry(name.clone())
+                            .or_insert_with(|| kind.clone());
+                    }
+                });
+            }
+        }
+        let mut beside = Vec::new();
+        for room in [true, false] {
+            for (member, premise) in members.iter_mut().zip(&of) {
+                let held = match member {
+                    Member::Unless(_) if room => continue,
+                    Member::Holds(held) | Member::Unless(held) => held,
+                };
+                shapes(held)
+                    .into_iter()
+                    .try_for_each(|shape| self.lift(shape, room, &mut beside))
+                    .map_err(|why| BuildError::Premise {
+                        premise: premise.to_string(),
+                        why,
+                    })?;
+            }
+        }
+        members.extend(self.said_beside(beside));
+        let mut once: Vec<Member> = Vec::with_capacity(members.len());
+        for mut member in members {
+            let (Member::Holds(premise) | Member::Unless(premise)) = &mut member;
+            match premise {
+                Premise::Formula(formula) => {
+                    self.settle(&mut formula.input);
+                    self.settle(&mut formula.output);
+                }
+                Premise::Constraint(constraint) => {
+                    self.settle(&mut constraint.left);
+                    self.settle(&mut constraint.right);
+                }
+                Premise::Fact(_) | Premise::Typed(_) => {}
+            }
+            if !once.contains(&member) {
+                once.push(member);
+            }
+        }
+        Ok(once)
+    }
+
+    /// Whether a fact gives the variable of `typed` its type.
+    fn gives(&self, typed: &Term) -> bool {
+        matches!(typed, Term::Variable { name, kind }
+            if kind.is_some() && self.given.get(name.as_str()) == kind.as_ref())
+    }
+
+    /// The premises that say `types`, but of what a fact gives its type.
+    fn said_beside(&self, types: Vec<Term>) -> Vec<Member> {
+        let types = types.into_iter().filter(|typed| !self.gives(typed));
+        types
+            .map(|typed| Member::Holds(Premise::Typed(typed)))
+            .collect()
+    }
+
+    /// Take the types off the parts of each list in `shape`, into `types`,
+    /// each with the variable it is of. A blank gets a name for it. This is
+    /// done twice: with `room` for a premise beside, of all but what may be
+    /// absent, and then with none, of the rest, whose variables have to have
+    /// their types already.
+    fn lift(&mut self, shape: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+        match shape {
+            Shape::Term(_) => Ok(()),
+            Shape::Optional(_) if room => Ok(()),
+            Shape::Optional(held) => self.lift(held, room, types),
+            Shape::Record { entries, .. } => entries
+                .iter_mut()
+                .try_for_each(|(_, held)| self.lift(held, room, types)),
+            Shape::Tuple(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift(held, room, types)),
+            Shape::List(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, types)),
+        }
+    }
+
+    /// [`lift`](Self::lift), of a part of a list.
+    fn lift_part(&mut self, part: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+        match part {
+            Shape::Term(Term::Constant(value)) if word::holds_mark(value) => {
+                Err(Unsayable::PartOfList(shown(value)))
+            }
+            Shape::Term(Term::Constant(_)) => Ok(()),
+            Shape::Term(term) => {
+                let typed = term.clone();
+                let (Term::Variable {
+                    kind: Some(kind), ..
+                }
+                | Term::Blank { kind: Some(kind) }) = &typed
+                else {
+                    return Ok(());
+                };
+                if !room && !self.gives(&typed) && !types.contains(&typed) {
+                    return Err(Unsayable::TypeInList(write::spelled(&typed)));
+                }
+                *term = match untyped_term(typed.clone()) {
+                    Term::Blank { .. } => self.fresh("item"),
+                    term => term,
+                };
+                if room && let Term::Variable { name, .. } = term {
+                    let typed = Term::Variable {
+                        name: name.clone(),
+                        kind: Some(kind.clone()),
+                    };
+                    if !types.contains(&typed) {
+                        types.push(typed);
+                    }
+                }
+                Ok(())
+            }
+            Shape::Optional(_) => Err(Unsayable::PartOfList("what may be absent".into())),
+            Shape::Record { entries, .. } => entries
+                .iter_mut()
+                .try_for_each(|(_, held)| self.lift_part(held, room, types)),
+            Shape::Tuple(items) | Shape::List(items) => items
+                .first
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, types)),
+        }
+    }
+
+    /// Take off each type in `shape` that a fact gives its variable.
+    fn settle(&self, shape: &mut Shape) {
+        each_term_mut(shape, &mut |term| {
+            if let Term::Variable { name, kind } = term
+                && kind.is_some()
+                && self.given.get(name.as_str()) == kind.as_ref()
+            {
+                *kind = None;
+            }
+        });
+    }
+
+    fn premises(&mut self, proposition: &Proposition) -> Said<Vec<Premise>> {
+        let fact = |fact| Ok(vec![Premise::Fact(fact)]);
+        match proposition {
+            Proposition::Concept(query) => self.concept(query),
+            Proposition::Attribute(query) => {
+                caused(query.cause())?;
+                fact(Fact {
+                    layer: read_layer(query.layer())?,
+                    pick: pick(query.cardinality(), query.ranking())?,
+                    the: relation(query.the())?,
+                    of: bare(query.of())?,
+                    is: value(query.is())?,
+                    deduced: deduced(query.deduced())?,
+                })
+            }
+            Proposition::OptionalAttribute(query) => {
+                let query = query.query();
+                caused(query.cause())?;
+                fact(Fact {
+                    layer: read_layer(query.layer())?,
+                    pick: pick(query.cardinality(), query.ranking())?,
+                    the: relation(query.the())?,
+                    of: bare(query.of())?,
+                    is: optional(value(query.is())?),
+                    deduced: deduced(query.deduced())?,
+                })
+            }
+            Proposition::Shaped(shaped) => match shaped.as_ref() {
+                Shaped::Read(read) => {
+                    caused(&read.cause)?;
+                    let the = match &read.the {
+                        Selected::Relation(the) => relation(the)?,
+                        Selected::Collection(the) => entry(the, read.key.as_ref())?,
+                    };
+                    let is = shape(&read.is)?;
+                    fact(Fact {
+                        layer: read_layer(&read.layer)?,
+                        pick: pick(read.cardinality, read.pick.as_ref())?,
+                        the,
+                        of: bare(&read.of)?,
+                        is: match read.optional {
+                            true => optional(is),
+                            false => is,
+                        },
+                        deduced: deduced(&read.deduced)?,
+                    })
+                }
+                Shaped::Formula(cells) => formula(
+                    cells.formula().name(),
+                    &cells.formula().schema(),
+                    &shaped.parameters(),
+                ),
+            },
+            Proposition::Formula(query) => {
+                formula(query.name(), &query.schema(), &query.parameters())
+            }
+            Proposition::Resolver(query) => {
+                let parameters = query.parameters();
+                let mut output = Vec::new();
+                let mut input = Vec::new();
+                for (cell, _) in parameters.iter() {
+                    let shape = shape(&parameters.pattern(cell).unwrap_or_else(blank))?;
+                    match query.schema().get(cell) {
+                        Some(field) if field.requirement().is_required() => &mut input,
+                        _ => &mut output,
+                    }
+                    .push((Value::String(cell.clone()), untyped(shape)));
+                }
+                Ok(vec![Premise::Formula(Formula {
+                    input: record(input),
+                    name: query.name().to_string(),
+                    output: given(output),
+                })])
+            }
+            Proposition::Constraint(constraint) => constrained(constraint).map(|held| vec![held]),
+        }
+    }
+
+    /// The facts a premise over a concept reads.
+    fn concept(&mut self, query: &ConceptQuery) -> Said<Vec<Premise>> {
+        let query = query.clone().conformed();
+        let concept = &query.predicate;
+        let bound = |name: &str| {
+            query
+                .terms
+                .pattern(name)
+                .filter(|held| !matches!(held, Pattern::Term(term) if term.is_blank()))
+        };
+        let read: Vec<(&str, &ConceptFieldDescriptor)> = concept
+            .with()
+            .iter()
+            .filter(|(name, field)| {
+                !field.is_optional()
+                    || bound(name).is_some()
+                    || bound(&Read::key_operand(name)).is_some()
+            })
+            .collect();
+        // What the facts are of is one entity, so it needs a name where the
+        // premise gives it none.
+        let of = match query.terms.get("this") {
+            Some(this) if !this.is_blank() => bare(this)?,
+            _ if read.len() == 1 && read[0].1.conforms().is_none() => Term::Blank { kind: None },
+            _ => self.fresh("this"),
+        };
+        let mut facts = Vec::new();
+        for (name, field) in read {
+            let mut is = match query.terms.pattern(name) {
+                Some(Pattern::Term(EngineTerm::Variable {
+                    name: Some(whole), ..
+                })) if self.parted.contains_key(whole.as_ref() as &str) => {
+                    shape(&self.parted[whole.as_ref() as &str])?
+                }
+                Some(held) => shape(&held)?,
+                None => Shape::Term(Term::Blank { kind: None }),
+            };
+            if let Shape::Optional(_) = is
+                && !field.is_optional()
+            {
+                return Err(Unsayable::MayBeAbsent(name.to_string()));
+            }
+            if let Some(target) = field.conforms() {
+                let of = match &is {
+                    Shape::Term(Term::Blank { .. }) => {
+                        let named = self.fresh(name);
+                        is = Shape::Term(named.clone());
+                        named
+                    }
+                    Shape::Term(term) => untyped_term(term.clone()),
+                    _ => return Err(Unsayable::ShapedEntity(name.to_string())),
+                };
+                self.conforming(&of, target, &mut facts)?;
+            }
+            match typed_as(&mut is, field.content_type())? {
+                None => {}
+                Some(other @ Term::Variable { .. }) => facts.push(Premise::Typed(other)),
+                Some(_) => return Err(Unsayable::TwoTypes(name.to_string())),
+            }
+            let key = query.terms.get(&Read::key_operand(name));
+            facts.push(Premise::Fact(Fact {
+                layer: match field.descriptor().layer() {
+                    None => Layer::Unsaid,
+                    Some(EngineTerm::Variable {
+                        name: Some(slot), ..
+                    }) => match query.terms.get(slot) {
+                        Some(held) if !held.is_blank() => entity_layer(held)?,
+                        _ => return Err(Unsayable::EveryLayer),
+                    },
+                    Some(layer) => read_layer(layer)?,
+                },
+                pick: pick(field.cardinality(), field.ranking().as_ref())?,
+                the: entry(field.the(), key)?,
+                of: of.clone(),
+                is: match field.is_optional() {
+                    true => optional(is),
+                    false => is,
+                },
+                deduced: None,
+            }));
+        }
+        Ok(facts)
+    }
+
+    /// The facts that make `of` one of `concept`, its optional fields left
+    /// out: they are there or not.
+    fn conforming(
+        &mut self,
+        of: &Term,
+        concept: &ConceptDescriptor,
+        facts: &mut Vec<Premise>,
+    ) -> Said<()> {
+        let mut terms = Parameters::new();
+        terms.insert(
+            "this".to_string(),
+            match of {
+                Term::Variable { name, .. } => EngineTerm::var(name.as_str()),
+                Term::Blank { .. } => EngineTerm::blank(),
+                Term::Constant(value) => EngineTerm::Constant(value.clone()),
+            },
+        );
+        facts.extend(self.concept(&ConceptQuery {
+            predicate: concept.clone(),
+            terms,
+        })?);
+        Ok(())
+    }
+
+    /// The writes, each once. The types their lists say of a part are put in
+    /// `when`.
+    fn writes(
+        &mut self,
+        when: &mut Vec<Member>,
+        writes: &[EngineWrite],
+        folds: &[ReduceEntry],
+        layered: impl Fn(Layer) -> Said<Layer>,
+    ) -> Result<Vec<Write>, BuildError> {
+        let mut once: Vec<Write> = Vec::with_capacity(writes.len());
+        for write in writes {
+            let fold = folds.iter().find(
+                |fold| matches!(&write.is, Pattern::Term(is) if is.name() == Some(&fold.field)),
+            );
+            let mut types = Vec::new();
+            let write = self
+                .write(write, fold)
+                .and_then(|mut written| {
+                    if let Written::Each(is) = &mut written.is {
+                        self.lift(is, true, &mut types)?;
+                        self.lift(is, false, &mut types)?;
+                    }
+                    Ok(Write {
+                        layer: layered(written.layer)?,
+                        ..written
+                    })
+                })
+                .map_err(|why| BuildError::Write {
+                    the: write.the().to_string(),
+                    why,
+                })?;
+            for typed in self.said_beside(types) {
+                if !when.contains(&typed) {
+                    when.push(typed);
+                }
+            }
+            if !once.contains(&write) {
+                once.push(write);
+            }
+        }
+        Ok(once)
+    }
+
+    fn write(&self, write: &EngineWrite, reduced: Option<&ReduceEntry>) -> Said<Write> {
+        if let Some(elect) = &write.elect {
+            return Err(Unsayable::Elect(elect.apply.name().into()));
+        }
+        let is = match (&write.fold, reduced) {
+            (Some(fold), _) => {
+                let Pattern::Term(of) = &write.is else {
+                    return Err(Unsayable::Fold(fold.apply.to_string()));
+                };
+                Written::Fold(self.fold(fold.apply, of, fold.by.as_ref())?)
+            }
+            (None, Some(entry)) => {
+                Written::Fold(self.fold(entry.aggregator, &entry.input, entry.by.as_ref())?)
+            }
+            (None, None) => {
+                let mut is = shape(&write.is)?;
+                if !write.retracts_cell() {
+                    // A write is of the type of its relation, whatever the
+                    // variable carries: its value is one the body gives.
+                    typed_as(&mut is, write.attribute.content_type())?;
+                }
+                self.settle(&mut is);
+                Written::Each(match write.optional {
+                    true => optional(is),
+                    false => is,
+                })
+            }
+        };
+        Ok(Write {
+            layer: match write.layer() {
+                None => Layer::Unsaid,
+                Some(layer) => read_layer(layer)?,
+            },
+            pick: pick(write.attribute.cardinality(), None)?,
+            the: entry(write.the(), write.key.as_ref())?,
+            of: bare(&write.of)?,
+            is,
+        })
+    }
+
+    fn fold(
+        &self,
+        with: Aggregator,
+        of: &EngineTerm<Any>,
+        by: Option<&EngineTerm<Any>>,
+    ) -> Said<Fold> {
+        let refused = || Unsayable::Fold(with.to_string());
+        let named = |term| match bare(term)? {
+            term @ Term::Variable { .. } => Ok(term),
+            _ => Err(refused()),
+        };
+        let of = named(of)?;
+        Ok(match (with, by) {
+            (Aggregator::Count, _) => Fold::Count(of),
+            (Aggregator::Distinct, _) => Fold::Distinct(of),
+            (Aggregator::List, Some(by)) => Fold::List { of, by: named(by)? },
+            _ => return Err(refused()),
+        })
+    }
+}
+
+/// The variable and the pattern of an equality the compile wrote: it reads a
+/// premise over a concept that holds a pattern as one holding a variable, and
+/// sets that equal to the pattern beside it. The variable is named by the
+/// pattern, and numbered where the pattern holds a blank.
+fn whole(premise: &EnginePremise) -> Option<(&str, &Pattern)> {
+    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Equality(held))) = premise
+    else {
+        return None;
+    };
+    let name = held.this.as_term()?.name()?;
+    let written = held.is.is_composite().then(|| held.is.to_string())?;
+    let rest = name.strip_prefix(&written)?;
+    (rest.is_empty() || rest.starts_with('#')).then_some((name, &held.is))
+}
+
+/// The patterns taken out of the premises over a concept among `premises`.
+fn parted(premises: &[EnginePremise]) -> BTreeMap<String, Pattern> {
+    let read: BTreeSet<&str> = premises
+        .iter()
+        .filter_map(|premise| match premise {
+            EnginePremise::Assert(Proposition::Concept(query)) => Some(query.terms.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|(_, term)| term.name())
+        .collect();
+    premises
+        .iter()
+        .filter_map(whole)
+        .filter(|(name, _)| read.contains(name))
+        .map(|(name, pattern)| (name.to_string(), pattern.clone()))
+        .collect()
+}
+
+/// The relations `premises` read, for a message.
+fn relations(premises: &[Premise]) -> Vec<String> {
+    let read = premises.iter().filter_map(|premise| match premise {
+        Premise::Fact(fact) => Some(match &fact.the {
+            The::Relation(the) => the.to_string(),
+            The::Entry { domain, .. } => format!("{domain}/*"),
+        }),
+        _ => None,
+    });
+    read.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+fn blank() -> Pattern {
+    Pattern::Term(EngineTerm::blank())
+}
+
+fn record(entries: Vec<(Value, Shape)>) -> Shape {
+    Shape::Record {
+        entries,
+        rest: None,
+    }
+}
+
+fn optional(shape: Shape) -> Shape {
+    match shape {
+        Shape::Optional(_) => shape,
+        shape => Shape::Optional(Box::new(shape)),
+    }
+}
+
+/// The shapes `premise` holds.
+fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
+    match premise {
+        Premise::Fact(fact) => vec![&mut fact.is],
+        Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
+        Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
+        Premise::Typed(_) => Vec::new(),
+    }
+}
+
+/// The terms of `shape` that give a variable its type.
+fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
+    match shape {
+        Shape::Term(term) => see(term),
+        Shape::Record { entries, rest } => {
+            for (_, held) in entries {
+                each_term(held, see);
+            }
+            rest.iter().for_each(see);
+        }
+        Shape::Tuple(items) => {
+            for item in &items.first {
+                each_term(item, see);
+            }
+            items.rest.iter().for_each(see);
+        }
+        // A type in a list is said beside it ([`Body::lift`]).
+        Shape::List(_) => {}
+        // Absent where there is no value, so it gives its variable no type.
+        Shape::Optional(_) => {}
+    }
+}
+
+fn each_term_mut(shape: &mut Shape, change: &mut impl FnMut(&mut Term)) {
+    match shape {
+        Shape::Term(term) => change(term),
+        Shape::Record { entries, rest } => {
+            for (_, held) in entries {
+                each_term_mut(held, change);
+            }
+            rest.iter_mut().for_each(change);
+        }
+        Shape::Tuple(items) | Shape::List(items) => {
+            for item in &mut items.first {
+                each_term_mut(item, change);
+            }
+            items.rest.iter_mut().for_each(change);
+        }
+        Shape::Optional(held) => each_term_mut(held, change),
+    }
+}
+
+fn untyped_term(term: Term) -> Term {
+    match term {
+        Term::Variable { name, .. } => Term::Variable { name, kind: None },
+        Term::Blank { .. } => Term::Blank { kind: None },
+        constant => constant,
+    }
+}
+
+fn untyped(mut shape: Shape) -> Shape {
+    each_term_mut(&mut shape, &mut |term| {
+        if let Term::Variable { kind, .. } | Term::Blank { kind } = term {
+            *kind = None;
+        }
+    });
+    shape
+}
+
+/// What `kind` says of a term, where it says something, and whether it admits
+/// absence.
+fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
+    let Some(kind) = kind else {
+        return Ok((None, false));
+    };
+    let absent = kind.is_optional();
+    let unsaid = || Unsayable::Type(kind.to_string());
+    let held = kind.clone().required();
+    if held == EngineType::from(Primitive::ALL).required() {
+        return Ok((None, absent));
+    }
+    let Some(refined) = held.refinement() else {
+        let one = held.primitive_part().as_singleton();
+        let word = one.and_then(TypeWord::new).ok_or_else(unsaid)?;
+        return Ok((Some(Kind::Type(word)), absent));
+    };
+    if let Some(cases) = &refined.among {
+        let cases = Kind::Cases(cases.as_ref().clone());
+        return Ok((Some(cases), absent));
+    }
+    // A sized number type is every number, seen through it.
+    let mut views = refined.views.iter();
+    let word = views
+        .next()
+        .filter(|view| held == EngineType::from(*view))
+        .and_then(TypeWord::new)
+        .ok_or_else(unsaid)?;
+    Ok((Some(Kind::Type(word)), absent))
+}
+
+/// A term as a value stands: typed where it says a type, and an option where
+/// it may be absent.
+fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
+    let (held, absent) = match term {
+        EngineTerm::Constant(value) => (Term::Constant(value.clone()), false),
+        EngineTerm::Variable { name, .. } => {
+            let (kind, absent) = said(term.kind().as_ref())?;
+            let held = match name {
+                Some(name) => Term::Variable {
+                    name: name.to_string(),
+                    kind,
+                },
+                None => Term::Blank { kind },
+            };
+            (held, absent)
+        }
+    };
+    Ok(match absent {
+        true => optional(Shape::Term(held)),
+        false => Shape::Term(held),
+    })
+}
+
+/// A term where its place says its type: an entity, a key, a layer.
+fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
+    Ok(match term {
+        EngineTerm::Constant(value) => Term::Constant(value.clone()),
+        EngineTerm::Variable { name: None, .. } => Term::Blank { kind: None },
+        EngineTerm::Variable {
+            name: Some(name), ..
+        } => Term::Variable {
+            name: name.to_string(),
+            kind: None,
+        },
+    })
+}
+
+fn shape(pattern: &Pattern) -> Said<Shape> {
+    let rest = |rest: Option<&EngineTerm<Any>>| rest.map(bare).transpose();
+    Ok(match pattern {
+        Pattern::Term(term) => value(term)?,
+        Pattern::Map(map) => Shape::Record {
+            entries: map
+                .entries()
+                .iter()
+                .map(|(key, held)| Ok((key.clone(), shape(held)?)))
+                .collect::<Said<_>>()?,
+            rest: rest(map.rest())?,
+        },
+        Pattern::List(list) => {
+            let items = Items {
+                first: list.items().iter().map(shape).collect::<Said<_>>()?,
+                rest: rest(list.run())?,
+            };
+            match list.is_tuple() {
+                true => Shape::Tuple(items),
+                false => Shape::List(items),
+            }
+        }
+    })
+}
+
+/// Say `declared`, the type of the relation, of a term. A read sees the value
+/// through it, so it stands there in place of the type the term carries, which
+/// is given back where it says something else.
+fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>> {
+    let term = match shape {
+        Shape::Term(term) => term,
+        Shape::Optional(held) => return typed_as(held, declared),
+        _ => return Ok(None),
+    };
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+    let other = term.clone();
+    let (Term::Variable { kind, .. } | Term::Blank { kind }) = term else {
+        return Ok(None);
+    };
+    let word = TypeWord::new(declared);
+    let word = word.ok_or_else(|| Unsayable::Type(declared.to_string()))?;
+    let carried = kind.replace(Kind::Type(word));
+    Ok(match &carried {
+        None => None,
+        // `natural32` is a natural, as `natural` says.
+        Some(Kind::Type(carried)) if same_values(carried.value_type(), declared) => None,
+        // Cases narrow what a type admits, so they are what the read says.
+        Some(Kind::Cases(_)) => {
+            *kind = carried;
+            None
+        }
+        Some(Kind::Type(_)) => Some(other),
+    })
+}
+
+/// Whether what is read as `declared` is of the type `carried`.
+fn same_values(carried: ValueType, declared: ValueType) -> bool {
+    carried == declared
+        || (!carried.is_view() && Primitive::singleton(carried) == Primitive::singleton(declared))
+}
+
+fn caused(cause: &EngineTerm<Vec<u8>>) -> Said<()> {
+    match cause.is_blank() {
+        true => Ok(()),
+        false => Err(Unsayable::Cause),
+    }
+}
+
+fn deduced(term: &EngineTerm<bool>) -> Said<Option<Term>> {
+    match term.is_blank() {
+        true => Ok(None),
+        false => bare(term).map(Some),
+    }
+}
+
+fn read_layer(term: &EngineTerm<Entity>) -> Said<Layer> {
+    match layer::unsaid(term) {
+        true => Ok(Layer::Unsaid),
+        false => entity_layer(term),
+    }
+}
+
+fn entity_layer<T: Typed>(term: &EngineTerm<T>) -> Said<Layer> {
+    match term {
+        EngineTerm::Constant(Value::Entity(layer)) => Ok(Layer::Named(layer.clone())),
+        EngineTerm::Constant(other) => Err(Unsayable::Layer(shown(other))),
+        EngineTerm::Variable {
+            name: Some(name), ..
+        } => Ok(Layer::Variable(name.to_string())),
+        EngineTerm::Variable { name: None, .. } => Err(Unsayable::EveryLayer),
+    }
+}
+
+/// How a read elects. `last` is the claim a read of one takes, whether the
+/// relation keeps one or many.
+fn pick(cardinality: Cardinality, ranking: Option<&Ranking>) -> Said<Pick> {
+    let Some(ranking) = ranking else {
+        return Ok(match cardinality {
+            Cardinality::One => Pick::One,
+            Cardinality::Many => Pick::Many,
+        });
+    };
+    match ranking.aggregate {
+        Selective::Last => Ok(Pick::One),
+        Selective::Max if ranking.listed.is_empty() => Ok(Pick::Max),
+        Selective::Min if ranking.listed.is_empty() => Ok(Pick::Min),
+        Selective::Max | Selective::Min | Selective::Top => Err(Unsayable::ListedOrder),
+    }
+}
+
+fn relation(the: &EngineTerm<attribute::Relation>) -> Said<The> {
+    match the {
+        EngineTerm::Constant(Value::Symbol(the)) => Ok(The::Relation(the.clone())),
+        EngineTerm::Constant(other) => Err(Unsayable::Relation(shown(other))),
+        EngineTerm::Variable { .. } => Err(Unsayable::VariableRelation),
+    }
+}
+
+/// The relation `the` names, or the entry of its collection under `key`.
+fn entry(the: &Read, key: Option<&EngineTerm<Any>>) -> Said<The> {
+    Ok(match the {
+        Read::Relation(the) => The::Relation(the.clone().into()),
+        Read::Collection { domain, keyed } => The::Entry {
+            domain: domain.clone(),
+            name: match key {
+                Some(key) => bare(key)?,
+                None => Term::Blank { kind: None },
+            },
+            position: *keyed == Keyed::Sequence,
+        },
+    })
+}
+
+/// What a formula or a resolver gives, by its cells. A cell left blank says
+/// nothing, and is left out.
+fn given(mut cells: Vec<(Value, Shape)>) -> Shape {
+    cells.retain(|(_, held)| !matches!(held, Shape::Term(Term::Blank { .. })));
+    record(cells)
+}
+
+/// `(input name output)`: a formula of one input takes it bare, and one that
+/// answers in `is` gives it bare. Such a one is given every other cell, those
+/// it can do without too, as the `places` a decimal is rounded to.
+fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Premise>> {
+    let mut cells: Vec<_> = schema.iter().collect();
+    cells.sort_by_key(|(cell, _)| *cell);
+    let answers_is = schema.contains(IS);
+    let mut input = Vec::new();
+    let mut output = Vec::new();
+    for (cell, field) in cells {
+        let held = parameters.pattern(cell).unwrap_or_else(blank);
+        let held = match &held {
+            // The type the formula gives the cell, which it need not say.
+            Pattern::Term(term) if term.kind().as_ref() == field.content_type() => {
+                Shape::Term(bare(term)?)
+            }
+            held => shape(held)?,
+        };
+        let required = field.requirement().is_required();
+        let is_given = match answers_is {
+            true => cell != IS,
+            false => required,
+        };
+        if is_given && !required && matches!(held, Shape::Term(Term::Blank { .. })) {
+            continue;
+        }
+        match is_given {
+            true => &mut input,
+            false => &mut output,
+        }
+        .push((Value::String(cell.clone()), held));
+    }
+    Ok(vec![Premise::Formula(Formula {
+        input: match input.len() {
+            1 => input.remove(0).1,
+            _ => record(input),
+        },
+        name: name.to_string(),
+        output: match answers_is {
+            true => output.remove(0).1,
+            false => given(output),
+        },
+    })])
+}
+
+fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
+    let compared = |left: Shape, is: Comparison, right: Shape| {
+        Ok(Premise::Constraint(Constraint { left, is, right }))
+    };
+    match constraint {
+        EngineConstraint::Equality(held) => {
+            compared(shape(&held.this)?, Comparison::Equal, shape(&held.is)?)
+        }
+        EngineConstraint::LessThan(held) => {
+            compared(value(&held.of)?, Comparison::Less, value(&held.with)?)
+        }
+        EngineConstraint::AtMost(held) => compared(
+            value(&held.of)?,
+            Comparison::LessOrEqual,
+            value(&held.with)?,
+        ),
+        EngineConstraint::GreaterThan(held) => {
+            compared(value(&held.of)?, Comparison::Greater, value(&held.with)?)
+        }
+        EngineConstraint::AtLeast(held) => compared(
+            value(&held.of)?,
+            Comparison::GreaterOrEqual,
+            value(&held.with)?,
+        ),
+        EngineConstraint::StartsWith(held) => compared(
+            value(&held.of)?,
+            Comparison::StartsWith,
+            value(&held.prefix)?,
+        ),
+        EngineConstraint::TypeOf(held) => {
+            let (Some(kind), false) = said(Some(&held.is))? else {
+                return Err(Unsayable::Type(held.is.to_string()));
+            };
+            Ok(Premise::Typed(match bare(&held.of)? {
+                Term::Variable { name, .. } => Term::Variable {
+                    name,
+                    kind: Some(kind),
+                },
+                Term::Blank { .. } => Term::Blank { kind: Some(kind) },
+                Term::Constant(_) => return Err(Unsayable::TypedConstant),
+            }))
+        }
+        EngineConstraint::Coalesce(held) => {
+            let cell =
+                |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));
+            Ok(Premise::Formula(Formula {
+                input: record(vec![
+                    cell("source", &held.source)?,
+                    cell("fallback", &held.fallback)?,
+                ]),
+                name: COALESCE.to_string(),
+                output: Shape::Term(bare(&held.is)?),
+            }))
+        }
+    }
+}
