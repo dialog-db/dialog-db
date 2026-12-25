@@ -257,6 +257,85 @@ What follows for #1462:
   issue's criterion that the driver's is not is stricter than what it
   replaces.
 
+### Reading a rule, from a text and from a branch
+
+On the joined branch at `458ca0106`, which stores and syncs rules and names
+a rule by its stored entity. In instructions, by the same means. Nothing of
+the reading was changed.
+
+At 400 rules a later form is 1.81 M, the first form of a word 5.4 M, the
+first form of all 46 M and reading a rule 8.9 M, all as in the table above
+within a tenth.
+
+Where the 8.9 M of reading one rule from a text goes:
+
+| Part | M a rule | of the whole |
+|---|---|---|
+| analysis of the lowered rules (`Analyzer::take`) | 2.5 | 28% |
+| compiling them to look for shapes (`check::foresee`) | 1.4 | 15% |
+| compiling them (`check::compiled_under`) | 1.4 | 15% |
+| the rest of the check, and parsing the lowered rules as text | 1.0 | 11% |
+| reading the rule as written (`lower::read`) | 1.0 | 11% |
+| parsing the text | 0.4 | 4% |
+| laying it out, its canonical spelling, its closure and the rest | 1.3 | 15% |
+
+So 70% (6.3 M) is one step: the driver prints its lowered rules as a
+document, and the whole check of a document reads them back. The engine's
+own compile is 1.7 M of that, for two compiles of each rule.
+
+A document checked against a branch that stores 100 rules
+(`syntax_rules::check_on`), each form of another word:
+
+| Document | Whole check | of it reading rules | Time |
+|---|---|---|---|
+| no stored word | 10 M | 0 | 2.2 ms |
+| one word | 25 M | 16.5 M | 7 ms |
+| 20 words | 269 M | 154 M | 62 ms |
+| one form, a chain of 5 words | 216 M | 153 M | 50 ms |
+
+With 400 rules stored the times are the same within the noise of the clock
+(8 ms for one word, 56 for 20).
+
+- **It is not a cost of a cold start.** A check reads only the rules its
+  words lead to, never all that are stored, so a branch with many rules
+  opens no slower. But **every check reads them again**: `check_on` begins
+  with an empty `Branch::syntax_rules()` and builds its `Rules` from
+  nothing, and the third check of a document takes as long as the first.
+- **A chain reads its rules once for each step.** `stored::evaluate` builds
+  the `Rules` of all words found so far each time a step brings a new one,
+  so the reads grow with the square of the chain. Five steps cost as much
+  reading as 20 words side by side.
+- **Storing a rule reads it about three times**: 36 M a rule, of which 7 M
+  reading the text's rules together, 20 M reading each alone, and 8 M
+  reading them again to evaluate.
+- Each check compiles again, too, the rules laid for its words, since what
+  the driver keeps goes with its `Rules`.
+
+Three ways to spend less, **none of them made**, the largest first:
+
+1. **Keep a rule read, by its entity**, across checks and the steps of a
+   chain. The entity names the rule's content, so what is kept cannot go
+   stale. Its bound is all of the second column above, 57 to 71%, on every
+   check but the first. It needs reading to be of one rule at a time, where
+   it is now of all together, and a bound on what is kept. Keeping whole
+   `Rules` by their set of entities is less work and serves a document
+   checked again, though not a chain.
+2. **Give the engine the lowered rule and not a text of it.** Its bound is
+   the 6.3 M less one compile, 5.5 M, or 60% of reading. It takes the
+   refusals of the check with it, which would have to be asked for some
+   other way.
+3. **Compile once.** `foresee` compiles every form to find the shapes it
+   defines, and the lowered rules define none. Tried by leaving it out:
+   8.9 M to 7.5, and the check of 20 words from 269 M to 241. Small, and
+   apart from the other two.
+
+None reaches "within twice" of the old `define` (78,000) for a first
+reading: with the second and third at their bounds it is still about 3.4 M.
+The first makes that a cost of a rule's first use, which may be the better
+thing to hold it to.
+
+### A caution
+
 One caution on the fixture's figures. `Rules::define` keeps one rule a
 word, and what keeps several is private on integration, so the fixture's
 rules are loaded as a prelude's are, whose matching is not counted
