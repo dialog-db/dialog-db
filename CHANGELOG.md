@@ -4391,6 +4391,23 @@ forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
 
+### A credential store keeps every key when threads open it at once
+
+[#1678](https://github.com/dialog-db/dialog-db/pull/1678), for [#1677](https://github.com/dialog-db/dialog-db/issues/1677).
+
+Two threads that opened the keys of one directory for the first time at the
+same moment each opened a space for them, and the second took the place of the
+first. In memory that space was empty, so a key the first had just kept was
+gone, and the next open of its name made another key.
+
+What this changes for you:
+
+- Every thread goes on with the first space kept for a directory. A
+  `CredentialStore` on disk or in the browser answers as before.
+- `Pool` has a new method, `get_or_insert`.
+
+Why: a peer opened twice under one name has to act with one key.
+
 ### Fields over one relation each read every value a rule derives for it
 
 [#1290](https://github.com/dialog-db/dialog-db/pull/1290), which fixes
