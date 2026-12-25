@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A cold join waits no longer where the local store is slow
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1699](https://github.com/dialog-db/dialog-db/issues/1699).
+[#1707](https://github.com/dialog-db/dialog-db/pull/1707), for [#1699](https://github.com/dialog-db/dialog-db/issues/1699).
 
 While a join looks one row up, it asks for the lookups of the rows after it.
 It took only the rows that were there when the lookup began. One that came a
