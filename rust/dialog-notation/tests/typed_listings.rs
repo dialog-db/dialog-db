@@ -28,10 +28,12 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(Err(refused.refusal.clone()));
     }
@@ -366,8 +368,9 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
 /// The rule `text` is beside [`CLAIMS`].
 fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    let landed = check(&analyzer, CLAIMS);
+    analyzer.applied(&landed);
+    let checked = check(&analyzer, text);
     checked
         .steps()
         .iter()
@@ -598,9 +601,11 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
 #[dialog_common::test]
 fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
+    analyzer.applied(&claims);
     for form in [
         "(select (?t :c/text* _) (?t :c/any (LISTING ?v)))",
         "(select (?t :c/text* _) (?t :c/any (LISTING _)))",
@@ -610,7 +615,7 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     ] {
         let mut identities = Vec::new();
         for listing in ["[:done]", "[:huge]"] {
-            let checked = check(&mut analyzer, &form.replace("LISTING", listing));
+            let checked = check(&analyzer, &form.replace("LISTING", listing));
             assert!(checked.refusals().next().is_none(), "{form}");
             identities.extend(checked.steps().iter().filter_map(|step| match step {
                 Step::Deduce(rule) => Some(rule.this().to_string()),

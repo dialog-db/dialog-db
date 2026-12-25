@@ -1,3 +1,4 @@
+use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -12,10 +13,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
-use std::time::Duration;
 
 use dialog_capability::{Command, Provider, Resume, Subject};
-use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
@@ -315,9 +314,26 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
-    /// How long each remote fetch waits before it is performed.
-    delay: Option<Duration>,
+    /// The bytes `Hydrate` answered with.
+    fetched: Arc<AtomicU64>,
+    /// The rounds `Hydrate` is answered in, where it is
+    /// ([`Counting::in_rounds`]).
+    rounds: Option<Arc<Mutex<Rounds>>>,
+    /// The blocks `Hydrate` fetched, each fetch counted once.
+    blocks: Arc<Mutex<Blocks>>,
+    /// Whether hints of what to fetch ahead are taken by nobody
+    /// ([`Counting::on_demand`]).
+    on_demand: bool,
     loads: Loads<P>,
+}
+
+/// See [`Counting::fetched_blocks`].
+#[derive(Default)]
+struct Blocks {
+    /// The blocks a fetch is out for.
+    open: HashSet<Blake3Hash>,
+    fetched: u64,
+    bytes: u64,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Counting<P> {
@@ -449,9 +465,42 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
-    /// How many came one after another, at the most, among those answered:
-    /// what one that begins now waited for.
-    answered: usize,
+}
+
+/// Fetches answered in rounds: those begun before any of a round is
+/// answered are of it, and are answered once each of them can be.
+#[derive(Debug, Default)]
+struct Rounds {
+    /// The rounds begun.
+    begun: u64,
+    /// The fetches of the last one still to be answered.
+    open: usize,
+}
+
+/// How often a fetch yields before it is made, for work that does not wait
+/// for it to begin its own fetches in the same round.
+const GATHER: usize = 256;
+
+/// One fetch of a round, which waits for it no more when dropped.
+struct InRound(Arc<Mutex<Rounds>>);
+
+impl InRound {
+    fn begin(rounds: Arc<Mutex<Rounds>>) -> (Self, u64) {
+        let mut now = rounds.lock();
+        if now.open == 0 {
+            now.begun += 1;
+        }
+        now.open += 1;
+        let round = now.begun;
+        drop(now);
+        (Self(rounds), round)
+    }
+}
+
+impl Drop for InRound {
+    fn drop(&mut self) {
+        self.0.lock().open -= 1;
+    }
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -478,7 +527,10 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
-            delay: None,
+            fetched: Arc::new(AtomicU64::new(0)),
+            rounds: None,
+            blocks: Arc::default(),
+            on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -491,21 +543,6 @@ impl<P: CountedLoads> Counting<P> {
 }
 
 impl<P> Counting<P> {
-    /// Hold each remote fetch back for `delay`, so that those that do not
-    /// wait for one another are in flight together however quickly the
-    /// remote answers: [`round_trips`](Self::round_trips) then counts what a
-    /// slow network would make one wait for.
-    pub fn delayed(mut self, delay: Duration) -> Self {
-        self.delay = Some(delay);
-        self
-    }
-
-    /// The longest chain of remote fetches each of which began after the
-    /// one before it was answered: the round trips one waits for.
-    pub fn round_trips(&self) -> usize {
-        self.forks.lock().answered
-    }
-
     /// The greatest number of block reads ever in flight at once since
     /// the last [`reset`](Self::reset).
     ///
@@ -547,6 +584,39 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// Answer `Hydrate` in rounds, as a remote does whose answers all take
+    /// as long: a fetch begun while others are out is answered with them,
+    /// and one that had to wait for an answer is of a later round.
+    /// [`round_trips`](Self::round_trips) counts them, whatever the store
+    /// or the machine takes.
+    pub fn in_rounds(mut self) -> Self {
+        self.rounds = Some(Arc::default());
+        self
+    }
+
+    /// The blocks fetched from a remote so far, and their bytes. A block
+    /// asked for while a fetch of it is out is answered by that fetch, as
+    /// an operator answers it ([`Hydrate`](crate::Hydrate)), and counts
+    /// once here; [`count`](Self::count) tallies each request.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let blocks = self.blocks.lock();
+        (blocks.fetched, blocks.bytes)
+    }
+
+    /// Take no hint of what to fetch ahead: what is fetched is what is
+    /// read, the same on every run.
+    pub fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
+    /// The round trips fetches took so far, each waiting for an answer of
+    /// the one before, where they are answered
+    /// [in rounds](Self::in_rounds).
+    pub fn round_trips(&self) -> u64 {
+        self.rounds.as_ref().map_or(0, |rounds| rounds.lock().begun)
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -568,6 +638,17 @@ impl<P> Counting<P> {
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
+        self.fetched.store(0, Ordering::Relaxed);
+        *self.blocks.lock() = Blocks::default();
+        if let Some(rounds) = &self.rounds {
+            rounds.lock().begun = 0;
+        }
+    }
+
+    /// The bytes of the blocks fetched from a remote so far: those each
+    /// `Hydrate` answered with.
+    pub fn fetched_bytes(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// The full tally, keyed by effect type name.
@@ -616,6 +697,8 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
+        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
+            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))
@@ -629,9 +712,16 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
+        let block = (&input as &dyn Any)
+            .downcast_ref::<<crate::Hydrate as Command>::Input>()
+            .map(|request| request.digest.clone());
+        let leads = block
+            .as_ref()
+            .is_some_and(|block| self.blocks.lock().open.insert(block.clone()));
         *self.counts.lock().entry(name).or_insert(0) += 1;
 
         // What costs a round trip, and what does not.
@@ -654,7 +744,7 @@ impl<P> Counting<P> {
             return self.inner.execute(input).await;
         };
 
-        let level = {
+        {
             let mut open = gauge.lock();
             open.current += 1;
             open.peak = open.peak.max(open.current);
@@ -666,22 +756,46 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-            open.answered + 1
-        };
+        }
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
-        if let Some(delay) = self.delay
-            && Arc::ptr_eq(gauge, &self.forks)
-        {
-            sleep(delay).await;
+        let rounds = self.rounds.clone();
+        let rounds = rounds.filter(|_| name.contains("hydrate::Hydrate"));
+        let output = match rounds {
+            None => self.inner.execute(input).await,
+            Some(rounds) => {
+                let (fetch, round) = InRound::begin(rounds.clone());
+                for _ in 0..GATHER {
+                    yield_once().await;
+                }
+                let output = self.inner.execute(input).await;
+                drop(fetch);
+                while matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
+                    yield_once().await;
+                }
+                output
+            }
+        };
+        gauge.lock().current -= 1;
+        if let Some(block) = block.filter(|_| leads) {
+            self.blocks.lock().open.remove(&block);
         }
-        let output = self.inner.execute(input).await;
-        let mut open = gauge.lock();
-        open.current -= 1;
-        open.answered = open.answered.max(level);
+        // What a `Hydrate` answers with is the block it fetched.
+        if name.contains("hydrate::Hydrate")
+            && let Some(Ok(Some(block))) =
+                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        {
+            self.fetched
+                .fetch_add(block.len() as u64, Ordering::Relaxed);
+            if leads {
+                let mut blocks = self.blocks.lock();
+                blocks.fetched += 1;
+                blocks.bytes += block.len() as u64;
+            }
+        }
 
         output
     }
