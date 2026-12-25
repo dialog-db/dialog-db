@@ -301,7 +301,7 @@ answered on a branch beside the same rule reading a relation that two ordinary
 rules conclude, which is what "like a concept defined twice" says. Where both
 answer, they answer the same, but for E2, E3 and the recursion below. No variable
 was caught, no effect fired twice, no premise was found in the wrong place. The
-521 rules whose expansions can be stored (E4) end the same when the rules about
+446 rules of the matrix whose expansions can be stored (E4) end the same when the rules about
 syntax are read from the store by another session.
 
 - **E1** (ran): a view with such a premise is always refused, as "kept as a shape by
