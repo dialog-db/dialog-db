@@ -365,6 +365,7 @@ impl Error {
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
             Error::Handler(handler, why) => Error::Handler(handler, why),
             Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
+            Error::TypesNoRead(form, instead) => Error::TypesNoRead(say(&form), say(&instead)),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
@@ -1187,6 +1188,12 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
+    /// A listing at a variable in what is written, `(deduce (?t :out/v
+    /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
+    /// are read, and a write reads nothing. The listing, and what to write
+    /// instead.
+    #[error("{0} says which cases a value is read as, and nothing is read where it stands: {1}")]
+    TypesNoRead(String, String),
     /// A claim that says a layer, `(claim (:x/y text :in :session) …)`
     /// or `{:the … :in :session}`: a claim says no layer (R46–R48;
     /// decision A', taken by agents 2026-12-20, to confirm). The claim
