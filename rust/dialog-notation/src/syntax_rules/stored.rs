@@ -26,8 +26,10 @@
 //!
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
-//! in a map's pattern, a premise in a named layer, and what is said of a
-//! rule beside its body.
+//! in a map's pattern, a key written as text where a name can stand, a
+//! premise in a named layer, and what is said of a rule beside its body.
+//! The rule's `:name` is no part of the rule and is left out: two rules that
+//! differ in it alone are one, and it is a fact about that rule's entity.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -290,7 +292,9 @@ fn attributes(claims: &[Syntax]) -> Result<BTreeMap<String, String>, Error> {
 
 /// A premise or a conclusion as it is stored.
 fn premise(written: &Syntax, kept: &BTreeMap<String, String>) -> Result<Value, Error> {
-    let Some((subject, relation, value)) = phase::fact_parts(written) else {
+    let fact = phase::fact_parts(written);
+    let Some((subject, relation, value)) = fact.filter(|(_, the, _)| the.as_label().is_some())
+    else {
         // A formula or a constraint stands as it is written.
         return match phase::formula_parts(written) {
             Some(_) => data(&written.form()),
@@ -376,6 +380,10 @@ fn data(form: &Form) -> Result<Value, Error> {
             }
             list(held)?
         }
+        // The empty set is read as one blank member.
+        Form::Map(entries) if is_set(entries) && matches!(entries[..], [(_, Form::Blank)]) => {
+            set(Vec::new())?
+        }
         Form::Map(entries) if is_set(entries) => {
             let member = |form: &Form| match form.as_rest() {
                 Some(taken) => list(vec![symbol(REST)?, data(taken)?]),
@@ -392,7 +400,9 @@ fn data(form: &Form) -> Result<Value, Error> {
                 let key = match (key, key.field_name()) {
                     (Form::Symbol(word), _) if word == REST => symbol(REST)?,
                     (_, Some(name)) => Value::String(name.to_string()),
-                    (Form::Text(text), _) => Value::String(text.clone()),
+                    // One key is stored of `:a` and `"a"`, and a rule tells
+                    // them apart: the name is what is read back.
+                    (Form::Text(text), _) if !is_name(text) => Value::String(text.clone()),
                     _ => {
                         return Err(Error::Unsupported(format!(
                             "{form}: the key {key} in a rule about syntax is not stored yet"
@@ -409,6 +419,17 @@ fn data(form: &Form) -> Result<Value, Error> {
             other => return Err(unsupported(&other, "this part")),
         },
     })
+}
+
+/// Whether a map's key of the text `text` is written as a name, `:text`,
+/// which reads back as that name alone.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && Form::Symbol(text.to_string()).field_name().is_some()
+        && matches!(
+            read(&format!(":{text}")).as_deref(),
+            Ok([Form::Label(name)]) if name == text
+        )
 }
 
 /// Whether the entries are a set's members, each under the empty name.
@@ -515,11 +536,9 @@ fn text(value: &Value) -> Option<String> {
             for (key, value) in held.entries() {
                 match &key {
                     Value::String(name) => {
-                        let quoted = Syntax::Constant(key.clone()).printed().ok()?;
-                        let plain = Form::Label(name.clone());
-                        let key = match plain.field_name() {
-                            Some(name) => format!(":{name}"),
-                            None => quoted,
+                        let key = match is_name(name) {
+                            true => format!(":{name}"),
+                            false => Syntax::Constant(key.clone()).printed().ok()?,
                         };
                         parts.push(format!("{key} {}", text(&value)?));
                     }

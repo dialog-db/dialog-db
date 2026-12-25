@@ -3,6 +3,7 @@
 //! first does.
 
 use anyhow::{Context as _, Result};
+use dialog_corpus::{Composite, Value};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -10,6 +11,7 @@ use dialog_notation::syntax_rules::{Rules, expand_stored, stored, told};
 use dialog_notation::{Error, Syntax, read};
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_remote_fs::FsAddress;
 use dialog_repository::{
@@ -60,28 +62,90 @@ const DO: [&str; 2] = [
       :assert #{(?f :syntax/expansion* `(assert ?fact))}})",
 ];
 
+/// Rules over a call with named parts, as a map and as they are written, and
+/// over the empty set, each named or empty in the template too.
+const PARTS: [&str; 3] = [
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/in {:a ?x}))}
+      :assert #{(?f :syntax/expansion* `(assert (?x :app/out {:b ?x})))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/by who: ?who text: ?text))}
+      :assert #{(?f :syntax/expansion* `(app/greet ?who ?text))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/none #{} ?who))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/none #{})))}})",
+];
+
 /// Forms of each, and what they come to.
-const FORMS: [&str; 3] = [
+const FORMS: [&str; 6] = [
     "(app/greet person:1 \"hello\")",
     "(app/hail person:2)",
     "(app/do {:effect #{(assert (person:3 :app/name \"C\"))} :why \"so\"})",
+    "(app/in {:a person:4})",
+    "(app/by text: \"hi\" who: person:5)",
+    "(app/none #{} person:6)",
 ];
+
+/// A rule that reads what others conclude of a form under an `unless`, which
+/// takes part whatever the operator and which the driver does not evaluate.
+const REFUSED: &str = "(deduce {
+  :when   #{(?f :syntax/form `(app/odd ?x)) (unless (?f :syntax/expansion* `(app/even ?x)))}
+  :assert #{(?f :syntax/warning* \"odd\")}})";
+
+/// [`REFUSED`] as a peer stores it, past the check of the notation.
+fn refused() -> Result<Definition> {
+    let symbol = |name: &str| -> Result<Value> {
+        let name = match name.contains('/') {
+            true => name.to_string(),
+            false => format!("/{name}"),
+        };
+        Ok(Value::Symbol(name.parse()?))
+    };
+    let list = |items: Vec<Value>| Composite::list(items).map(Value::Composite);
+    let set = |items: Vec<Value>| Composite::set(items).map(Value::Composite);
+    let map = |entries: Vec<(&str, Value)>| {
+        let entries = entries.into_iter();
+        Composite::map(entries.map(|(key, value)| (Value::String(key.into()), value)))
+            .map(Value::Composite)
+    };
+    let fact = |the: &str, is: Value| -> Result<Value> {
+        let of = symbol("?f")?;
+        let the = Value::Entity(format!("dialog.syntax/{the}:").parse()?);
+        let body = map(vec![("the", the), ("of", of), ("is", is)])?;
+        Ok(list(vec![symbol("_")?, symbol("claim/many")?, body])?)
+    };
+    let form = |word: &str| -> Result<Value> {
+        let form = list(vec![symbol(word)?, symbol("?x")?])?;
+        Ok(list(vec![symbol("quasiquote")?, form])?)
+    };
+    let when = vec![
+        fact("form", form("app/odd")?)?,
+        list(vec![
+            symbol("unless")?,
+            fact("expansion", form("app/even")?)?,
+        ])?,
+    ];
+    let assert = vec![fact("warning", Value::String("odd".into()))?];
+    let body = map(vec![("when", set(when)?), ("assert", set(assert)?)])?;
+    Ok(Definition::read(&list(vec![symbol("deduce")?, body])?)?)
+}
 
 fn rules() -> Result<Vec<SyntaxRule>> {
     let claims = trees(&[CLAIM])?;
-    let written = [GREET, HAIL].into_iter().chain(DO);
+    let written = [GREET, HAIL].into_iter().chain(DO).chain(PARTS);
     written
         .map(|rule| Ok(stored(&tree(rule)?, &claims)?))
         .collect()
 }
 
-/// The replica of `subject` that the peer `did` serves at `address`.
+/// The replica of `subject` that the peer at `address` serves, which is neither
+/// of the two that sync through it.
 async fn connect(
-    did: Did,
     address: &SiteAddress,
     subject: Did,
     session: &Peer<VolatileSpace, Session>,
 ) -> Result<ConnectedReplica> {
+    let did: Did = "did:web:origin.test".parse()?;
     (contact(&did).add_address(address.clone()).name("origin"))
         .perform(session)
         .await?;
@@ -103,7 +167,7 @@ async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>
         .perform(&site)
         .await?;
     let address = SiteAddress::Fs(FsAddress::new(location));
-    let remote = connect(profile.did(), &address, repository.did(), &writer).await?;
+    let remote = connect(&address, repository.did(), &writer).await?;
     let upstream = repository.branch("main").open().perform(&writer).await?;
     let served = remote.branch("main").open().perform(&writer).await?;
     upstream.set_upstream(served).perform(&writer).await?;
@@ -125,7 +189,7 @@ async fn replica(rules: Vec<SyntaxRule>) -> Result<(Peer<VolatileSpace, Session>
     let replica = (peer.space(unique_name("replica")).open())
         .perform(&reader)
         .await?;
-    let origin = connect(profile.did(), &address, repository.did(), &reader).await?;
+    let origin = connect(&address, repository.did(), &reader).await?;
     let branch = replica.branch("main").open().perform(&reader).await?;
     let tracked = origin.branch("main").open().perform(&reader).await?;
     branch.set_upstream(tracked).perform(&reader).await?;
@@ -144,7 +208,11 @@ async fn it_expands_a_form_by_the_rules_another_replica_stored() -> Result<()> {
     let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
     assert!(compiled.unread.is_empty(), "{:?}", compiled.unread);
 
-    let written: Vec<&str> = [CLAIM, GREET, HAIL].into_iter().chain(DO).collect();
+    let written: Vec<&str> = [CLAIM, GREET, HAIL]
+        .into_iter()
+        .chain(DO)
+        .chain(PARTS)
+        .collect();
     let here = Rules::of(&trees(&written)?)?;
     let here = here.expand(&forms, &reader).await?;
     let said = |given: &[Result<_, Error>]| -> Result<Vec<Vec<String>>> {
@@ -165,8 +233,35 @@ async fn it_expands_a_form_by_the_rules_another_replica_stored() -> Result<()> {
             vec!["(assert (person:1 :app/greeting \"hello\"))"],
             vec!["(assert (person:2 :app/greeting \"hail\"))"],
             vec!["(assert (person:3 :app/name \"C\"))"],
+            vec!["(assert (person:4 :app/out {:b person:4}))"],
+            vec!["(assert (person:5 :app/greeting \"hi\"))"],
+            vec!["(assert (person:6 :app/none #{}))"],
         ]
     );
+    Ok(())
+}
+
+/// A rule that is well formed and that the driver refuses, as a peer may write
+/// one, takes no part. The forms of other operators compile, and it is said.
+#[dialog_common::test]
+async fn it_expands_beside_a_rule_the_driver_refuses() -> Result<()> {
+    assert!(matches!(
+        stored(&tree(REFUSED)?, &[]),
+        Err(Error::Refused(_) | Error::Unsupported(_))
+    ));
+    let odd = SyntaxRule::new(&refused()?)?;
+    let entity = odd.entity().clone();
+    let mut every = rules()?;
+    every.push(odd);
+    let (reader, branch) = replica(every).await?;
+    let forms = trees(&FORMS[..1])?;
+    let compiled = expand_stored(&forms, &mut branch.syntax_rules(), &reader).await?;
+    let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
+    assert_eq!(
+        made.forms,
+        trees(&["(assert (person:1 :app/greeting \"hello\"))"])?
+    );
+    assert_eq!(compiled.unread.keys().collect::<Vec<_>>(), [&entity]);
     Ok(())
 }
 
@@ -190,5 +285,12 @@ fn it_refuses_to_store_what_it_cannot_say() -> Result<()> {
         Err(Error::Unsupported(_))
     ));
     assert!(matches!(stored(&tree(DO[1])?, &[]), Err(Error::Refused(_))));
+    // The driver tells a key of text from a name, and one is stored of both.
+    let text = PARTS[0].replace("{:a ?x}", "{\"a\" ?x}");
+    assert_ne!(text, PARTS[0]);
+    assert!(matches!(
+        stored(&tree(&text)?, &[]),
+        Err(Error::Unsupported(_))
+    ));
     Ok(())
 }
