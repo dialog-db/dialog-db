@@ -28,6 +28,11 @@ What this changes for you:
 - Such a rule or concept answers the row, as the select does. Only a number
   that no `float` holds, beside a bound that is the float it reads as, is
   affected: a whole number past 2^53, or a long decimal.
+- A store begun on 0.2 or earlier and not migrated keys each number type
+  apart, and is read only until `Branch::migrate` runs. There a comparison
+  over a `float` read now reads the whole relation; before, it missed the
+  numbers held as another type. A store begun on 0.3.0 or later is not
+  affected.
 
 Why: the comparison was also used to narrow what is read from the store, as if
 each stored number were the float it reads as. The store is now read up to the
