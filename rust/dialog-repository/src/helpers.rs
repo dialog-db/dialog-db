@@ -477,6 +477,10 @@ struct Rounds {
     answered: u64,
     /// The fetches of the round not answered yet.
     open: Vec<Arc<InTransit>>,
+    /// What runs beside the fetches and is none itself, such as a read of
+    /// the local store. It takes its time, on another thread, and what it
+    /// finds can ask for more: the round waits for its answer.
+    beside: Vec<Arc<InTransit>>,
     /// The blocks asked for in the round not answered yet. One can be in
     /// the local store before the round is answered: whoever reads it there
     /// waits for the round with the reader that fetched it, or what a read
@@ -490,9 +494,10 @@ struct Rounds {
 }
 
 impl Rounds {
-    /// Whether the block of every fetch of the round is here.
+    /// Whether the block of every fetch of the round is here, and nothing
+    /// beside them waits for an answer that may ask for more.
     fn full(&self) -> bool {
-        self.open.iter().all(|fetch| fetch.here())
+        self.open.iter().chain(&self.beside).all(|one| one.here())
     }
 
     /// End the round: what was asked for in it has arrived.
@@ -503,7 +508,8 @@ impl Rounds {
     }
 }
 
-/// One fetch of a round, and what is known of its block.
+/// One fetch of a round, or one request beside it, and what is known of its
+/// answer.
 #[derive(Debug, Default)]
 struct InTransit {
     /// The reader took the block and waits for the round.
@@ -517,6 +523,23 @@ struct InTransit {
 impl InTransit {
     fn here(&self) -> bool {
         self.taken.load(Ordering::SeqCst) || self.woken.load(Ordering::SeqCst)
+    }
+
+    /// Run `answer`, noting when something arrives for it and when it is
+    /// done.
+    async fn note<T>(self: &Arc<Self>, answer: impl Future<Output = T>) -> T {
+        let mut answer = pin!(answer);
+        let output = poll_fn(|context| {
+            self.woken.store(false, Ordering::SeqCst);
+            let arrival = Waker::from(Arc::new(Arrival {
+                fetch: self.clone(),
+                reader: context.waker().clone(),
+            }));
+            answer.as_mut().poll(&mut Context::from_waker(&arrival))
+        })
+        .await;
+        self.taken.store(true, Ordering::SeqCst);
+        output
     }
 }
 
@@ -597,17 +620,7 @@ impl<'a> InRound<'a> {
     /// Run the fetch, and give its answer once every fetch of the round
     /// has arrived and no other joins it.
     async fn answered<T>(self, answer: impl Future<Output = T>) -> T {
-        let mut answer = pin!(answer);
-        let output = poll_fn(|context| {
-            self.fetch.woken.store(false, Ordering::SeqCst);
-            let arrival = Waker::from(Arc::new(Arrival {
-                fetch: self.fetch.clone(),
-                reader: context.waker().clone(),
-            }));
-            answer.as_mut().poll(&mut Context::from_waker(&arrival))
-        })
-        .await;
-        self.fetch.taken.store(true, Ordering::SeqCst);
+        let output = self.fetch.note(answer).await;
         self.closed().await;
         output
     }
@@ -641,6 +654,31 @@ impl Drop for InRound<'_> {
         if state.answered == self.round {
             state.open.retain(|fetch| !Arc::ptr_eq(fetch, &self.fetch));
         }
+    }
+}
+
+/// A request that is no fetch, which the round open meanwhile waits for.
+struct Beside<'a> {
+    rounds: &'a Mutex<Rounds>,
+    request: Arc<InTransit>,
+}
+
+impl<'a> Beside<'a> {
+    /// Run `answer` beside the fetches of the round.
+    async fn run<T>(rounds: &'a Mutex<Rounds>, answer: impl Future<Output = T>) -> T {
+        let request = Arc::new(InTransit::default());
+        rounds.lock().beside.push(request.clone());
+        let beside = Self { rounds, request };
+        beside.request.note(answer).await
+    }
+}
+
+impl Drop for Beside<'_> {
+    fn drop(&mut self) {
+        let mut state = self.rounds.lock();
+        state
+            .beside
+            .retain(|request| !Arc::ptr_eq(request, &self.request));
     }
 }
 
@@ -787,8 +825,8 @@ impl<P> Counting<P> {
     }
 
     /// Answer remote fetches a round at a time from now: a fetch waits
-    /// until every one in flight with it has arrived and the work beside
-    /// them issues no more, as over a link on which every request takes
+    /// until every one in flight with it has arrived, every other request
+    /// is answered and the work beside them issues no more, as over a link on which every request takes
     /// equally long. [`round_trips`](Self::round_trips) then counts the
     /// round trips something waits for, whatever the machine is doing.
     pub fn in_rounds(self) -> Self {
@@ -904,7 +942,7 @@ impl<P> Counting<P> {
             &self.reads
         } else {
             let _running = self.gate.begin(None).await;
-            return self.inner.execute(input).await;
+            return Beside::run(&self.rounds, self.inner.execute(input)).await;
         };
 
         let depth = {
@@ -954,7 +992,7 @@ impl<P> Counting<P> {
         };
         let output = match round {
             Some(round) => round.answered(answer).await,
-            None => answer.await,
+            None => Beside::run(&self.rounds, answer).await,
         };
         drop(running);
         let found = matches!(
@@ -1608,5 +1646,70 @@ mod prune_tests {
             .await?;
         assert_eq!(feature.revision(), cold.revision());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::future::{join3, pending, select};
+    use tokio::sync::oneshot;
+
+    fn held() -> Mutex<Rounds> {
+        Mutex::new(Rounds {
+            held: true,
+            ..Rounds::default()
+        })
+    }
+
+    async fn fetch(rounds: &Mutex<Rounds>, block: &[u8]) {
+        let round = InRound::fetching(rounds, &Blake3Hash::hash(block)).expect("a new block");
+        round.answered(ready(())).await;
+    }
+
+    /// Work beside a fetch may read the local store first, for longer than
+    /// the round is looked at. What it fetches then is of the same round.
+    #[dialog_common::test]
+    async fn it_waits_for_a_local_read_before_it_ends_a_round() {
+        let rounds = held();
+        let (done, waits) = oneshot::channel();
+        // Answered from elsewhere, as by the thread that reads a file.
+        let elsewhere = async {
+            for _ in 0..SETTLED * 4 {
+                look_away().await;
+            }
+            let _ = done.send(());
+        };
+        let slow = async {
+            let _ = Beside::run(&rounds, waits).await;
+            fetch(&rounds, b"after the read").await;
+        };
+        join3(fetch(&rounds, b"at once"), slow, elsewhere).await;
+        assert_eq!(rounds.lock().answered, 1);
+    }
+
+    /// A read nobody waits for any more does not hold the round open.
+    #[dialog_common::test]
+    async fn it_ends_a_round_beside_a_read_that_was_dropped() {
+        let rounds = held();
+        let mut read = Box::pin(Beside::run(&rounds, pending::<()>()));
+        select(&mut read, pin!(look_away())).await;
+        drop(read);
+        fetch(&rounds, b"block").await;
+        assert_eq!(rounds.lock().answered, 1);
+    }
+
+    /// A read that is answered, and that its reader has not come back to,
+    /// does not hold the round open: the reader may wait for the round.
+    #[dialog_common::test]
+    async fn it_ends_a_round_beside_a_read_its_reader_left() {
+        let rounds = held();
+        let (done, waits) = oneshot::channel::<()>();
+        let mut read = Box::pin(Beside::run(&rounds, waits));
+        select(&mut read, pin!(look_away())).await;
+        let _ = done.send(());
+        fetch(&rounds, b"block").await;
+        assert_eq!(rounds.lock().answered, 1);
+        let _ = read.await;
     }
 }

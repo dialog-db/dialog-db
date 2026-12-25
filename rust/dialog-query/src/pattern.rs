@@ -35,6 +35,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -239,14 +240,6 @@ impl ListPattern {
         match self.tuple {
             true => CompositeKind::Tuple,
             false => CompositeKind::List,
-        }
-    }
-
-    /// The value of this pattern's kind that `items` make.
-    fn holding(&self, items: impl IntoIterator<Item = Value>) -> Result<Composite, CompositeError> {
-        match self.tuple {
-            true => Composite::tuple(items),
-            false => Composite::list(items),
         }
     }
 
@@ -843,43 +836,48 @@ impl Pattern {
                     let Value::Composite(others) = Self::leaf(rest, row)? else {
                         return None;
                     };
-                    if others.kind() != CompositeKind::Map {
+                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
                         return None;
                     }
-                    let named = entries.len();
-                    for (key, value) in others.entries() {
-                        if entries[..named].iter().any(|(held, _)| **held == key) {
-                            return None;
-                        }
-                        entries.push((Cow::Owned(key), CompositePart::Value(value)));
-                    }
+                    return CompositeDraft::map(entries)
+                        .and_then(|own| own.followed_by(&others))
+                        .ok()
+                        .map(CompositePart::Draft);
                 }
                 CompositeDraft::map(entries).ok().map(CompositePart::Draft)
             }
             Pattern::List(list) => {
-                let mut items = Vec::with_capacity(list.items.len());
+                let drafted = |items: Vec<CompositePart>| {
+                    match list.tuple {
+                        true => CompositeDraft::tuple(items),
+                        false => CompositeDraft::list(items),
+                    }
+                    .ok()
+                };
+                let mut items = Vec::with_capacity(list.items.len() + list.after().len());
                 for pattern in &list.items {
                     items.push(pattern.draft(row)?);
                 }
+                let mut run = None;
                 if let Some(each) = list.each() {
                     items.extend(each.repeated(row)?);
-                } else if let Some(run) = list.run() {
-                    let Value::Composite(others) = Self::leaf(run, row)? else {
+                } else if let Some(term) = list.run() {
+                    let Value::Composite(others) = Self::leaf(term, row)? else {
                         return None;
                     };
                     if others.kind() != list.kind() {
                         return None;
                     }
-                    items.extend(others.items().map(CompositePart::Value));
+                    run = Some(drafted(take(&mut items))?.followed_by(&others).ok()?);
                 }
                 for pattern in list.after() {
                     items.push(pattern.draft(row)?);
                 }
-                match list.tuple {
-                    true => CompositeDraft::tuple(items),
-                    false => CompositeDraft::list(items),
+                let last = drafted(items)?;
+                match run {
+                    Some(run) => run.followed_by(last).ok(),
+                    None => Some(last),
                 }
-                .ok()
                 .map(CompositePart::Draft)
             }
             Pattern::Set(set) => CompositeDraft::set(set.members(row)?)
@@ -1079,13 +1077,11 @@ impl Pattern {
                 match pattern.rest.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(rest) => {
-                        let others = composite.entries().filter(|(key, _)| {
-                            !pattern.entries.iter().any(|(named, _)| named == key)
-                        });
+                        let named = pattern.entries.iter().map(|(key, _)| key);
                         // Entries read out of a map make a map: what is
                         // refused here is a map past the encoder's
                         // limits, which the one read already is not.
-                        let Ok(others) = Composite::map(others) else {
+                        let Some(others) = composite.without(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(rest, &Value::Composite(others), row))
@@ -1132,11 +1128,14 @@ impl Pattern {
                     Some(run) => {
                         // Items read out of a tuple make a tuple, and of a
                         // list a list, as above.
-                        let Ok(others) = pattern.holding(items.by_ref().take(between)) else {
+                        let Some(others) = composite.between(named, last.len()) else {
                             return Ok(false);
                         };
                         if !unify_leaf(run, &Value::Composite(others), row) {
                             return Ok(false);
+                        }
+                        if between > 0 && !last.is_empty() {
+                            items.nth(between - 1);
                         }
                     }
                 }

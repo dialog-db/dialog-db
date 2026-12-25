@@ -51,9 +51,9 @@ use std::iter::repeat_n;
 
 use crate::history::{EDITION_LENGTH, ORIGIN_LENGTH, VERSION_LENGTH, Version};
 use crate::key::value_payload;
-use crate::key::varkey::{KeyParts, ValuePayload, build_key};
+use crate::key::varkey::{KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref};
 use crate::model::encode_bytes;
-use crate::{Entity, Key, Relation, ValueDataType};
+use crate::{ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
 
 /// The leading tag byte of history region keys
 pub const HISTORY_KEY_TAG: u8 = 3;
@@ -130,6 +130,50 @@ pub fn coverage_key(version: &Version, of: &Entity, the: &Relation, value: &crat
     Key::from(build_key(&parts))
 }
 
+/// The [`history_key`] at `version` of the claim whose entity-ordered key is
+/// `claim`: the two are the same bytes after the tag and the version.
+pub(crate) fn history_key_of(claim: &Key, version: &Version) -> Key {
+    let mut key = vec![HISTORY_KEY_TAG];
+    key.extend_from_slice(&version_prefix(version));
+    key.extend_from_slice(claim.as_ref().get(1..).unwrap_or_default());
+    Key::from(key)
+}
+
+/// The entity-ordered key of the claim that the history record at `key` is
+/// of: the reverse of [`history_key_of`].
+pub(crate) fn claim_of_record(key: &Key) -> Option<Key> {
+    let mut claim = vec![ENTITY_KEY_TAG];
+    claim.extend_from_slice(key.as_ref().get(1 + VERSION_LENGTH..)?);
+    Some(Key::from(claim))
+}
+
+/// The [`coverage_key`] at `version` of the claim whose entity-ordered key is
+/// `claim`, read off that key: `None` when it does not parse.
+pub(crate) fn coverage_key_of(claim: &Key, version: &Version) -> Option<Key> {
+    let hash = value_reference(claim)?.to_vec();
+    let mut parts = parse_key(claim.as_ref())?;
+    let mut prefix = Vec::new();
+    encode_bytes(&[], &mut prefix);
+    parts.tag = COVERAGE_KEY_TAG;
+    parts.version = Some(version_prefix(version));
+    parts.value_type = ValueDataType::Bytes;
+    parts.value = ValuePayload::Spilled { prefix, hash };
+    Some(Key::from(build_key(&parts)))
+}
+
+/// The hash of the value a key holds, read off the key: `None` when the key
+/// or an inline value of it does not parse.
+pub(crate) fn value_reference(key: &Key) -> Option<[u8; 32]> {
+    let parts = parse_key_ref(key.as_ref())?;
+    match parts.value {
+        ValueRef::Spilled { hash, .. } => hash.try_into().ok(),
+        ValueRef::Inline(bytes) => {
+            let (value, rest) = decode_value(parts.value_type, bytes)?;
+            rest.is_empty().then(|| value.to_reference())
+        }
+    }
+}
+
 /// The version bytes as they appear in a history/coverage key:
 /// **origin-major, edition-minor**, which is the reverse of
 /// [`Version::key_bytes`].
@@ -138,7 +182,7 @@ pub fn coverage_key(version: &Version, of: &Entity, the: &Relation, value: &crat
 /// contiguous span ordered by edition, so a graft merge adopts a peer's log
 /// as a range rather than gathering scattered entries. Ordering by edition
 /// first would interleave every writer.
-fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
+pub(crate) fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
     let mut bytes = [0u8; VERSION_LENGTH];
     bytes[..ORIGIN_LENGTH].copy_from_slice(version.origin.key_bytes());
     bytes[ORIGIN_LENGTH..].copy_from_slice(&version.edition.key_bytes());
