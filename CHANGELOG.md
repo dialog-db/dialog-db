@@ -4436,6 +4436,28 @@ Why: a display defined as data, `view/svg` for one, checks its own
 vocabulary and must say which check refused, the way a built-in macro's
 refusal says by its variant.
 
+### A merge on a replica that holds part of the tree asks together for the blocks it needs
+
+[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
+
+A merge compares the two sides and applies what differs. It fetched the
+blocks of the comparison one step at a time, and those of the tree it writes
+only after that, one change after another. It now asks for the blocks of the
+changes it knows of while the comparison still waits for the next, and
+compares the revision history and the facts beside each other.
+
+What this changes for you:
+
+- A pull that merges on a partial replica waits for fewer round trips: one fact
+  changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
+  how the tree is cut.
+- It fetches the blocks it did, now and then one more or one fewer, and the
+  merged tree is the same.
+
+Why: a merge fetches only what the two sides changed, which left it waiting
+for more, smaller answers in turn. A round trip is what a replica far from
+its remote waits for.
+
 ### Breaking: a value read as two number types holds what both hold, matched by exact value
 
 [#1078](https://github.com/dialog-db/dialog-db/issues/1078).
