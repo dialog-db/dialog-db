@@ -55,7 +55,7 @@ where
     }
 
     let taken = Arc::new(Mutex::new(Taken {
-        rest: Box::pin(selection),
+        rest: Box::pin(selection.fuse()),
         rows: Some(Vec::new()),
     }));
     let mut rows = read(Box::pin(Taking(taken.clone())));
@@ -84,6 +84,8 @@ where
 
 /// A selection a read takes rows of while its question is pending.
 struct Taken<'a> {
+    /// Fused: where its end was among what was taken, the read that takes
+    /// the first one's place asks it again.
     rest: Rows<'a>,
     /// The rows taken, until the question is answered.
     rows: Option<Vec<Row>>,
@@ -181,24 +183,51 @@ mod tests {
         Ok(())
     }
 
+    /// `answer`, once a read beside it has been polled: the question is polled
+    /// twice before the read is.
+    async fn pending(answer: Result<bool, EvaluationError>) -> Result<bool, EvaluationError> {
+        yield_now().await;
+        yield_now().await;
+        answer
+    }
+
     /// An error the read met by its selection is met again by the read that
     /// takes its place, and an error of the question is the answer.
     #[dialog_common::test]
     async fn it_gives_an_error_of_the_selection_again() -> Result<()> {
         let failed = || EvaluationError::Store("the selection failed".into());
-        let pending = |answer: Result<bool, EvaluationError>| async {
-            yield_now().await;
-            answer
-        };
-        let selection = || stream::iter([Err(failed())]);
-        let Answered::Another(mut rows) =
-            beside(pending(Ok(true)), selection(), |rows| rows).await?
+        let met = Arc::new(AtomicUsize::new(0));
+        let counted = met.clone();
+        let selection = stream::iter([Err(failed())]).inspect(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let Answered::Another(mut rows) = beside(pending(Ok(true)), selection, |rows| rows).await?
         else {
             panic!("a derived relation is read another way");
         };
+        assert_eq!(met.load(Ordering::SeqCst), 1, "met beside the question");
         assert_eq!(rows.next().await, Some(Err(failed())));
         let refused = beside(pending(Err(failed())), rows_of_none(), |rows| rows).await;
         assert!(matches!(refused, Err(EvaluationError::Store(_))));
+        Ok(())
+    }
+
+    /// A selection whose end the read met is not asked again by the read that
+    /// takes its place, which one that is not fused would panic at.
+    #[dialog_common::test]
+    async fn it_asks_no_selection_again_that_has_ended() -> Result<()> {
+        let ended = Arc::new(AtomicUsize::new(0));
+        let counted = ended.clone();
+        let selection = stream::unfold((), move |()| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { None::<(Row, ())> }
+        });
+        let Answered::Another(rows) = beside(pending(Ok(true)), selection, |rows| rows).await?
+        else {
+            panic!("a derived relation is read another way");
+        };
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "met beside the question");
+        assert_eq!(length(rows).await?, 0);
         Ok(())
     }
 
