@@ -201,6 +201,7 @@ async fn read_cold(
 /// many leaves of them.
 #[test]
 fn it_joins_relations_of_a_stack_in_the_trips_of_its_longest_path() -> Result<()> {
+    let _counting = crate::COUNTING.blocking_lock();
     let mut dearer = Vec::new();
     for (asked, documents, layers, rules, ahead, most) in [
         (Asked::Notes, 1000, 1, 0, false, (5, 17)),
