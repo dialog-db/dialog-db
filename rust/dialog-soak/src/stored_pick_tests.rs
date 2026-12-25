@@ -134,6 +134,7 @@ fn cost(entities: usize, pick: bool, one: bool, ahead: bool) -> Result<(usize, u
 /// One test, since the requests are counted for the whole process.
 #[test]
 fn it_ranks_every_stored_value_for_the_trips_of_the_plain_read() -> Result<()> {
+    let _counting = crate::COUNTING.blocking_lock();
     for entities in [20, 400] {
         for one in [false, true] {
             for ahead in [false, true] {
