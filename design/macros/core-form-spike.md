@@ -1,10 +1,27 @@
 # The canonical core form names a rule: what A costs, and the order to build it. A spike
 
 **Verdict: the value can name a rule, and the form it is the value of is the notation's primitive form; the notation's show-back writes it and is not yet a writer of names.** Over the notation's own rules (7,072 forms its tests compile, 6,675 rules, none built through the Rust interface; part 14) every rule is shown as a primitive form and numbered with no search, no rule has two values, and 6 values name 37 rules, five of them because the show-back drops a sized number type.
-**What stands in the way is the show-back and what "compiling" is said to be, not the value.** (1) 464 forms shown do not compile to the rule they show, for four causes (part 14). (2) 497 forms written are another value than the form their rule is shown as, so the name is of the compiled rule's form. (3) The show-back is in the notation, above the engine that must name a peer's rule. (4) The earlier proof (24,896 of 24,926 rules, part 4) is of the Rust interface's rules, 0.5's constructs among them, in spellings now withdrawn: it stands as the record of what the migration meets (part 13).
-**The plan** (part 9), the smallest first version, in order: the decisions; the fourth kind of value; the show-back made a writer of names, below the notation; the numbering over the value; `this()` as `deduce:1:<reference>`; the migration; the gates. It drops the reader and a peer's value; it does not drop anything the reference covers, and it makes the writer what replicas agree on. Reasoned, not measured: five to eight weeks of one person's work after the decisions.
+**What stands in the way is the show-back and what "compiling" is said to be, not the value.** (1) 464 forms shown do not compile to the rule they show, for four causes (part 14). (2) 497 forms written are another value than the form their rule is shown as, so the name is of the compiled rule's form. (3) The show-back is in the notation, above the engine that must name a peer's rule. (4) The earlier proof (24,896 of 24,926 rules, part 4) is of the Rust interface's rules, 0.5's constructs among them, in spellings now withdrawn: it is a record of 0.5 and nothing to build from.
+**The plan** (part 9), the smallest first version, in order: the decisions; the fourth kind of value; the show-back made a writer of names, below the notation; the numbering over the value; `this()` as `deduce:1:<reference>`; the migration; the gates. It drops the reader and a peer's value; it does not drop anything the reference covers, and it makes the writer what replicas agree on. No estimate in weeks is given: the 0.6 side counts in pull requests (issue 1526) and has taken the writer (1613) and the numbering (1614).
 
 Branch `spike/core-form-names-a-rule`, from `design/form-value`. Nothing stored, encoded or gated is changed. Run: `cargo test -p dialog-notation --features dialog-query/spike-corpus --test core_form_spike -- --nocapture --test-threads=1` (35 tests). Tests named below are in `rust/dialog-notation/tests/core_form_spike.rs` or in `pairs.rs`, `version.rs`, `scan.rs`, `number.rs`, `bundle.rs` or `primitive.rs` under `core_form_spike/`. "Counted" is a script's count, not asserted; "reasoned" and "read" are neither.
+
+## What to take from this spike and what not
+
+**Take: these hold for the new notation.** Each is over a plain value or the notation's own forms and knows nothing of 0.5.
+
+- **The numbering**: part 12 and `number.rs` (`numbered`, its `Plan` and `Clock`). Over the notation's 7,072 forms it never passes refinement (part 14).
+- **The version and the identifier**, `deduce:1:<reference>`: part 5 and `version.rs`; its ranges walked forward and backward in a real store, `scan.rs`.
+- **A list and a tuple as two kinds**: part 2 and `value.rs`.
+- **A type with its value**, `(type value)`: `typed` in `write.rs` (258) and its reading in `read.rs` (228), the only spelling of those two files to take.
+- **The faults**: part 7's rows, and the four of the show-back in part 14.
+- **The corpus and its harness**: `phase/harvest.rs` and `primitive.rs`; part 3's table against the grammar, part 14's counts, part 15's edits to the chapter.
+
+**Not: these describe 0.5's engine, or spellings now withdrawn.** They are the record of what was run; build nothing from them.
+
+- `write.rs` and `read.rs` but for the line above, `constructs.rs`, and every spelling they hold (`match`, `?this`, the options struct, `:rel*`); `label.rs`, the engine's search, kept as what `number.rs` is checked against.
+- Part 4's proof, part 6's counts and part 8's measurements: of rules built through the Rust interface.
+- `bundle.rs` whole, and anything of a concept premise, `this`, `cause`, a resolver or a conforming field: the form has no case for them (part 13).
 
 ## 1. What was built
 
@@ -12,7 +29,7 @@ Branch `spike/core-form-names-a-rule`, from `design/form-value`. Nothing stored,
 - **A reader** (`read.rs`, 617 lines): the value back to a body `DeductiveRule::decode` or `InductiveRule::decode` takes. It goes through no part of the notation: of 15 spellings checked (`which_of_the_spellings_the_notation_reads_today`) the notation reads the value's own for a variable, `unless` and a struct pattern, and not the text-keyed struct, a full relation name without a claim, a type with its value, the options struct, the one applied form or `match`.
 - **Two layouts behind one switch** (`value.rs`, `Layout`): the decided one and the design's part 4. Every corpus test runs under both.
 - **The version and the identifier** (`version.rs`), with the lowest version found from the form alone, and the identifier's ranges walked in a real store (`scan.rs`).
-- **A concept premise against its reads, and `this` under another name** (`bundle.rs`, part 13).
+- **A concept premise against its reads, and `this` under another name** (`bundle.rs`): of 0.5, a record (part 13).
 - **The notation's own corpus and the primitive forms over it** (`primitive.rs`, part 14): a hook where the notation's compile hands over its rules (`phase/harvest.rs`, feature `spike-corpus` of `dialog-notation`), run over all its tests; the notation's own reader, compile and show-back; the spike's value and numbering.
 - **The numbering of variables** (`number.rs`): part 12's page as code, written from the statement and not from the engine's search.
 - **The first corpus, of the Rust interface and so of 0.5's constructs**: every rule the library tests of `dialog-query` (1,484 tests) and `dialog-repository` (1,862) and the notation's library tests with 56 of its 131 other test files built, named or encoded (a hook behind the feature `spike-corpus`, `rule/harvest.rs`): 24,880 rules. With them the 92 rules the notation's fixtures compile to and one built rule for each formula, resolver and constraint. The hook asks a rule for an entity where it is built, also the rules the engine writes for itself and never names (part 4), so each rule is taken as the engine reads its body back, the way a stored body is named: 24,926 rules.
@@ -71,12 +88,7 @@ The real kind was not added: it is not cheap. Read, not built, it touches `compo
 - Outside identity on purpose, in both: a number's kind (136 rules read back as another body of their entity and the same value). A name is one entry of the value and nothing else (`a_name_is_one_entry_of_the_value_and_all_that_parts_the_two_rules`, 53 rules), so taking it out, as decided, is the whole change.
 - **Types** (`one_text_under_two_claims_is_two_values_exactly_where_it_is_two_rules`): the value holds a claim's type where the body does, at the relation of a read whose value is a variable or a blank, at a write, at each member of a record read. Under two claims that differ at a constant's place it is one rule and one value today; "Through the type" makes those two rules (part 7).
 
-**Two findings withdrawn; nothing here is for an issue as "the engine cannot read what it encodes".** The first pass reported bodies the engine reads back as another rule (1,412 of 24,880) or not at all (30). Both were the hook asking rules the engine never asks. A harvest that records where each rule was recorded (`core-form-traced.txt`, 19,126 rules) shows it (`rules_only_the_harvest_named_read_back_as_another_rule`):
-
-- Of the 1,412, 1,268 are traced, every one recorded only where it was built. 1,267 are rules the engine wrote for itself (rewritten to read within a layer, and the like), which hold no canonical spelling and are planned by their source's entity. The other is the one compiled rule of 8,966 traced that reads back as another: a spelling held in passing, which an author's spelling of the same rule does not give (`a_write_about_a_variable_compiles_to_the_entity_it_reads_back_as`). 144 are not traced.
-- Of the 30, 13 are traced, none ever named. 29 of the 30 fold (26 heads, and 3 that use the aggregator `top`); one is a rewritten rule whose two writes are of one cell. The exact cases are the bodies the test lists as not read (`SPIKE_FULL=1`).
-
-What is left is small: `this()` and `encode()`, asked of a rule the engine wrote for itself, give an entity and a body that do not read back to it. Nothing shown stores one.
+**Two findings withdrawn; nothing here is for an issue as "the engine cannot read what it encodes".** The first pass reported bodies the engine reads back as another rule (1,412) or cannot read (30). Every traced one (1,268 and 13) is a rule the engine wrote for itself and never named, recorded only because the hook asked it for an entity where it was built. What is left: `this()` and `encode()`, asked of such a rule, give an entity and a body that do not read back to it.
 
 ## 5. The version and the identifier
 
@@ -94,9 +106,7 @@ Confirmed with the maintainer on 2026-12-24: **`deduce:1:<reference>`**, `induce
 
 ## 6. What a second implementation needs besides the hash
 
-*Counts are of the first corpus; a concept and a conforming field are 0.5's.*
-
-**To check a name**: the value's encoding, its merkle reference, and the version's place. The reference leaves free how a definition is stored: the bytes on disk and on the wire may be format 6 today and the value later, with no identifier moved. It does not leave free the value itself: its kinds, keys and spellings, and that a number is one number.
+*Counts are of the first corpus; a concept and a conforming field are 0.5's.* **To check a name**: the value's encoding, its merkle reference, and the version's place. The reference leaves free how a definition is stored: the bytes on disk and on the wire may be format 6 today and the value later, with no identifier moved. It does not leave free the value itself: its kinds, keys and spellings, and that a number is one number.
 
 **To give a name, so that two replicas agree**: the canonical form, which is the engine's and is not in the value.
 
@@ -111,7 +121,7 @@ Confirmed with the maintainer on 2026-12-24: **`deduce:1:<reference>`**, `induce
 
 ## 7. What to cure before the first version
 
-Each row changes what an existing spelling means or what is one rule, so made after 0.6 it raises the version of the rules it touches. *Counts are of the first corpus; the rows of a conformed concept, a concept premise and the written entity are 0.5's, and belong to the migration (part 13).*
+Each row changes what an existing spelling means or what is one rule, so made after 0.6 it raises the version of the rules it touches. *Counts are of the first corpus.*
 
 | fault | today | the canonical form as it should be | moves |
 |---|---|---|---|
@@ -121,13 +131,10 @@ Each row changes what an existing spelling means or what is one rule, so made af
 | a bound of a narrowed type keeps the kind of the literal it came from | `{">": 5.0}` and `{">": 5}` are read differently; a float and an integer bound in one interval are refused | bounds by value, or their kind from the type's member; then `(float n)` goes | without the mark 548 rules do not read back (run once, not kept as a test) |
 | `(?n > 3)` and `(3 < ?n)` | two | one direction | 417 hold a comparison (counted) |
 | a sum's or product's inputs exchanged | two | inputs as a set, or ordered | 254 (counted) |
-| a conformed concept's layer: constant, and variable | outside the entity; the variable not labelled | in the value; labelled | 1 entity of 5 rules; 1 rule |
 | a constant `deduced` on a pattern read | outside the entity | in the value already | 3 built rules; none in the corpus |
 | a name | in the entity | no entry | 53 |
 | a set pattern's members in two orders (#1480); a rule with no name beside others (#1481) | two | one | not counted |
 | the numbering over the wire form | wire | over the value (part 12) | 9,673; 9,693 hashing by reference alone |
-| a concept premise beside the reads it bundles (part 13) | two rules | one: the reads | 5,519 hold one; 61 deny several facts together, which reads cannot say yet |
-| the written entity | named `this` | numbered like any other (part 13) | 22,638 hold it |
 
 The `(float n)` mark is not of sized floats and does not go with them (#1211): it is the engine's interval holding each bound as "the literal it came from" (`type_system/wire.rs`). It is part of a type's spelling, not of a number; a number in the value has no kind.
 
@@ -143,30 +150,25 @@ The `(float n)` mark is not of sized floats and does not go with them (#1211): i
 | numbering a rule from the value (`what_a_numbering_costs`, printed) | release, the 24,885 rules refinement tells apart: 92 by part 12 as written (shapes and places 47, colours 2, the value rebuilt under its numbers 41); 101 through the engine's search (`label.rs`), the search alone 4; another run gave 102 and 87. The 11 with variables alike: part 12 |
 | lines | writer 679, reader 617, value and layout 241, version 289 without its tests, the engine's search over the value 168, the plain numbering 580 with both ways of hashing. Today's `reference.rs` is 1,003 lines and 37 tests |
 
-The writer here goes by way of the wire form's tree, and its value is then hashed: `encode`, the writer and the hash are 69 microseconds against 14 for today's `this()`. The figure of 381 microseconds a naming in this document's first version was wrong: that loop also wrote and read each rule. A writer in the engine need not build the value to name a rule (part 9).
-
 ## 9. The plan for 0.6: the smallest first version
 
 The 0.6 side's proposal: the value names the rule, the body stays format 6, there is no reader, nothing stores the value. In order:
 
 1. **Decisions**: what the canonical form of a compiled rule is where the compile rewrites the form it is handed (part 14); the rows of part 7 not decided; the order of a set's members for the source map (part 15); which hash the numbering uses (part 12).
 2. **The fourth kind** in `dialog-corpus` (part 2). First, since every reference of a form depends on it.
-3. **The show-back made a writer of names** (`phase/engine.rs`): the gaps of part 14 closed, held by the test that a form shown compiles to the rule it shows, over the corpus. It gives a value and not a syntax tree, and it moves below the notation: the engine names a peer's rule from its body (`stored_as`), and cannot call a crate above it.
-4. **The numbering over the value** (part 12) and a variable named once as `_`, in the engine; the perf gate decides how it is built, as it is on the path of every compile.
+3. **The show-back made a writer of names** (`phase/engine.rs`; the 0.6 side has the writer, 1613): the gaps of part 14 closed, held by the test that a form shown compiles to the rule it shows, over the corpus. It gives a value and not a syntax tree, and it moves below the notation: the engine names a peer's rule from its body (`stored_as`), and cannot call a crate above it.
+4. **The numbering over the value** (part 12; the 0.6 side has it, 1614) and a variable named once as `_`, in the engine; the perf gate decides how it is built, as it is on the path of every compile.
 5. **`this()` as the identifier of part 5**, and `stored_as` by it.
-6. **The migration** (part 13): every rule's entity moves, with what is keyed by it (`dialog.rule/*`, names, quarantine facts). `Branch::upgrade_rules` gains the step from 0.5's entities; the changelog's compatibility note. 266 lines in 24 files hold a literal `rule:` entity today, six fixture files of stored branches among them (counted).
+6. **The migration**, which the 0.6 side has (issue 1204): every rule's entity moves, with what is keyed by it (`dialog.rule/*`, names, quarantine facts). 266 lines in 24 files hold a literal `rule:` entity today, six fixture files of stored branches among them (counted).
 7. **The gates**: perf and soak with the new `this()`; the browser.
 
 - **What it removes from the plan as first written**: the reader in the engine; a peer's value (forged, misnamed, not canonical, too deep), since nothing arrives as a value; the spike's writer and its spellings; the notation reading the core form.
-- **What it does not, and cannot wait**: all the reference covers is final with the first name: the kinds of value, every primitive spelling, the numbering, the version's place. And with the body in format 6 the name is computed from the body, so **the writer is what replicas must agree on**. It is frozen as a reader would have been, over every body format 6 can hold, 0.5's included (part 13): a body it cannot spell has no name, and is set aside and reported.
+- **What it does not, and cannot wait**: all the reference covers is final with the first name: the kinds of value, every primitive spelling, the numbering, the version's place. And with the body in format 6 the name is computed from the body, so **the writer is what replicas must agree on**. It is frozen as a reader would have been, over every body the new notation compiles. A body it cannot spell, one of 0.5's among them, has no name: it is set aside and reported, never guessed at.
 - **A reason to store the value sooner, not a reason it cannot wait**: a name is then checked by hashing alone, and the writer leaves what replicas agree on. The reader exists: it is the notation's compile (cost in part 14).
-- **Estimate**, reasoned and not measured: five to eight weeks of one person's work after the decisions. Steps 3 and 6 carry most of it and most of the doubt.
 
 ## 10. Fixed for good in the first version, and what not to freeze yet
 
-*The spike's own spellings are withdrawn (part 3); this is said over the primitive forms.* Fixed by the reference: that a call is a list and data in brackets a tuple; the keys of a form (`:when`, `:unless`, `:assert`, `:retract`, the version's) and of a fact (`:the`, `:of`, `:is`, `:deduced`); the words `deduce`, `induce`, the four selectors, `option`, `...`, `_` and the type words; a type before the value it types; a variable as `?` and a number; the name of every formula and constraint and of its parts; how variables are numbered (part 12); that a variable named once is `_` (part 14).
-
-Not yet: an entry of a keyed collection, `{:domain :d :name ?k}`, which the chapter proposes beside `:d/[symbol]`; `(type constant)` for a number (part 15); an aggregate on a write's `:is`; where the version's entry stands; whether a name is an entry (`:on` and `:name` of an effect are, part 14).
+*The spike's own spellings are withdrawn (part 3); this is said over the primitive forms.* Fixed by the reference: that a call is a list and data in brackets a tuple; the keys of a form (`:when`, `:unless`, `:assert`, `:retract`, the version's) and of a fact (`:the`, `:of`, `:is`, `:deduced`); the words `deduce`, `induce`, the four selectors, `option`, `...`, `_` and the type words; a type before the value it types; a variable as `?` and a number; the name of every formula and constraint and of its parts; how variables are numbered (part 12); that a variable named once is `_` (part 14). **Not yet**: an entry of a keyed collection, `{:domain :d :name ?k}`, which the chapter proposes beside `:d/[symbol]`; `(type constant)` for a number (part 15); an aggregate on a write's `:is`; where the version's entry stands; whether a name is an entry (`:on` and `:name` of an effect are, part 14).
 
 ## 11. Not verified
 
@@ -206,14 +208,14 @@ What the corpus says of it (`the_plain_numbering_is_the_searchs_for_every_rule`;
 - **Step 8 is new here**, not the engine's and not proven by use. Sound, reasoned: the exchange is checked to leave the form the same and to carry the one colouring to the other, so every whole under the one is a whole under the other. The count in 9 is the same under every naming, reasoned: whether two are mirrors is a matter of colours and the form, not of names, and kinds are what mirrors join; asserted over the corpus and the built rules under other names. It may see less than the engine's search: a rule it tries more than 1,024 wholes for is refused though the engine names it today. None is known.
 - **No place**: a variable that is a struct's key, or inside a set within a premise, is refused here. A fold's `reduce` holds the first; to decide with the folding head (part 10).
 
-## 13. For the migration: what a 0.5 rule holds that the form does not say
+## 13. 0.5's constructs: the form has no case for them
 
-*Of 0.5: for whoever owns `Branch::upgrade_rules`. The form says only what the notation compiles to (part 3); these are inputs of the migration, counted over the 24,926 rules of part 4.*
+*Decided 2026-12-25: nothing old is used or supported.* A concept premise, `match`, `this`, `cause`, a resolver and a conforming field have no case in the canonical form, and nothing is said here of what one would become. `bundle.rs` and the counts of parts 4, 6 and 8 are the record of what was run. Where the new notation's side still builds or reads one, as faults to remove:
 
-- **A concept premise** (5,519 rules; of several fields 585, a field `in` a layer 1,272, keyed 928, `optional` 65, `pick` 77, `conforms` 14) is, as `phase/engine.rs` already shows one, a fact for each field read: `(L selector {:the R :of E :is (T V)})`, `(option …)` for an optional field, a field no cell reads still asked as `(T _)`. `a_concept_premise_answers_as_the_reads_it_bundles` builds both in the engine over one branch of facts: **alike in nine cases** (two fields; a field no cell reads; a typed field over a value of another type; optional; many; `pick`; conforming; a constant entity; two fields of many concluded together). **Not alike under `unless`** (asserted): the premise denies an entity holding both fields, the facts deny one holding either, since `Negation` holds one proposition. 61 rules are so; `engine::premises` splits them all the same, wherever the premise stands (read, not run), so each needs a negation of several premises, or is set aside and reported. It also refuses a premise with a field no cell reads. Not run: a layer, a keyed field, plans and cost.
-- **A conforming field** has no primitive form, and `engine::premises` passes over `conforms` without a word (read): as reads it is the inner concept's facts on the field's value, each with its own layer, which is where part 4's five rules differ.
-- **`this`** (22,638 rules) is a function of the rule's shape: under another name the engine finds it again in every one (`the_name_this_is_the_engines_to_give`), so the migration numbers it like any other variable.
-- **`cause`** (42), **a relation a variable names** (1,001, of which 776 were named while the notation's tests ran: not traced), **a resolver** (11), **a concept as head** (29): no primitive form on this base, or refused in a rule (`phase/compile.rs` 706, 966). The wire's type names against the notation's are `kind_json` in `phase/engine.rs`.
+- `phase/engine.rs` 90: the show-back has a case for a concept premise.
+- `phase/primitive.rs` 287 and `phase/engine.rs` 201: the grammar and the show-back hold a resolver, which the compile refuses (`phase/compile.rs` 968).
+- `dialog-query`'s `rule/canonical.rs` 613: the engine names the one entity a head is about `this` in the body it encodes, the notation's rules among them.
+- `cause`, `match`, a conforming field: none in `phase/` (searched, not tested).
 
 ## 14. The notation's own corpus
 
@@ -229,7 +231,6 @@ What the corpus says of it (`the_plain_numbering_is_the_searchs_for_every_rule`;
 | the numbering: variables alike after refinement | 49 rules need step 5, 11 step 7 | none in 15,509 variables: steps 5 to 8 are not run once |
 | the value written against the value shown | not asked | the same for 6,575 |
 | cost a rule, microseconds | part 8, release | test profile, printed: read 104, compile 455, encode and show 456, value 370 (the numbering 240 of it) |
-| bytes | part 8 | not measured |
 
 - **The 6 values** (`one_value_exactly_where_one_rule_of_the_notations`): five are rules that differ in a sized number type alone (`natural8` beside `integer16`), which the entity holds and `engine::shown` does not show; asserted by writing the typed term as the term alone, after which each group's forms are one value. The sixth is `(?s = ?r)` written beside the rule without it: two entities, shown alike.
 - **The 464 that do not come back**, by cause (counted by a script over what `a_stored_rule_is_shown_as_a_form_that_compiles_to_it_and_has_its_value` prints, a form under each cause it shows): a sized number type not shown, a typed constant `(float32 0.1)` shown as `_` among them, 221; a quoted word, blank or constant shown as the record its node is (`'assert` as `{:name /assert :type :reference}`), 169; the premise the compile adds beside a quotient, shown, 42; a variable in the layer's place shown typed, `((entity ?l) claim/one …)`, which the compile refuses, 38; ten more, single or not named.
@@ -245,4 +246,4 @@ Lines are of `guide/src/definitions.md` on `docs/guide-definitions-v4` (`f331225
 3. **A list and a tuple are two kinds** (#1573): a premise `(layer selector {…})` is a list and `[v …]` a tuple, so the production `list`, the type word `list` and the rows `Pattern::List` and `Value::Composite` say which they mean; and the identity is the reference of a value, not the hash of a spelling (v4 227, 256; v2 496).
 4. **A number through the type**: v2 449 and 644 ("a constant carries its own", "all numbers are one band"), 742, 944, 948; v4's `term`. A written number matches through the claim's type, so `term` gains `(type constant)` for a number. As built, only a sized float is written so (`typed_number`, `phase.rs` 307).
 5. **The numbering over the value** (part 12): v4 227 ("by where it stands in the rule's structure, sorts the premises"), v2 496, 1171, 1196. `:when` is a set, which has no order to sort; so the source map's positions (`[:when 1]`, `P0`) need their order said: the members by the bytes of their encoding, or a member named by its reference. Decided in neither draft (read).
-6. **The engine's `by` slot** for `cause`: v2 716 (`:cause term?`), 883, 1206; v4's `fact` holds neither. `phase/primitive.rs` on this base holds neither: none.
+6. **`cause` and the engine's `by` slot**: the form has no case for them (part 13), so v2 716 (`:cause term?`), 883 and 1206 go. v4's `fact` and `phase/primitive.rs` hold neither. To confirm.
