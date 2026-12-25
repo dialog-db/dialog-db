@@ -80,10 +80,12 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         // The rules of the others stayed where they were.
         let others: Vec<String> = (0..OTHERS).map(|at| format!("other/w{at}")).collect();
         let others: Vec<&str> = others.iter().map(String::as_str).collect();
-        let (used, _) = cold(&env, &branch, order, &others).await?;
-        assert_eq!(used.len(), OTHERS);
+        let mut rules = branch.syntax_rules();
+        assert!(rules.take(others, &env).await?);
+        assert_eq!(rules.rules().count(), OTHERS);
         let every = env.fetched_blocks().0;
         assert!(first * 4 < every, "{first} blocks of {every}");
+        eprintln!("ROUNDS {order:?} one {one:?} blocks {first} of {every}");
     }
     for order in Order::ALL {
         let written = all.clone();
@@ -95,8 +97,10 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         let (used, two) = cold(&env, &branch, order, &["app/twice"]).await?;
         assert_eq!(used, entities(&twice));
         assert!(two.len() <= TRIPS, "{order:?}: {two:?}");
+        eprintln!("ROUNDS two {two:?}");
         let (used, steps) = cold(&env, &branch, order, &["app/do"]).await?;
         assert_eq!(used, entities([&does, &tells, &why]));
+        eprintln!("ROUNDS steps {steps:?}");
         assert!(steps.len() <= TRIPS + 2 * STEP, "{order:?}: {steps:?}");
     }
     Ok(())
