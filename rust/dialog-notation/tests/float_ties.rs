@@ -13,7 +13,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -701,5 +701,102 @@ async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Re
             assert_eq!(found, rows, "{natural}: {body}");
         }
     }
+    Ok(())
+}
+
+/// `max` and `min` over a relation of `any` rank a whole number beside a
+/// fraction alike whether a rule derives the relation from itself or not, in
+/// a rule and a live query of it, and one rule that asks for both answers
+/// nothing where they are two numbers. A select that picks of a relation on
+/// a cycle is refused such a pair still (#1562).
+#[dialog_common::test]
+async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (low, high) in [
+        ("2", "2.5"),
+        ("2", "3"),
+        ("-1", "2"),
+        ("-1", "-0.5"),
+        ("-1.5", "-1"),
+        ("2.5", "3"),
+        ("2.5", "8.5"),
+    ] {
+        for (first, second) in [(low, high), (high, low)] {
+            for cycle in [false, true] {
+                for typed in ["any", "float"] {
+                    if typed == "float" && [low, high].iter().any(|it| !it.contains('.')) {
+                        continue;
+                    }
+                    let mut notebook = Notebook::open().await?;
+                    let mut lines = vec![format!(
+                        "(claim (:k/r* {typed}) :mn.k/r)\n(claim (:c/up* entity) :mn.c/up)\n\
+                         (claim (:o/e* any) :mn.o/e)\n(claim (:o/max* any) :mn.o/max)\n\
+                         (claim (:o/min* any) :mn.o/min)"
+                    )];
+                    if cycle {
+                        lines.push("(deduce (?x :k/r* ?v) (?x :c/up* ?y) (?y :k/r* ?v))".into());
+                    }
+                    lines.extend([
+                        "(deduce (?x :o/e* ?v) (?x :k/r* (max ?v)) (?x :k/r* (min ?v)))".into(),
+                        "(deduce (?x :o/max* ?v) (?x :k/r* (max ?v)))".into(),
+                        "(deduce (?x :o/min* ?v) (?x :k/r* (min ?v)))".into(),
+                        format!("(assert (p:1 :k/r* {first}))"),
+                    ]);
+                    for line in lines {
+                        let (_, said) = notebook.submit(&line).await.context(line)?;
+                        assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+                    }
+                    let greatest = notebook.select("(select (?x :o/max* ?v))")?;
+                    let mut live = notebook.branch.subscribe(greatest.select.clone());
+                    if let Err(error) = live.poll(&notebook.operator).await {
+                        wrong.push(format!("cycle: {cycle}: first poll: {error}"));
+                    }
+                    notebook
+                        .submit(&format!("(assert (p:1 :k/r* {second}))"))
+                        .await
+                        .context("the second")?;
+                    let at = format!("{first} and {second}, {typed}, cycle: {cycle}");
+                    for (select, row) in [
+                        ("(select (?x :o/e* ?v))", None),
+                        (
+                            "(select (?x :o/max* ?v))",
+                            Some(format!("(p:1 :o/max* {high})")),
+                        ),
+                        (
+                            "(select (?x :o/min* ?v))",
+                            Some(format!("(p:1 :o/min* {low})")),
+                        ),
+                        (
+                            "(select (?x :k/r* (max ?v)))",
+                            Some(format!("(p:1 :k/r* {high})")),
+                        ),
+                        (
+                            "(select (?x :k/r* (min ?v)))",
+                            Some(format!("(p:1 :k/r* {low})")),
+                        ),
+                    ] {
+                        if cycle && select.contains(":k/r* (m") {
+                            continue;
+                        }
+                        let found = notebook.submitted(select).await.map(|(rows, _)| rows);
+                        let expected: Vec<String> = row.into_iter().collect();
+                        if !matches!(&found, Ok(found) if *found == expected) {
+                            wrong.push(format!("{at}: {select}: {found:?}, not {expected:?}"));
+                        }
+                    }
+                    let polled = live.poll(&notebook.operator).await;
+                    if polled.is_err() || live.results().len() != 1 {
+                        wrong.push(format!("{at}: live: {} rows", live.results().len()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     Ok(())
 }
