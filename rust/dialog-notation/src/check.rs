@@ -535,6 +535,9 @@ fn checked_without(
         checked.diagnostics.extend(refused);
         crate::relate::place(&mut steps, &mut forms, facts);
     }
+    checked
+        .diagnostics
+        .extend(unrevocable(&steps, &forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -548,6 +551,11 @@ fn checked_without(
         stored.sort_by_key(|(origin, _, _)| *origin);
         let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
+            match step {
+                Step::Relate(said) => trial.keep_name(said),
+                Step::Unrule(rule) => trial.unname(rule),
+                _ => {}
+            }
             if !matches!(step, Step::Revoke { .. }) {
                 continue;
             }
@@ -885,11 +893,46 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// A warning on a rule of `tree`, a primitive form `steps` compile, whose
-/// `:name` is stored nowhere. An `induce` with no `:on` is one: no revoke
-/// finds it by its name, and the warning says how to make it one a revoke
-/// takes. So is a `deduce` its author names otherwise than by the relation
-/// it derives into, which is what a concept's says.
+/// A warning on each name `steps`, whose forms `forms` are, give a rule
+/// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
+/// an effect by its trigger, so none finds this one by the name.
+fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnostic> {
+    let untriggered: BTreeSet<dialog_corpus::Entity> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Induce(rule) if rule.label().trigger.is_none() => Some(rule.this()),
+            _ => None,
+        })
+        .collect();
+    let named = steps.iter().zip(forms).filter_map(|(step, at)| match step {
+        Step::Relate(said)
+            if said.the.as_str() == dialog_corpus::tree::META_NAME
+                && untriggered.contains(&said.of) =>
+        {
+            Some((at, crate::relate::called(&said.is)?))
+        }
+        _ => None,
+    });
+    named
+        .map(|(at, name)| {
+            Diagnostic::warned(
+                trees.get(*at).cloned(),
+                vec![Segment::Item(*at)],
+                format!(
+                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
+                     <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
+                     or write it as an `effect`",
+                    UNREVOCABLE = crate::diagnostic::UNREVOCABLE
+                ),
+            )
+        })
+        .collect()
+}
+
+/// A warning on a `deduce` of `tree`, a primitive form `steps` compile,
+/// that says a `:name` other than the relation it derives into, which is
+/// what a concept's says: it is stored nowhere. What a rule is called is
+/// said of its form, `@name`.
 fn unlabeled(
     tree: &Syntax,
     steps: &[Step],
@@ -899,47 +942,28 @@ fn unlabeled(
 ) -> Option<Diagnostic> {
     use crate::phase::Kind;
     use crate::phase::primitive::{Definition, The};
-    if !steps
-        .iter()
-        .any(|step| matches!(step, Step::Induce(_) | Step::Deduce(_)))
-    {
+    if !steps.iter().any(|step| matches!(step, Step::Deduce(_))) {
         return None;
     }
     let definition = Definition::read(tree).ok()?;
-    if definition.kind == Kind::Deduce {
-        let written = trees.get(origin)?;
-        if !matches!(written.applies(), Some("deduce" | "deduce*")) {
-            return None;
-        }
-        let name = definition.key("name")?.as_label()?.to_string();
-        let own = definition.assert.iter().any(|fact| {
-            matches!(&fact.the, The::Attribute(attribute) if analyzer.calls(&name, attribute))
-        });
-        return (!own).then(|| {
-            Diagnostic::warned(
-                Some(written.clone()),
-                vec![Segment::Item(origin)],
-                format!(
-                    "the name of this `deduce`, `:name :{name}`, is not stored, and nothing finds \
-                     the rule by it: leave it out"
-                ),
-            )
-        });
-    }
-    if definition.kind != Kind::Induce || definition.key("on").is_some() {
+    let written = trees.get(origin)?;
+    if definition.kind != Kind::Deduce || !matches!(written.applies(), Some("deduce" | "deduce*")) {
         return None;
     }
-    let name = definition.key("name")?;
-    Some(Diagnostic::warned(
-        trees.get(origin).cloned(),
-        vec![Segment::Item(origin)],
-        format!(
-            "the rule `:name {name}` {UNREVOCABLE} and no revoke takes it: to revoke it by \
-             `(retract (effect <trigger> :name {name}))`, add `:on <trigger>`, the relation it \
-             fires on, or write it as an `effect`",
-            UNREVOCABLE = crate::diagnostic::UNREVOCABLE
-        ),
-    ))
+    let name = definition.key("name")?.as_label()?.to_string();
+    let own = definition.assert.iter().any(
+        |fact| matches!(&fact.the, The::Attribute(attribute) if analyzer.calls(&name, attribute)),
+    );
+    (!own).then(|| {
+        Diagnostic::warned(
+            Some(written.clone()),
+            vec![Segment::Item(origin)],
+            format!(
+                "the name of this `deduce`, `:name :{name}`, is not stored, and nothing finds \
+                 the rule by it: write `@name :{name}` to call it that, or leave it out"
+            ),
+        )
+    })
 }
 
 /// Keep under `analyzer` every shape the forms `trees` of one document
@@ -1239,17 +1263,33 @@ fn read_forms(
         .collect();
     // In the document's order, as the branch applies it: a rule a later
     // form defines again stands, and so do the definitions it gave.
+    let mut called = facts
+        .iter()
+        .filter_map(|(at, step)| match step {
+            Step::Relate(said) if !refused.contains(at) => Some((*at, said)),
+            _ => None,
+        })
+        .peekable();
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
+        while let Some((_, said)) = called.next_if(|(of, _)| of <= origin) {
+            analyzer.keep_name(said);
+        }
         for step in steps.iter() {
+            if let Step::Unrule(rule) = step {
+                analyzer.unname(rule);
+            }
             analyzer.revoke(step, |rule| {
                 kept[at + 1..]
                     .iter()
                     .any(|(_, _, _, later)| later.contains(rule))
             });
         }
+    }
+    for (_, said) in called {
+        analyzer.keep_name(said);
     }
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
@@ -1313,6 +1353,9 @@ fn read_forms(
         .filter(|(at, earlier)| !refused.contains(at) && !refused.contains(earlier))
         .copied()
         .collect();
+    checked
+        .diagnostics
+        .extend(unrevocable(&checked.steps, &checked.step_forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -1704,6 +1747,7 @@ mod tests {
             Error::SaidType(..) => "said-type",
             Error::SaidTwice(_) => "said-twice",
             Error::MisplacedSaid(_) => "misplaced-said",
+            Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
             Error::Unfitting(..) => "unfitting",
@@ -1915,7 +1959,7 @@ mod tests {
 
 ; Adding a to-do
 ; opens it.
-(effect (_ :todo/add! {:todo ?t :text ?x}) :name :todo/open
+(effect (_ :todo/add! {:todo ?t :text ?x}) @name :todo/open
   (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
@@ -2331,8 +2375,8 @@ mod tests {
             (
                 r#"(claim (:m/tag text) :xyz.m/tag)
                    (claim (:n/v natural) :xyz.n/v)
-                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))
-                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))"#,
+                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))
+                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))"#,
                 1,
             ),
         ] {
