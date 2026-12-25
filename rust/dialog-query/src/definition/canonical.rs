@@ -10,7 +10,9 @@
 //! - A premise is said once, and a variable that is named once, in a premise,
 //!   is `_`. A layer stays a variable where the premise must hold and picks
 //!   one of the values (all but `claim/many`): it picks one in each layer, and
-//!   with `_` one of all of them.
+//!   with `_` one of all of them. A variable in a set keeps its name too: it
+//!   is what tells its member from another, and two members that are `_` are
+//!   one.
 //! - `:deduced _` is left out.
 //!
 //! What an `=` ties is not put in its place yet (#1526).
@@ -72,13 +74,29 @@
 //! give one value, so of the variables that can be exchanged [`Graph`] tries
 //! one.
 //!
-//! A rule is refused where numbering it takes too much. A round looks at each
-//! variable `y` in 4, so for each place at as many as its premise holds, one
-//! that it holds twice counted twice. The rounds of a rule may look at
-//! 4,194,304 in all, where in 7 one variable is counted of those whose orders
-//! say the same. So no name and no order an author chose decides it.
+//! A rule is refused where numbering it takes too much: where [`Graph`] looks
+//! at more than 262,144 variables ([`BOUND`]) to number the canonical value
+//! itself. Each step counts a premise it looks at as all the variables it
+//! holds, one held twice counted twice: the rounds of 4, the pieces of 5, what
+//! is said in 6, and in 7 also the search for variables that can be exchanged.
+//!
+//! How much that search takes rests on the order it meets the variables in,
+//! and so on their names. In the canonical value they have the names the
+//! format gave them, so the count is one number for one rule: no name and no
+//! order an author chose decides whether it is refused. It also makes the
+//! order of the search, as [`Graph`] has it, part of the format from the day a
+//! stored rule is numbered by it. Until then it can change freely, so a faster
+//! search belongs before that day (#1630).
+//!
+//! An author's own names are numbered first, to know the canonical value. That
+//! is stopped only by what the rounds look at, in 7 those of one variable for
+//! all whose orders say the same. No name changes that number, and it is never
+//! more than the count that decides, so a rule it stops is refused by any name.
+//! It can take longer than the bound allows, on the machine of the author
+//! alone: who is given a rule has its canonical value, and
+//! [`Definition::read_canonical`] keeps to the bound.
 
-use super::number::{Atom, Graph, Numbered};
+use super::number::{Atom, BOUND, Graph, Numbered};
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
@@ -105,20 +123,33 @@ impl Definition {
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
         let value = settled(self)?.write()?;
-        let (value, shared) = numbered(&value)?;
+        let (value, shared) = numbered(&value, usize::MAX)?;
         if shared {
-            // What the others who hold it have to do.
-            numbered(&value)?;
+            numbered(&value, BOUND)?;
         }
         Ok(value)
+    }
+
+    /// The definition that has `value` as its canonical value, which is how a
+    /// rule that someone else wrote is read. It refuses any other value of a
+    /// rule. To say so it goes over the value a few times, which takes as long
+    /// as the value is large, and numbers it within the bound.
+    pub fn read_canonical(value: &Value) -> Result<Self, CanonicalError> {
+        let definition = Self::read(value)?;
+        let settled = settled(&definition)?.write()?;
+        if numbered(&settled, BOUND)?.0 != *value {
+            return Err(CanonicalError::Other);
+        }
+        Ok(definition)
     }
 }
 
 /// `value` with its variables numbered, and whether some of them had to be
-/// told apart by more than their colours.
-fn numbered(value: &Value) -> Result<(Value, bool), CanonicalError> {
+/// told apart by more than their colours. All that is done looks at no more
+/// than `most`.
+pub(super) fn numbered(value: &Value, most: usize) -> Result<(Value, bool), CanonicalError> {
     let rule = Rule::new(value)?;
-    let Numbered { order, shared } = rule.graph.number()?;
+    let Numbered { order, shared } = rule.graph.number(most)?;
     Ok((rule.written(value, &order)?, shared))
 }
 

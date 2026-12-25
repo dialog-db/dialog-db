@@ -299,7 +299,7 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
 /// A member of a set as it is written under a quasiquote. A list that holds
 /// `... ?0` and nothing else would be read as the spread, so it has no value
 /// there.
-fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
+pub(super) fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
     let spread = |held: &Items| {
         matches!(
             (held.first.as_slice(), &held.rest),
