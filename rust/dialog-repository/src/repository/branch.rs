@@ -177,6 +177,8 @@ mod keys_tests;
 #[cfg(test)]
 mod laid_conclusion_tests;
 #[cfg(test)]
+mod laid_refusal_tests;
+#[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
 mod log_tests;
@@ -190,6 +192,8 @@ mod missed_cycle_race_tests;
 mod missed_cycle_tests;
 #[cfg(test)]
 mod named_layer_tests;
+#[cfg(test)]
+mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]

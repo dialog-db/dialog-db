@@ -1120,24 +1120,6 @@ impl Syntax {
         })
     }
 
-    /// The items of the list this is where a value stands, `(?a ?b)`:
-    /// parentheses that name no part and begin with neither a word nor a
-    /// keyword, which apply it, nor a tuple, which types a variable by its
-    /// cases, `([:done :todo] ?v)`, and is refused before anything else
-    /// (`crate::analyze`). `...` begins one, `(... ?all)`.
-    pub(crate) fn as_list(&self) -> Option<Vec<&Syntax>> {
-        let Syntax::Application(first, operand) = self else {
-            return None;
-        };
-        let applies = first.as_label().is_some()
-            || matches!(&**first, Syntax::Reference(word) if word != crate::pattern::REST)
-            || matches!(&**first, Syntax::Tuple(_));
-        if applies || !operand.terms.is_empty() {
-            return None;
-        }
-        Some(std::iter::once(&**first).chain(&operand.items).collect())
-    }
-
     /// Whether this applies a formula: its operator is a label or a
     /// comparison operator (`==`, `<`, `<=`, `>`, `>=`).
     pub fn is_formula(&self) -> bool {
@@ -1419,9 +1401,9 @@ impl Syntax {
                     _ => Form::Symbol(entity.as_str().to_string()),
                 },
                 Value::Symbol(_) => Form::Symbol(data::spelled(value).unwrap_or_default()),
-                // A map or a list is written as the tree it is answered
-                // as, which reads back as that tree. A list no tree says
-                // stays a value, and is shown as bytes are.
+                // A map or a tuple is written as the tree it is answered
+                // as, which reads back as that tree. A list has no written
+                // form, and is shown as bytes are.
                 Value::Composite(_) => match crate::compile::written(value) {
                     Syntax::Constant(_) => Form::Symbol(UNWRITTEN.into()),
                     tree => tree.form(),
@@ -1471,9 +1453,8 @@ fn spread_forms(tree: &Syntax) -> Vec<Form> {
     ]
 }
 
-/// What a value with no written form, bytes or a list parentheses do not
-/// say, is shown as where a tree that holds it is shown: a name, so that it
-/// reads back as no value.
+/// What a value with no written form, bytes or a list, is shown as where a
+/// tree that holds it is shown: a name, so that it reads back as no value.
 const UNWRITTEN: &str = "…";
 
 /// The float that is the same number as the decimal `value`, the one a
@@ -1487,9 +1468,9 @@ pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
 }
 
 /// Whether `value` has no written form: bytes, a decimal no float is, a
-/// list that parentheses do not say (see [`Syntax::as_list`]): an empty
-/// one, and one that begins with a symbol, a keyword or a tuple, or a map, a
-/// tuple, a list or a set that holds one of them.
+/// list, or a map, a tuple or a set that holds one of them. Parentheses are
+/// not data without a quote, and a quoted form is the map of the form, so
+/// nothing written says a list.
 fn unwritable(value: &Value) -> bool {
     match value {
         Value::Bytes(_) | Value::Record(_) => true,
@@ -1500,10 +1481,7 @@ fn unwritable(value: &Value) -> bool {
         Value::Composite(composite) if composite.is_map() => composite
             .entries()
             .any(|(key, value)| unwritable(&key) || unwritable(&value)),
-        Value::Composite(composite) if composite.is_list() => {
-            crate::compile::written(value).as_list().is_none()
-                || composite.items().any(|item| unwritable(&item))
-        }
+        Value::Composite(composite) if composite.is_list() => true,
         Value::Composite(composite) => composite.items().any(|item| unwritable(&item)),
         _ => false,
     }
@@ -1512,15 +1490,15 @@ fn unwritable(value: &Value) -> bool {
 impl Syntax {
     /// The text that says this and reads back as it, or `Unsupported`
     /// where it holds a value the notation has no written form for, bytes,
-    /// a decimal no float is or a list parentheses do not say. A map or a list reads back as the tree it
-    /// is answered as.
+    /// a decimal no float is or a list. A map or a tuple reads back as the
+    /// tree it is answered as.
     pub fn printed(&self) -> Result<String, Error> {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
                 Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
                     "bytes, a decimal no number literal reads back as, an entity with a comma \
-                     in it, and a list that is empty or begins with a word, a keyword or a \
-                     tuple have no written form, so a tree that holds them is not printed"
+                     in it and a list have no written form, so a tree that holds them is \
+                     not printed"
                         .into(),
                 )),
                 Syntax::Application(operator, operand) => {
@@ -2515,40 +2493,30 @@ mod tests {
         }
     }
 
-    /// A list is printed where parentheses say it, and refused where they
-    /// would say a call or nothing.
+    /// A list has no written form: `printed` refuses it, and it is shown as
+    /// what reads back as no value, alone and inside a value that has one.
     #[test]
-    fn it_prints_a_list_only_where_it_reads_back() {
-        let list = |items: Vec<Value>| {
-            Syntax::Constant(Value::Composite(Composite::list(items).expect("a list")))
-        };
-        let tuple = Value::Composite(Composite::tuple([Value::Boolean(true)]).expect("a tuple"));
+    fn it_prints_no_list() {
         let entity = |uri: &str| Value::Entity(uri.parse().expect("an entity"));
-        for (items, said) in [
-            (vec![Value::UnsignedInt(1), entity("done:")], "(1 :done)"),
-            (vec![entity("a:1"), tuple.clone()], "(a:1 [true])"),
-        ] {
-            assert_eq!(list(items).printed().expect("printed"), said);
-        }
         for items in [
             vec![],
-            vec![tuple, Value::UnsignedInt(1)],
+            vec![Value::UnsignedInt(1), Value::UnsignedInt(2)],
             vec![entity("done:"), Value::UnsignedInt(1)],
             vec![Value::Symbol("math/add".parse().expect("a symbol"))],
         ] {
-            let refused = list(items.clone()).printed();
-            assert!(
-                matches!(refused, Err(Error::Unsupported(_))),
-                "{items:?}: {refused:?}"
-            );
-            // Shown, it says so: no text of it reads back as another value.
-            let shown = list(items.clone());
-            assert_eq!(shown.to_string(), "…", "{items:?}");
             let value = Value::Composite(Composite::list(items).expect("a list"));
             let within = Value::Composite(
                 Composite::tuple([Value::UnsignedInt(1), value.clone()]).expect("a tuple"),
             );
-            assert_eq!(Syntax::Constant(within).to_string(), "[1 …]");
+            for (value, shown) in [(value.clone(), "…"), (within, "[1 …]")] {
+                let tree = Syntax::Constant(value);
+                let refused = tree.printed();
+                assert!(
+                    matches!(refused, Err(Error::Unsupported(_))),
+                    "{tree:?}: {refused:?}"
+                );
+                assert_eq!(tree.to_string(), shown);
+            }
             assert_eq!(
                 crate::compile::written(&value),
                 Syntax::Constant(value),
