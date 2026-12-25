@@ -1792,6 +1792,119 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
     Ok(())
 }
 
+/// A push onto a remote whose head is at a format level past what this
+/// release reads is refused by its level, before anything moves, and
+/// the remote keeps that head. The remote's head is planted as a newer
+/// release would publish it: Alice's pushed head, made to require a
+/// newer format and signed again by its issuer.
+#[dialog_common::test]
+async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) = setup_repo_with_s3_remote(&operator, &profile, &s3, "requires").await?;
+    let fact = |of: &str| {
+        Instruction::Assert(
+            Fact {
+                the: "user/name".parse().expect("an attribute"),
+                of: of.parse().expect("an entity"),
+                is: Value::String(of.into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )
+    };
+    alice
+        .commit(stream::iter(vec![fact("user:a")]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required.clone()).perform(&operator).await?;
+
+    alice
+        .commit(stream::iter(vec![fact("user:b")]))
+        .perform(&operator)
+        .await?;
+    let pushed = alice.push().perform(&operator).await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(crate::PushError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the push is refused: {pushed:?}"
+    );
+
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    assert_eq!(
+        remote.revision(),
+        Some(required),
+        "the remote keeps its head"
+    );
+    Ok(())
+}
+
+/// A pull of a remote whose head is at a format level past what this
+/// release reads is refused by its level when the head is verified, and
+/// nothing of it is adopted.
+#[dialog_common::test]
+async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) =
+        setup_repo_with_s3_remote(&operator, &profile, &s3, "requires-pull").await?;
+    alice
+        .commit(stream::iter(vec![Instruction::Assert(
+            Fact {
+                the: "user/name".parse()?,
+                of: "user:a".parse()?,
+                is: Value::String("a".into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required).perform(&operator).await?;
+
+    let bob = repo.branch("bob").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    bob.set_upstream(upstream).perform(&operator).await?;
+    let pulled = bob
+        .pull(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await;
+    assert!(
+        matches!(
+            &pulled,
+            Err(crate::PullError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the pull is refused: {pulled:?}"
+    );
+    assert_eq!(bob.revision(), None, "nothing adopted");
+    Ok(())
+}
+
 /// A push after a reset behind the sync base is refused, not taken for a
 /// fast-forward. Bob pushes B and then C; Alice pulls C, resets to B, and
 /// pushes. The remote still sits at Alice's sync base, so the tree check
@@ -2886,12 +2999,42 @@ async fn session_of<S: PeerSpace>(peer: &Peer<S>) -> Result<Peer<S, dialog_peer:
         .await?)
 }
 
-/// [`Layered`] over `s3`, its profile opened at `location` on `storage`.
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's rows written in four commits.
 async fn layered<S: PeerSpace>(
     seed: &Seed,
     s3: &S3Address,
     storage: &Storage<S>,
     location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, 4).await
+}
+
+/// How many commits [`layered_spread`] writes the author's rows in.
+const SPREAD: usize = 20;
+
+/// [`layered`] with the author's rows written in [`SPREAD`] commits, so
+/// the layer's tree holds that many revision records and they span more
+/// than one leaf: a replica that opens a stack over the layer reads the
+/// leaf where the layer's rule and declaration ranges begin, which in a
+/// layer of a few commits also holds every revision record.
+async fn layered_spread<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, SPREAD).await
+}
+
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's four hundred rows written in `commits` commits.
+async fn layered_in<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+    commits: usize,
 ) -> Result<Layered<S>> {
     use crate::{LayerDeclaration, LayerType};
     use dialog_corpus::{Changes, Statement as _};
@@ -2927,9 +3070,9 @@ async fn layered<S: PeerSpace>(
         .perform(&operator)
         .await?;
     let author = main.stack().perform(&operator).await?;
-    for round in 0..4 {
+    for round in 0..commits {
         let mut bulk = Changes::new();
-        for at in 0..100 {
+        for at in 0..400 / commits {
             noted(
                 &format!("doc:bulk-{round}-{at}").parse()?,
                 &format!("bulk {round} {at} ").repeat(8),
@@ -2958,9 +3101,14 @@ async fn layered<S: PeerSpace>(
         .set_upstream(origin.branch("main").open().perform(&env).await?)
         .perform(&env)
         .await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let follower = replica
         .stack()
-        .declare(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
         .perform(&env)
         .await?;
     follower
@@ -2999,17 +3147,22 @@ impl<S: PeerSpace> Layered<S> {
 /// record through that leaf, and fetched it when the replica had never
 /// held it.
 ///
-/// The keys here derive from a seed under which the replica does not
-/// hold that leaf (4 of the first 1000 seeds give that layout, and each
-/// of the 4 fetched), and the test asserts that layout before relying on
-/// it.
+/// A replica holds the leaf where the layer's rule and declaration
+/// ranges begin, since a stack reads both: the rules there run, and a
+/// declaration there is reported as set aside. In a layer of a few
+/// commits that leaf holds every revision record too, so the fixture is
+/// [`layered_spread`], whose records span more leaves. The keys here
+/// derive from a seed under which the replica does not hold the leaf its
+/// record routes to (6 of the first 1000 seeds give that layout over
+/// [`layered_spread`], and none over [`layered`]), and the test asserts
+/// that layout before relying on it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let layered = layered(&seed, &s3, &storage, &location).await?;
+    let layered = layered_spread(&seed, &s3, &storage, &location).await?;
 
     layered.write("first").await?;
     let layer = layered
@@ -3042,19 +3195,21 @@ async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> R
 /// restart, so the fetches counted are those of the open and the write
 /// together: a replica that restarts offline opens its stack and writes.
 ///
-/// The keys here derive from a seed under which the replica, after its
-/// first write, does not hold the leaf a lookup of its layer revision's
-/// record starts at, and the test asserts that layout before relying on
-/// it. A restart reads nothing, so it holds no more after it.
+/// The keys here derive from the seed of
+/// [`it_writes_a_durable_layer_again_from_its_own_blocks`], over its
+/// fixture, under which the replica, after its first write, does not hold
+/// the leaf a lookup of its layer revision's record starts at, and the
+/// test asserts that layout before relying on it. A restart reads
+/// nothing, so it holds no more after it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     s3: S3Address,
 ) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let before = layered(&seed, &s3, &storage, &location).await?;
+    let before = layered_spread(&seed, &s3, &storage, &location).await?;
     before.write("first").await?;
     let layer = before
         .follower
@@ -3077,6 +3232,8 @@ async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     env.reset();
     let repository = restarted.space(follower).open().perform(&env).await?;
     let replica = repository.branch("main").open().perform(&env).await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let stack = replica
         .stack()
         .declare(crate::LayerDeclaration::new(
@@ -5362,7 +5519,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
 
     let (expected_blocks, expected_blobs) = drain(
         repo_a
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_a),
     )
@@ -5402,7 +5559,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // itself is absent, and everything under it is unreachable.
     let (local_blocks, local_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .sparse()
             .perform(&operator_b),
@@ -5425,7 +5582,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
         .await?;
     let (downloaded_blocks, downloaded_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .download(upstream)
             .perform(&operator_b),
@@ -5441,7 +5598,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // And the fetched content was cached locally on the way through, so a
     // plain export now succeeds where it found nothing before.
     let (cached_blocks, cached_blobs) =
-        drain(repo_b.snapshot(revision).export().perform(&operator_b)).await?;
+        drain(repo_b.snapshot(revision)?.export().perform(&operator_b)).await?;
     assert_eq!(
         (cached_blocks, cached_blobs),
         (expected_blocks, expected_blobs),
@@ -5604,7 +5761,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
     // only surface at the destination, at read time.
     let refused = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_b),
     )
@@ -5623,7 +5780,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
         .perform(&operator_b)
         .await?;
     let items = repo_b
-        .snapshot(revision)
+        .snapshot(revision)?
         .export()
         .download(upstream)
         .perform(&operator_b);
@@ -5845,23 +6002,35 @@ async fn it_downloads_only_the_operational_regions(s3: S3Address) -> Result<()> 
 
     // Several commits, so the history region holds many records rather
     // than one: history grows per edit, the data regions per live fact.
+    let resident = |round: usize, i: usize, edit: usize| Fact {
+        the: "user/name".parse().expect("valid attribute"),
+        of: format!("user:{round}-{i}").parse().expect("valid entity"),
+        // Wide enough that the fixture fills real leaves: a tree of a few
+        // 64KiB segments has no structure to prune, and the whole point is
+        // the pruning.
+        is: Value::String(format!("resident-{round}-{i}-{edit}").repeat(24)),
+    };
     for round in 0..6 {
         let facts: Vec<_> = (0..120)
-            .map(|i| {
-                Instruction::Assert(
-                    Fact {
-                        the: "user/name".parse().expect("valid attribute"),
-                        of: format!("user:{round}-{i}").parse().expect("valid entity"),
-                        // Wide enough that the fixture fills real leaves: a
-                        // tree of a few 64KiB segments has no structure to
-                        // prune, and the whole point is the pruning.
-                        is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                    },
-                    dialog_corpus::Cardinality::Many,
-                )
-            })
+            .map(|i| Instruction::Assert(resident(round, i, 0), dialog_corpus::Cardinality::Many))
             .collect();
         alice.commit(stream::iter(facts)).perform(&operator).await?;
+    }
+    // Then edits that replace every value, which grow the history region
+    // and leave the data regions their size. Without them the history
+    // region is a few leaves, and where the search tree's boundaries fall
+    // (they move with the random revision and issuer facts) it can lie
+    // wholly in the leaves the scoped download reads anyway at the edges
+    // of its ranges, so the two downloads read the same blocks.
+    for edit in 1..=3 {
+        for round in 0..6 {
+            let facts: Vec<_> = (0..120)
+                .map(|i| {
+                    Instruction::Assert(resident(round, i, edit), dialog_corpus::Cardinality::One)
+                })
+                .collect();
+            alice.commit(stream::iter(facts)).perform(&operator).await?;
+        }
     }
     assert!(alice.push().perform(&operator).await?.is_some());
 
@@ -7428,7 +7597,7 @@ async fn it_hydrates_a_spill_a_legacy_remote_holds_as_a_block(s3: S3Address) -> 
         .perform(&operator_a)
         .await?;
     let items = repo_a
-        .snapshot(revision.clone())
+        .snapshot(revision.clone())?
         .export()
         .perform(&operator_a);
     futures_util::pin_mut!(items);
@@ -7938,7 +8107,7 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 }
 
 /// A rule that holds a pattern replicates as its facts: its body is in
-/// format 5, so a peer that pulls the branch gets the rule and it fires
+/// format 6, so a peer that pulls the branch gets the rule and it fires
 /// there, over what was pulled and over what is pulled after, and a
 /// subscription there through the rule stays current. Cross-target: the
 /// client runs on native and in the browser against the provisioned S3.
@@ -8088,8 +8257,8 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
     };
     assert!(
         matches!(&source.is, Value::Bytes(bytes)
-            if format_of(bytes) == Some(5)),
-        "the pulled body is in format 5"
+            if format_of(bytes) == Some(6)),
+        "the pulled body is in format 6"
     );
     let mut subscription = bob_branch.subscribe(headings()?);
     let first = subscription

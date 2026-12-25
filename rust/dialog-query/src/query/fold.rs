@@ -272,6 +272,11 @@ impl<G, Q> Fold<G, Q> {
                     if !row.contains(&entry.input) {
                         row.bind_absent(&entry.input)?;
                     }
+                    if let Some(by) = &entry.by
+                        && !row.contains(by)
+                    {
+                        row.bind_absent(by)?;
+                    }
                 }
                 rows.push(row);
             } else {
@@ -541,6 +546,43 @@ mod tests {
                 vec![ReduceEntry::new("tags", aggregator, Term::var("g"))],
             ),
         )
+    }
+
+    /// A fold over [`folded`], the to-dos counted again by their counts:
+    /// the inner level written as the fold it is, or held by a [`Deep`].
+    fn over<I: Application>(inner: I) -> Fold<AttributeQuery, I> {
+        Fold::new(
+            read(Term::from(the!("todo/title")), "t", "title", "c3"),
+            inner,
+            Reduce::new(
+                vec!["t".into()],
+                vec![ReduceEntry::new(
+                    "counted",
+                    Aggregator::Count,
+                    Term::var("tags"),
+                )],
+            ),
+        )
+    }
+
+    /// A [`Deep`] of two levels reads, realizes and hashes as the
+    /// `Fold<Q, Fold<Q, Q>>` it holds.
+    #[dialog_common::test]
+    async fn it_reads_and_hashes_a_deep_fold_as_the_nesting_it_holds() -> Result<()> {
+        use crate::query::{Deep, QueryHash};
+        let typed = over(folded(Aggregator::Count));
+        let deep = over(Deep::One(folded(Aggregator::Count)));
+        assert_eq!(QueryHash::of(&typed), QueryHash::of(&deep));
+        assert_eq!(deep.inputs().depth(), 1);
+        let (operator, branch, _, _) = todos().await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let mut typed = typed.perform(&source).try_vec().await?;
+        let mut deep = deep.perform(&source).try_vec().await?;
+        typed.sort_by(|one, other| one.this().cmp(other.this()));
+        deep.sort_by(|one, other| one.this().cmp(other.this()));
+        assert_eq!(typed.len(), 2);
+        assert_eq!(typed, deep);
+        Ok(())
     }
 
     async fn fold(aggregator: Aggregator) -> Result<(BTreeMap<Entity, Value>, Entity, Entity)> {

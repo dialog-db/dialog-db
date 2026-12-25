@@ -75,7 +75,7 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::{Changes, Statement};
+use dialog_corpus::{Changes, Overlaid, Statement};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
@@ -85,7 +85,7 @@ use dialog_query::selection::Match;
 use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
-use crate::{Branch, OpenStackEnv, Stack};
+use crate::{Branch, Entry, OpenStackEnv, Stack};
 
 /// How many times one poll polls both inner subscriptions again when
 /// something they read moved while they were polled. Past it the poll
@@ -313,7 +313,7 @@ where
     /// with different statements laid are different standing queries.
     pub fn with<S: Statement>(self, statement: S) -> Self {
         let mut laid = Changes::new();
-        statement.assert(&mut laid);
+        statement.assert(&mut Overlaid(&mut laid));
         self.laid_over(laid)
     }
 
@@ -440,6 +440,11 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
     /// outermost first: none for a plain query.
     fn level_counts(&self, _counts: &mut Vec<LevelCounts>) {}
 
+    /// What the rows this source and every level below it hold left
+    /// out, added to `into`, each once: what their evaluations reported
+    /// (see [`Subscription::report`]).
+    fn left_out(&self, into: &mut Vec<Entry>);
+
     /// This source with `laid` laid over every evaluation of it, at
     /// every level below.
     fn lay(self, laid: Changes) -> Self
@@ -457,6 +462,7 @@ where
         env: &'a Env,
     ) -> impl Future<Output = Result<Option<Delta<Q::Conclusion>>, EvaluationError>> + ConditionalSend + 'a
     {
+        self.results.count();
         self.poll(env)
     }
 
@@ -466,6 +472,14 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        for entry in self.report.entries() {
+            if !into.contains(&entry) {
+                into.push(entry);
+            }
+        }
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -524,6 +538,11 @@ where
             recomputes: self.recomputes(),
         });
         self.inputs.level_counts(counts);
+    }
+
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        self.groups.left_out(into);
+        self.inputs.left_out(into);
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -691,7 +710,7 @@ where
         let mut below = Vec::new();
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
-            if let Some(delta) = self.groups.poll(env).await? {
+            if let Some(delta) = self.groups.poll_input(env).await? {
                 reported = true;
                 if let Some(levels) = self.levels.as_mut() {
                     for conclusion in delta.asserted.iter().chain(&delta.retracted) {
@@ -948,6 +967,9 @@ where
         Ok(delta)
     }
 }
+
+mod deep;
+pub use deep::DeepSubscription;
 
 mod levels;
 pub use levels::{

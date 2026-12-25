@@ -27,13 +27,13 @@ use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
 use ipld_core::ipld::Ipld;
 
-type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
+pub(super) type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     Value::String(text.into())
 }
 
-fn var(name: &str) -> Pattern {
+pub(super) fn var(name: &str) -> Pattern {
     Pattern::Term(Term::var(name))
 }
 
@@ -47,7 +47,7 @@ fn note() -> Value {
     .into()
 }
 
-fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
+pub(super) fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
     let mut row = Match::new();
     pattern
         .unify(value, &mut row)
@@ -66,15 +66,16 @@ fn it_matches_a_number_in_a_record_only_where_it_is_that_number() {
     let record = map(&[("n", Value::Float(4.3)), ("m", text("x"))]);
     let whole = map(&[("n", Value::Float(4.0)), ("m", text("x"))]);
 
-    // A constant. Alone it is matched as a scan reads: the natural 4
-    // reads 4.3 as 4.
+    // A constant. Alone it is matched as a scan reads, by the number it
+    // is: the natural 4 is not 4.3 (#1145).
     let four = Pattern::Map(shape(&[
         ("n", constant(Value::UnsignedInt(4))),
         ("m", var("m")),
     ]));
     assert!(unify(&four, &record).is_none());
     assert!(unify(&four, &whole).is_some());
-    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.3)).is_some());
+    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.3)).is_none());
+    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.0)).is_some());
 
     // A number written two ways is one number in a record, which keeps
     // `-0.0` as 0. The pattern builds that record, and matches it.
@@ -328,6 +329,314 @@ fn it_is_the_value_once_its_variables_are_bound() {
                 .into()
         )
     );
+}
+
+/// A list pattern with items after its run takes a list apart from both
+/// ends: its first items, its last, and the run what stands between,
+/// which may be nothing. A list shorter than the first and the last
+/// together is not matched, and an item is never taken twice.
+#[dialog_common::test]
+fn it_takes_the_last_items_of_a_list_and_the_run_between() {
+    let list: Value = Composite::list([text("a"), text("b"), text("c"), text("d")])
+        .expect("a list")
+        .into();
+    let ends = |first: &[&str], run: Term<Any>, last: &[&str]| {
+        Pattern::List(
+            ListPattern::new(first.iter().map(|name| var(name)))
+                .with_run(run)
+                .with_after(last.iter().map(|name| var(name))),
+        )
+    };
+    let row = unify(&ends(&["first"], Term::var("between"), &["last"]), &list).expect("matches");
+    assert_eq!(row.value_of("first"), Some(&text("a")));
+    assert_eq!(row.value_of("last"), Some(&text("d")));
+    assert_eq!(
+        row.value_of("between"),
+        Some(
+            &Composite::list([text("b"), text("c")])
+                .expect("a list")
+                .into()
+        )
+    );
+    // The run takes nothing where the first and the last are the list.
+    let row = unify(&ends(&["a", "b"], Term::var("between"), &["c", "d"]), &list).expect("matches");
+    assert_eq!(row.value_of("c"), Some(&text("c")));
+    assert_eq!(row.value_of("d"), Some(&text("d")));
+    assert_eq!(
+        row.value_of("between"),
+        Some(&Composite::list(Vec::<Value>::new()).expect("a list").into())
+    );
+    // A blank run passes over what stands between.
+    let row = unify(&ends(&[], Term::blank(), &["before", "last"]), &list).expect("matches");
+    assert_eq!(row.value_of("before"), Some(&text("c")));
+    assert_eq!(row.value_of("last"), Some(&text("d")));
+    // Five items are asked of a list of four: no item is taken twice.
+    assert!(unify(&ends(&["a", "b", "c"], Term::blank(), &["y", "z"]), &list).is_none());
+    // A constant among the last items is matched as one anywhere is.
+    let ends_with = |last: &str| {
+        Pattern::List(
+            ListPattern::new([])
+                .with_run(Term::var("before"))
+                .with_after([Pattern::Term(Term::Constant(text(last)))]),
+        )
+    };
+    assert!(unify(&ends_with("d"), &list).is_some());
+    assert!(unify(&ends_with("c"), &list).is_none());
+    // A variable bound before is compared, as one among the first is.
+    let twice = ends(&["x"], Term::blank(), &["x"]);
+    assert!(unify(&twice, &list).is_none());
+    let same: Value = Composite::list([text("a"), text("b"), text("a")])
+        .expect("a list")
+        .into();
+    assert!(unify(&twice, &same).is_some());
+}
+
+/// A list pattern with items after its run builds the list of its first
+/// items, the run's, then its last, and what it builds it matches. A
+/// blank run cannot be built.
+#[dialog_common::test]
+fn it_builds_a_list_that_ends_with_its_last_items() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_run(Term::var("between"))
+            .with_after([var("last")]),
+    );
+    let mut row = Match::new();
+    row.bind(&Term::var("first"), text("a")).expect("binds");
+    row.bind(&Term::var("last"), text("d")).expect("binds");
+    assert_eq!(pattern.build(&row), None, "the run has no value yet");
+    row.bind(
+        &Term::var("between"),
+        Composite::list([text("b"), text("c")])
+            .expect("a list")
+            .into(),
+    )
+    .expect("binds");
+    let built = pattern.build(&row).expect("is built");
+    assert_eq!(
+        built,
+        Composite::list([text("a"), text("b"), text("c"), text("d")])
+            .expect("a list")
+            .into()
+    );
+    let again = unify(&pattern, &built).expect("matches what it built");
+    assert_eq!(again.value_of("last"), Some(&text("d")));
+    let blank = Pattern::List(ListPattern::new([var("first")]).with_after([var("last")]));
+    assert_eq!(blank.build(&row), None);
+    assert_eq!(pattern.to_string(), "[?first, ...?between, ?last]");
+}
+
+/// The last items of a list pattern are written under `after`, beside
+/// what takes the rest, and a pattern with none is written as it was
+/// before a list pattern had any. `after` is refused beside a map,
+/// without a run, and where it holds nothing.
+#[dialog_common::test]
+fn it_writes_the_last_items_of_a_list_under_after() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_run(Term::var("between"))
+            .with_after([var("last")]),
+    );
+    assert_eq!(
+        serde_json::to_value(&pattern).expect("is written"),
+        serde_json::json!({ "match": {
+            "list": [{ "?": { "name": "first" } }],
+            "...": { "?": { "name": "between" } },
+            "after": [{ "?": { "name": "last" } }]
+        } })
+    );
+    let plain = Pattern::List(ListPattern::new([var("first")]).with_run(Term::var("more")));
+    assert_eq!(
+        serde_json::to_value(&plain).expect("is written"),
+        serde_json::json!({ "match": {
+            "list": [{ "?": { "name": "first" } }],
+            "...": { "?": { "name": "more" } }
+        } })
+    );
+    for refused in [
+        serde_json::json!({ "match": { "map": [], "...": { "?": {} }, "after": [{ "?": {} }] } }),
+        serde_json::json!({ "match": { "list": [], "after": [{ "?": {} }] } }),
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "after": [] } }),
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "after": 1 } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Pattern>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// A run that is a pattern matches every item between the first and the
+/// last by it, and binds each of its variables to the list of what it
+/// took of each: nested, a list of lists.
+#[dialog_common::test]
+fn it_takes_every_item_of_a_run_apart_by_one_pattern() {
+    let pair = |key: &str, value: &str| -> Value {
+        Composite::list([text(key), text(value)])
+            .expect("a list")
+            .into()
+    };
+    let texts = |items: &[&str]| -> Value {
+        Composite::list(items.iter().map(|item| text(item)))
+            .expect("a list")
+            .into()
+    };
+    let list: Value = Composite::list([text("head"), pair("a", "1"), pair("b", "2"), text("end")])
+        .expect("a list")
+        .into();
+    let pairs = Pattern::List(
+        ListPattern::new([var("head")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("end")]),
+    );
+    let row = unify(&pairs, &list).expect("matches");
+    assert_eq!(row.value_of("head"), Some(&text("head")));
+    assert_eq!(row.value_of("end"), Some(&text("end")));
+    assert_eq!(row.value_of("keys"), Some(&texts(&["a", "b"])));
+    assert_eq!(row.value_of("values"), Some(&texts(&["1", "2"])));
+    // No item between: each variable holds the empty list.
+    let short: Value = Composite::list([text("head"), text("end")])
+        .expect("a list")
+        .into();
+    let row = unify(&pairs, &short).expect("matches");
+    assert_eq!(row.value_of("keys"), Some(&texts(&[])));
+    // One item that is no pair: the list is not matched.
+    let odd: Value = Composite::list([text("head"), pair("a", "1"), text("b"), text("end")])
+        .expect("a list")
+        .into();
+    assert!(unify(&pairs, &odd).is_none());
+    // A variable written twice in the pattern takes one value of an item.
+    let twins =
+        Pattern::List(ListPattern::new([]).with_each(Pattern::list([var("both"), var("both")])));
+    let same: Value = Composite::list([pair("a", "a"), pair("b", "b")])
+        .expect("a list")
+        .into();
+    assert_eq!(
+        unify(&twins, &same).expect("matches").value_of("both"),
+        Some(&texts(&["a", "b"]))
+    );
+    let differ: Value = Composite::list([pair("a", "a"), pair("b", "c")])
+        .expect("a list")
+        .into();
+    assert!(unify(&twins, &differ).is_none());
+    // A run inside the pattern of a run: a list of lists.
+    let nested = Pattern::List(ListPattern::new([]).with_each(Pattern::List(
+        ListPattern::new([var("firsts")]).with_run(Term::var("others")),
+    )));
+    let row = unify(&nested, &same).expect("matches");
+    assert_eq!(row.value_of("firsts"), Some(&texts(&["a", "b"])));
+    assert_eq!(
+        row.value_of("others"),
+        Some(
+            &Composite::list([texts(&["a"]), texts(&["b"])])
+                .expect("a list")
+                .into()
+        )
+    );
+    // A constant for each item: every item is it.
+    let all = |item: &str| {
+        Pattern::List(ListPattern::new([]).with_each(Pattern::Term(Term::Constant(text(item)))))
+    };
+    assert!(unify(&all("a"), &texts(&["a", "a"])).is_some());
+    assert!(unify(&all("a"), &texts(&["a", "b"])).is_none());
+    // One variable for each item is the run bound to it.
+    assert_eq!(
+        ListPattern::new([]).with_each(var("run")),
+        ListPattern::new([]).with_run(Term::var("run"))
+    );
+}
+
+/// Built, a run that is a pattern is the pattern once for each place of
+/// the lists its variables hold, and what it took apart it builds back.
+/// Lists of different lengths, a variable that holds no list, and a
+/// pattern that names no variable make no value.
+#[dialog_common::test]
+fn it_builds_an_item_for_each_place_of_the_lists_a_run_holds() {
+    let texts = |items: &[&str]| -> Value {
+        Composite::list(items.iter().map(|item| text(item)))
+            .expect("a list")
+            .into()
+    };
+    let pairs = Pattern::List(
+        ListPattern::new([var("head")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("end")]),
+    );
+    let pair = |key: &str, value: &str| -> Value {
+        Composite::list([text(key), text(value)])
+            .expect("a list")
+            .into()
+    };
+    let list: Value = Composite::list([text("head"), pair("a", "1"), pair("b", "2"), text("end")])
+        .expect("a list")
+        .into();
+    let row = unify(&pairs, &list).expect("matches");
+    assert_eq!(pairs.build(&row), Some(list));
+    let bound = |keys: Value, values: Value| {
+        let mut row = Match::new();
+        row.bind(&Term::var("head"), text("head")).expect("binds");
+        row.bind(&Term::var("end"), text("end")).expect("binds");
+        row.bind(&Term::var("keys"), keys).expect("binds");
+        row.bind(&Term::var("values"), values).expect("binds");
+        row
+    };
+    assert_eq!(
+        pairs.build(&bound(texts(&[]), texts(&[]))),
+        Some(
+            Composite::list([text("head"), text("end")])
+                .expect("a list")
+                .into()
+        )
+    );
+    assert_eq!(pairs.build(&bound(texts(&["a", "b"]), texts(&["1"]))), None);
+    assert_eq!(pairs.build(&bound(texts(&["a"]), texts(&["1", "2"]))), None);
+    assert_eq!(pairs.build(&bound(text("a"), texts(&["1"]))), None);
+    let fixed =
+        Pattern::List(ListPattern::new([]).with_each(Pattern::Term(Term::Constant(text("a")))));
+    assert_eq!(fixed.build(&Match::new()), None);
+    // No row says how long such a run is: like a blank, the pattern is
+    // no constant and is never bound.
+    assert!(fixed.has_blank());
+    assert!(!fixed.is_constant());
+    assert!(!fixed.is_bound(&Match::new().environment()));
+    assert!(!pairs.has_blank());
+}
+
+/// A run that is a pattern is written under `each`, in place of `...`,
+/// and read back the same; `each` beside `...`, beside a map, or
+/// holding one variable is refused.
+#[dialog_common::test]
+fn it_writes_the_pattern_of_a_run_under_each() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("last")]),
+    );
+    let written = serde_json::json!({ "match": {
+        "list": [{ "?": { "name": "first" } }],
+        "each": { "list": [{ "?": { "name": "keys" } }, { "?": { "name": "values" } }] },
+        "after": [{ "?": { "name": "last" } }]
+    } });
+    assert_eq!(serde_json::to_value(&pattern).expect("is written"), written);
+    assert_eq!(
+        serde_json::from_value::<Pattern>(written).expect("is read"),
+        pattern
+    );
+    assert_eq!(
+        pattern.to_string(),
+        "[?first, ...each [?keys, ?values], ?last]"
+    );
+    assert_eq!(pattern.variables(), vec!["first", "keys", "values", "last"]);
+    for refused in [
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "each": { "list": [] } } }),
+        serde_json::json!({ "match": { "map": [], "each": { "list": [] } } }),
+        serde_json::json!({ "match": { "list": [], "each": { "?": { "name": "run" } } } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Pattern>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 /// A pattern that holds a blank is not a value, and neither is one
@@ -634,6 +943,23 @@ fn it_reads_back_every_pattern_it_writes() {
         Pattern::List(ListPattern::new([var("first")]).with_run(Term::Constant(
             Composite::list([text("z")]).expect("a list").into(),
         ))),
+        // Items after the run: after a named one, after a blank one, and
+        // a list inside them.
+        Pattern::List(
+            ListPattern::new([var("first")])
+                .with_run(Term::var("between"))
+                .with_after([var("last")]),
+        ),
+        Pattern::List(ListPattern::new([]).with_after([var("before"), var("last")])),
+        Pattern::List(
+            ListPattern::new([])
+                .with_run(Term::var("r"))
+                .with_after([Pattern::List(
+                    ListPattern::new([])
+                        .with_run(Term::blank())
+                        .with_after([var("z")]),
+                )]),
+        ),
     ];
     for pattern in patterns {
         let json = serde_json::to_value(&pattern).expect("is written");
@@ -750,7 +1076,7 @@ fn it_matches_a_map_that_holds_keys_a_pattern_is_written_with() {
     assert_eq!(row.value_of("rest"), Some(&map(&[("text:", text("kept"))])));
 }
 
-fn entity(uri: &str) -> Entity {
+pub(super) fn entity(uri: &str) -> Entity {
     uri.parse().expect("an entity")
 }
 
@@ -775,7 +1101,7 @@ fn shape(entries: &[(&str, Pattern)]) -> MapPattern {
 }
 
 /// A concept of one field over `the`, declared `as`.
-fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
+pub(super) fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": { field: { "the": the, "as": declared, "cardinality": "many" } }
     }))
@@ -784,7 +1110,7 @@ fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
 
 /// A premise reading `the` of `?this` into `pattern`, under a field
 /// declared `as`.
-fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
+pub(super) fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.set("is".into(), pattern);
@@ -795,7 +1121,7 @@ fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
 }
 
 /// Assert each `(the, of, is)` in one commit.
-async fn store(
+pub(super) async fn store(
     branch: &Branch,
     operator: &Operator,
     facts: &[(Relation, &Entity, Value)],
@@ -1595,17 +1921,17 @@ fn it_types_a_pattern_by_its_shape() {
     );
 }
 
-/// A rule that holds a pattern is stored: format 5 of a rule body
-/// writes a map or a list of terms where a parameter stands. The body
-/// names format 5, reads back as the rule it was, under the name it had
-/// before it could be written, and encodes to the bytes it was read
-/// from. A rule that holds no pattern is still written in format 4.
+/// A rule that holds a pattern is stored: the format of a set of writes
+/// writes a map or a list of terms where a parameter stands, as format 5
+/// did. The body reads back as the rule it was, under its name, and
+/// encodes to the bytes it was read from. A rule that holds no pattern is
+/// written in the same format.
 #[dialog_common::test]
 fn it_stores_a_rule_that_holds_a_pattern() {
     let rule = card_rule([0, 1, 2]).expect("compiles");
     let named = rule.this();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
     assert_eq!(decoded.this(), named.clone());
     assert_eq!(decoded.encode(), stored.clone());
@@ -1639,14 +1965,14 @@ fn it_stores_a_rule_that_holds_a_pattern() {
     assert_ne!(other.this(), named);
     assert_ne!(other.encode(), stored);
 
-    // A rule with no pattern is stored as before, in format 4.
+    // A rule with no pattern is stored in the same format, as a set of writes.
     let plain = DeductiveRule::new(
         concept("heading", "note/heading", "text:"),
         vec![read("note/title", "text:", var("heading"))],
     )
     .expect("compiles");
     let stored = plain.encode();
-    assert_eq!(body::format_of(&stored), Some(4));
+    assert_eq!(body::format_of(&stored), Some(6));
 }
 
 /// A rule that compiles is stored, and the stored body holds integers
@@ -1733,7 +2059,7 @@ fn it_installs_a_rule_that_holds_a_pattern() {
 fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
     let rule = symbol_rule();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()));
     assert_eq!(decoded.encode(), stored);
@@ -1746,7 +2072,7 @@ fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
 fn it_stores_a_rule_that_holds_a_composite_constant_inside_a_pattern() {
     let rule = constant_rule();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
     assert_eq!(decoded.encode(), stored);
@@ -1801,11 +2127,11 @@ fn constant_rule() -> DeductiveRule {
 fn it_refuses_a_pattern_in_a_body_of_an_earlier_format() {
     let rule = card_rule([0, 1, 2]).expect("compiles");
     for format in [0, 3, 4] {
-        let stamped = body::encode_as(format, &rule.canonical_descriptor()).expect("a body");
+        let stamped = body::encode_as(format, &rule.descriptor()).expect("a body");
         let error = DeductiveRule::decode(&stamped).expect_err("refused");
         assert!(error.contains("writes no pattern"), "{format}: {error}");
     }
-    let stamped = body::encode_as(5, &rule.canonical_descriptor()).expect("a body");
+    let stamped = body::encode_as(5, &rule.descriptor()).expect("a body");
     assert_eq!(
         DeductiveRule::decode(&stamped).expect("reads").this(),
         rule.this()
@@ -1820,7 +2146,7 @@ fn it_refuses_a_pattern_in_a_body_of_an_earlier_format() {
 fn it_refuses_a_pattern_in_a_bare_body_and_in_an_earlier_inductive_body() {
     use crate::rule::InductiveRule;
     let rule = card_rule([0, 1, 2]).expect("compiles");
-    let bare = serde_ipld_dagcbor::to_vec(&rule.canonical_descriptor()).expect("a body");
+    let bare = serde_ipld_dagcbor::to_vec(&rule.descriptor()).expect("a body");
     let error = DeductiveRule::decode(&bare).expect_err("refused");
     assert!(error.contains("writes no pattern"), "{error}");
 
@@ -1841,15 +2167,21 @@ fn it_refuses_a_pattern_in_a_bare_body_and_in_an_earlier_inductive_body() {
             .is(Term::<Any>::var("card")),
     ];
     let inductive = InductiveRule::new(card(), premises).expect("compiles");
-    let bare = serde_ipld_dagcbor::to_vec(&inductive.canonical_descriptor()).expect("a body");
+    let bare = serde_ipld_dagcbor::to_vec(&inductive.concept_descriptor().expect("one concept"))
+        .expect("a body");
     let error = InductiveRule::decode(&bare).expect_err("refused");
     assert!(error.contains("writes no pattern"), "bare: {error}");
     for format in [0, 3, 4] {
-        let stamped = body::encode_as(format, &inductive.canonical_descriptor()).expect("a body");
+        let stamped = body::encode_as(
+            format,
+            &inductive.concept_descriptor().expect("one concept"),
+        )
+        .expect("a body");
         let error = InductiveRule::decode(&stamped).expect_err("refused");
         assert!(error.contains("writes no pattern"), "{format}: {error}");
     }
-    let stamped = body::encode_as(5, &inductive.canonical_descriptor()).expect("a body");
+    let stamped =
+        body::encode_as(5, &inductive.concept_descriptor().expect("one concept")).expect("a body");
     assert!(InductiveRule::decode(&stamped).is_ok());
 }
 
@@ -2096,7 +2428,7 @@ fn it_stores_a_composite_constant_inside_a_pattern() {
         )
         .expect("compiles");
         let stored = rule.encode();
-        assert_eq!(body::format_of(&stored), Some(5), "{constant:?}");
+        assert_eq!(body::format_of(&stored), Some(6), "{constant:?}");
         let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
         assert!(decoded.stored_as(&rule.this()));
         assert_eq!(decoded.encode(), stored);
@@ -2119,7 +2451,7 @@ fn it_stores_a_rule_that_negates_a_pattern() {
     )
     .expect("compiles");
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
     assert_eq!(decoded.encode(), stored);
@@ -2189,7 +2521,7 @@ fn it_reads_back_a_rule_that_holds_a_composite_constant() {
             )
             .expect("compiles");
             let stored = rule.encode();
-            assert_eq!(body::format_of(&stored), Some(4), "no pattern is held");
+            assert_eq!(body::format_of(&stored), Some(6), "a set of writes");
             let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
             assert!(decoded.stored_as(&rule.this()));
             assert_eq!(decoded.encode(), stored);
@@ -2240,7 +2572,7 @@ fn it_buffers_a_body_without_composites_as_json_does() {
         symbol_rule().encode(),
     ];
     for format in [0, 2, 3] {
-        bodies.push(body::encode_as(format, &plain.canonical_descriptor()).expect("a body"));
+        bodies.push(body::encode_as(format, &plain.descriptor()).expect("a body"));
     }
     for stored in bodies {
         let json: serde_json::Value = serde_ipld_dagcbor::from_slice(&stored).expect("reads");
@@ -2310,15 +2642,15 @@ fn rules_holding(constant: &Value, declared: &str) -> Vec<(u64, Rule)> {
     let head = || concept("heading", "note/heading", "text:");
     vec![
         (
-            4,
+            6,
             Rule::from(DeductiveRule::new(head(), term()).expect("compiles")),
         ),
         (
-            4,
+            6,
             Rule::from(InductiveRule::new(head(), term()).expect("compiles")),
         ),
         (
-            5,
+            6,
             Rule::from(
                 DeductiveRule::new(head(), vec![read("note/payload", "composite:map", inside)])
                     .expect("compiles"),
@@ -2406,7 +2738,7 @@ fn it_keeps_a_bytes_constant_apart_from_a_composite_of_the_same_bytes() {
 }
 
 /// A member whose variable may be absent: `?tag`, of text or nothing.
-fn optional(name: &str) -> Pattern {
+pub(super) fn optional(name: &str) -> Pattern {
     Pattern::Term(Term::<Option<String>>::var(name).into())
 }
 
@@ -2530,4 +2862,153 @@ fn it_builds_two_records_of_two_rows_apart_only_in_an_absent_member() {
         unify(&pattern, &with).expect("matches").value_of("tag"),
         Some(&text("x"))
     );
+}
+
+/// A read whose whole value may be missing, of a float, beside a record's
+/// member read as a natural (#1078): inference refuses the pair in either
+/// premise order, as it did before number types met, so a peer's stored
+/// rule of the shape is set aside. Dialog-DB reads the float through the
+/// natural's type, so the two would match through its lens, not by value.
+/// Two reads that must hold meet at the natural.
+#[dialog_common::test]
+fn it_refuses_a_read_that_may_be_missing_beside_a_member_of_another_number_type() {
+    use crate::attribute::query::AttributeQuery;
+    use crate::corpus::Type as ValueType;
+    use crate::error::InferenceError;
+    use crate::optional::OptionalAttributeQuery;
+    use crate::rule::types::TypeEnv;
+    let natural = Kind::from(ValueType::UnsignedInt);
+    let float = Kind::from(ValueType::Float);
+    let member = || {
+        read(
+            "rec/m",
+            "composite:map",
+            shape(&[(
+                "n",
+                Pattern::Term(Term::<Any>::var("y").with_kind(natural.clone())),
+            )]),
+        )
+    };
+    let optional: Premise = OptionalAttributeQuery::new(
+        Term::from(the!("num/f")),
+        Term::<Entity>::var("q"),
+        Term::<Any>::var("y").with_kind(float.clone()),
+        Term::blank(),
+        Some(crate::Cardinality::One),
+    )
+    .into();
+    for premises in [
+        vec![optional.clone(), member()],
+        vec![member(), optional.clone()],
+    ] {
+        assert!(
+            matches!(
+                TypeEnv::infer(&premises),
+                Err(InferenceError::Conflict { variable, .. }) if variable == "y"
+            ),
+            "{premises:?} is refused"
+        );
+    }
+    let required: Premise = AttributeQuery::new(
+        Term::from(the!("num/f")),
+        Term::<Entity>::var("q"),
+        Term::<Any>::var("y").with_kind(float),
+        Term::blank(),
+        Some(crate::Cardinality::One),
+    )
+    .into();
+    let env = TypeEnv::infer(&[required, member()]).expect("two reads that must hold meet");
+    assert_eq!(env.get("y"), Some(&natural));
+}
+
+/// A pattern of maps and lists nested in one another, with a rest and
+/// a run, builds the value its parts built one at a time and held in
+/// one another make: the same composite, a root of its own, whose
+/// bytes are the canonical ones. And it builds no value while a
+/// variable anywhere in it has none, or where its rest holds a key it
+/// names.
+#[dialog_common::test]
+fn it_builds_a_nested_pattern_as_the_value_its_parts_make() {
+    let constant = |value: Value| Pattern::Term(Term::Constant(value));
+    let list = |items: &[Value]| Composite::list(items.iter().cloned()).expect("a list");
+    let pattern = Pattern::Map(
+        shape(&[
+            ("kind", constant(text("call"))),
+            (
+                "operand",
+                Pattern::Map(shape(&[
+                    (
+                        "items",
+                        Pattern::List(
+                            ListPattern::new([var("first")]).with_run(Term::var("others")),
+                        ),
+                    ),
+                    ("terms", var("terms")),
+                ])),
+            ),
+        ])
+        .with_rest(Term::var("rest")),
+    );
+    let inner = map(&[("when", Value::Composite(list(&[text("a"), text("b")])))]);
+    let others = Value::Composite(list(&[inner.clone(), Value::UnsignedInt(7)]));
+    let rest = map(&[("note", text("kept")), ("deep", inner.clone())]);
+    let bind = |names: &[(&str, &Value)]| {
+        let mut row = Match::new();
+        for (name, value) in names {
+            row.bind(&Term::<Any>::var(*name), (*value).clone())
+                .expect("binds");
+        }
+        row
+    };
+    let all = [
+        ("first", &inner),
+        ("others", &others),
+        ("terms", &inner),
+        ("rest", &rest),
+    ];
+
+    let built = pattern.build(&bind(&all)).expect("builds");
+    let items = Value::Composite(list(&[inner.clone(), inner.clone(), Value::UnsignedInt(7)]));
+    let operand = map(&[("items", items), ("terms", inner.clone())]);
+    let expected = map(&[
+        ("kind", text("call")),
+        ("operand", operand),
+        ("note", text("kept")),
+        ("deep", inner.clone()),
+    ]);
+    assert_eq!(built, expected);
+    let (Value::Composite(built), Value::Composite(expected)) = (&built, &expected) else {
+        panic!("composites");
+    };
+    assert!(built.is_root(), "written as a composite of its own");
+    assert_eq!(built.to_bytes(), expected.to_bytes());
+    assert!(
+        Composite::from_bytes(&built.to_bytes()).is_ok(),
+        "canonical"
+    );
+
+    // Taken apart again it binds what it was built from.
+    let row = unify(&pattern, &Value::Composite(built.clone())).expect("matches");
+    for (name, value) in all {
+        assert_eq!(row.value_of(name), Some(value), "{name}");
+    }
+
+    // Any one variable without a value, however deep, and it is none.
+    for missing in 0..all.len() {
+        let mut bound = all.to_vec();
+        let (name, _) = bound.remove(missing);
+        assert_eq!(pattern.build(&bind(&bound)), None, "without ?{name}");
+    }
+    // A rest that is no map, a run that is no list, and a rest holding
+    // a key the pattern names are no value either.
+    let mut wrong = all;
+    wrong[3] = ("rest", &others);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
+    let mut wrong = all;
+    wrong[1] = ("others", &rest);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
+    let named = map(&[("kind", text("other"))]);
+    let mut wrong = all;
+    wrong[3] = ("rest", &named);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
 }

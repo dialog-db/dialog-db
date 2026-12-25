@@ -1,0 +1,150 @@
+//! What a document writes where the primitive forms read a value wrapped in a
+//! type, a pick, a cardinality or a layer: a line, `of:`, `is:`, `as:`,
+//! `cardinality:` and `in:`, in every position (gaps row 56).
+
+#![allow(deprecated)]
+
+use anyhow::Result;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(text).await?.0)
+}
+
+/// A claim's relation is written by a fact at the top level and in a
+/// write's head, and its cardinality decides whether the write succeeds
+/// the newest claim.
+#[dialog_common::test]
+async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:n/w integer) :xyz.n/w)
+             (assert (x:1 :n/v 3))
+             (assert (x:1 :n/v 4))",
+        )
+        .await?;
+    let read = "(select (?x :n/v ?v))";
+    assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
+    notebook
+        .submit(
+            "(induce {:when   #{(?x :n/v ?v)}
+                      :assert #{(?x :n/w ?v)}})
+             (assert (x:1 :n/v 6))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?x :n/w ?v))").await?,
+        vec!["(x:1 :n/w 6)"]
+    );
+    Ok(())
+}
+
+/// A deduction's head derives a claim's relation, read as the claim
+/// types it.
+#[dialog_common::test]
+async fn it_derives_a_domain_through_a_line() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:out/v integer) :xyz.out/v)
+             (deduce (?t :out/v ?v) (?t :n/v ?v))
+             (assert (x:1 :n/v 3))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :out/v ?v))").await?,
+        vec!["(x:1 :out/v 3)"]
+    );
+    Ok(())
+}
+
+/// An elector on a deduced relation's value is written in the read's
+/// term, `(max ?n)` and `(min ?n)`.
+#[dialog_common::test]
+async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/size integer) :xyz.item/size)
+             (claim (:list/size* integer) :xyz.list/size)
+             (deduce (?l :list/size* ?n)
+               (?i :item/list ?l)
+               (?i :item/size ?n))
+             (assert (item:a :item/list list:home :item/size 3))
+             (assert (item:b :item/list list:home :item/size 7))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?l :list/size* (max ?n)))").await?,
+        vec!["(list:home :list/size* 7)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?l :list/size* (min ?n)))").await?,
+        vec!["(list:home :list/size* 3)"]
+    );
+    Ok(())
+}
+
+/// A deduced relation of a listed type, `[:open :done]`, holds every
+/// case its deduction concludes.
+#[dialog_common::test]
+async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/state [:open :done]) :xyz.item/state)
+             (claim (:list/state* [:open :done]) :xyz.list/state)
+             (deduce (?l :list/state* ?s)
+               (?i :item/list ?l)
+               (?i :item/state ?s))
+             (assert (item:a :item/list list:home :item/state :open))
+             (assert (item:b :item/list list:home :item/state :done))",
+        )
+        .await?;
+    let mut every = report(&mut notebook, "(select (?l :list/state* ?s))").await?;
+    every.sort();
+    assert_eq!(
+        every,
+        vec![
+            "(list:home :list/state* :done)",
+            "(list:home :list/state* :open)"
+        ]
+    );
+    Ok(())
+}
+
+/// Waits for A2 (ranked order): electing by the listing order of a listed
+/// type `[:open :done]` rather than scalar order.
+#[dialog_common::test]
+#[ignore = "waits for A2 (ranked order)"]
+async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/state [:open :done]) :xyz.item/state)
+             (claim (:list/state* [:open :done]) :xyz.list/state)
+             (deduce (?l :list/state* ?s)
+               (?i :item/list ?l)
+               (?i :item/state ?s))
+             (assert (item:a :item/list list:home :item/state :open))
+             (assert (item:b :item/list list:home :item/state :done))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?l :list/state* (max ?s)))").await?,
+        vec!["(list:home :list/state* :done)"]
+    );
+    Ok(())
+}

@@ -80,6 +80,35 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
     }
 }
 
+/// `value` read as a value of `kind`, the type of the variable an
+/// equality carries it into: through its lens where `kind` holds
+/// `value`'s own type (a `float:32` reads a peer's `0.1` as its own
+/// `0.1`), and only as the number it is where `kind` holds another
+/// number type, as a join of a read of one number type with a read of
+/// another matches by exact value (#1078): the float `3.0` is the
+/// integer `3`, the float `3.5` is no integer. `None` for a value
+/// `kind` does not read.
+fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
+    let read = meet.view(value.clone())?;
+    let foreign =
+        value.data_type().is_number() && !meet.primitive_part().contains(value.data_type());
+    (!foreign || read.same_number(value)).then_some(read)
+}
+
+/// `value`, which the variable `from` holds, as the equality carries it
+/// into the unbound `into`: as it is, unless `into` is of a type that
+/// holds another number type than `value`'s, a join of two number types
+/// the rule meets by value (#1078); then the number `into`'s type holds
+/// exactly (the float `3.0` into an integer is `3`), or none (the float
+/// `3.5` is no integer), as `Equality::holds` compares the two when both
+/// are bound. A constant `from` is read at planning (`read_literals`).
+fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
+    match (from, into.kind()) {
+        (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        _ => Some(value),
+    }
+}
+
 impl Equality {
     /// This equality with each variable that declares no type, a side
     /// or a part of a map or a list, typed as `types` infers it: what the
@@ -111,6 +140,47 @@ impl Equality {
         Self {
             this: side(self.this),
             is: side(self.is),
+        }
+    }
+
+    /// Whether two values are equal as this constraint decides it of a
+    /// row both of whose sides are bound: one value, or two numbers of
+    /// one value whatever types they were read as, the zeros one number
+    /// (see [`Value::same_number`]), as a pattern and a pinned scan
+    /// decide it.
+    pub fn holds(this: &Value, is: &Value) -> bool {
+        // `same_number` of two values that are not both numbers is `==`,
+        // asked already.
+        this == is
+            || (this.data_type().is_number() && is.data_type().is_number() && this.same_number(is))
+    }
+
+    /// Whether `this_val` and `is_val`, the values of the terms `this` and
+    /// `is`, are one value as this constraint decides it. Two variables of
+    /// declared types are compared as one variable read by both reads
+    /// them: through the meet of their types ([`Kind::intersect`]), as a
+    /// join of the two reads binds one variable of that type, so a peer's
+    /// `0.1` read as `any` and a `float:32` read of `0.1` are one value
+    /// here as they are one in the join, and `!=`, which is the absence
+    /// of this, keeps exactly the rows the join leaves out. A value the
+    /// meet does not read is no value of the joined variable, so it equals
+    /// nothing. Any other pair, a constant among them, is compared as it
+    /// was read ([`Self::holds`]): a literal takes its reading of the
+    /// variable's type at planning (`read_literals`).
+    fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        let meet = match (this, is) {
+            (Term::Variable { .. }, Term::Variable { .. }) => this
+                .kind()
+                .zip(is.kind())
+                .and_then(|(this, is)| this.intersect(&is)),
+            _ => None,
+        };
+        match meet {
+            Some(meet) => match (meet.view(this_val.clone()), meet.view(is_val.clone())) {
+                (Some(this_val), Some(is_val)) => Self::holds(&this_val, &is_val),
+                _ => false,
+            },
+            None => Self::holds(this_val, is_val),
         }
     }
 
@@ -163,7 +233,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None
@@ -203,10 +277,7 @@ impl Equality {
                             // numbers of one value whatever types they
                             // were read as (see [`Value::same_number`]).
                             (Ok(Binding::Present(this_val)), Ok(Binding::Present(is_val))) => {
-                                if this_val == is_val
-                                    || (this_val.data_type() != is_val.data_type()
-                                        && this_val.same_number(&is_val))
-                                {
+                                if Self::read_as_one(this, is, &this_val, &is_val) {
                                     yield base;
                                 }
                             }
@@ -221,16 +292,22 @@ impl Equality {
                             // One side Present, other unbound: propagate the value.
                             // A value the unbound term's type does not
                             // read makes no row, as a scan into the same
-                            // term passes it over.
+                            // term passes it over, and a variable's
+                            // number of another number type is carried
+                            // only as the number it is ([`propagated`]).
                             (Err(_), Ok(Binding::Present(is_val))) => {
                                 let mut extension = base.clone();
-                                if read(extension.bind(this, is_val))? {
+                                if let Some(is_val) = propagated(is, this, is_val)
+                                    && read(extension.bind(this, is_val))?
+                                {
                                     yield extension;
                                 }
                             }
                             (Ok(Binding::Present(this_val)), Err(_)) => {
                                 let mut extension = base.clone();
-                                if read(extension.bind(is, this_val))? {
+                                if let Some(this_val) = propagated(this, is, this_val)
+                                    && read(extension.bind(is, this_val))?
+                                {
                                     yield extension;
                                 }
                             }
@@ -296,10 +373,7 @@ impl Equality {
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
             (Some(this_val), Some(is_val)) => {
-                let equal = this_val == is_val
-                    || (this_val.data_type() != is_val.data_type()
-                        && this_val.same_number(&is_val));
-                return Ok(equal.then_some(base));
+                return Ok(Self::holds(&this_val, &is_val).then_some(base));
             }
             (Some(value), None) => (value, is),
             (None, Some(value)) => (value, this),
@@ -336,6 +410,39 @@ mod tests {
     use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
+
+    /// Two integer variables, one bound to a float a read of another
+    /// number type gave it (#1078): the float is carried into the
+    /// unbound side only where it is that integer exactly.
+    #[dialog_common::test]
+    async fn it_equates_a_float_with_an_integer_variable_by_exact_value()
+    -> Result<(), EvaluationError> {
+        let integer = Kind::from(ValueType::SignedInt);
+        let x = Term::typed_var("x", integer.clone());
+        let y = Term::typed_var("y", integer);
+        for (float, carried) in [
+            (3.0, Some(Value::SignedInt(3))),
+            (-0.0, Some(Value::SignedInt(0))),
+            (3.5, None),
+        ] {
+            let mut candidate = Match::new();
+            candidate.bind(&Term::var("x"), Value::Float(float))?;
+            let results: Vec<Match> = Equality::new(x.clone(), y.clone())
+                .evaluate(candidate.seed())
+                .try_collect()
+                .await?;
+            let found = results
+                .iter()
+                .map(|row| row.lookup(&y).and_then(|binding| binding.content()))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(
+                found,
+                carried.into_iter().collect::<Vec<_>>(),
+                "{float} into y"
+            );
+        }
+        Ok(())
+    }
 
     #[dialog_common::test]
     async fn it_passes_when_both_terms_equal() -> Result<(), EvaluationError> {

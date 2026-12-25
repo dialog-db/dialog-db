@@ -13,6 +13,9 @@ pub(super) const TABLE: u8 = 0;
 pub(super) const MAP: u8 = 1;
 /// A list: items, each a value's slot.
 pub(super) const LIST: u8 = 2;
+/// A set: members, each a value's slot, in the order the encoder sorts
+/// them, each once.
+pub(super) const SET: u8 = 3;
 
 /// The layout this release writes and reads, in the high four bits of a
 /// composite's first byte, its table's head. A later layout takes another
@@ -33,7 +36,7 @@ const WIDTHS: [usize; 4] = [0, 1, 2, 4];
 /// A sequence's head, read: where its parts sit in the buffer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Seq {
-    /// [`TABLE`], [`MAP`] or [`LIST`].
+    /// [`TABLE`], [`MAP`], [`LIST`] or [`SET`].
     pub kind: u8,
     /// How many items it holds.
     pub count: usize,
@@ -96,9 +99,6 @@ pub(super) fn seq(bytes: &[u8], at: usize) -> Option<Seq> {
     let head = *bytes.get(at)?;
     let kind = head & 0b11;
     let width = *WIDTHS.get(usize::from(head >> 2))?;
-    if kind > LIST {
-        return None;
-    }
     let (count, after_count) = read_varint(bytes, at + 1)?;
     let (size, offsets) = read_varint(bytes, after_count)?;
     let end = offsets.checked_add(size)?;

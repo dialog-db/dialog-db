@@ -43,8 +43,12 @@
 pub mod catchup;
 pub mod compare;
 pub mod join;
+#[cfg(test)]
+mod negated_tests;
 pub mod report;
 pub mod scenario;
+#[cfg(test)]
+mod stored_pick_tests;
 pub mod sweep;
 pub mod writer;
 
@@ -52,3 +56,11 @@ pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
 pub use report::{PhaseReport, Report, TallyRows};
 pub use scenario::{DEFAULT_SEED, Kind, SEED_VARIABLE, Scenario, Seeding, run};
 pub use sweep::{SweepConfig, sweep};
+
+#[cfg(test)]
+mod rule_lookup_tests;
+
+/// Held by each test that counts requests while it counts: the counters are
+/// the whole process's, and `cargo test` runs the tests of a crate at once.
+#[cfg(test)]
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

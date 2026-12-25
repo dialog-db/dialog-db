@@ -1,0 +1,550 @@
+//! The HTML applier over the mount layer: a watched view's frames, applied
+//! by a mount, then by `HtmlMount` to a host that keeps a tree as a page
+//! does. Each row is drawn from its repeat's markup, stands where its
+//! repeat stands in the row above it, in key order, and a move places
+//! the node the host already holds.
+
+use anyhow::Result;
+use dialog_html::{HtmlError, HtmlHost, HtmlNode};
+use dialog_notation::live::Live;
+use dialog_notation::view::mount::Edit;
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Step, check};
+
+#[path = "../../dialog-notation/tests/support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// A todo's title and its authors, a todo of many, and two views of
+/// them: a byline, an author's `span` repeated after the title, and one
+/// with two repeats of the authors under one `li` before a static `hr`.
+const AUTHORED: &str = r#"
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/author* text) {:the :xyz.todo/author :cardinality :many})
+    (claim (:todo/byline {:html any}) :xyz.todo/byline)
+    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (view/html (?t :todo/byline ?line)
+      (?t :todo/title ?title)
+      (?t :todo/author* ?name)
+      (?line = [:li ?title ... #{[:span ?name]}]))
+    (view/html (?t :todo/apart ?line)
+      (?t :todo/title ?title)
+      (?t :todo/author* ?name)
+      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]} [:hr]]))"#;
+
+/// Notebooks, each a section of its cards.
+const NOTEBOOKS: &str = r#"
+    (claim (:notebook/name text) :xyz.notebook/name)
+    (claim (:card/notebook entity) :xyz.card/notebook)
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (view/html (?c :card/item ?item)
+      (?c :card/title ?title)
+      (?item = [:li ?title]))
+    (view/html (?n :notebook/cards ?view)
+      (?n :notebook/name ?name)
+      (?c :card/notebook ?n)
+      (?c :card/item {:html ?item})
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+
+/// A host that keeps a tree as a page does: each node's children in
+/// order, a node placed again moved, not copied.
+#[derive(Default)]
+struct Page {
+    nodes: Vec<(HtmlNode, Vec<usize>)>,
+    roots: Vec<usize>,
+}
+
+impl Page {
+    fn detach(&mut self, node: usize) {
+        self.roots.retain(|held| *held != node);
+        for (_, children) in &mut self.nodes {
+            children.retain(|held| *held != node);
+        }
+    }
+
+    fn html(&self, node: usize) -> String {
+        let (value, children) = &self.nodes[node];
+        match value {
+            HtmlNode::Text(text) => text.clone(),
+            HtmlNode::Element {
+                tag, attributes, ..
+            } => {
+                let attributes: String = attributes
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|value| format!(" {name}=\"{value}\""))
+                    })
+                    .collect();
+                let inner: String = children.iter().map(|child| self.html(*child)).collect();
+                format!("<{tag}{attributes}>{inner}</{tag}>")
+            }
+        }
+    }
+
+    fn render(&self) -> String {
+        self.roots.iter().map(|root| self.html(*root)).collect()
+    }
+}
+
+impl HtmlHost for Page {
+    type Node = usize;
+
+    fn create(&mut self, value: HtmlNode) -> Result<usize, HtmlError> {
+        self.nodes.push((value, Vec::new()));
+        Ok(self.nodes.len() - 1)
+    }
+
+    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), HtmlError> {
+        self.nodes
+            .get_mut(*node)
+            .ok_or_else(|| HtmlError::Host("set a node it does not hold".into()))?
+            .0 = value;
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        node: &usize,
+        parent: Option<&usize>,
+        before: Option<&usize>,
+    ) -> Result<(), HtmlError> {
+        self.detach(*node);
+        let siblings = match parent {
+            Some(parent) => {
+                &mut self
+                    .nodes
+                    .get_mut(*parent)
+                    .ok_or_else(|| HtmlError::Host("place under a node it does not hold".into()))?
+                    .1
+            }
+            None => &mut self.roots,
+        };
+        let at = match before {
+            Some(before) => siblings
+                .iter()
+                .position(|held| held == before)
+                .ok_or_else(|| {
+                    HtmlError::Host("place before a node not under that parent".into())
+                })?,
+            None => siblings.len(),
+        };
+        siblings.insert(at, *node);
+        Ok(())
+    }
+
+    fn remove(&mut self, node: &usize) -> Result<(), HtmlError> {
+        self.detach(*node);
+        Ok(())
+    }
+}
+
+/// The subscription of the view `select` selects, checked by
+/// `documents`.
+fn subscription(documents: &str, select: &str) -> Result<Subscription> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    for text in [documents, select] {
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|refused| refused.message.clone())
+            .collect();
+        anyhow::ensure!(refused.is_empty(), "{refused:?}");
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        }) {
+            return Ok(subscription);
+        }
+    }
+    Err(anyhow::anyhow!(
+        "{select} is no select of a view whose value is markup"
+    ))
+}
+
+async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
+    let (_, diagnostics) = notebook.submit(text).await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+/// A page drawing one watched view.
+type Drawing = session::Page<Page>;
+
+/// The view `select` selects, kept on `notebook`'s branch and drawn on a
+/// page holding nothing until its first frame.
+async fn drawing(notebook: &mut Notebook, select: &str) -> Result<Drawing> {
+    notebook.page(select, Page::default()).await
+}
+
+/// The view `select` selects, checked by `documents`, drawn once from
+/// `notebook`'s branch as text.
+async fn once(notebook: &Notebook, documents: &str, select: &str) -> Result<String> {
+    let subscription = subscription(documents, select)?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live
+        .once(&subscription, &dialog_html::policies(), &notebook.operator)
+        .await?;
+    Ok(dialog_html::render(places, frame)?)
+}
+
+async fn authored(authors: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, AUTHORED).await?;
+    write(&mut notebook, r#"(assert (todo:1 :todo/title "Buy milk"))"#).await?;
+    for author in authors {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo:1 :todo/author* "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// A view drawn, then kept: an author gone is its `span` removed, and
+/// the title renamed is the text set in place, nothing drawn again.
+#[dialog_common::test]
+async fn it_draws_a_view_and_keeps_it() -> Result<()> {
+    let mut notebook = authored(&["Bo", "Ann"]).await?;
+    let mut drawing = drawing(&mut notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
+    );
+    write(&mut notebook, r#"(retract (todo:1 :todo/author* "Bo"))"#).await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        "<li>Buy milk<span>Ann</span></li>"
+    );
+    let created = drawing.html.host().nodes.len();
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/title "Buy oat milk"))"#,
+    )
+    .await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        "<li>Buy oat milk<span>Ann</span></li>"
+    );
+    assert_eq!(
+        drawing.html.host().nodes.len(),
+        created,
+        "nothing drawn again"
+    );
+    Ok(())
+}
+
+/// Two repeats under one `li`, then a static `hr`: each author's `b`
+/// stands among the `b`s, its `i` among the `i`s, before the `hr`,
+/// whichever order they come in. The title is an attribute, set in
+/// place.
+#[dialog_common::test]
+async fn it_puts_each_repeat_in_its_slot() -> Result<()> {
+    let mut notebook = authored(&["Bo"]).await?;
+    let mut drawing = drawing(&mut notebook, "(select (?t :todo/apart {:html ?line}))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        r#"<li title="Buy milk"><b>Bo</b><i>Bo</i><hr></hr></li>"#
+    );
+    write(&mut notebook, r#"(assert (todo:1 :todo/author* "Ann"))"#).await?;
+    write(&mut notebook, r#"(assert (todo:1 :todo/author* "Cy"))"#).await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        r#"<li title="Buy milk"><b>Ann</b><b>Bo</b><b>Cy</b><i>Ann</i><i>Bo</i><i>Cy</i><hr></hr></li>"#
+    );
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/title "Buy bread"))"#,
+    )
+    .await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        r#"<li title="Buy bread"><b>Ann</b><b>Bo</b><b>Cy</b><i>Ann</i><i>Bo</i><i>Cy</i><hr></hr></li>"#
+    );
+    Ok(())
+}
+
+/// A card moved to another notebook in one commit is one move: the host
+/// places the `li` it holds under the other section's list, and creates
+/// nothing.
+#[dialog_common::test]
+async fn it_moves_a_card_keeping_its_node() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, NOTEBOOKS).await?;
+    write(
+        &mut notebook,
+        r#"
+        (assert (notebook:1 :notebook/name "Home"))
+        (assert (notebook:2 :notebook/name "Work"))
+        (assert (card:1 :card/notebook notebook:1 :card/title "Buy milk"))
+        (assert (card:2 :card/notebook notebook:2 :card/title "Ship it"))"#,
+    )
+    .await?;
+    let mut drawing = drawing(&mut notebook, "(select (?n :notebook/cards {:html ?view}))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        "<section><h2>Home</h2><ul><li>Buy milk</li></ul></section>\
+         <section><h2>Work</h2><ul><li>Ship it</li></ul></section>"
+    );
+    let created = drawing.html.host().nodes.len();
+    write(
+        &mut notebook,
+        r#"(assert (card:1 :card/notebook notebook:2))"#,
+    )
+    .await?;
+    let edits = notebook.frame(&mut drawing).await?;
+    assert!(
+        edits.iter().any(|edit| matches!(edit, Edit::Move { .. })),
+        "{edits:?}"
+    );
+    assert_eq!(
+        drawing.html.host().render(),
+        "<section><h2>Home</h2><ul></ul></section>\
+         <section><h2>Work</h2><ul><li>Buy milk</li><li>Ship it</li></ul></section>"
+    );
+    assert_eq!(
+        drawing.html.host().nodes.len(),
+        created,
+        "the li is placed, not drawn"
+    );
+    Ok(())
+}
+
+/// Links, each an anchor to the path it holds, written after a fixed `/`,
+/// with the path as its title and, where `text` says, as its text.
+fn links(text: bool) -> String {
+    let text = if text { " ?path" } else { "" };
+    format!(
+        r#"
+        (claim (:link/path text) :xyz.link/path)
+        (claim (:link/item {{:html any}}) :xyz.link/item)
+        (view/html (?l :link/item ?item)
+          (?l :link/path ?path)
+          (?item = [:a {{:href ["/" ?path] :title ?path}}{text}]))"#
+    )
+}
+
+/// A value written after a URL's fixed start stays in the component it
+/// was written into: `/evil.example/x` after `/` is one path segment,
+/// never `//evil.example/x`, another origin, and a `?` or `#` in a value
+/// starts no query or fragment. The DOM's value is checked.
+#[dialog_common::test]
+async fn it_keeps_a_value_inside_the_url_component_it_is_written_into() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &links(false)).await?;
+    write(
+        &mut notebook,
+        r#"(assert (link:1 :link/path "/evil.example/x"))"#,
+    )
+    .await?;
+    let mut drawing = drawing(&mut notebook, "(select (?l :link/item {:html ?item}))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        r#"<a href="/%2Fevil.example%2Fx" title="/evil.example/x"></a>"#
+    );
+    write(&mut notebook, r#"(assert (link:1 :link/path "a b?c=1#d"))"#).await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        r#"<a href="/a%20b%3Fc%3D1%23d" title="a b?c=1#d"></a>"#
+    );
+    Ok(())
+}
+
+/// A view drawn once, as text: the first frame of its chains, mounted
+/// and drawn as a page draws it, a value written after a URL's fixed start
+/// encoded and every text escaped. Nothing of it is laid on the branch,
+/// and nothing of it stands after.
+#[dialog_common::test]
+async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
+    let links = links(true);
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &links).await?;
+    write(
+        &mut notebook,
+        r#"(assert (link:1 :link/path "/evil.example/<b>\"x\""))"#,
+    )
+    .await?;
+    let overlay = notebook.branch.overlay().revision().sequence;
+    assert_eq!(
+        once(&notebook, &links, "(select (?l :link/item {:html ?item}))").await?,
+        concat!(
+            r#"<a href="/%2Fevil.example%2F%3Cb%3E%22x%22" "#,
+            r#"title="/evil.example/&lt;b&gt;&quot;x&quot;">"#,
+            r#"/evil.example/&lt;b&gt;&quot;x&quot;</a>"#
+        )
+    );
+    assert_eq!(
+        notebook.branch.overlay().revision().sequence,
+        overlay,
+        "nothing is laid on the branch"
+    );
+    Ok(())
+}
+
+/// The elements a page parses with no end tag, `br`, `img` and `input`,
+/// are written with none: `</br>` is read as a second `<br>`, and an end
+/// tag of the others is a parse error. A browser's parse of the text is
+/// checked in `tests/browser.rs`.
+#[dialog_common::test]
+async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
+    const VOID: &str = r#"
+        (claim (:note/text text) :xyz.note/text)
+        (claim (:note/item {:html any}) :xyz.note/item)
+        (view/html (?n :note/item ?item)
+          (?n :note/text ?text)
+          (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, VOID).await?;
+    write(&mut notebook, r#"(assert (note:1 :note/text "hi"))"#).await?;
+    assert_eq!(
+        once(&notebook, VOID, "(select (?n :note/item {:html ?item}))").await?,
+        r#"<p>hi<br><img src="/a.png" alt="hi"><input value="hi">end</p>"#
+    );
+    Ok(())
+}
+
+/// An attribute a variable writes whole stands as its value says: `true`
+/// present with no value, as `:draft true` is, and `false`, or no value,
+/// not there, as an attribute a template leaves out is. `checked="false"`
+/// would be taken as checked.
+#[dialog_common::test]
+async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
+    const DONE: &str = r#"
+        (claim (:todo/title text) :xyz.todo/title)
+        (claim (:todo/done boolean) :xyz.todo/done)
+        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (view/html (?t :todo/item ?item)
+          (?t :todo/title ?title :todo/done ?done)
+          (?item = [:input {:type "checkbox" :checked ?done :title ?title}]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DONE).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/title "Buy milk" :todo/done false))
+           (assert (todo:2 :todo/title "Call mum" :todo/done true))"#,
+    )
+    .await?;
+    assert_eq!(
+        once(&notebook, DONE, "(select (?t :todo/item {:html ?item}))").await?,
+        concat!(
+            r#"<input type="checkbox" title="Buy milk">"#,
+            r#"<input type="checkbox" checked="" title="Call mum">"#
+        )
+    );
+    Ok(())
+}
+
+/// An `aria-` or `data-` attribute reads `"false"` apart from absent:
+/// `aria-pressed="false"` marks a toggle that is off. A boolean written
+/// into one is its text, `true` or `false`, never left out for being
+/// false; no value at all still leaves it out.
+#[dialog_common::test]
+async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<()> {
+    const PRESSED: &str = r#"
+        (claim (:toggle/title text) :xyz.toggle/title)
+        (claim (:toggle/on boolean) :xyz.toggle/on)
+        (claim (:toggle/item {:html any}) :xyz.toggle/item)
+        (view/html (?t :toggle/item ?item)
+          (?t :toggle/title ?title :toggle/on ?on)
+          (?item = [:button {:aria-pressed ?on :data-active ?on :hidden ?on} ?title]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, PRESSED).await?;
+    write(
+        &mut notebook,
+        r#"(assert (toggle:1 :toggle/title "Bold" :toggle/on false))
+           (assert (toggle:2 :toggle/title "Italic" :toggle/on true))"#,
+    )
+    .await?;
+    assert_eq!(
+        once(
+            &notebook,
+            PRESSED,
+            "(select (?t :toggle/item {:html ?item}))"
+        )
+        .await?,
+        concat!(
+            r#"<button aria-pressed="false" data-active="false">Bold</button>"#,
+            r#"<button aria-pressed="true" data-active="true" hidden="">Italic</button>"#
+        )
+    );
+    Ok(())
+}
+
+/// Accounts, each a name and a `retired-at` it may not have, each a row
+/// of its name and a `span` that mentions the `retired-at`, repeated
+/// once where it has one and not at all where it has none, as the
+/// element of a `:many` field is.
+const ACCOUNTS: &str = r#"
+    (claim (:account/name text) :xyz.account/name)
+    (claim (:account/retired-at text) :xyz.account/retired-at)
+    (claim (:account/row {:html any}) :xyz.account/row)
+    (view/html (?a :account/row ?row)
+      (?a :account/name ?n)
+      (?a :account/retired-at ?r)
+      (?row = [:li ?n ... #{[:span {:title ?r} ?r]}]))"#;
+
+/// A field an account may not have, with no value, draws as nothing:
+/// the element that mentions it, in its text or an attribute, repeated
+/// by it, is left out whole, as an element that mentions a `:many` field
+/// with no value is. The row stays.
+#[dialog_common::test]
+async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, ACCOUNTS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account:ann :account/name "ann" :account/retired-at "2026"))
+           (assert (account:bob :account/name "bob"))"#,
+    )
+    .await?;
+    assert_eq!(
+        once(
+            &notebook,
+            ACCOUNTS,
+            "(select (?a :account/row {:html ?row}))"
+        )
+        .await?,
+        r#"<li>ann<span title="2026">2026</span></li><li>bob</li>"#
+    );
+    Ok(())
+}
+
+/// A field an account may not have, holding empty text, is there: it
+/// draws the element that mentions it, with an empty attribute and empty
+/// text, where an absent one leaves the element out.
+#[dialog_common::test]
+async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, ACCOUNTS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account:ann :account/name "ann" :account/retired-at ""))
+           (assert (account:bob :account/name "bob"))"#,
+    )
+    .await?;
+    assert_eq!(
+        once(
+            &notebook,
+            ACCOUNTS,
+            "(select (?a :account/row {:html ?row}))"
+        )
+        .await?,
+        r#"<li>ann<span title=""></span></li><li>bob</li>"#
+    );
+    Ok(())
+}

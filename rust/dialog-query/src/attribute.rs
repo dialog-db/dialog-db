@@ -1,14 +1,18 @@
+pub mod declaration;
 mod descriptor;
 /// Typed attribute expressions for single-attribute operations.
 pub mod expression;
+pub(crate) mod layer;
 /// Typed attribute queries wrapping [`DynamicAttributeQuery`](crate::attribute::query::dynamic::DynamicAttributeQuery).
 pub mod query;
 /// Type-erased concrete attribute statement.
 pub mod statement;
 mod the;
 
+pub use declaration::{Declaration, DeclarationError, DecodedDeclaration};
 pub use descriptor::*;
 pub use expression::*;
+pub use layer::every_layer;
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
 pub use statement::*;
 pub use the::*;

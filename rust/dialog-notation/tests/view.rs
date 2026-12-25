@@ -1,0 +1,2015 @@
+//! A view, a rule whose value is markup, kept on a real branch: a select
+//! of it is the subscription of its shape, each of its chains one of the
+//! engine's level subscriptions, polled after each commit. The frames it
+//! gives are turned into edits by a mount, and the edits drawn on a page
+//! held as HTML text, on a page whose operations are recorded, and folded
+//! into the value they make; after every step the page held is the page
+//! drawn afresh from the branch, `Live::once`, and the value folded is
+//! the select asked again.
+//!
+//! The documents declare each attribute a view reads as a claim and
+//! write its facts.
+
+#![allow(deprecated)]
+
+use anyhow::Result;
+use dialog_html::wire::{WireHost, WireOp};
+use dialog_html::{HtmlMount, HtmlNode, StringHost};
+use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
+use dialog_notation::view::mount::{Broadcast, LevelRow, Mount, TextLog};
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::{Shape, ShapeError, Subscription, ValueHost};
+use dialog_notation::{Analyzer, Error, Step, Syntax, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// A list with a name, and its to-dos, each with a title and a state,
+/// and the claims a view reads them by.
+const CONCEPTS: &str = r#"
+    (claim (:list/name text) :xyz.list/name)
+    (claim (:todo/list entity) :xyz.todo/list)
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/state [:open :done]) :xyz.todo/state)"#;
+
+/// The card of a list: its name, and an item a to-do, each a view of its
+/// own, the card placing each item in a repeat.
+const CARD: &str = r#"
+    (claim (:todo/item {:html any}) :app.todo/item)
+    (view/html (?t :todo/item ?item)
+      (?t :todo/title ?title :todo/state ?s)
+      (?item = [:li {:class ?s} ?title]))
+    (claim (:list/card {:html any}) :app.list/card)
+    (view/html (?l :list/card ?card)
+      (?l :list/name ?name)
+      (?t :todo/list ?l)
+      (?t :todo/item {:html ?item})
+      (?card = [:article
+                 [:h2 ?name]
+                 [:ul ... #{?item}]]))"#;
+
+fn analyzer() -> Result<Analyzer> {
+    Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
+}
+
+/// The subscription `asked` checks to, after `documents`.
+fn subscription_of(documents: &[&str], asked: &str) -> Result<Subscription> {
+    let mut analyzer = analyzer()?;
+    let text = documents.join("\n");
+    let checked = check(&analyzer, &text);
+    analyzer.applied(&checked);
+    let refused: Vec<String> = checked
+        .refusals()
+        .map(|refused| refused.message.clone())
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    let checked = check(&analyzer, asked);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{asked} is no select of a view: {:?}", checked.steps()))
+}
+
+/// Why `asked`, after `documents`, is refused at check: the first
+/// refusal, which names only what its author wrote.
+fn refusal(documents: &[&str], asked: &str) -> Error {
+    let text = format!("{}\n{asked}", documents.join("\n"));
+    let checked = check(&analyzer().expect("an analyzer"), &text);
+    let refused = checked
+        .refusals()
+        .next()
+        .unwrap_or_else(|| panic!("{asked} was not refused"));
+    // What a view's author is told names only what they wrote.
+    session::spoken(&text, &refused.message);
+    refused
+        .refusal
+        .clone()
+        .unwrap_or_else(|| Error::Refused(refused.message.clone()))
+}
+
+/// Write a document to the branch.
+async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
+    let (_, diagnostics) = notebook.submit(text).await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+/// Whether `form` writes data: an `assert` or a `retract` of facts alone,
+/// with no premise. One with premises is a rule, which a sketch's
+/// definitions keep.
+fn writes(form: &dialog_notation::Form) -> bool {
+    matches!(form.head(), Some("assert" | "retract"))
+        && form
+            .as_application()
+            .is_some_and(|(_, parts)| parts.len() == 1)
+}
+
+/// The writes of `text`, each an `assert` or a `retract` with no premise.
+fn written(text: &str) -> Result<String> {
+    Ok(dialog_notation::read(text)?
+        .iter()
+        .filter(|form| writes(form))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// The forms of a document, its writes kept or not.
+fn forms_of(text: &str, keep: bool) -> Result<String> {
+    let forms = dialog_notation::read(text)?;
+    Ok(forms
+        .iter()
+        .filter(|form| keep || !writes(form))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// What one step of a page did: each edit the mount gave, as the text
+/// log says it, `insert list:home/todo:1`, and each operation the page
+/// was given, as [`said`] says it.
+#[derive(Debug, Default, PartialEq)]
+struct Stepped {
+    edits: Vec<String>,
+    ops: Vec<String>,
+    /// For each insert, where it goes among its siblings: `after K`, the
+    /// key of the sibling it follows, or `first`.
+    placed: Vec<String>,
+    /// The events each element the page was given binds.
+    bound: Vec<dialog_html::Binding>,
+}
+
+/// The events the elements `ops` create or set bind.
+fn bound(ops: &[WireOp]) -> Vec<dialog_html::Binding> {
+    ops.iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { events, .. },
+                ..
+            }
+            | WireOp::Set {
+                node: HtmlNode::Element { events, .. },
+                ..
+            } => Some(events.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Where each insert of `edits` goes among its siblings: `after K` or
+/// `first`.
+fn placed(edits: &[dialog_notation::view::mount::Edit]) -> Vec<String> {
+    edits
+        .iter()
+        .filter_map(|edit| match edit {
+            dialog_notation::view::mount::Edit::Insert { after, .. } => Some(match after {
+                None => "first".to_string(),
+                Some(key) => format!(
+                    "after {}",
+                    key.values()
+                        .iter()
+                        .map(|(_, value)| match value {
+                            Some(dialog_corpus::Value::String(text)) => text.clone(),
+                            Some(dialog_corpus::Value::Entity(entity)) => entity.to_string(),
+                            Some(other) => format!("{other:?}"),
+                            None => "_".into(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An operation on a page, said short: `create`, `place`, `remove`,
+/// `text "Chores"` for a text set, and `attributes li class=done` for an
+/// element's attributes set.
+fn said(op: &WireOp) -> String {
+    match op {
+        WireOp::Begin { .. } => "begin".into(),
+        WireOp::Create { .. } => "create".into(),
+        WireOp::Place { .. } => "place".into(),
+        WireOp::Remove { .. } => "remove".into(),
+        WireOp::Set {
+            node: HtmlNode::Text(text),
+            ..
+        } => format!("text {text:?}"),
+        WireOp::Set {
+            node: HtmlNode::Element {
+                tag, attributes, ..
+            },
+            ..
+        } => format!(
+            "attributes {tag} {}",
+            attributes
+                .iter()
+                .map(|(name, value)| format!("{name}={}", value.as_deref().unwrap_or("-")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    }
+}
+
+/// What a step did to the page, by its kind: `insert` where it created a
+/// node, `remove` where it removed one, `text` where it set a text and
+/// `attribute` where it set an element's attributes.
+fn kind(stepped: &Stepped) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    for op in &stepped.ops {
+        let kind = match op.split(' ').next() {
+            Some("create") => "insert",
+            Some("remove") => "remove",
+            Some("text") => "text",
+            Some("attributes") => "attribute",
+            _ => continue,
+        };
+        if kinds.last() != Some(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+/// A view's select kept on a notebook's branch: its levels, the mount
+/// of their frames, and what the mount's edits are applied to.
+struct Page {
+    subscription: Subscription,
+    leveled: Leveled,
+    mount: Mount,
+    log: TextLog,
+    html: HtmlMount<StringHost>,
+    wire: HtmlMount<WireHost>,
+    value: ValueHost,
+    /// After each step, how many times each level was evaluated whole.
+    evaluated: Vec<Evaluated>,
+}
+
+/// For each chain and each of its levels, how many times it was
+/// evaluated whole.
+type Evaluated = Vec<Vec<usize>>;
+
+impl Page {
+    /// The select `asked` of a view of `documents`, kept on `notebook`'s
+    /// branch: nothing is drawn until its first step.
+    fn new(notebook: &Notebook, documents: &[&str], asked: &str) -> Result<Page> {
+        let subscription = subscription_of(documents, asked)?;
+        let leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
+        let places = || Places::shaped(&subscription.shaped, &dialog_html::policies());
+        let mut wire = HtmlMount::new(WireHost::new(), places()?)?;
+        wire.host_mut().take();
+        Ok(Page {
+            html: HtmlMount::new(StringHost::default(), places()?)?,
+            wire,
+            value: subscription.shaped.host(),
+            log: TextLog::default(),
+            evaluated: Vec::new(),
+            mount,
+            leveled,
+            subscription,
+        })
+    }
+
+    /// What changed on the branch since the last step, applied: the
+    /// page held is the page drawn afresh, and the value folded is the
+    /// select asked again.
+    async fn step(&mut self, notebook: &Notebook) -> Result<Stepped> {
+        notebook.branch.refresh(&notebook.operator).await?;
+        let edits = self
+            .mount
+            .apply(self.leveled.poll(&notebook.operator).await?)?;
+        let logged = self.log.lines().len();
+        self.log.apply(&edits)?;
+        self.html.apply(&edits)?;
+        self.wire.apply(&edits)?;
+        self.value.apply(&edits)?;
+        let live = Live::new(notebook.branch.clone());
+        let (places, frame) = live
+            .once(
+                &self.subscription,
+                &dialog_html::policies(),
+                &notebook.operator,
+            )
+            .await?;
+        assert_eq!(
+            self.html(),
+            dialog_html::render(places, frame)?,
+            "the page held is the page drawn afresh"
+        );
+        let mut folded: Vec<String> = self
+            .subscription
+            .rows(&self.value)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut asked: Vec<String> = self
+            .subscription
+            .answer(&live, &notebook.operator)
+            .await?
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        folded.sort();
+        asked.sort();
+        assert_eq!(folded, asked, "the value folded is the select asked again");
+        self.evaluated.push(self.evaluations());
+        let ops = self.wire.host_mut().take();
+        Ok(Stepped {
+            edits: self.log.lines()[logged..].to_vec(),
+            ops: ops.iter().map(said).collect(),
+            placed: placed(&edits),
+            bound: bound(&ops),
+        })
+    }
+
+    /// The page held, as HTML text.
+    fn html(&self) -> String {
+        self.html.host().html()
+    }
+
+    /// For each chain and each of its levels, how many times it was
+    /// evaluated whole.
+    fn evaluations(&self) -> Evaluated {
+        self.leveled
+            .counts()
+            .iter()
+            .map(|levels| levels.iter().map(|level| level.recomputes).collect())
+            .collect()
+    }
+}
+
+/// The to-dos the card shows, `(state, title)` of each `li`, in order.
+fn shown_items(html: &str) -> Vec<(String, String)> {
+    html.split("<li class=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let (state, rest) = rest.split_once("\">")?;
+            let (title, _) = rest.split_once("</li>")?;
+            Some((state.to_string(), title.to_string()))
+        })
+        .collect()
+}
+
+/// The to-dos of `list:home`, `(state, title)` of each, asked by a plain
+/// select of the claims, which no shape, level or mount takes part in:
+/// a derivation of the card's rows independent of its subscription.
+async fn asked_items(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
+    // `(todo:1 :todo/title "Milk")`, the fact read back.
+    let value = |row: &str, field: &str| -> Option<(String, String)> {
+        let marker = format!(" :todo/{field} ");
+        let at = row.find(&marker)?;
+        let entity = row
+            .trim_start_matches('(')
+            .split_whitespace()
+            .next()?
+            .to_string();
+        let value = row[at + marker.len()..].trim_end_matches(')').to_string();
+        Some((entity, value))
+    };
+    let (titles, _) = notebook
+        .submit(
+            "(select (?t :todo/title ?title) (?t :todo/title ?title) (?t :todo/list list:home))",
+        )
+        .await?;
+    let (states, _) = notebook
+        .submit("(select (?t :todo/state ?s) (?t :todo/state ?s) (?t :todo/list list:home))")
+        .await?;
+    let states: std::collections::BTreeMap<String, String> = states
+        .iter()
+        .filter_map(|row| value(row, "state"))
+        .collect();
+    let mut items: Vec<(String, String)> = titles
+        .iter()
+        .filter_map(|row| value(row, "title"))
+        .map(|(entity, title)| {
+            let state = states
+                .get(&entity)
+                .map(|state| state.trim_start_matches(':').trim_end_matches(':'))
+                .unwrap_or_default()
+                .to_string();
+            (state, title.trim_matches('"').to_string())
+        })
+        .collect();
+    items.sort();
+    Ok(items)
+}
+
+/// The to-do card through every change: each change the edit of the one
+/// row it is behind, and the page given one operation of its kind. Where
+/// `asked`, after each change the to-dos the card shows are the to-dos
+/// a plain select of the claims answers ([`asked_items`]).
+async fn the_card_through_its_changes() -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
+    the_card_asked(false).await
+}
+
+async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(&mut notebook, r#"(assert (list:home :list/name "Home"))"#).await?;
+    let mut card = Page::new(
+        &notebook,
+        &[CONCEPTS, CARD],
+        "(select (list:home :list/card {:html ?card}))",
+    )?;
+    let mut log = Vec::new();
+
+    let first = card.step(&notebook).await?;
+    assert_eq!(first.edits, ["insert list:home"]);
+    assert_eq!(card.html(), "<article><h2>Home</h2><ul></ul></article>");
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(first);
+
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
+    )
+    .await?;
+    let added = card.step(&notebook).await?;
+    // A label's value is the entity of its name: `:open` is `open:`.
+    assert_eq!(added.edits, ["insert list:home/todo:1"]);
+    assert_eq!(
+        card.html(),
+        r#"<article><h2>Home</h2><ul><li class="open">Buy milk</li></ul></article>"#
+    );
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(added);
+
+    write(&mut notebook, r#"(assert (list:home :list/name "Chores"))"#).await?;
+    let renamed = card.step(&notebook).await?;
+    assert_eq!(renamed.edits, ["set list:home"]);
+    assert_eq!(renamed.ops, [r#"text "Chores""#]);
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(renamed);
+
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :open))"#,
+    )
+    .await?;
+    let retitled = card.step(&notebook).await?;
+    assert_eq!(retitled.edits, ["set list:home/todo:1"]);
+    assert_eq!(retitled.ops, [r#"text "Buy oat milk""#]);
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(retitled);
+
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :done))"#,
+    )
+    .await?;
+    let completed = card.step(&notebook).await?;
+    assert_eq!(completed.edits, ["set list:home/todo:1"]);
+    assert_eq!(completed.ops, ["attributes li class=done"]);
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(completed);
+
+    write(
+        &mut notebook,
+        r#"(assert (todo:2 :todo/list list:home :todo/title "Call mum" :todo/state :open))"#,
+    )
+    .await?;
+    let second = card.step(&notebook).await?;
+    assert_eq!(second.edits, ["insert list:home/todo:2"]);
+    assert_eq!(
+        card.html(),
+        r#"<article><h2>Chores</h2><ul><li class="done">Buy oat milk</li><li class="open">Call mum</li></ul></article>"#,
+        "the second after the first"
+    );
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(second);
+
+    write(
+        &mut notebook,
+        r#"(retract (todo:2 :todo/list list:home :todo/title "Call mum" :todo/state :open))"#,
+    )
+    .await?;
+    let removed = card.step(&notebook).await?;
+    assert_eq!(removed.edits, ["remove list:home/todo:2"]);
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(removed);
+
+    write(
+        &mut notebook,
+        r#"(retract (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :done))"#,
+    )
+    .await?;
+    let emptied = card.step(&notebook).await?;
+    assert_eq!(emptied.edits, ["remove list:home/todo:1"]);
+    if asked {
+        let mut shown = shown_items(&card.html());
+        shown.sort();
+        assert_eq!(
+            shown,
+            asked_items(&mut notebook).await?,
+            "the card shows what is asked"
+        );
+    }
+    log.push(emptied);
+    assert_eq!(
+        card.html(),
+        "<article><h2>Chores</h2><ul></ul></article>",
+        "the card stays, its heading and its list"
+    );
+
+    // A write that touches no level gives no edit.
+    write(&mut notebook, r#"(assert (list:work :list/name "Work"))"#).await?;
+    assert_eq!(card.step(&notebook).await?, Stepped::default());
+    Ok((log, card.evaluated))
+}
+
+/// Each chain a level subscription: adding a to-do is one insert,
+/// renaming the list one text, retitling a to-do one text, completing it
+/// one attribute, removing it one remove, and emptying the list keeps the
+/// card. After every step the page held is the page drawn afresh.
+#[dialog_common::test]
+async fn it_maintains_the_card_from_subscriptions() -> Result<()> {
+    let (log, _) = the_card_through_its_changes().await?;
+    let kinds: Vec<Vec<&str>> = log.iter().map(kind).collect();
+    // The card inserted; a to-do added; the list renamed; a to-do
+    // retitled; one completed; another added; each removed. One edit a
+    // step, each checked whole, and the page against a fresh drawing, in
+    // the steps themselves.
+    assert_eq!(
+        kinds,
+        [
+            ["insert"],
+            ["insert"],
+            ["text"],
+            ["text"],
+            ["attribute"],
+            ["insert"],
+            ["remove"],
+            ["remove"],
+        ]
+    );
+    Ok(())
+}
+
+/// The card kept by its subscription shows, after every change (adds,
+/// a rename, a retitle, a completion and retracts), the to-dos a plain
+/// select of the claims answers then: a derivation through no shape,
+/// level or mount. Every step also checks the rows folded from its edits
+/// against the select of the view answered afresh (`Page::step`).
+#[dialog_common::test]
+async fn it_maintains_the_card_by_asking_again_alike() -> Result<()> {
+    let (log, _) = the_card_asked(true).await?;
+    assert!(!log.is_empty(), "the changes give edits to compare");
+    let (subscribed, _) = the_card_through_its_changes().await?;
+    assert_eq!(log, subscribed, "asking changes no edit");
+    Ok(())
+}
+
+/// Each level of the card evaluated whole at its first poll alone: every
+/// change after it, the list renamed among them, is kept from the change.
+#[dialog_common::test]
+async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
+    let (_, evaluated) = the_card_through_its_changes().await?;
+    // A level's count is of the whole evaluations of its queries and of
+    // every level below it (`LevelCounts::recomputes`): the items' level
+    // has two queries, its groups and its rows, each evaluated once, and
+    // the card's root its own groups once over the items' two. The list's
+    // root is asked of a constant subject, `list:home`, and a change of
+    // its name, a claim of one value replaced, is kept from the change
+    // like any other.
+    for (step, now) in evaluated.iter().enumerate() {
+        assert_eq!(now, &[[3, 2]], "after step {step}");
+    }
+    Ok(())
+}
+
+/// Tasks with a title, and tags of many values, and the claims a view reads them by.
+const TASKS: &str = r#"
+    (claim (:task/title text) :xyz.task/title)
+    (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})"#;
+
+/// The row takes all its tags, a chip each, in a repeat: none is no
+/// chip, and the row stays.
+const TAGGED: &str = r#"
+    (claim (:task/row {:html any}) :app.task/row)
+    (view/html (?t :task/row ?row)
+      (?t :task/title ?title)
+      (?t :task/tag* ?g)
+      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))"#;
+
+/// A row for each tag, the tag shown outside a repeat.
+const FLAT: &str = r#"
+    (claim (:task/flat {:html any}) :app.task/flat)
+    (view/html (?t :task/flat ?row)
+      (?t :task/title ?title)
+      (?t :task/tag* ?g)
+      (?row = [:li ?title [:span {:class "tag"} ?g]]))"#;
+
+/// The to-do row with its chips repeated: "Buy milk" with two, "Call
+/// mum" with its `li` and none. A tag added to "Call mum" is one insert
+/// of a `span`; a to-do renamed is one text; a tag removed is one remove.
+/// A tag shown outside a repeat, one row of each tag, is refused where
+/// it is defined, naming the repeat that shows each.
+#[dialog_common::test]
+async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, TASKS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (task:1 :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))
+           (assert (task:1 :task/tag* "home"))
+           (assert (task:2 :task/title "Call mum"))"#,
+    )
+    .await?;
+    let mut rows = Page::new(
+        &notebook,
+        &[TASKS, TAGGED],
+        "(select (?t :task/row {:html ?row}))",
+    )?;
+    rows.step(&notebook).await?;
+    assert_eq!(
+        rows.html(),
+        r#"<li>Buy milk<span class="tag">errand</span><span class="tag">home</span></li><li>Call mum</li>"#
+    );
+
+    write(&mut notebook, r#"(assert (task:2 :task/tag* "phone"))"#).await?;
+    let tagged = rows.step(&notebook).await?;
+    assert_eq!(tagged.edits, ["insert task:2/phone"]);
+    assert_eq!(kind(&tagged), ["insert"]);
+    write(
+        &mut notebook,
+        r#"(assert (task:1 :task/title "Buy oat milk"))"#,
+    )
+    .await?;
+    let renamed = rows.step(&notebook).await?;
+    assert_eq!(renamed.edits, ["set task:1"]);
+    assert_eq!(renamed.ops, [r#"text "Buy oat milk""#]);
+    write(&mut notebook, r#"(retract (task:1 :task/tag* "home"))"#).await?;
+    let untagged = rows.step(&notebook).await?;
+    assert_eq!(untagged.edits, ["remove task:1/home"]);
+    assert_eq!(kind(&untagged), ["remove"]);
+
+    // The tag outside a repeat: refused, naming the repeat markup takes,
+    // an element a row.
+    let refused = refusal(&[TASKS], FLAT);
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Undetermined(hole)) if hole == "g")
+            && refused.to_string().contains("[:ul ... #{[:li ?g]}]"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// The rows with their chips repeated, kept through an item added, a
+/// member added to its repeat, a member removed, the last member removed
+/// and the item removed: each step the edit of the one row it is behind.
+/// The last chip removed leaves the row, with no chip; the row removed is
+/// one remove.
+#[dialog_common::test]
+async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, TASKS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (task:1 :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))"#,
+    )
+    .await?;
+    let mut page = Page::new(
+        &notebook,
+        &[TASKS, TAGGED],
+        "(select (?t :task/row {:html ?row}))",
+    )?;
+    assert_eq!(
+        page.step(&notebook).await?.edits,
+        ["insert task:1", "insert task:1/errand"]
+    );
+    // Each insert where it was at d778d09bb: the new task after task:1,
+    // and each chip first, `garden` before `home`.
+    let steps: Vec<(&str, &str, &[&str])> = vec![
+        (
+            r#"(assert (task:3 :task/title "Water plants"))"#,
+            "insert task:3",
+            &["after task:1"],
+        ),
+        (
+            r#"(assert (task:3 :task/tag* "home"))"#,
+            "insert task:3/home",
+            &["first"],
+        ),
+        (
+            r#"(assert (task:3 :task/tag* "garden"))"#,
+            "insert task:3/garden",
+            &["first"],
+        ),
+        (
+            r#"(retract (task:3 :task/tag* "garden"))"#,
+            "remove task:3/garden",
+            &[],
+        ),
+        (
+            r#"(retract (task:3 :task/tag* "home"))"#,
+            "remove task:3/home",
+            &[],
+        ),
+        (
+            r#"(retract (task:3 :task/title "Water plants"))"#,
+            "remove task:3",
+            &[],
+        ),
+    ];
+    let mut emptied = false;
+    for (change, expected, at) in steps {
+        write(&mut notebook, change).await?;
+        let stepped = page.step(&notebook).await?;
+        assert_eq!(stepped.edits, [expected], "after {change}");
+        assert_eq!(stepped.placed, at, "where, after {change}");
+        if change.contains(r#":task/tag* "home""#) && change.starts_with("(retract") {
+            emptied = true;
+            assert_eq!(
+                page.html(),
+                r#"<li>Buy milk<span class="tag">errand</span></li><li>Water plants</li>"#,
+                "the last chip removed leaves the row, with none"
+            );
+        }
+    }
+    // The last chip's removal is among the steps, so the check above ran.
+    assert!(emptied, "no step removed the last chip");
+    assert_eq!(
+        page.html(),
+        r#"<li>Buy milk<span class="tag">errand</span></li>"#
+    );
+    Ok(())
+}
+
+/// A board of lists, its lists each a card of lines, each line with its
+/// chips: a view nested two levels below its root.
+const BOARD: &str = r#"
+    (claim (:task/list entity) :xyz.task/list)
+    (claim (:task/title text) :xyz.task/title)
+    (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})
+    (claim (:shelf/name text) :xyz.shelf/name)"#;
+
+const BOARD_VIEWS: &str = r#"
+    (claim (:task/line {:html any}) :app.task/line)
+    (view/html (?t :task/line ?line)
+      (?t :task/title ?title)
+      (?t :task/tag* ?g)
+      (?line = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
+    (claim (:shelf/card {:html any}) :app.shelf/card)
+    (view/html (?l :shelf/card ?card)
+      (?l :shelf/name ?name)
+      (?t :task/list ?l)
+      (?t :task/line {:html ?line})
+      (?card = [:section [:h2 ?name] [:ul ... #{?line}]]))"#;
+
+/// A view two levels deep is kept by edits at every level: a chip added
+/// to a line of a card is one insert under that line, a line renamed is
+/// one set, a line added is one insert under its card, and a chip removed
+/// is one remove. Every step's page is the page drawn afresh.
+#[dialog_common::test]
+async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, BOARD).await?;
+    write(
+        &mut notebook,
+        r#"(assert (list:home :shelf/name "Home"))
+           (assert (task:1 :task/list list:home :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))"#,
+    )
+    .await?;
+    let mut card = Page::new(
+        &notebook,
+        &[BOARD, BOARD_VIEWS],
+        "(select (?l :shelf/card {:html ?card}))",
+    )?;
+    card.step(&notebook).await?;
+    assert_eq!(
+        card.html(),
+        r#"<section><h2>Home</h2><ul><li>Buy milk<span class="tag">errand</span></li></ul></section>"#
+    );
+    // Each insert where it was at d778d09bb: `shop` after `errand`, and
+    // task:2 after task:1.
+    let steps: Vec<(&str, &str, &[&str])> = vec![
+        (
+            r#"(assert (task:1 :task/tag* "shop"))"#,
+            "insert list:home/task:1/shop",
+            &["after errand"],
+        ),
+        (
+            r#"(assert (task:1 :task/list list:home :task/title "Buy oat milk"))"#,
+            "set list:home/task:1",
+            &[],
+        ),
+        (
+            r#"(assert (task:2 :task/list list:home :task/title "Call mum"))"#,
+            "insert list:home/task:2",
+            &["after task:1"],
+        ),
+        (
+            r#"(retract (task:1 :task/tag* "errand"))"#,
+            "remove list:home/task:1/errand",
+            &[],
+        ),
+    ];
+    for (change, expected, at) in steps {
+        write(&mut notebook, change).await?;
+        let stepped = card.step(&notebook).await?;
+        assert_eq!(stepped.edits, [expected], "after {change}");
+        assert_eq!(stepped.placed, at, "where, after {change}");
+    }
+    assert_eq!(
+        card.html(),
+        r#"<section><h2>Home</h2><ul><li>Buy oat milk<span class="tag">shop</span></li><li>Call mum</li></ul></section>"#
+    );
+    Ok(())
+}
+
+/// The list card with a count of what is open, and an item a to-do.
+const SUMMARY: &str = r#"
+    (claim (:list/summary {:html any}) :app.list/summary)
+    (view/html (?l :list/summary ?card)
+      (?l :list/name ?name)
+      (?t :todo/list ?l :todo/state :open)
+      (?card = [:article
+                 [:h2 ?name]
+                 [:p (count ?t) " open"]]))"#;
+
+/// A view that shows a count beside what it reads: the count is a
+/// number of the card's row, `0` for a list with nothing open and `1`
+/// once a to-do is open (`design/views/differential-subscriptions.md`,
+/// §3.6). Until 2026-12-13 it was refused where it was defined, naming a
+/// count in a query of its own; `query` is gone and a view or a concept
+/// counts in its own value.
+#[dialog_common::test]
+async fn it_shows_a_count_in_a_view() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        &format!("{SUMMARY}\n(assert (list:home :list/name \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/summary {:html ?card}))")
+        .await?;
+    assert_eq!(
+        answers,
+        [r#"(list:home :list/summary {:html [:article [:h2 "Home"] [:p 0 " open"]]})"#]
+    );
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/summary {:html ?card}))")
+        .await?;
+    assert_eq!(
+        answers,
+        [r#"(list:home :list/summary {:html [:article [:h2 "Home"] [:p 1 " open"]]})"#]
+    );
+    Ok(())
+}
+
+/// What a query of its own counted, a concept counts in a field: `0` for
+/// a list with nothing open and `1` once a to-do is open. Ported from
+/// `it_counts_in_a_query_of_its_own` when `query` went (2026-12-13).
+#[dialog_common::test]
+async fn it_counts_in_a_concepts_field() -> Result<()> {
+    const OPEN: &str = r#"
+        (claim (:list/open {:n any}) :app.list/open)
+        (concept (?l :list/open {:n (count ?open)})
+          (?l :list/name _)
+          (?open :todo/list ?l :todo/state :open))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        &format!("{OPEN}\n(assert (list:home :list/name \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/open {:n ?n}))")
+        .await?;
+    assert_eq!(answers, ["(list:home :list/open {:n 0})"]);
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/open {:n ?n}))")
+        .await?;
+    assert_eq!(answers, ["(list:home :list/open {:n 1})"]);
+    Ok(())
+}
+
+const CORE: &str = include_str!("fixtures/core.clj");
+const NOTEBOOK: &str = include_str!("fixtures/notebook.clj");
+const NOTEBOOK_VIEWS: &str = include_str!("fixtures/notebook-views.clj");
+const TABLE: &str = include_str!("fixtures/table.clj");
+const TABLE_VIEWS: &str = include_str!("fixtures/table-views.clj");
+
+/// A branch with core, a sketch's definitions and its views on it.
+async fn sketched(sketch: &str, views: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CORE).await?;
+    write(&mut notebook, &forms_of(sketch, false)?).await?;
+    write(&mut notebook, views).await?;
+    Ok(notebook)
+}
+
+/// The notebook's page: whole for a notebook with no block. A block
+/// placed before the first is one insert of its entry, and the order
+/// follows the positions.
+#[dialog_common::test]
+async fn it_maintains_the_notebook_page_by_position() -> Result<()> {
+    let mut notebook = sketched(NOTEBOOK, NOTEBOOK_VIEWS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (notebook:1 :notebook/title "Plan"))"#,
+    )
+    .await?;
+    let sketch = forms_of(NOTEBOOK, false)?;
+    let mut page = Page::new(
+        &notebook,
+        &[CORE, &sketch, NOTEBOOK_VIEWS],
+        "(select (notebook:1 :notebook/ui {:html ?ui}))",
+    )?;
+    page.step(&notebook).await?;
+    let empty = r#"<notebook-save style="display: block;"><tonk-notebook data-subject="notebook:1" data-notebook="notebook:1" title="Plan" style="display: block;"><div class="notebook-data" hidden=""><div class="notebook-order"></div><div class="notebook-block-rows"></div></div></tonk-notebook></notebook-save>"#;
+    assert_eq!(page.html(), empty, "the whole page, with no block");
+
+    write(
+        &mut notebook,
+        r#"(assert (notebook:1 :notebook/at* {"N5" block:b}))
+           (assert (block:b :block/notebook notebook:1 :block/source "Second"))"#,
+    )
+    .await?;
+    page.step(&notebook).await?;
+    write(
+        &mut notebook,
+        r#"(assert (notebook:1 :notebook/at* {"N1" block:a}))"#,
+    )
+    .await?;
+    let placed = page.step(&notebook).await?;
+    assert_eq!(placed.edits, ["insert notebook:1/block:a"]);
+    assert!(
+        page.html().contains(
+            r#"<div class="notebook-order"><span class="notebook-order__item" data-block="block:a" data-key="N1"></span><span class="notebook-order__item" data-block="block:b" data-key="N5"></span></div>"#
+        ),
+        "{}",
+        page.html()
+    );
+    Ok(())
+}
+
+/// An index, a view of no entity that only repeats: one container with
+/// nothing in it when there is nothing, and a notebook added is one
+/// insert inside it, not a second container.
+#[dialog_common::test]
+async fn it_maintains_an_index_as_one_container() -> Result<()> {
+    let mut notebook = sketched(NOTEBOOK, NOTEBOOK_VIEWS).await?;
+    let sketch = forms_of(NOTEBOOK, false)?;
+    let mut index = Page::new(
+        &notebook,
+        &[CORE, &sketch, NOTEBOOK_VIEWS],
+        "(select (?d :notebook/directory {:html ?directory}))",
+    )?;
+    index.step(&notebook).await?;
+    assert_eq!(index.html(), r#"<div class="notebook-index"></div>"#);
+    write(
+        &mut notebook,
+        r#"(assert (notebook:1 :notebook/title "Plan"))"#,
+    )
+    .await?;
+    let added = index.step(&notebook).await?;
+    assert_eq!(added.edits.len(), 1, "{added:?}");
+    assert!(added.edits[0].starts_with("insert "), "{added:?}");
+    assert!(added.edits[0].ends_with("/notebook:1"), "{added:?}");
+    assert_eq!(
+        index.html(),
+        r#"<div class="notebook-index"><a class="notebook-index__item" href="/notebook/notebook%3A1"><span class="notebook-index__title">Plan</span></a></div>"#
+    );
+    Ok(())
+}
+
+/// The tag of a part's row, where it is an element.
+fn tag(shape: &Shape) -> String {
+    match shape {
+        Shape::Tuple(items) => match items.first() {
+            Some(Shape::Literal(Syntax::Reference(tag))) => tag.clone(),
+            Some(Shape::Literal(other)) => other.to_string(),
+            _ => "?".into(),
+        },
+        Shape::Hole(hole) => format!("?{hole}"),
+        Shape::Record(entries) => entries
+            .iter()
+            .map(|(_, shape)| tag(shape))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => "?".into(),
+    }
+}
+
+/// Every view of the sketches, laid out: each part of its shape, and
+/// what tells its rows apart.
+#[dialog_common::test]
+async fn it_lays_out_every_view_of_the_sketches() -> Result<()> {
+    let notebook_sketch = forms_of(NOTEBOOK, true)?;
+    let table_sketch = forms_of(TABLE, true)?;
+    let mut said = Vec::new();
+    for (documents, asked) in [
+        (
+            [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
+            "(select (?n :notebook/ui {:html ?ui}))",
+        ),
+        (
+            [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
+            "(select (?d :notebook/directory {:html ?d}))",
+        ),
+        (
+            [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
+            "(select (?site :notebook/index-page {:html ?page}))",
+        ),
+        (
+            [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
+            "(select (?site :notebook/page {:html ?page}))",
+        ),
+        (
+            [CORE, table_sketch.as_str(), TABLE_VIEWS],
+            "(select (?t :table/ui {:html ?ui}))",
+        ),
+        (
+            [CORE, table_sketch.as_str(), TABLE_VIEWS],
+            "(select (?d :table/directory {:html ?d}))",
+        ),
+    ] {
+        let subscription = subscription_of(&documents, asked)?;
+        let parts: Vec<String> = subscription
+            .shaped
+            .parts
+            .iter()
+            .map(|part| {
+                let order = match part.order.is_empty() {
+                    true => String::new(),
+                    false => format!(" in [{}]", part.order.join(" ")),
+                };
+                format!("{} by [{}]{order}", tag(&part.row), part.identity.join(" "))
+            })
+            .collect();
+        said.push(format!(
+            "{}: {}",
+            subscription.shaped.name,
+            parts.join(", ")
+        ));
+    }
+    assert_eq!(
+        said,
+        [
+            "xyz.example.notebook.view/ui: :notebook-save by [n], :span by [b[call1]] in \
+             [k[call1]], :div by [r]",
+            "xyz.example.notebook.view/directory: :div by [], :a by [n]",
+            "xyz.example.notebook.view/index-page: :tonk-notebook-index by [site], :a by \
+             [n[call1]]",
+            "xyz.example.notebook.view/page: :div by [site], :span by [b[call1]] in [k[call1]], \
+             :div by [r]",
+            "xyz.tonk.table.view/ui: :tonk-table by [t], :div by [s], :div by [c], :div by [k], \
+             :div by [r]",
+            "xyz.tonk.table.view/directory: :div by [], :tonk-table by [t], :div by [s[call1]], \
+             :div by [c[call1]], :div by [k[call1]], :div by [r[call1]]",
+        ]
+    );
+    Ok(())
+}
+
+/// The table's page and directory, restated: with no table the
+/// directory stands empty; with the sketch's seeds it holds the one
+/// workbook's page, and that page holds its sheet and its cells; no
+/// column or row is sized, so their sets stand empty.
+#[dialog_common::test]
+async fn it_renders_the_tables_page_and_directory() -> Result<()> {
+    let mut notebook = sketched(TABLE, TABLE_VIEWS).await?;
+    let sketch = forms_of(TABLE, false)?;
+    let mut all = Page::new(
+        &notebook,
+        &[CORE, &sketch, TABLE_VIEWS],
+        "(select (?d :table/directory {:html ?d}))",
+    )?;
+    all.step(&notebook).await?;
+    assert_eq!(all.html(), r#"<div class="table-directory"></div>"#);
+    write(&mut notebook, &written(TABLE)?).await?;
+    all.step(&notebook).await?;
+    let mut one = Page::new(
+        &notebook,
+        &[CORE, &sketch, TABLE_VIEWS],
+        "(select (id:table/book :table/ui {:html ?ui}))",
+    )?;
+    one.step(&notebook).await?;
+    let written = one.html();
+    assert!(
+        written.starts_with(r#"<tonk-table subject="id:table/book">"#),
+        "{written}"
+    );
+    for (rows, count) in [
+        ("table-sheet-row", 1),
+        ("table-cell-row", 14),
+        ("table-column-row", 0),
+        ("table-rowsize-row", 0),
+    ] {
+        assert_eq!(
+            written.matches(&format!("class=\"{rows}\"")).count(),
+            count,
+            "{rows}: {written}"
+        );
+    }
+    assert_eq!(
+        all.html(),
+        format!(r#"<div class="table-directory">{written}</div>"#)
+    );
+    Ok(())
+}
+
+/// A handler of the table's page posts what table.clj reads: the sheet
+/// row's `renamesheet`, fired with the new name in its `detail`, builds
+/// `(:table/rename-sheet! …)` with the row's sheet, the entity a premise
+/// of the view reads, and the command, sent as the page built it,
+/// renames the sheet, whose row on the page shows the new name. (A page
+/// reads no entity: a handler reading the sheet off `.detail` is refused
+/// at check, `Error::EventType`, `view_shapes.rs`
+/// `an_event_read_its_field_cannot_hold_is_refused`.)
+#[dialog_common::test]
+async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
+    let mut notebook = sketched(TABLE, TABLE_VIEWS).await?;
+    let sketch = forms_of(TABLE, false)?;
+    write(&mut notebook, &written(TABLE)?).await?;
+    let mut one = Page::new(
+        &notebook,
+        &[CORE, &sketch, TABLE_VIEWS],
+        "(select (id:table/book :table/ui {:html ?ui}))",
+    )?;
+    let first = one.step(&notebook).await?;
+    assert!(
+        one.html().contains(r#"data-name="Sheet1""#),
+        "{}",
+        one.html()
+    );
+    let rename = first
+        .bound
+        .iter()
+        .find(|binding| binding.kind == "renamesheet")
+        .ok_or_else(|| anyhow::anyhow!("renamesheet bound: {:?}", first.bound))?;
+    let data = rename
+        .reads
+        .iter()
+        .map(|read| match read {
+            dialog_html::Read::Detail(path) if path == &["name"] => {
+                Ok(dialog_html::Datum::Text("Totals".into()))
+            }
+            other => Err(anyhow::anyhow!("an unexpected read {other:?}")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let command = one.html.fired(&dialog_html::Fired {
+        binding: rename.binding,
+        data,
+    })?;
+    assert_eq!(
+        command.text()?,
+        r#"(:table/rename-sheet! {:name "Totals" :sheet id:table/book/sheet1})"#
+    );
+    write(&mut notebook, &command.text()?).await?;
+    let renamed = one.step(&notebook).await?;
+    assert_eq!(renamed.edits.len(), 1, "{renamed:?}");
+    assert!(
+        one.html().contains(r#"data-name="Totals""#),
+        "{}",
+        one.html()
+    );
+    assert!(
+        !one.html().contains(r#"data-name="Sheet1""#),
+        "{}",
+        one.html()
+    );
+    Ok(())
+}
+
+/// An attribute written as a list is its parts joined, as text children
+/// are: fixed text and a value of the row, one after the other.
+#[dialog_common::test]
+async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
+    let link = r##"
+        (claim (:list/link {:html any}) :app.list/link)
+        (view/html (?l :list/link ?link)
+          (?l :list/name ?name)
+          (?link = [:a {:href ["/lists/" ?name "#top"] :class "list"} ?name]))"##;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(&mut notebook, r#"(assert (list:home :list/name "home"))"#).await?;
+    let mut shown = Page::new(
+        &notebook,
+        &[CONCEPTS, link],
+        "(select (list:home :list/link {:html ?link}))",
+    )?;
+    shown.step(&notebook).await?;
+    assert_eq!(
+        shown.html(),
+        r##"<a href="/lists/home#top" class="list">home</a>"##
+    );
+    Ok(())
+}
+
+/// A view whose markup places a view no document defines is refused
+/// where it is defined, naming the relation: markup holds a view's
+/// value. Until 2026-12-01 it was drawn as its source,
+/// `[:view-source "(todo todo:1 …)"]`, a path of views alone
+/// (`design/views/audit.md`, item 6).
+#[dialog_common::test]
+fn it_refuses_markup_that_collects_a_query_no_document_defines() {
+    let board = r#"
+        (claim (:list/board {:html any}) :app.list/board)
+        (view/html (?l :list/board ?board)
+          (?l :list/name ?name)
+          (?t :todo/list ?l)
+          (?t :todo/missing {:html ?item})
+          (?board = [:article [:h2 ?name] ... #{?item}]))"#;
+    let refused = refusal(&[CONCEPTS], board);
+    assert!(
+        matches!(&refused, Error::Undeclared(said) if said == ":todo/missing"),
+        "{refused:?}"
+    );
+}
+
+/// A view asked with `select` is answered once by the session: its
+/// value, the markup, and drawn once as HTML, the page.
+#[dialog_common::test]
+async fn it_renders_a_view_asked_once() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(&mut notebook, CARD).await?;
+    write(
+        &mut notebook,
+        r#"(assert (list:home :list/name "Home"))
+           (assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
+    )
+    .await?;
+    let (report, _) = notebook
+        .submit("(select (list:home :list/card {:html ?card}))")
+        .await?;
+    assert_eq!(
+        report,
+        [
+            r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open} "Buy milk"]]]})"#
+        ]
+    );
+    let subscription = subscription_of(
+        &[CONCEPTS, CARD],
+        "(select (list:home :list/card {:html ?card}))",
+    )?;
+    let (places, frame) = Live::new(notebook.branch.clone())
+        .once(&subscription, &dialog_html::policies(), &notebook.operator)
+        .await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        r#"<article><h2>Home</h2><ul><li class="open">Buy milk</li></ul></article>"#
+    );
+    Ok(())
+}
+
+/// Whether an error is the refusal a case of a view asks for.
+type Refuses = fn(&Error) -> bool;
+
+/// What a view may not say is refused where it is analyzed: the view
+/// form as it was, retired, a variable no premise binds, an event of no
+/// declared command or of other fields, and `false` as an attribute.
+#[dialog_common::test]
+async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
+    let command = r#"
+        (claim (:todo/toggle {:todo entity}) :app.todo/toggle)
+        (claim (:list/x {:html any}) :app.list/x)"#;
+    let cases: [(&str, Refuses); 5] = [
+        (
+            "(view/html todo :row [:li ?title] (?t :todo/title ?title))",
+            |error| {
+                matches!(error, Error::Refused(why)
+                if why.starts_with("todo is no head of a view") && why.contains("(?item :grocery/row [:li ?name])"))
+            },
+        ),
+        (
+            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:h2 ?other]))",
+            |error| matches!(error, Error::Shape(ShapeError::Unbound(name)) if name == "other"),
+        ),
+        (
+            "(view/html (?l :list/x ?x) (?l :list/name ?name)
+               (?x = [:h2 {:onclick (:todo/nothing! {:todo ?l})} ?name]))",
+            |error| {
+                matches!(error, Error::Refused(why)
+                    if why.contains("todo/nothing!") && why.contains("no claim in the channel"))
+            },
+        ),
+        (
+            "(view/html (?l :list/x ?x) (?l :list/name ?name)
+               (?x = [:h2 {:onclick (:todo/toggle! {:todo ?l :done true})} ?name]))",
+            |error| {
+                matches!(error, Error::Refused(why)
+                    if why.contains("every field its command declares and no other")
+                        && why.contains(":done"))
+            },
+        ),
+        (
+            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:h2 {:hidden false} ?name]))",
+            |error| {
+                matches!(error, Error::Refused(why)
+                    if why.contains("an attribute that is not there is left out"))
+            },
+        ),
+    ];
+    for (text, refused) in cases {
+        let error = refusal(&[CONCEPTS, command], text);
+        assert!(refused(&error), "{text}: {error:?}");
+    }
+    Ok(())
+}
+
+/// `view` is no word of the notation (`track-concept.md` C35): in a
+/// template, `(view todo :item)` is said of nothing as `(frobnicate todo
+/// :item)` is, and `{:view :row}` is an attribute as `{:frobnicate :row}`
+/// is. Each pair checks to the same steps and the same refusals, but for
+/// the word written.
+#[dialog_common::test]
+fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
+    let command = "(claim (:list/x {:html any}) :app.list/x)";
+    let outcome = |word: &str, template: &str| -> (usize, Vec<String>) {
+        let template = template.replace("WORD", word);
+        let text = format!(
+            "{CONCEPTS}\n{command}\n\
+             (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
+        );
+        let checked = check(&analyzer().expect("an analyzer"), &text);
+        let refusals = checked
+            .refusals()
+            .map(|refused| refused.message.replace(word, "WORD"))
+            .collect();
+        (checked.steps().len(), refusals)
+    };
+    for template in ["[:ul (WORD todo :item)]", "[:ul {:WORD :row :of ?l} ?name]"] {
+        assert_eq!(
+            outcome("view", template),
+            outcome("frobnicate", template),
+            "{template}"
+        );
+    }
+    // And each is what it is, as strictly as when `view` was a word: the
+    // form in a template is refused, `Error::Refused`, naming it, and
+    // nothing of the document is kept; the attribute is an attribute,
+    // accepted and kept.
+    let checked = |template: &str| {
+        check(
+            &analyzer().expect("an analyzer"),
+            &format!(
+                "{CONCEPTS}\n{command}\n\
+                 (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
+            ),
+        )
+    };
+    let called = checked("[:ul (view todo :item)]");
+    let refused: Vec<Error> = called
+        .refusals()
+        .filter_map(|refused| refused.refusal.clone())
+        .collect();
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.starts_with("(view todo :item) in a template")),
+        "{refused:?}"
+    );
+    assert_eq!(called.steps().len(), 0, "a refused document keeps nothing");
+    let attribute = checked("[:ul {:view :row :of ?l} ?name]");
+    let refused: Vec<String> = attribute
+        .refusals()
+        .map(|refused| refused.message.clone())
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(!attribute.steps().is_empty());
+    Ok(())
+}
+
+/// `view` is no word of the notation (`track-concept.md` C35), and a
+/// document's own view macro is named under a namespace, `app/view`: a
+/// word without one is the dialog core's (D2). Here a rule about syntax
+/// that expands to a `concept`. It checks, installs, and a select of the
+/// concept it defines answers.
+#[dialog_common::test]
+async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (report, diagnostics) = notebook
+        .submit(
+            r#"(claim (:card/title text) :xyz.card/title)
+               (deduce {:when #{(?f :syntax/form `(app/view ?head ?premise))}
+                        :assert #{(?f :syntax/expansion* `(concept ?head ?premise))}
+                        :name :app/view})
+               (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
+               (assert (card:a :card/title "one"))
+               (select (?c :card/heading {:title ?t}))"#,
+        )
+        .await?;
+    assert!(
+        diagnostics.iter().all(|said| said.refusal.is_none()),
+        "{diagnostics:?}"
+    );
+    assert_eq!(report, [r#"(card:a :card/heading {:title "one"})"#]);
+    Ok(())
+}
+
+/// How far tonk's notebook and table, written in the notation, get,
+/// form by form: how many forms are read, how many are refused, and how
+/// many compile to a step. Alone, the notebook's eight uses of what core
+/// declares (two routes, an intent, a followed command and four reads
+/// of `:site/branch`) are what nothing gives a meaning;
+/// with core in front, as tonk reads a component, nothing is refused. A
+/// change that moves these numbers moves them here on purpose. They
+/// moved when the fixtures were written in the agreed spelling: the
+/// table's from (92, 0, 40), its facet concepts and the older copies of
+/// the rules `table-views.clj` restated gone, the rules standing once;
+/// the notebook's from (81, 4, 45) and (86, 0, 49), a claim a field
+/// where an older concept held several, the same four uses refused
+/// without core; and core's eighteen claims, where it had five
+/// concepts, add to the table's forms. The notebook's moved again, from
+/// (87, 4, 48) and (105, 0, 52), when `notebook-views.clj` stopped
+/// declaring again seven claims `notebook.clj` and core declare: seven
+/// forms fewer, and alone four more uses of core's `:site/branch`
+/// refused; with core in front nothing is refused and the same 52 forms
+/// compile.
+#[test]
+fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
+    let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
+        let text = documents.join("\n");
+        let checked = dialog_notation::check_forms(&analyzer()?, &text);
+        for refused in checked.refusals() {
+            session::spoken(&text, &refused.message);
+        }
+        let forms = dialog_notation::parse(&text)?.len();
+        let compiled: std::collections::BTreeSet<usize> =
+            checked.step_forms().iter().copied().collect();
+        Ok((forms, checked.refusals().count(), compiled.len()))
+    };
+    assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
+    assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));
+    assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (82, 0, 35));
+    Ok(())
+}
+
+/// To-dos with a title and authors of many values, and the claims a view reads them by.
+const AUTHORS: &str = r#"
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/author* text) {:the :xyz.todo/author :cardinality :many})"#;
+
+/// Each view holding the author in its own markup, in a repeat.
+const AUTHORED: &str = r#"
+    ; Only the span holds the author: the span repeats.
+    (claim (:todo/byline {:html any}) :app.todo/byline)
+    (view/html (?t :todo/byline ?line)
+      (?t :todo/title ?title)
+      (?t :todo/author* ?name)
+      (?line = [:li ?title ... #{[:span ?name]}]))
+
+    ; The li holds it too, in an attribute: the li repeats.
+    (claim (:todo/each {:html any}) :app.todo/each)
+    (view/html (?t :todo/each ?line)
+      (?t :todo/title _)
+      (?t :todo/title ?title)
+      (?t :todo/author* ?name)
+      (?line = [:ul ... #{[:li {:data-for ?name} ?title [:span ?name]]}]))
+
+    ; Two places apart hold it: each repeats, the li once.
+    (claim (:todo/apart {:html any}) :app.todo/apart)
+    (view/html (?t :todo/apart ?line)
+      (?t :todo/title _)
+      (?t :todo/author* ?name)
+      (?line = [:li ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+
+/// A branch with the authors' claims, and "Buy milk" by `authors`,
+/// written in that order, one commit each.
+async fn authored(authors: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, AUTHORS).await?;
+    write(&mut notebook, r#"(assert (todo:1 :todo/title "Buy milk"))"#).await?;
+    for author in authors {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo:1 :todo/author* "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// The view `asked` of the authored to-do, kept on the branch.
+async fn authored_view(notebook: &Notebook, asked: &str) -> Result<Page> {
+    let mut view = Page::new(notebook, &[AUTHORS, AUTHORED], asked)?;
+    view.step(notebook).await?;
+    Ok(view)
+}
+
+/// An author is a field of cardinality many and only the `span` holds
+/// it: the `span` repeats, one per author in the order of their names,
+/// under one `li`. An author retracted is one remove of its `span`.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author() -> Result<()> {
+    let mut notebook = authored(&["Bo", "Ann"]).await?;
+    let mut view = authored_view(&notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    assert_eq!(
+        view.html(),
+        "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
+    );
+    write(&mut notebook, r#"(retract (todo:1 :todo/author* "Bo"))"#).await?;
+    let stepped = view.step(&notebook).await?;
+    assert_eq!(stepped.edits, ["remove todo:1/Bo"]);
+    assert_eq!(view.html(), "<li>Buy milk<span>Ann</span></li>");
+    Ok(())
+}
+
+/// The `li` holds the author in an attribute and the `span` in its text:
+/// the `li` is what repeats, one for each author, each with its one
+/// `span`.
+#[dialog_common::test]
+async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (?t :todo/each {:html ?line}))").await?;
+    assert_eq!(
+        view.html(),
+        r#"<ul><li data-for="Ann">Buy milk<span>Ann</span></li><li data-for="Bo">Buy milk<span>Bo</span></li></ul>"#
+    );
+    Ok(())
+}
+
+/// The `b` and the `i` each hold the author and neither stands in the
+/// other: each repeats on its own, and the `li` above both stands once.
+#[dialog_common::test]
+async fn it_repeats_disjoint_holes_apart() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (?t :todo/apart {:html ?line}))").await?;
+    assert_eq!(
+        view.html(),
+        "<li><b>Ann</b><b>Bo</b><i>Ann</i><i>Bo</i></li>"
+    );
+    Ok(())
+}
+
+/// Two authors never render as one: through each author added and
+/// retracted, every author is shown once and no other is.
+#[dialog_common::test]
+async fn it_never_shows_one_author_for_several() -> Result<()> {
+    let mut notebook = authored(&["Mia"]).await?;
+    let mut view = authored_view(&notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    let mut authors = vec!["Mia"];
+    for (change, name, added) in [
+        ("assert", "Zed", true),
+        ("assert", "Ann", true),
+        ("retract", "Mia", false),
+        ("assert", "Kim", true),
+    ] {
+        write(
+            &mut notebook,
+            &format!(r#"({change} (todo:1 :todo/author* "{name}"))"#),
+        )
+        .await?;
+        view.step(&notebook).await?;
+        if added {
+            authors.push(name);
+        } else {
+            authors.retain(|author| *author != name);
+        }
+        authors.sort();
+        let spans: String = authors
+            .iter()
+            .map(|author| format!("<span>{author}</span>"))
+            .collect();
+        assert_eq!(view.html(), format!("<li>Buy milk{spans}</li>"));
+    }
+    Ok(())
+}
+
+/// The rows of `frame`, each chain's snapshot, in reverse order at every
+/// level.
+fn reversed(frame: Vec<Broadcast>) -> Vec<Broadcast> {
+    fn reverse(rows: &mut Vec<LevelRow>) {
+        rows.reverse();
+        for row in rows {
+            reverse(&mut row.children);
+        }
+    }
+    frame
+        .into_iter()
+        .map(|broadcast| match broadcast {
+            Broadcast::Snapshot(mut snapshot) => {
+                reverse(&mut snapshot.rows);
+                Broadcast::Snapshot(snapshot)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// The authors written in either order render one page: the order of
+/// the `span`s is the order of the names, not of the commits.
+#[dialog_common::test]
+async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> {
+    let forward = authored(&["Ann", "Bo"]).await?;
+    let backward = authored(&["Bo", "Ann"]).await?;
+    let one = authored_view(&forward, "(select (?t :todo/byline {:html ?line}))").await?;
+    let other = authored_view(&backward, "(select (?t :todo/byline {:html ?line}))").await?;
+    assert_eq!(one.html(), other.html());
+    assert_eq!(
+        one.html(),
+        "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
+    );
+    // The rows of a frame, in either order, render alike.
+    let subscription = subscription_of(
+        &[AUTHORS, AUTHORED],
+        "(select (?t :todo/byline {:html ?line}))",
+    )?;
+    let (places, frame) = Live::new(forward.branch.clone())
+        .once(&subscription, &dialog_html::policies(), &forward.operator)
+        .await?;
+    let (again, _) = Live::new(forward.branch.clone())
+        .once(&subscription, &dialog_html::policies(), &forward.operator)
+        .await?;
+    assert_eq!(
+        dialog_html::render(places, frame.clone())?,
+        dialog_html::render(again, reversed(frame))?
+    );
+    Ok(())
+}
+
+/// To-dos by authors who are entities with a name each, labels of many
+/// values, and the claims a view reads them by, the label's of many
+/// values and the title's of one.
+const PEOPLE: &str = r#"
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/by* entity) {:the :xyz.todo/by :cardinality :many})
+    (claim (:person/name text) :xyz.person/name)
+    (claim (:todo/label* text) {:the :xyz.todo/label :cardinality :many})"#;
+
+const PEOPLE_VIEWS: &str = r#"
+    ; The author is another entity, and the span shows its name.
+    (claim (:todo/credits {:html any}) :app.todo/credits)
+    (view/html (?t :todo/credits ?line)
+      (?t :todo/title ?title)
+      (?t :todo/by* ?a)
+      (?a :person/name ?name)
+      (?line = [:li ?title ... #{[:span ?name]}]))
+
+    ; A label read by its claim of many values.
+    (claim (:todo/labels {:html any}) :app.todo/labels)
+    (view/html (?t :todo/labels ?line)
+      (?t :todo/title ?title)
+      (?t :todo/label* ?label)
+      (?line = [:li ?title ... #{[:em ?label]}]))
+
+    ; The greatest label, elected in a concept's head.
+    (concept (?t :todo/top-label {:label (max ?label)})
+      (?t :todo/title _)
+      (?t :todo/label* ?label))
+    (claim (:todo/top {:html any}) :app.todo/top)
+    (view/html (?t :todo/top ?line)
+      (?t :todo/title ?title)
+      (?t :todo/top-label {:label ?label})
+      (?line = [:li ?title [:em ?label]]))"#;
+
+async fn people(text: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, PEOPLE).await?;
+    write(&mut notebook, text).await?;
+    Ok(notebook)
+}
+
+/// Two authors, each an entity with its own name: two `span`s, each
+/// with its author's name, never every name under every author. The
+/// repeat is of the author, so two authors of one name are two `span`s.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/by* person:1))
+           (assert (todo:1 :todo/by* person:2))
+           (assert (todo:1 :todo/by* person:3))
+           (assert (person:1 :person/name "Ann"))
+           (assert (person:2 :person/name "Bob"))
+           (assert (person:3 :person/name "Ann"))"#,
+    )
+    .await?;
+    let mut view = Page::new(
+        &notebook,
+        &[PEOPLE, PEOPLE_VIEWS],
+        "(select (?t :todo/credits {:html ?line}))",
+    )?;
+    view.step(&notebook).await?;
+    assert_eq!(
+        view.html(),
+        "<li>Buy milk<span>Ann</span><span>Bob</span><span>Ann</span></li>"
+    );
+    Ok(())
+}
+
+/// A field stored as many values, read by a claim of many, `:todo/label*`,
+/// as the engine reads it: two labels are two `em`s. (A line read in a
+/// query could leave its cardinality unwritten; a claim says it by its
+/// star.)
+#[dialog_common::test]
+async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "soon"))"#,
+    )
+    .await?;
+    let mut view = Page::new(
+        &notebook,
+        &[PEOPLE, PEOPLE_VIEWS],
+        "(select (?t :todo/labels {:html ?line}))",
+    )?;
+    view.step(&notebook).await?;
+    assert_eq!(view.html(), "<li>Buy milk<em>home</em><em>soon</em></li>");
+    Ok(())
+}
+
+/// A field read under cardinality one where the store holds two values
+/// (written by a primitive rule as two claims of many): the read gives
+/// one, the cell's newest claim, so the view shows one `li` with one
+/// title. Which of two claims of one commit is the newer is the engine's
+/// to say, not the view's.
+#[dialog_common::test]
+async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
+    let notebook = people(
+        r#"(induce {:when   #{(todo:1 :todo/label* "home")}
+                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+           (assert (todo:1 :todo/label* "home"))"#,
+    )
+    .await?;
+    let mut view = Page::new(
+        &notebook,
+        &[PEOPLE, PEOPLE_VIEWS],
+        "(select (?t :todo/labels {:html ?line}))",
+    )?;
+    view.step(&notebook).await?;
+    let shown = view.html();
+    assert!(
+        [
+            "<li>Buy milk<em>home</em></li>",
+            "<li>Buy bread<em>home</em></li>"
+        ]
+        .contains(&shown.as_str()),
+        "{shown}"
+    );
+    Ok(())
+}
+
+/// Three labels, read two ways. Read plainly, they give one `em` each.
+/// Read through a concept electing `(max ?label)`, they give one `em`,
+/// with the greatest. The election does not redeclare the attribute,
+/// which stays many; the view only knows that the read yields one row,
+/// so nothing repeats.
+async fn labels_read(asked: &str) -> Result<String> {
+    let notebook = people(
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "soon"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "work"))"#,
+    )
+    .await?;
+    let mut notebook = notebook;
+    write(&mut notebook, PEOPLE_VIEWS).await?;
+    let mut view = Page::new(&notebook, &[PEOPLE, PEOPLE_VIEWS], asked)?;
+    view.step(&notebook).await?;
+    Ok(view.html())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
+    assert_eq!(
+        labels_read("(select (?t :todo/labels {:html ?line}))").await?,
+        "<li>Buy milk<em>home</em><em>soon</em><em>work</em></li>"
+    );
+    assert_eq!(
+        labels_read("(select (?t :todo/top {:html ?line}))").await?,
+        "<li>Buy milk<em>work</em></li>"
+    );
+    Ok(())
+}
+
+/// The least and the greatest label, each elected in the view's own
+/// read: `(min ?label)` and `(max ?label)` in a read term elect one value
+/// a subject, so the label is determined by the todo and shown once.
+const ELECTED: &str = r#"
+    (claim (:todo/least {:html any}) :app.todo/least)
+    (view/html (?t :todo/least ?line)
+      (?t :todo/title ?title)
+      (?t :todo/label* (min ?label))
+      (?line = [:li ?title [:em ?label]]))
+    (claim (:todo/greatest {:html any}) :app.todo/greatest)
+    (view/html (?t :todo/greatest ?line)
+      (?t :todo/title ?title)
+      (?t :todo/label* (max ?label))
+      (?line = [:li ?title [:em ?label]]))"#;
+
+/// Three labels, and the view `asked` drawn over them; then a fourth,
+/// "apple", the least, and the view as its subscription keeps it.
+async fn elected_read(asked: &str) -> Result<(String, String)> {
+    let mut notebook = people(
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "soon"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "work"))"#,
+    )
+    .await?;
+    write(&mut notebook, ELECTED).await?;
+    let mut view = Page::new(&notebook, &[PEOPLE, ELECTED], asked)?;
+    view.step(&notebook).await?;
+    let first = view.html();
+    write(&mut notebook, r#"(assert (todo:1 :todo/label* "apple"))"#).await?;
+    view.step(&notebook).await?;
+    Ok((first, view.html()))
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
+    let (first, then) = elected_read("(select (?t :todo/least {:html ?line}))").await?;
+    assert_eq!(first, "<li>Buy milk<em>home</em></li>");
+    assert_eq!(then, "<li>Buy milk<em>apple</em></li>");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
+    let (first, then) = elected_read("(select (?t :todo/greatest {:html ?line}))").await?;
+    assert_eq!(first, "<li>Buy milk<em>work</em></li>");
+    assert_eq!(then, "<li>Buy milk<em>work</em></li>");
+    Ok(())
+}
+
+/// The whole of a read put in markup, a list a concept holds placed
+/// where an element stands, is refused where the view is defined: a
+/// page draws elements and text, and a list is neither. It is refused
+/// as `ShapeError::Unplaced`, the page's places laid out at the check,
+/// and nothing of the document is kept or installed.
+#[dialog_common::test]
+async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
+    let whole = r#"
+        (claim (:list/x {:html any}) :app.list/x)
+        (concept (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
+        (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
+    let refused = refusal(&[CONCEPTS], whole);
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Unplaced { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains("the whole of a read"),
+        "{refused}"
+    );
+    let document = format!("{CONCEPTS}\n{whole}");
+    let checked = check(&analyzer()?, &document);
+    assert!(checked.steps().is_empty(), "nothing is kept");
+    let mut notebook = Notebook::open().await?;
+    let installed = notebook.submit(&document).await;
+    assert!(
+        matches!(
+            installed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Shape(ShapeError::Unplaced { .. })))
+        ),
+        "{installed:?}"
+    );
+    Ok(())
+}
+
+/// A row that goes from one row of a repeat to another in the commit that
+/// changes what is under it, or under the row it leaves or enters: each
+/// page held is the page drawn afresh, which `step` checks.
+#[dialog_common::test]
+async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
+    let document = r#"
+        (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
+        (claim (:s/has* entity) :xyz.s/has)
+        (claim (:s/to* entity) :xyz.s/to)
+        (claim (:s/block* entity) :xyz.s/block)
+        (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
+        (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
+    let cases = [
+        // One of a second list of the row leaves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:3)) (assert (e:3 :s/to* e:4))"#,
+            r#"(retract (e:1 :s/to* e:3)) (assert (e:2 :s/to* e:3)) (retract (e:3 :s/to* e:4))"#,
+        ),
+        // The same, and one enters its first list.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:3)) (assert (e:3 :s/to* e:4))"#,
+            r#"(retract (e:1 :s/to* e:3)) (assert (e:2 :s/to* e:3)) (retract (e:3 :s/to* e:4)) (assert (e:3 :s/block* e:4))"#,
+        ),
+        // In a keyed list, the row's key changes too.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/log {?k ?b})
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... {?k [:i {:of ?b}]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"a" e:3}))"#,
+            r#"(retract (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"c" e:4})) (assert (e:2 :s/log {"b" e:4}))"#,
+        ),
+        // A row leaves one that moves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/block* ?x) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ol ... #{[:b {:of ?x}]}] [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (page:1 :s/has* e:3)) (assert (e:1 :s/to* e:4)) (assert (e:4 :s/to* e:5)) (assert (e:3 :s/to* e:6))"#,
+            r#"(retract (e:1 :s/to* e:4)) (assert (e:2 :s/to* e:4)) (retract (e:4 :s/to* e:5)) (assert (e:6 :s/to* e:5))"#,
+        ),
+        // A row enters one that moves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:4)) (assert (e:1 :s/to* e:6)) (assert (e:6 :s/to* e:5))"#,
+            r#"(retract (e:1 :s/to* e:4)) (assert (e:2 :s/to* e:4)) (retract (e:6 :s/to* e:5)) (assert (e:4 :s/to* e:5))"#,
+        ),
+    ];
+    for (body, facts, commit) in cases {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, document).await?;
+        write(&mut notebook, facts).await?;
+        let view = format!("(view/html (?p :s/view ?view) {body})");
+        let mut page = Page::new(
+            &notebook,
+            &[document, &view],
+            "(select (page:1 :s/view {:html ?view}))",
+        )?;
+        page.step(&notebook).await?;
+        write(&mut notebook, commit).await?;
+        page.step(&notebook)
+            .await
+            .map_err(|why| anyhow::anyhow!("{why}: {commit}"))?;
+    }
+    Ok(())
+}

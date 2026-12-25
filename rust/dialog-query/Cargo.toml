@@ -38,6 +38,7 @@ dialog-search-tree = { workspace = true }
 # Async utilities
 futures-util = { workspace = true }
 futures-core = { workspace = true }
+pin-project-lite = { workspace = true }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 auto_enums = { workspace = true }
@@ -64,7 +65,7 @@ dialog-common = { workspace = true, features = ["helpers"] }
 ed25519-dalek = { workspace = true }
 tokio-test = { workspace = true }
 dialog-corpus = { workspace = true, features = ["helpers"] }
-dialog-peer = { workspace = true }
+dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true, features = ["helpers", "audit"] }
 dialog-search-tree = { workspace = true, features = ["audit"] }
@@ -92,6 +93,9 @@ browser-bench = []
 # that asked for it (`dialog_query::hydration`). Research tooling: it
 # puts `#[track_caller]` on the read paths, which costs a little.
 trace-hydration = []
+# Counts the rows built where members that answer once for each layer are
+# joined (`dialog_query::rows_built`), for the tests that bound them.
+count-rows = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }

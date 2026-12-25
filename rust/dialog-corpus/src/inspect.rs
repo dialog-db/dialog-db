@@ -521,6 +521,14 @@ fn render_value(value: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
+        Value::Composite(composite) if composite.is_set() => format!(
+            "#{{{}}}",
+            composite
+                .items()
+                .map(|member| render_value(&member))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         Value::Composite(composite) => format!(
             "{{{}}}",
             composite

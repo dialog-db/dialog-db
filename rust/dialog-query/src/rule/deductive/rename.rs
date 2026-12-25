@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::attribute::layer::respelled;
 use crate::attribute::query::AttributeQuery;
 use crate::concept::query::ConceptQuery;
 use crate::error::TypeError;
@@ -81,7 +82,8 @@ pub fn rename_premises(premises: &[Premise], map: &Rename) -> Result<Vec<Premise
 /// Make each variable in `names` a blank where a premise reads facts
 /// (a concept, an attribute, an optional attribute), inside `unless`
 /// too. A formula, a resolver and a constraint keep their names: a
-/// blank there would not mean what the name meant.
+/// blank there would not mean what the name meant. A layer made a blank
+/// is every layer, which the variable ranged over.
 pub(crate) fn blank_premises(
     premises: &[Premise],
     names: &BTreeSet<String>,
@@ -117,28 +119,46 @@ fn rename_proposition(
             terms: rename_parameters(&query.terms, map),
             predicate: query.predicate.clone(),
         }),
-        Proposition::Attribute(query) => Proposition::Attribute(Box::new(
-            AttributeQuery::new(
+        Proposition::Attribute(query) => {
+            let renamed = AttributeQuery::new(
                 change_term(query.the(), map),
                 change_term(query.of(), map),
                 change_term(query.is(), map),
                 change_term(query.cause(), map),
                 Some(query.cardinality()),
             )
-            .with_layer(change_term(query.layer(), map)),
-        )),
+            .with_layer(respelled(query.layer(), change_term(query.layer(), map)))
+            .with_deduced(change_term(query.deduced(), map));
+            Proposition::Attribute(Box::new(match query.ranking() {
+                Some(pick) => renamed.ranked(pick.clone()),
+                None => renamed,
+            }))
+        }
         Proposition::OptionalAttribute(query) => {
             let inner = query.query();
-            Proposition::OptionalAttribute(Box::new(
-                OptionalAttributeQuery::new(
-                    change_term(inner.the(), map),
-                    change_term(inner.of(), map),
-                    change_term(inner.is(), map),
-                    change_term(inner.cause(), map),
-                    Some(inner.cardinality()),
-                )
-                .with_layer(change_term(inner.layer(), map)),
-            ))
+            let renamed = OptionalAttributeQuery::new(
+                change_term(inner.the(), map),
+                change_term(inner.of(), map),
+                change_term(inner.is(), map),
+                change_term(inner.cause(), map),
+                Some(inner.cardinality()),
+            )
+            .with_layer(respelled(inner.layer(), change_term(inner.layer(), map)))
+            .with_deduced(change_term(inner.deduced(), map));
+            Proposition::OptionalAttribute(Box::new(match inner.ranking() {
+                Some(pick) => renamed.ranked(pick.clone()),
+                None => renamed,
+            }))
+        }
+        // A shaped formula keeps its names as a formula does; a shaped
+        // read's are blanked as a read's are, inside its pattern too,
+        // where a variable used once takes the value apart and binds
+        // nothing.
+        Proposition::Shaped(shaped) if shaped.is_formula() && matches!(map, Renaming::Blank(_)) => {
+            proposition.clone()
+        }
+        Proposition::Shaped(shaped) => {
+            Proposition::Shaped(Box::new(shaped.map_terms(&|term| change_term(term, map))?))
         }
         Proposition::Formula(_) | Proposition::Resolver(_) | Proposition::Constraint(_)
             if matches!(map, Renaming::Blank(_)) =>
@@ -198,5 +218,45 @@ where
             descriptor: descriptor.clone(),
         },
         Renaming::Blank(_) => term.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cardinality;
+    use crate::attribute::Relation;
+    use crate::selective::{Ranking, Selective};
+    use crate::types::Entity;
+
+    /// A read that elects its cell's claim by a ranking (the read a
+    /// `max` field makes) keeps that ranking when its variables are
+    /// renamed, as when a rule is re-headed onto a concept whose operands
+    /// are named differently. Losing it would elect the claim by standing
+    /// alone, the ordinary election, and not by the ranking.
+    #[test]
+    fn it_keeps_a_reads_ranking_through_a_rename() -> anyhow::Result<()> {
+        let ranked = AttributeQuery::new(
+            Term::from("doc/rank".parse::<Relation>()?),
+            Term::<Entity>::var("doc"),
+            Term::var("rank"),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .ranked(Ranking::new(Selective::Max, Vec::new()));
+        let premises = vec![Premise::Assert(Proposition::Attribute(Box::new(ranked)))];
+        let map = Rename::from([("rank".to_string(), "score".to_string())]);
+
+        let renamed = rename_premises(&premises, &map)?;
+
+        let [Premise::Assert(Proposition::Attribute(query))] = renamed.as_slice() else {
+            panic!("one attribute read, renamed: {renamed:?}");
+        };
+        assert_eq!(query.is().name(), Some("score"));
+        assert_eq!(
+            query.ranking(),
+            Some(&Ranking::new(Selective::Max, Vec::new()))
+        );
+        Ok(())
     }
 }

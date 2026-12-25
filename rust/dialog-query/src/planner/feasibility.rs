@@ -134,9 +134,36 @@ impl Premise {
     /// [`categorize`], because it is the planner's notion of
     /// feasibility rather than general premise behavior.
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
-        let is_negation = matches!(self, Premise::Unless(_));
-        let (binds, requires) =
-            categorize(&self.schema(), &self.parameters(), is_negation, environment);
+        Needs::of(self).feasible(environment)
+    }
+}
+
+/// What [`Premise::feasible`] reads of a premise, for one that is asked
+/// again as more is bound: the premise makes its schema and its parameters
+/// anew each time it is asked for them.
+pub(crate) struct Needs {
+    schema: Schema,
+    parameters: Parameters,
+    is_negation: bool,
+}
+
+impl Needs {
+    pub(crate) fn of(premise: &Premise) -> Self {
+        Needs {
+            schema: premise.schema(),
+            parameters: premise.parameters(),
+            is_negation: matches!(premise, Premise::Unless(_)),
+        }
+    }
+
+    /// The premise's [`feasible`](Premise::feasible).
+    pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
+        let (binds, requires) = categorize(
+            &self.schema,
+            &self.parameters,
+            self.is_negation,
+            environment,
+        );
         if requires.is_empty() {
             Ok(binds)
         } else {

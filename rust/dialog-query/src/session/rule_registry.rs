@@ -5,11 +5,14 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::statement::Reach;
-use crate::source::SelectRules;
+use crate::rule::statement::{Reach, on_entity};
+use crate::source::{
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+};
 use dialog_capability::Provider;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Thread-safe registry of *deductive* rules, keyed by the relation
@@ -41,6 +44,11 @@ pub struct RuleRegistry {
     /// The order rules were registered in, by each head's identity: what
     /// the program analysis sets the newest rule of a cycle aside by.
     registered: Arc<RwLock<HashMap<Entity, u64>>>,
+    /// Whether some rule here concludes entries of a keyed collection:
+    /// where none does, a relation is never reached as an entry of one,
+    /// and [`derives_relation`](Self::derives_relation) asks no more
+    /// than the relation's own key.
+    collections: Arc<AtomicBool>,
     /// Bundles assembled per queried concept, keyed by the concept's
     /// entity and cleared whenever the rule set changes.
     bundles: Arc<RwLock<HashMap<Entity, ConceptRules>>>,
@@ -106,6 +114,9 @@ impl RuleRegistry {
             if let Some(identity) = head.rule.compiled_identity() {
                 registered.entry(identity).or_insert(order);
             }
+            if matches!(head.field.the(), The::Collection { .. }) {
+                self.collections.store(true, Ordering::Relaxed);
+            }
             let key = relation_key(&head.field);
             let rules = index.entry(key).or_default();
             if !rules.iter().any(|existing| existing.same(&head.rule)) {
@@ -134,6 +145,28 @@ impl RuleRegistry {
         Ok(index.contains_key(&relation_key(field)))
     }
 
+    /// Whether some registered rule may derive a fact inside `reach`
+    /// (see [`DerivesRelation`]): the relations and collections rules
+    /// derive are the keys the registry indexes its rules by, so asking
+    /// reads the index and assembles nothing. A relation's own key is
+    /// asked first, and the key of the collection it is an entry of only
+    /// where that finds none.
+    pub fn derives_relation(&self, reach: &Reach) -> Result<bool, EvaluationError> {
+        let index = self.heads.read().map_err(poisoned)?;
+        if let Reach::Relation(relation) = reach
+            && on_entity(relation).is_some_and(|on| index.contains_key(&on))
+        {
+            return Ok(true);
+        }
+        if matches!(reach, Reach::Relation(_)) && !self.collections.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        Ok(reach
+            .half()
+            .and_then(|half| half.on_entity())
+            .is_some_and(|on| index.contains_key(&on)))
+    }
+
     /// The relations some registered rule derives into, by `on:` entity.
     fn derived(&self) -> Result<HashSet<Entity>, EvaluationError> {
         Ok(self
@@ -151,12 +184,30 @@ impl RuleRegistry {
         if let Some(bundle) = self.bundles.read().map_err(poisoned)?.get(&entity) {
             return Ok(bundle.clone());
         }
+        let bundle = self.assemble(predicate, false)?;
+        self.bundles
+            .write()
+            .map_err(poisoned)?
+            .insert(entity, bundle.clone());
+        Ok(bundle)
+    }
+
+    /// The rule bundle for `predicate`, assembled from the index: under
+    /// `every_type`, an attribute concept takes the rules deriving its
+    /// relation under every type, as a read of the relation on a cycle
+    /// does, whose cycle's rules are evaluated together.
+    fn assemble(
+        &self,
+        predicate: &ConceptDescriptor,
+        every_type: bool,
+    ) -> Result<ConceptRules, EvaluationError> {
         let bundle = if let Some((_, field)) = predicate.attribute_field() {
             // An attribute concept, under whatever field name the
             // caller spelled it: the bundle is built over the canonical
             // spelling every rule deriving it concludes, and the rules
-            // are those deriving the field's relation, whatever type
-            // or cardinality the field reads it under.
+            // are those deriving the field's relation under a type the
+            // field reads ([`DeductiveRule::concludes_for`]), whatever
+            // cardinality it reads it under.
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut bundle = ConceptRules::new(&canonical);
             // A rule's body reads a relation some rule derives through
@@ -165,14 +216,15 @@ impl RuleRegistry {
             let derived = self.derived()?;
             let index = self.heads.read().map_err(poisoned)?;
             if let Some(rules) = index.get(&relation_key(field)) {
-                for rule in rules {
+                let read = field.content_type().filter(|_| !every_type);
+                for rule in rules.iter().filter(|rule| rule.concludes_for(read)) {
                     bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
                 }
             }
             drop(index);
             match self.exact(&canonical)? {
-                Some(exact) => bundle.with_exact(exact),
-                None => bundle,
+                Some(exact) if !every_type => bundle.with_exact(exact),
+                _ => bundle,
             }
         } else {
             let derived = self.derived()?;
@@ -192,10 +244,6 @@ impl RuleRegistry {
                 ConceptRules::new(predicate)
             }
         };
-        self.bundles
-            .write()
-            .map_err(poisoned)?
-            .insert(entity, bundle.clone());
         Ok(bundle)
     }
 
@@ -208,14 +256,18 @@ impl RuleRegistry {
         let mut attributes = Vec::new();
         for (_, field) in predicate.with().iter() {
             let key = relation_key(field);
+            let read = field.content_type();
             let Some(heads) = index.get(&key) else {
                 continue;
             };
+            if !heads.iter().any(|head| head.concludes_for(read)) {
+                continue;
+            }
             let Some(attribute) = field.the().attribute() else {
                 return Ok(None);
             };
             attributes.push(attribute);
-            for head in heads {
+            for head in heads.iter().filter(|head| head.concludes_for(read)) {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
@@ -250,17 +302,34 @@ impl RuleRegistry {
     /// returned rules carry the program analysis so evaluation
     /// switches to the semi-naive fixpoint. A rule the analysis
     /// quarantined is left out of the returned rules.
+    ///
+    /// A read of a relation on a cycle takes the rules deriving it under
+    /// every type, not under its own type alone: the cycle's rules are
+    /// evaluated together, and a cycle types each relation once (see
+    /// [`QuarantineReason::TypedRecursion`]), so these are the rules of
+    /// that one type and of none, and the read reads their answers
+    /// through its own type.
+    ///
+    /// [`QuarantineReason::TypedRecursion`]: super::QuarantineReason::TypedRecursion
     pub fn acquire(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         let analysis = self.analysis()?;
         analysis.check(predicate)?;
-        let rules = self.bundle(predicate)?.without(analysis.quarantined());
-        Ok(
-            if analysis.is_recursive(&ProgramAnalysis::node(predicate)) {
-                rules.with_recursion(analysis)
-            } else {
-                rules
-            },
-        )
+        let recursive = analysis.is_recursive(&ProgramAnalysis::node(predicate));
+        let typed = predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| field.content_type().is_some());
+        let bundle = match recursive && typed {
+            true => self.assemble(predicate, true)?,
+            false => self.bundle(predicate)?,
+        };
+        let rules = bundle
+            .without(analysis.quarantined())
+            .with_program(analysis.clone());
+        Ok(if recursive {
+            rules.with_recursion(analysis)
+        } else {
+            rules
+        })
     }
 
     /// Merge every rule from `other` into this registry.
@@ -281,6 +350,9 @@ impl RuleRegistry {
         }
         drop(ours);
         drop(theirs);
+        if other.collections.load(Ordering::Relaxed) {
+            self.collections.store(true, Ordering::Relaxed);
+        }
         // Rules merged in register after ours, in the order they were
         // registered there.
         let mut order: Vec<(u64, Entity)> = other
@@ -369,6 +441,35 @@ impl RuleRegistry {
 impl Provider<SelectRules> for RuleRegistry {
     async fn execute(&self, input: ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         self.acquire(&input)
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<DerivesRelation> for RuleRegistry {
+    async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
+        self.derives_relation(&input)
+    }
+}
+
+/// A registry's analysis sees every rule it holds: nothing is set aside
+/// after the fact.
+#[dialog_capability::provider]
+impl Provider<SetAside> for RuleRegistry {
+    async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
+        Ok(false)
+    }
+}
+
+impl Provider<AsideEpoch> for RuleRegistry {
+    fn execute(&self, _: ()) -> dialog_capability::Resume<'_, u64> {
+        dialog_capability::Resume::now(0)
+    }
+}
+
+/// A registry reports nothing.
+impl Provider<LeaveOut> for RuleRegistry {
+    fn execute(&self, _: BTreeSet<Unplaced>) -> dialog_capability::Resume<'_, ()> {
+        dialog_capability::Resume::now(())
     }
 }
 

@@ -49,8 +49,9 @@ use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::Fact;
 use crate::history::{RecordEntries, Version};
-use crate::tree::{Corpus, Stamp, WriteScope, write_instructions};
+use crate::tree::{Corpus, Stamp, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
 
 /// The buffered counterpart of [`Corpus`].
@@ -112,6 +113,19 @@ pub trait CorpusWriter: Sized {
             self = self.write(key, value, storage).await?;
         }
         Ok(self)
+    }
+
+    /// Reads the nodes that looking up `ranges` will need together, so that
+    /// the look-ups that follow find them. Both ends of a range are in it.
+    /// Advisory: a target that does nothing here answers the same.
+    async fn open_ahead<S>(&self, ranges: &[(Key, Key)], storage: &S)
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+        Self: ConditionalSync,
+    {
+        let _ = (ranges, storage);
     }
 
     /// Remove `key`, if present.
@@ -231,6 +245,15 @@ impl CorpusWriter for BufferedCorpus {
             + ConditionalSync,
     {
         self.insert_deferred(key, value, storage).await
+    }
+
+    async fn open_ahead<S>(&self, ranges: &[(Key, Key)], storage: &S)
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        HitchhikerTree::open_ahead(self, ranges, storage).await
     }
 
     async fn erase<S>(self, key: &Key, storage: &S) -> Result<Self, DialogSearchTreeError>
@@ -447,7 +470,7 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
-        Self::open_batch(tree, store, version.into(), instructions, scope, None).await
+        Self::open_batch(tree, store, version.into(), instructions, scope, None, None).await
     }
 
     /// [`apply`](Self::apply) with a live spine carried across commits.
@@ -484,6 +507,7 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
+            None,
         )
         .await
     }
@@ -521,6 +545,42 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
+            None,
+        )
+        .await
+    }
+
+    /// [`apply_reusing`](Self::apply_reusing), or for [`Stamp::Amend`]
+    /// [`amend_reusing`](Self::amend_reusing), putting each fact
+    /// `instructions` retract in `told`, in order, with whether the tree
+    /// held it when it was retracted. The batch reads a fact to take it
+    /// out, so nothing is read for this.
+    #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
+    pub async fn apply_telling<S, I>(
+        slot: &SpineSlot,
+        tree: &Corpus,
+        store: &S,
+        stamp: Stamp,
+        instructions: I,
+        scope: WriteScope,
+        told: &mut Vec<(Fact, bool)>,
+    ) -> Result<Self, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSync
+            + Clone,
+        I: Stream<Item = Instruction> + ConditionalSend,
+    {
+        Self::open_batch(
+            tree,
+            store,
+            stamp,
+            instructions,
+            scope,
+            Some(slot.clone()),
+            Some(told),
         )
         .await
     }
@@ -532,6 +592,7 @@ impl BufferedBatch {
         instructions: I,
         scope: WriteScope,
         slot: Option<SpineSlot>,
+        told: Option<&mut Vec<(Fact, bool)>>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -554,7 +615,7 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        let (buffered, changed) = write_instructions(
+        let (buffered, changed) = write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -562,6 +623,7 @@ impl BufferedBatch {
             &manifest,
             instructions,
             scope,
+            told,
         )
         .await?;
         Ok(Self {
@@ -600,7 +662,7 @@ impl BufferedBatch {
     {
         // Read through what the batch staged so far, as its first pass did.
         let storage = DeltaOverlay::new(&self.staged, store);
-        let (tree, changed) = write_instructions(
+        let (tree, changed) = write_instructions_telling(
             self.tree,
             &storage,
             &mut self.staged,
@@ -608,6 +670,7 @@ impl BufferedBatch {
             &self.manifest,
             instructions,
             scope,
+            None,
         )
         .await?;
         Ok(Self {
@@ -825,13 +888,23 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use anyhow::Result;
+    use dialog_capability::{Provider, Resume};
+    use dialog_common::Buffer;
+    use dialog_effects::archive::ArchiveError;
+    use dialog_effects::blob;
+    use dialog_search_tree::{DialogSearchTreeError, nodes};
+    use std::collections::HashSet;
+    use std::future::poll_fn;
+    use std::mem;
+    use std::sync::{Arc, Mutex};
+    use std::task::Poll;
 
     use crate::ArchiveDelta;
-    use dialog_search_tree::helpers::Blocks;
+    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks};
 
-    use futures_util::stream;
+    use futures_util::{StreamExt as _, stream};
 
-    use super::{BufferedBatch, WriteScope, apply_buffered};
+    use super::{BufferedBatch, CorpusNode, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::Stamp;
@@ -874,6 +947,87 @@ mod tests {
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
         })
+    }
+
+    /// A batch asked to tell what it found of the facts it retracts tells
+    /// each in order, reads no block more than one not asked, and seals the
+    /// same tree.
+    #[dialog_common::test]
+    async fn it_tells_what_it_retracted_at_no_read() -> Result<()> {
+        use super::{SpineSlot, Stamp};
+        use crate::helpers::CountingBlocks;
+
+        let store = CountingBlocks::new();
+        let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
+        apply_buffered(
+            &mut tree,
+            &store,
+            &mut delta,
+            Some(version(1)),
+            stream::iter(entities.iter().map(|of| assert_of(of, "resident"))),
+            true,
+        )
+        .await?;
+        store.flush(&mut delta);
+
+        for (at, of) in entities.iter().enumerate().step_by(37) {
+            let writes = || {
+                stream::iter(vec![
+                    retract_of(of, "absent"),
+                    retract_of(of, "resident"),
+                    retract_of(of, "resident"),
+                ])
+            };
+            let edition = version(2);
+            store.reset();
+            let silent = BufferedBatch::apply_reusing(
+                &SpineSlot::new(),
+                &tree,
+                &store,
+                Some(edition),
+                writes(),
+                WriteScope::Application,
+            )
+            .await?;
+            let silent = silent
+                .seal(&store, &mut ArchiveDelta::zero(), false)
+                .await?;
+            let reads = store.reads();
+            assert!(reads > 0, "a cold batch reads");
+            store.reset();
+            let mut told = Vec::new();
+            let telling = BufferedBatch::apply_telling(
+                &SpineSlot::new(),
+                &tree,
+                &store,
+                Stamp::Fresh(edition),
+                writes(),
+                WriteScope::Application,
+                &mut told,
+            )
+            .await?;
+            let telling = telling
+                .seal(&store, &mut ArchiveDelta::zero(), false)
+                .await?;
+            assert_eq!(store.reads(), reads, "retraction {at}");
+            assert_eq!(telling.root(), silent.root());
+            let told: Vec<(Value, bool)> = told
+                .into_iter()
+                .map(|(fact, held)| (fact.is, held))
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    (Value::String("absent".into()), false),
+                    (Value::String("resident".into()), true),
+                    (Value::String("resident".into()), false),
+                ]
+            );
+        }
+        Ok(())
     }
 
     /// A batch that changed nothing hands its spine back when released, keyed
@@ -1145,6 +1299,254 @@ mod tests {
         Ok(())
     }
 
+    /// `batch`, each instruction ready only when asked for a second time, so
+    /// a writer cannot take the next one while it has one in hand.
+    fn one_at_a_time(batch: Vec<Instruction>) -> impl futures_util::Stream<Item = Instruction> {
+        stream::iter(batch).then(|instruction| async {
+            let mut asked = false;
+            poll_fn(|context| {
+                if mem::replace(&mut asked, true) {
+                    return Poll::Ready(());
+                }
+                context.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+            instruction
+        })
+    }
+
+    /// `blocks` as a replica that starts with none of them reads them: a
+    /// node is held once it has been read, and until then a read that looks
+    /// only at what is held finds nothing.
+    #[derive(Clone)]
+    struct Replica<'a> {
+        blocks: Holding<'a, ObservingBlocks>,
+        held: Arc<Mutex<HashSet<dialog_common::Blake3Hash>>>,
+    }
+
+    impl<'a> Replica<'a> {
+        fn cold(blocks: &'a ObservingBlocks) -> Self {
+            Self {
+                blocks: Holding::new(blocks),
+                held: Arc::default(),
+            }
+        }
+    }
+
+    impl Provider<nodes::Read<CorpusNode>> for Replica<'_> {
+        fn execute<'a>(
+            &'a self,
+            mut read: nodes::Read<CorpusNode>,
+        ) -> Resume<'a, Result<Option<CorpusNode>, DialogSearchTreeError>> {
+            let mut held = self.held.lock().expect("not poisoned");
+            if read.local && !held.contains(&read.name) {
+                return Resume::now(Ok(None));
+            }
+            held.insert(read.name.clone());
+            read.local = false;
+            read.perform(&self.blocks)
+        }
+    }
+
+    impl Provider<nodes::Preload<CorpusNode>> for Replica<'_> {
+        fn execute<'a>(&'a self, _preload: nodes::Preload<CorpusNode>) -> Resume<'a, ()> {
+            Resume::now(())
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<blob::Load> for Replica<'_> {
+        async fn execute(&self, load: blob::Load) -> Result<Option<Buffer>, ArchiveError> {
+            load.perform(&self.blocks).await
+        }
+    }
+
+    /// Writes `batch` over `tree` as a commit does, and leaves what it
+    /// buffered in its buffers.
+    async fn commit(
+        tree: &mut Corpus,
+        blocks: &ObservingBlocks,
+        edition: u64,
+        batch: impl futures_util::Stream<Item = Instruction> + dialog_common::ConditionalSend,
+    ) -> Result<()> {
+        let version = Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let storage = Replica::cold(blocks);
+        let mut delta = ArchiveDelta::zero();
+        apply_buffered(tree, &storage, &mut delta, Some(version), batch, false).await?;
+        delta.flush_into(blocks.blocks());
+        Ok(())
+    }
+
+    /// What an instruction finds of its cell comes from the writes before it
+    /// in the batch and not from what was read ahead for it: two facts of one
+    /// cell, in either order, leave what they leave written one at a time.
+    #[dialog_common::test]
+    async fn it_sees_an_earlier_write_of_the_batch_past_what_it_read_ahead() -> Result<()> {
+        let pairs: Vec<fn() -> [Instruction; 2]> = vec![
+            || [replace_of("user:1", "b"), replace_of("user:1", "c")],
+            || [replace_of("user:1", "a"), replace_of("user:1", "b")],
+            || [assert_of("user:1", "b"), replace_of("user:1", "c")],
+            || [assert_of("user:1", "a"), retract_of("user:1", "a")],
+            || [retract_of("user:1", "a"), replace_of("user:1", "b")],
+            || [assert_of("user:1", "b"), retract_of("user:1", "b")],
+        ];
+        let standing = |tree: Corpus, blocks: ObservingBlocks| async move {
+            let (of, the) = ("user:1".parse()?, "test/field".parse()?);
+            let rows = tree.select_record(blocks, &of, &the).await?;
+            Ok::<_, anyhow::Error>(rows.into_iter().map(|fact| fact.is).collect::<Vec<_>>())
+        };
+        for (at, pair) in pairs.into_iter().enumerate() {
+            for reversed in [false, true] {
+                let mut left = Vec::new();
+                for together in [true, false] {
+                    let blocks = ObservingBlocks::new();
+                    let mut tree = Corpus::empty_in(test_subject());
+                    let first = stream::iter([assert_of("user:1", "a")]);
+                    commit(&mut tree, &blocks, 1, first).await?;
+                    let mut batch: Vec<Instruction> = pair().into();
+                    if reversed {
+                        batch.reverse();
+                    }
+                    let last = batch[1].clone();
+                    if together {
+                        commit(&mut tree, &blocks, 2, stream::iter(batch)).await?;
+                    } else {
+                        commit(&mut tree, &blocks, 2, one_at_a_time(batch)).await?;
+                    }
+                    let values = standing(tree.clone(), blocks).await?;
+                    match last {
+                        Instruction::Assert(fact, _) => assert!(values.contains(&fact.is)),
+                        Instruction::Retract(fact) => assert!(!values.contains(&fact.is)),
+                    }
+                    left.push((tree.root().clone(), values));
+                }
+                assert_eq!(left[0], left[1], "pair {at}, reversed {reversed}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The instructions may come from a stream that may not be asked again
+    /// once it has ended.
+    #[dialog_common::test]
+    async fn it_does_not_ask_for_instructions_past_their_end() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let held = (0..2).map(|at| assert_of(&format!("user:{at}"), "a"));
+        commit(&mut tree, &blocks, 1, stream::iter(held)).await?;
+
+        let batch = stream::unfold(0, |at| async move {
+            (at < 2).then(|| (replace_of(&format!("user:{at}"), "b"), at + 1))
+        });
+        commit(&mut tree, &blocks, 2, batch).await?;
+        for at in 0..2 {
+            let (of, the) = (format!("user:{at}").parse()?, "test/field".parse()?);
+            let rows = tree.select_record(blocks.clone(), &of, &the).await?;
+            let values: Vec<Value> = rows.into_iter().map(|fact| fact.is).collect();
+            assert_eq!(values, vec![Value::String("b".into())]);
+        }
+        Ok(())
+    }
+
+    /// Nothing is read for the facts that follow one the batch refuses.
+    #[dialog_common::test]
+    async fn it_reads_nothing_for_what_follows_a_refused_fact() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let held = (0..4_000).map(|at| assert_of(&format!("user:{at}"), &format!("{at:0>120}")));
+        commit(&mut tree, &blocks, 1, stream::iter(held)).await?;
+        let root = tree.root().clone();
+
+        let batch = || {
+            let mut batch: Vec<Instruction> = (0..200)
+                .map(|at| replace_of(&format!("user:{}", at * 20), "b"))
+                .collect();
+            let reserved = Fact {
+                the: "dialog.branch/revision".parse().unwrap(),
+                of: "user:1".parse().unwrap(),
+                is: Value::String("b".into()),
+            };
+            batch.insert(1, Instruction::Assert(reserved, crate::Cardinality::One));
+            batch
+        };
+        let mut reads = Vec::new();
+        for together in [true, false] {
+            blocks.reset();
+            let refused = if together {
+                commit(&mut tree, &blocks, 2, stream::iter(batch())).await
+            } else {
+                commit(&mut tree, &blocks, 2, one_at_a_time(batch())).await
+            };
+            let error = refused.unwrap_err().downcast::<DialogCorpusError>()?;
+            assert!(matches!(error, DialogCorpusError::ReservedRelation(_)));
+            assert_eq!(tree.root(), &root);
+            reads.push(blocks.read_log());
+        }
+        assert_eq!(reads[0], reads[1]);
+        Ok(())
+    }
+
+    /// A batch whose reads go out together stores the tree of one that reads
+    /// for one instruction at a time, block for block, from the same nodes:
+    /// over batches longer than the instructions held at once, of facts that
+    /// share cells within a batch and between them.
+    #[dialog_common::test]
+    async fn it_reads_for_many_instructions_together_and_stores_the_same_tree() -> Result<()> {
+        let mut state = 0x9e37_79b9_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut trees = [
+            (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
+            (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
+        ];
+        let mut alone_for = Vec::new();
+        for (edition, (writes, entities)) in [
+            (2_000, 1_500),
+            (600, 1_500),
+            (300, 40),
+            (2, 1),
+            (600, 1_500),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let batch: Vec<Instruction> = (0..writes)
+                .map(|_| {
+                    let entity = format!("user:{}", next(entities));
+                    let value = format!("{:0>120}", next(3));
+                    match next(5) {
+                        0 => retract_of(&entity, &value),
+                        1 | 2 => replace_of(&entity, &value),
+                        _ => assert_of(&entity, &value),
+                    }
+                })
+                .collect();
+            let edition = edition as u64 + 1;
+            let [(together, ahead), (alone, single)] = &mut trees;
+            ahead.reset();
+            single.reset();
+            commit(together, ahead, edition, stream::iter(batch.clone())).await?;
+            commit(alone, single, edition, one_at_a_time(batch)).await?;
+            assert_eq!(together.root(), alone.root());
+
+            let reads = |blocks: &ObservingBlocks| {
+                let mut reads = blocks.read_log();
+                reads.sort();
+                reads
+            };
+            assert_eq!(reads(ahead), reads(single), "the same nodes, each once");
+            alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
+        }
+        let (ahead, single) = alone_for[1];
+        assert!(ahead <= 3 && single >= 8, "waits one by one: {alone_for:?}");
+        Ok(())
+    }
+
     /// A single batch that asserts a fact and retracts it again must cancel
     /// through the buffer: the retract sees the same-batch assert on the
     /// write target, so reads find nothing afterward, and with
@@ -1399,11 +1801,12 @@ mod tests {
         Ok(())
     }
 
-    /// Application instructions may write a command's lifecycle rows
-    /// (`dialog.command/*`) and the commands a provider serves
-    /// (`dialog.provider/*`), and still not the rest of `dialog.`.
+    /// Application instructions may write what a command ended as
+    /// (`dialog.command/status`), until it moves to a command the engine
+    /// answers, and no other row of a command or a provider: the stack
+    /// writes those as machinery (R39). Machinery may write them.
     #[dialog_common::test]
-    async fn it_admits_command_and_provider_rows_from_an_application() -> Result<()> {
+    async fn it_admits_only_a_commands_status_among_command_and_provider_rows() -> Result<()> {
         let store = store();
         let fact = |the: &str| -> Result<crate::Fact> {
             Ok(crate::Fact {
@@ -1412,8 +1815,79 @@ mod tests {
                 is: crate::Value::Boolean(true),
             })
         };
-        for the in ["dialog.command/unhandled", "dialog.provider/command"] {
-            let batch = BufferedBatch::apply(
+        let apply = |the: &'static str, scope: WriteScope| {
+            let store = store.clone();
+            async move {
+                BufferedBatch::apply(
+                    &Corpus::empty_in(test_subject()),
+                    &store,
+                    Some(asset_version()),
+                    stream::iter(vec![Instruction::Assert(
+                        fact(the)?,
+                        crate::Cardinality::Many,
+                    )]),
+                    scope,
+                )
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        };
+        assert!(
+            apply("dialog.command/status", WriteScope::Application)
+                .await?
+                .changed(),
+            "dialog.command/status is admitted"
+        );
+        for the in [
+            "dialog.command/invoked",
+            "dialog.command/answered",
+            "dialog.command/failed",
+            "dialog.command/unhandled",
+            "dialog.command/progress",
+            "dialog.provider/command",
+            "dialog.commands/unhandled",
+        ] {
+            let refused = apply(the, WriteScope::Application)
+                .await
+                .map_err(|error| error.downcast::<DialogCorpusError>());
+            assert!(
+                matches!(refused, Err(Ok(DialogCorpusError::ReservedRelation(_)))),
+                "{the} is refused"
+            );
+            assert!(
+                apply(the, WriteScope::Machinery).await?.changed(),
+                "{the} is machinery's"
+            );
+        }
+        Ok(())
+    }
+
+    /// Application instructions may write what a page's path captured
+    /// (`dialog.site.param/*`), and still not the rest of `dialog.site`.
+    #[dialog_common::test]
+    async fn it_admits_a_page_param_from_an_application() -> Result<()> {
+        let store = store();
+        let fact = |the: &str| -> Result<crate::Fact> {
+            Ok(crate::Fact {
+                the: the.parse()?,
+                of: "site:1".parse()?,
+                is: crate::Value::Entity("todo:1".parse()?),
+            })
+        };
+        let batch = BufferedBatch::apply(
+            &Corpus::empty_in(test_subject()),
+            &store,
+            Some(asset_version()),
+            stream::iter(vec![Instruction::Assert(
+                fact("dialog.site.param/todo")?,
+                crate::Cardinality::Many,
+            )]),
+            WriteScope::Application,
+        )
+        .await?;
+        assert!(batch.changed(), "dialog.site.param/todo is admitted");
+        for the in ["dialog.site/param", "dialog.site.params/todo"] {
+            let refused = BufferedBatch::apply(
                 &Corpus::empty_in(test_subject()),
                 &store,
                 Some(asset_version()),
@@ -1423,24 +1897,90 @@ mod tests {
                 )]),
                 WriteScope::Application,
             )
-            .await?;
-            assert!(batch.changed(), "{the} is admitted");
+            .await;
+            assert!(
+                matches!(refused, Err(DialogCorpusError::ReservedRelation(_))),
+                "{the} is refused"
+            );
         }
-        let refused = BufferedBatch::apply(
-            &Corpus::empty_in(test_subject()),
-            &store,
-            Some(asset_version()),
-            stream::iter(vec![Instruction::Assert(
-                fact("dialog.commands/unhandled")?,
-                crate::Cardinality::Many,
-            )]),
-            WriteScope::Application,
-        )
-        .await;
-        assert!(matches!(
-            refused,
-            Err(DialogCorpusError::ReservedRelation(_))
-        ));
+        Ok(())
+    }
+
+    /// Application instructions write nothing under `dialog.rule/`: not
+    /// the attributes a rule is stored as, which the engine writes when
+    /// a rule is installed through its API, as machinery; not a name of
+    /// their own, `dialog.rule/x`; nor the reports a branch answers of
+    /// the rules it holds (R39). Nothing of a refused batch is written.
+    #[dialog_common::test]
+    async fn it_admits_nothing_under_dialog_rule_from_an_application() -> Result<()> {
+        use crate::tree::{RULE_STORAGE, is_reserved, is_rule_storage};
+        let store = store();
+        let fact = |the: &str| -> Result<crate::Fact> {
+            Ok(crate::Fact {
+                the: the.parse()?,
+                of: "rule:1".parse()?,
+                is: crate::Value::String("v".into()),
+            })
+        };
+        let block_count = || {
+            let mut count = 0;
+            store.volatile().retain_blocks(
+                store.catalog().subject(),
+                store.catalog().catalog_name(),
+                |_| {
+                    count += 1;
+                    true
+                },
+            );
+            count
+        };
+        let apply = |the: &'static str| {
+            let store = store.clone();
+            async move {
+                BufferedBatch::apply(
+                    &Corpus::empty_in(test_subject()),
+                    &store,
+                    Some(asset_version()),
+                    stream::iter(vec![
+                        assert_of("user:alice", "Alice"),
+                        Instruction::Assert(fact(the)?, crate::Cardinality::Many),
+                    ]),
+                    WriteScope::Application,
+                )
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        };
+        for the in RULE_STORAGE {
+            assert!(is_rule_storage(the), "{the}");
+        }
+        for the in [
+            "dialog.rule/source",
+            "dialog.rule/conclusion",
+            "dialog.rule/derives",
+            "dialog.rule/reads",
+            "dialog.rule/induces",
+            "dialog.rule/on",
+            "dialog.rule/x",
+            "dialog.rule/invalid",
+            "dialog.rule/quarantined",
+            "dialog.rule/error",
+            "dialog.rule/dormant",
+            "dialog.rule/set-aside",
+            "dialog.attribute/revoked",
+            "dialog.rulex/source",
+        ] {
+            assert!(is_reserved(the), "{the}");
+            let before = block_count();
+            let refused = apply(the)
+                .await
+                .map_err(|error| error.downcast::<DialogCorpusError>());
+            assert!(
+                matches!(refused, Err(Ok(DialogCorpusError::ReservedRelation(_)))),
+                "{the} is refused"
+            );
+            assert_eq!(block_count(), before, "{the} wrote blocks before refusing");
+        }
         Ok(())
     }
 }

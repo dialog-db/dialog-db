@@ -274,7 +274,7 @@ impl Value {
     }
 
     /// The view through which a constant or write observes stored numbers.
-    pub(crate) fn lens(&self) -> ValueDataType {
+    pub fn lens(&self) -> ValueDataType {
         match self {
             Self::Decimal(Decimal {
                 places: Some(n), ..
@@ -283,19 +283,23 @@ impl Value {
         }
     }
 
-    /// Whether a reader of `asserted`'s type observes this stored value as
-    /// `asserted`: a number is read through the lens of the asserted
-    /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
-    /// observes it as 4.3), any other value as it is. A query constant
-    /// matches the rows its type reads as the constant, and a
-    /// cardinality-one assertion of a value its cell already reads as is a
+    /// Whether this stored value is `asserted` as a reader of it observes
+    /// it: a number is the number it is, whatever type holds either (the
+    /// integer 4 is a stored 4.0 and not a stored 4.3, #1145), but read
+    /// through the places of a decimal written with them (a `decimal:2`
+    /// `4.36` observes a stored `4.369` as `4.36`, R69); any other value
+    /// as it is. A query constant matches the rows that are its number,
+    /// and a cardinality-one assertion of the number its cell holds is a
     /// no-op.
     pub fn reads_as(&self, asserted: &Value) -> bool {
         if self.data_type().is_number() && asserted.data_type().is_number() {
-            return self
-                .clone()
-                .viewed_as(asserted.lens())
-                .is_some_and(|viewed| viewed == *asserted);
+            return match asserted.lens() {
+                lens @ ValueDataType::DecimalPlaces(_) => self
+                    .clone()
+                    .viewed_as(lens)
+                    .is_some_and(|viewed| viewed.same_number(asserted)),
+                _ => self.same_number(asserted),
+            };
         }
         self == asserted
     }
@@ -326,10 +330,25 @@ impl Value {
     /// `1e30` is the natural `10^30` while `2^64` as a float is the natural
     /// 18446744073709552000 and not `2^64`. Two values that are not both
     /// numbers are the same number when they are equal.
+    ///
+    /// This is the one equality of numbers every comparison of values
+    /// decides by: an equality, a pattern's value, a pinned scan, a
+    /// formula's output against its constant and a join of a variable,
+    /// so each agrees with every other of a value, the zeros included.
+    /// Two numbers of one type compare without allocating: two whole
+    /// numbers by their value, two floats as IEEE-754 compares them
+    /// (`-0.0` is `0.0`), but for NaN, which is one value, equal to
+    /// itself.
     pub fn same_number(&self, other: &Value) -> bool {
-        match (self.number(), other.number()) {
-            (Some(a), Some(b)) => a == b,
-            _ => self == other,
+        match (self, other) {
+            (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
+            (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ if !self.data_type().is_number() || !other.data_type().is_number() => self == other,
+            _ => match (self.number(), other.number()) {
+                (Some(a), Some(b)) => a == b,
+                _ => self == other,
+            },
         }
     }
 
@@ -361,9 +380,6 @@ impl Value {
             Some(whole.number()?.cmp(&Number::from(float)))
         };
         match (self, other) {
-            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => {
-                Some(self.number()?.cmp(&other.number()?))
-            }
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => Some(a.cmp(b)),
             (Value::SignedInt(a), Value::SignedInt(b)) => Some(a.cmp(b)),
             (Value::UnsignedInt(a), Value::SignedInt(b)) => Some(match u128::try_from(*b) {
@@ -386,6 +402,9 @@ impl Value {
             (Value::Float(_), Value::UnsignedInt(_) | Value::SignedInt(_)) => {
                 other.cmp_number(self).map(Ordering::reverse)
             }
+            // Last and out of line: a decimal is rare, and keeping its
+            // order out of this match keeps the common numbers' order small.
+            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => decimal_order(self, other),
             _ => None,
         }
     }
@@ -700,7 +719,9 @@ impl Value {
             Value::Symbol(_) => ValueDataType::Symbol,
             Value::Composite(composite) => match composite.kind() {
                 CompositeKind::Map => ValueDataType::Map,
-                CompositeKind::List => ValueDataType::List,
+                // A set is typed as the list it is kept as, in its members'
+                // order, each once.
+                CompositeKind::List | CompositeKind::Set => ValueDataType::List,
             },
         }
     }
@@ -811,6 +832,13 @@ impl Hash for Value {
             Value::Composite(c) => c.hash(state),
         }
     }
+}
+
+/// The order of two numbers, one of them a decimal, by value.
+#[cold]
+#[inline(never)]
+fn decimal_order(a: &Value, b: &Value) -> Option<Ordering> {
+    Some(a.number()?.cmp(&b.number()?))
 }
 
 impl PartialEq for Value {
@@ -1685,7 +1713,8 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`. Types a slot, never a key.
+    /// A list: `composite:list`, and a set, a list kept in its members'
+    /// order, each once. Types a slot, never a key.
     List = 25,
     /// Any finite decimal, including whole numbers.
     Decimal = 27,
@@ -1854,9 +1883,39 @@ impl ValueDataType {
             let scale = text.parse::<u32>().ok()?;
             return (text == scale.to_string()).then_some(Self::DecimalPlaces(scale));
         }
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        // Matched on the text rather than searched for among the names of
+        // every type: each field of a query read from its description
+        // names its type here.
+        Some(match name {
+            "bytes:" | "Bytes" => Self::Bytes,
+            "entity:" | "Entity" => Self::Entity,
+            "boolean:" | "Boolean" => Self::Boolean,
+            "text:" | "Text" => Self::String,
+            "natural:" | "UnsignedInteger" => Self::UnsignedInt,
+            "integer:" | "SignedInteger" => Self::SignedInt,
+            "float:" | "Float" => Self::Float,
+            "record:" | "Record" => Self::Record,
+            "symbol:" | "Symbol" => Self::Symbol,
+            "number:" | "Number" => Self::Number,
+            "natural:8" => Self::U8,
+            "natural:16" => Self::U16,
+            "natural:32" => Self::U32,
+            "natural:64" => Self::U64,
+            "natural:128" => Self::U128,
+            "integer:8" => Self::I8,
+            "integer:16" => Self::I16,
+            "integer:32" => Self::I32,
+            "integer:64" => Self::I64,
+            "integer:128" => Self::I128,
+            "float:32" => Self::F32,
+            "float:64" => Self::F64,
+            "composite:" => Self::Composite,
+            "composite:map" => Self::Map,
+            "composite:record" => Self::CompositeRecord,
+            "composite:list" => Self::List,
+            "decimal:" => Self::Decimal,
+            _ => return None,
+        })
     }
 }
 
@@ -2012,7 +2071,7 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
-            ValueDataType::List => composite.is_list(),
+            ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
     }
@@ -2864,6 +2923,39 @@ mod view_tests {
                 "{value:?} as {view}"
             );
         }
+    }
+
+    /// A name is read as a search for it among the names of every type
+    /// reads it: each name every type is written by, and every near miss
+    /// of one (another case, a prefix, a suffix, a character more).
+    #[dialog_common::test]
+    fn it_reads_a_name_as_a_search_of_every_type_does() {
+        let search = |name: &str| {
+            ValueDataType::ALL
+                .into_iter()
+                .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        };
+        for kind in ValueDataType::ALL {
+            for name in [kind.uri(), kind.legacy_name()] {
+                assert_eq!(ValueDataType::named(&name), Some(kind), "{name}");
+                let mut near = vec![
+                    name.to_lowercase(),
+                    name.to_uppercase(),
+                    format!("{name}:"),
+                    format!("{name} "),
+                    format!(" {name}"),
+                    format!("{name}x"),
+                ];
+                near.extend((0..name.len()).map(|at| name[..at].to_string()));
+                near.extend((1..=name.len()).map(|at| name[at..].to_string()));
+                for near in near {
+                    assert_eq!(ValueDataType::named(&near), search(&near), "{near:?}");
+                }
+            }
+        }
+        let scaled = ValueDataType::DecimalPlaces(2);
+        assert_eq!(ValueDataType::named(&scaled.uri()), Some(scaled));
+        assert_eq!(ValueDataType::named(""), None);
     }
 
     /// A sized number type is named by its kind and width, under the

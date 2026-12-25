@@ -134,8 +134,8 @@ where
 }
 
 /// Store the assets a transaction changes and return the facts recording
-/// them, for the commit to apply under machinery scope (see
-/// [`Commit::with_machinery`](crate::Commit)).
+/// them, for the commit's mint to apply under machinery scope, after
+/// its change stream and in the same revision.
 ///
 /// An imported asset carrying its bytes is imported into `source`'s blob
 /// store under the asset's hash and size; the store verifies the bytes

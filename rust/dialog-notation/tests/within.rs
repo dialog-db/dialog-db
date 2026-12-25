@@ -1,0 +1,214 @@
+//! `distinct` over a concept's premises, in a field of its head:
+//! `{:blocks (distinct ?b)}` over `(?n :nb/blocks* {?k ?b})` is the
+//! whole of what the premises only it names give. A variable a premise
+//! outside the gathered ones binds correlates; one first bound in a
+//! gathered premise is its own. An empty source gives `#{}`. The entries
+//! of a keyed collection are gathered as the records of a concept
+//! answering each, or spread in the order of their keys,
+//! `[... {?k {:key ?k :block ?b}}]`; a map value, `(distinct {?k ?b})`,
+//! went with `query` (`track-concept.md` C14).
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::Error;
+use dialog_notation::view::shape::ShapeError;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(text).await?.0)
+}
+
+async fn refused(notebook: &mut Notebook, text: &str) -> Error {
+    match notebook.submit(text).await {
+        Ok(answered) => panic!("{text} is answered: {answered:?}"),
+        Err(error) => match error.downcast::<Error>() {
+            Ok(error) => error,
+            Err(error) => panic!("{text} fails with no notation error: {error:#}"),
+        },
+    }
+}
+
+/// Notebooks and their blocks: one with two, one whose two keys hold one
+/// block, and one with none.
+const NOTEBOOKS: &str = r#"
+    (claim (:nb/title text) :xyz.nb/title)
+    (claim (:nb/blocks* {position entity}) :xyz.nb)
+    (assert (nb:1 :nb/title "Field notes"))
+    (assert (nb:1 :nb/blocks* {"N1" block:a}))
+    (assert (nb:1 :nb/blocks* {"N2" block:b}))
+    (assert (nb:2 :nb/title "Shared"))
+    (assert (nb:2 :nb/blocks* {"N1" block:a}))
+    (assert (nb:2 :nb/blocks* {"N2" block:a}))
+    (assert (nb:3 :nb/title "Untitled"))
+"#;
+
+/// The same outline as a concept answering each entry, gathered.
+const ANSWERED: &str = r#"
+    (concept (?n :nb/entry* {:key ?k :block ?b})
+      (?n :nb/blocks* {?k ?b}))
+    (concept (?n :nb/outline {:title ?t :blocks (distinct ?e)})
+      (?n :nb/title ?t)
+      (?n :nb/entry* ?e))
+"#;
+
+async fn outline(definitions: &str) -> Result<Vec<String>> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    notebook.submit(definitions).await?;
+    report(&mut notebook, "(select (?n :nb/outline ?o))").await
+}
+
+/// The entries gathered as the records of a concept answering each: two
+/// keys of one block kept apart, and a notebook with no block `#{}`.
+#[dialog_common::test]
+async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
+    assert_eq!(
+        outline(ANSWERED).await?,
+        vec![
+            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}}})"#,
+            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}}})"#,
+            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// One variable gathered from the premises is the set of what it binds,
+/// and the empty set for none.
+#[dialog_common::test]
+async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
+    assert_eq!(
+        outline(
+            r#"(concept (?n :nb/outline {:title ?t :blocks (distinct ?b)})
+                 (?n :nb/title ?t)
+                 (?n :nb/blocks* {?k ?b}))"#
+        )
+        .await?,
+        vec![
+            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{block:a block:b}})"#,
+            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{block:a}})"#,
+            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// A gathered premise's own variable used elsewhere in the value is
+/// refused at the check, `ShapeError::Unbound`: what the gathered
+/// premise first binds is its own.
+#[dialog_common::test]
+async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    let error = refused(
+        &mut notebook,
+        r#"(concept (?n :nb/leak {:key ?k :blocks (distinct ?b)})
+             (?n :nb/title ?t)
+             (?n :nb/blocks* {?k ?b}))"#,
+    )
+    .await;
+    assert!(
+        matches!(&error, Error::Shape(ShapeError::Unbound(name)) if name == "k"),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+/// The outline gathering the blocks in a premise: `(distinct ?b)` as the
+/// read's term, at every key, `{_ (distinct ?b)}`.
+const FOLDED: &str = r#"
+    (concept (?n :nb/outline {:title ?t :blocks ?b})
+      (?n :nb/title ?t)
+      (?n :nb/blocks* {_ (distinct ?b)}))
+"#;
+
+/// The read whose term is `(distinct ?b)` is folded by Dialog-DB, by one
+/// stored rule beside the outline's: what a select reads in a premise is
+/// folded by one rule laid over it alone. A notebook with no block is a
+/// group the title binds, `#{}`, and two keys of one block are one
+/// value: the set a `distinct` gives, as the outline holds it.
+#[dialog_common::test]
+async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
+    let text = format!("{NOTEBOOKS}{FOLDED}");
+    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let checked = dialog_notation::check(&analyzer, &text);
+    analyzer.applied(&checked);
+    let rules = checked
+        .steps()
+        .iter()
+        .filter(|step| matches!(step, dialog_notation::Step::Deduce(_)))
+        .count();
+    assert_eq!(
+        rules,
+        2,
+        "the fold and the outline: {:?}",
+        checked.diagnostics()
+    );
+    let select = dialog_notation::check(
+        &analyzer,
+        "(select (?n :nb/title ?t) (?n :nb/blocks* {_ (distinct ?b)}))",
+    );
+    let laid = select.steps().iter().find_map(|step| match step {
+        dialog_notation::Step::Query(query) => Some(query.laid.len()),
+        _ => None,
+    });
+    assert_eq!(laid, Some(1), "{:?}", select.diagnostics());
+    assert_eq!(
+        outline(FOLDED).await?,
+        vec![
+            r#"(nb:1 :nb/outline {:blocks #{block:a block:b} :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks #{block:a} :title "Shared"})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// What a fold folds is the one read it stands in: one variable folded
+/// by two reads is refused, `Error::Twofold`, naming both.
+#[dialog_common::test]
+async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    let error = refused(
+        &mut notebook,
+        r#"(concept (?n :nb/two {:title ?t :blocks ?b})
+             (?n :nb/title ?t)
+             (?n :nb/blocks* {_ (distinct ?b)})
+             (?n :nb/title (distinct ?b)))"#,
+    )
+    .await;
+    assert!(
+        matches!(&error, Error::Twofold(first, second)
+            if first.contains(":nb/blocks*") && second.contains(":nb/title")),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+/// A keyed collection folded with its key left out is refused, pointing
+/// at the read of the value at every key, `{_ (distinct ?b)}`.
+#[dialog_common::test]
+async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    let error = refused(
+        &mut notebook,
+        r#"(concept (?n :nb/old {:title ?t :blocks ?b})
+             (?n :nb/title ?t)
+             (?n :nb/blocks* (distinct ?b)))"#,
+    )
+    .await;
+    assert!(
+        matches!(&error, Error::Refused(why) if why.contains("{_ (distinct ?b)}")),
+        "{error:?}"
+    );
+    Ok(())
+}

@@ -88,6 +88,15 @@ impl From<Keyed> for NameShape {
     }
 }
 
+impl From<NameShape> for Keyed {
+    fn from(shape: NameShape) -> Self {
+        match shape {
+            NameShape::Symbol => Keyed::Dictionary,
+            NameShape::Position => Keyed::Sequence,
+        }
+    }
+}
+
 impl The {
     /// A collection of `domain`, keyed as `keyed`.
     pub fn collection(domain: Symbol, keyed: Keyed) -> Self {

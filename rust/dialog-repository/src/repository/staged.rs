@@ -26,6 +26,7 @@
 //! so a query takes the transaction's view without copying it.
 
 use core::fmt;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
 use std::sync::{Arc, OnceLock};
@@ -39,9 +40,10 @@ use dialog_corpus::{
 use dialog_search_tree::Manifest;
 
 use super::ephemeral::{EphemeralRevision, Facts, Window};
-use crate::Revision;
 use crate::repository::branch::ReadSettlement;
+use crate::repository::branch::attributes::Declarations;
 use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::{Report, Revision};
 
 mod electing;
 
@@ -71,8 +73,11 @@ struct State {
     /// found by the range's entity and attribute bounds.
     electing: ElectingCells,
     /// The log's writes by cell, in the order the transaction made
-    /// them: what a read settles one cell by.
-    by_cell: HashMap<(Relation, Entity), Vec<Change>>,
+    /// them: what a read settles one cell by. Beside each, whether the
+    /// engine alone wrote the cell
+    /// ([`Update::record`](dialog_corpus::Update::record)): what the
+    /// commit writes as machinery.
+    by_cell: HashMap<(Relation, Entity), (Vec<Change>, bool)>,
     /// The settlement of these writes a read or commit made, with what
     /// it observed of the lines. Shared by the clones a query takes; a
     /// write to a shared store detaches its own copy, which keeps
@@ -81,14 +86,35 @@ struct State {
     /// The hash of the rule facts held and retracted ([`Facts::rules`]),
     /// once read; reset by a write of one.
     rules: OnceLock<Option<Blake3Hash>>,
+    /// The layer this store's own facts are read as (`in:`), when it
+    /// holds one layer's share; the primary's writes have none.
+    layer: Option<Entity>,
+    /// What few stores hold (see [`Rare`]): `None` when a store holds
+    /// none of it, as nearly every one does.
+    rare: Option<Box<Rare>>,
+}
+
+/// The parts of a store few stores hold, boxed together so a store
+/// without them carries one pointer for all of them.
+#[derive(Clone, Debug, Default)]
+struct Rare {
     /// The writes into layers (`in:`), by layer, as batches: a transaction
     /// holds them beside its writes bound for the primary and the commit
     /// routes each to its layer (see [`Changes::take_shares`]).
     shares: Vec<(Entity, Changes)>,
-    /// The layer this store's own facts are read as (`in:`), when it
-    /// holds one layer's share; the primary's writes have none.
-    layer: Option<Entity>,
+    /// The attributes the transaction declares and withdraws
+    /// (`Transaction::declare`): staged with its writes so they commit
+    /// with them, and written at the commit as machinery, never as one of
+    /// the writes above, which a read or an export sees.
+    declarations: Declarations,
+    /// See [`Staged::restates`].
+    restates: bool,
+    /// See [`Staged::report`].
+    report: Option<Report>,
 }
+
+/// The declarations of a store that holds none.
+static NO_DECLARATIONS: Declarations = Declarations::none();
 
 /// A settlement of a store's writes under one observation of the lines.
 #[derive(Clone)]
@@ -150,7 +176,7 @@ impl State {
     /// read over the
     /// transaction settles the same way (see
     /// [`succession`](crate::repository::branch::transaction)).
-    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
+    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change, recorded: bool) {
         // A write that repeats the cell's latest write exactly, value and
         // cardinality alike, is the same write: the facts already hold the
         // value, the tree would fold the two asserts into one claim, and
@@ -159,12 +185,10 @@ impl State {
         // transaction and then evaluates the document that asserts the
         // same facts, so every cell of a library install arrives twice.
         if matches!(change, Change::Assert(..))
-            && self
-                .by_cell
-                .get(&(the.clone(), of.clone()))
-                .and_then(|writes| writes.last())
-                .is_some_and(|latest| latest == change)
+            && let Some((writes, engine)) = self.by_cell.get_mut(&(the.clone(), of.clone()))
+            && writes.last().is_some_and(|latest| latest == change)
         {
+            *engine &= recorded;
             return;
         }
         // A settlement survives the writes after it: the log is
@@ -196,10 +220,16 @@ impl State {
             }
         }
         self.log.push((the.clone(), of.clone(), change.clone()));
-        self.by_cell
-            .entry((the.clone(), of.clone()))
-            .or_default()
-            .push(change.clone());
+        match self.by_cell.entry((the.clone(), of.clone())) {
+            Entry::Occupied(cell) => {
+                let (writes, engine) = cell.into_mut();
+                writes.push(change.clone());
+                *engine &= recorded;
+            }
+            Entry::Vacant(cell) => {
+                cell.insert((Vec::new(), recorded)).0.push(change.clone());
+            }
+        }
     }
 
     fn apply(&mut self, instruction: Instruction) {
@@ -244,9 +274,10 @@ impl Staged {
         }
         let state = Arc::make_mut(&mut self.0);
         for (layer, share) in changes.take_shares() {
-            match state.shares.iter_mut().find(|(held, _)| *held == layer) {
+            let shares = &mut state.rare.get_or_insert_with(Box::default).shares;
+            match shares.iter_mut().find(|(held, _)| *held == layer) {
                 Some((_, held)) => held.merge(share),
-                None => state.shares.push((layer, share)),
+                None => shares.push((layer, share)),
             }
         }
         for change in changes.take_assets() {
@@ -265,14 +296,20 @@ impl Staged {
         writes.sort_by(|(of, the, _), (other_of, other_the, _)| {
             (*of, *the).cmp(&(*other_of, *other_the))
         });
+        // A cell is the engine's while every write of it is
+        // (`State::apply_change`); a batch of the application's writes
+        // alone looks no mark up.
+        let marking = changes.has_recorded();
         for (entity, attribute, change) in writes {
-            state.apply_change(attribute, entity, change);
+            let recorded = marking && changes.records(None, attribute, entity);
+            state.apply_change(attribute, entity, change, recorded);
         }
     }
 
-    /// Apply one write, as [`apply`](Self::apply) does for a batch.
+    /// Apply one write, as [`apply`](Self::apply) does for a batch: the
+    /// application's.
     pub(crate) fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
-        Arc::make_mut(&mut self.0).apply_change(the, of, change);
+        Arc::make_mut(&mut self.0).apply_change(the, of, change, false);
     }
 
     /// The hash of the rule facts this store holds and retracts, or
@@ -291,44 +328,39 @@ impl Staged {
         &self.0.log
     }
 
+    /// The attributes the transaction declares and withdraws.
+    pub(crate) fn declarations(&self) -> &Declarations {
+        self.0
+            .rare
+            .as_ref()
+            .map_or(&NO_DECLARATIONS, |rare| &rare.declarations)
+    }
+
+    /// The declarations, to stage one more: a write, so a store shared
+    /// with a reader detaches its own copy first.
+    pub(crate) fn declarations_mut(&mut self) -> &mut Declarations {
+        &mut Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .declarations
+    }
+
     /// The writes into layers (`in:`), by layer, in the order the layers
     /// were first written.
     pub(crate) fn shares(&self) -> &[(Entity, Changes)] {
-        &self.0.shares
+        self.0.rare.as_ref().map_or(&[], |rare| &rare.shares)
     }
 
     /// Take the writes into layers out of the store, leaving the writes
     /// bound for the primary.
     pub(crate) fn take_shares(&mut self) -> Vec<(Entity, Changes)> {
-        take(&mut Arc::make_mut(&mut self.0).shares)
-    }
-
-    /// Take out every write bound for the primary whose attribute
-    /// `selects` accepts, in the order the transaction made them, and
-    /// return them as a batch bound for the primary; the writes that
-    /// stay, the writes into layers and the asset changes are kept as
-    /// they were. A store none of whose writes is selected is left as it
-    /// is.
-    pub(crate) fn take_cells<F: Fn(&Relation) -> bool>(&mut self, selects: F) -> Changes {
-        let mut taken = Changes::new();
-        if !self.0.log.iter().any(|(the, _, _)| selects(the)) {
-            return taken;
+        if self.shares().is_empty() {
+            return Vec::new();
         }
-        let mut kept = State {
-            assets: self.0.assets.clone(),
-            shares: self.0.shares.clone(),
-            layer: self.0.layer.clone(),
-            ..State::default()
-        };
-        for (the, of, change) in &self.0.log {
-            if selects(the) {
-                taken.put_cell(the.clone(), of.clone(), vec![change.clone()]);
-            } else {
-                kept.apply_change(the, of, change);
-            }
+        match &mut Arc::make_mut(&mut self.0).rare {
+            Some(rare) => take(&mut rare.shares),
+            None => Vec::new(),
         }
-        self.0 = Arc::new(kept);
-        taken
     }
 
     /// This store read as the layer named `layer` (`in:`): what a read
@@ -357,35 +389,79 @@ impl Staged {
     pub(crate) fn export(&self) -> Changes {
         let mut changes = self.0.assets.clone();
         self.put_cells(&mut changes, |_| true);
-        for (layer, share) in &self.0.shares {
+        for (layer, share) in self.shares() {
             changes.merge(share.clone().into_layer(layer.clone()));
         }
         changes
     }
 
     fn put_cells<F: Fn(&Relation) -> bool>(&self, changes: &mut Changes, selects: F) {
-        let mut cells: Vec<(Relation, Entity)> = Vec::new();
-        let mut writes: HashMap<(Relation, Entity), Vec<Change>> = HashMap::new();
-        for (the, of, change) in &self.0.log {
+        // Each cell's writes in the order the transaction made them, as
+        // the log holds them: a batch keeps its cells in a hash map, so
+        // the order the cells are put in is no order of the commit's.
+        for ((the, of), (writes, engine)) in &self.0.by_cell {
             if !selects(the) {
                 continue;
             }
-            let key = (the.clone(), of.clone());
-            if !writes.contains_key(&key) {
-                cells.push(key.clone());
+            if *engine {
+                changes.mark_recorded(None, the, of);
             }
-            writes.entry(key).or_default().push(change.clone());
+            changes.put_cell(the.clone(), of.clone(), squash(writes.clone(), &|_| true));
         }
-        for key in cells {
-            let cell = writes.remove(&key).unwrap_or_default();
-            let (the, of) = key;
-            changes.put_cell(the, of, squash(cell, &|_| true));
-        }
+    }
+
+    /// Whether the transaction retracted a fact of `of` under `the`, one
+    /// it asserted again since among them.
+    pub(crate) fn retracts(&self, the: &Relation, of: &Entity) -> bool {
+        // A sort key is the attribute, the entity and the value, in turn.
+        let (the, of) = (the.as_str().as_bytes(), of.as_str().as_bytes());
+        let first: SortKey = (the.to_vec(), of.to_vec(), Vec::new());
+        self.0
+            .retracted
+            .range(first..)
+            .next()
+            .is_some_and(|((attribute, entity, _), _)| attribute == the && entity == of)
+    }
+
+    /// Mark the rules written as ones the line holds already, in the
+    /// form an earlier release stored them (see
+    /// [`restates`](Self::restates)).
+    pub(crate) fn restate(&mut self) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .restates = true;
+    }
+
+    /// Whether the rules written are ones the line holds already, rewritten
+    /// by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): what they
+    /// amount to together was there before the commit, which is not judged
+    /// for it.
+    pub(crate) fn restates(&self) -> bool {
+        self.0.rare.as_ref().is_some_and(|rare| rare.restates)
+    }
+
+    /// Report into `report` what the commit of these writes could not
+    /// check.
+    pub(crate) fn report_into(&mut self, report: Report) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .report = Some(report);
+    }
+
+    /// Where the commit reports what it could not check, if its author
+    /// asked (see [`Transaction::reporting`](crate::Transaction::reporting)).
+    pub(crate) fn report(&self) -> Option<&Report> {
+        self.0.rare.as_ref()?.report.as_ref()
     }
 
     /// Whether nothing was written.
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.log.is_empty() && !self.0.assets.has_assets() && self.0.shares.is_empty()
+        self.0.log.is_empty()
+            && !self.0.assets.has_assets()
+            && self.shares().is_empty()
+            && self.declarations().is_empty()
     }
 
     /// The held facts a selector matches, in the store's own key order.
@@ -404,7 +480,7 @@ impl Staged {
     /// query merges with that tree's rows. The window is shared with the
     /// other stores one read meets.
     pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
-        self.0.facts.select_within(window, manifest)
+        self.0.facts.select_facts(window, manifest)
     }
 
     /// Sort keys of every fact this store hides beneath it, keyed under
@@ -442,7 +518,7 @@ impl Staged {
         self.0
             .by_cell
             .get(&(the.clone(), of.clone()))
-            .cloned()
+            .map(|(writes, _)| writes.clone())
             .unwrap_or_default()
     }
 

@@ -25,10 +25,14 @@ pub use input::*;
 pub use number::*;
 pub use query::*;
 
+/// Formulas over a collection held as one value (collection/member)
+pub mod collection;
 /// Type conversion formulas (to_string, parse_number)
 pub mod conversions;
 /// Exact decimal formulas and their precision checks.
 pub mod decimal;
+/// Deriving an entity (entity/derive, entity/from)
+pub mod entity;
 /// Boolean logic formulas (and, or, not)
 pub mod logic;
 /// Mathematical operation formulas (sum, difference, product, quotient, modulo)
@@ -46,7 +50,10 @@ pub mod position;
 pub mod revision;
 
 pub use attribute::AttributeParts as AttributePartsFormula;
+pub use collection::Member as CollectionMember;
 pub use conversions::{ParseFloat, ParseSignedInteger, ParseUnsignedInteger, ToString};
+pub use entity::Derive as DeriveEntity;
+pub use entity::FromRecord as EntityFromFormula;
 pub use key::{KeyPart as KeyPartFormula, SeparatorPart as SeparatorPartFormula};
 pub use logic::{And, Not, Or};
 pub use math::{Difference, Floor, Modulo, Product, Quotient, Round, Sum, Truncate};

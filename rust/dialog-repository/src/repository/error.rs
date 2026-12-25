@@ -600,7 +600,10 @@ pub enum CommitError {
     /// Commit-time induction still emitted novelty or transients after
     /// the round bound — a self-feeding cascade (e.g. a transient
     /// ping-pong between two rules, or an unguarded rule deriving from
-    /// its own durable output).
+    /// its own durable output) — through a rule the commit installs
+    /// itself. A rule an earlier commit installed, this replica's or a
+    /// peer's, is set aside instead and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
     #[error("Inductive rules did not settle within {0} rounds")]
     InductionDivergence(u32),
 
@@ -621,6 +624,51 @@ pub enum CommitError {
         rule: Entity,
         /// Why the key is not the collection's.
         error: FieldTypeError,
+    },
+
+    /// A retraction written into a durable layer whose newest claim reads
+    /// has to read a block of an older claim's tree, one the write would
+    /// be minted beside and which may hold the fact, that this replica
+    /// does not hold and no remote it reaches serves now. A tree minted
+    /// beside another holds no retraction of what that one holds, so
+    /// landed there the retraction would take nothing out, and the fact
+    /// would be back at the next merge. A retraction that cannot read the
+    /// tree the layer stands at, its newest claim, is refused as any
+    /// write into it is, with [`CommitError::LayerUnread`]. The commit is
+    /// refused, every time it is run, until the block reads, and nothing
+    /// is written, the rest of the commit included. This is not the signal to run the commit
+    /// again ([`PublishError::VersionMismatch`]): run again, it meets the
+    /// same block.
+    #[error("A retraction in {layer} cannot read the tree {tree} it retracts from: {reason}")]
+    RetractionUnread {
+        /// The durable layer the retraction is written into.
+        layer: Entity,
+        /// The tree the retraction has to read.
+        tree: TreeReference,
+        /// What could not be read: the read's error, naming the block.
+        reason: String,
+    },
+
+    /// A write into a durable layer whose newest claim names a tree this
+    /// replica cannot read: its blocks are not held here and no store it
+    /// reaches serves them now, or they do not read. The layer stands at
+    /// that claim, and a write builds on where the layer stands, so it is
+    /// refused and nothing is written, the rest of the commit included,
+    /// until the tree reads. It is never built on an older claim or
+    /// beside the unread one. An assertion and a retraction are refused
+    /// alike, on the first run and every run after it, whatever ran
+    /// before, and so is one whose rule, fired by the write, meets the
+    /// tree first; a commit that writes nothing into the layer, whose
+    /// rule reads it, fails with [`DialogCorpusError::UnreadLayer`]
+    /// inside [`CommitError::Fact`].
+    #[error("A write into {layer} cannot read the tree {tree} the layer stands at: {reason}")]
+    LayerUnread {
+        /// The durable layer written into.
+        layer: Entity,
+        /// The tree its newest claim names.
+        tree: TreeReference,
+        /// What could not be read, naming the block.
+        reason: String,
     },
 
     /// A write succeeding a claim under cardinality one could not
@@ -656,8 +704,9 @@ pub enum CommitError {
 
     /// A placement declaration carries a value that is not a layer, or a
     /// layer declaration one a stack cannot build: a `dialog.layer/type`
-    /// that names no layer type, or a durable layer not named
-    /// `memory:<name>`.
+    /// that names no layer type, a durable layer not named
+    /// `memory:<name>`, or a channel asked for by a name that is not
+    /// `channel:<name>` ([`Stack::channel`](crate::Stack::channel)).
     #[error("Placement of {attribute} names no layer: {value}")]
     InvalidPlacement {
         /// The attribute declared, such as `dialog.layer/type of <layer>`.
@@ -666,9 +715,10 @@ pub enum CommitError {
         value: String,
     },
 
-    /// A write is placed on a layer the stack does not hold: the
-    /// primary declares no such layer, or declares one the stack could
-    /// not build.
+    /// A write is placed on a layer there is nowhere to land: a durable
+    /// layer, `memory:<name>`, the primary declares nowhere, or a named
+    /// session layer written on a branch alone, which holds no session
+    /// layer but its own `session:`.
     #[error("Attribute {attribute} is placed on layer {layer}, which this stack does not hold")]
     UnboundLayer {
         /// The attribute written.
@@ -677,11 +727,25 @@ pub enum CommitError {
         layer: String,
     },
 
+    /// A rule being installed names a layer (`in:`) whose name is no
+    /// layer: its scheme is none of `memory:`, `session:` and
+    /// `channel:`. Refused before anything is written.
+    #[error(
+        "Rule {rule} names {layer}, which is no layer: a layer is memory:, session: or channel:"
+    )]
+    UnknownLayer {
+        /// The rule's entity.
+        rule: Entity,
+        /// The layer it names.
+        layer: Entity,
+    },
+
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into, and the commit is refused
-    /// before anything is written.
+    /// no layer to write the field into. What a rule derives never fails
+    /// a commit: the firing is set aside and reported under
+    /// `dialog.rule/set-aside`, and this is the reason it gives.
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -691,6 +755,21 @@ pub enum CommitError {
         /// The attribute its head writes.
         attribute: String,
         /// What the body bound the layer to.
+        value: String,
+    },
+
+    /// An inductive rule fired with the key of a keyed head entry bound to
+    /// a value of no text type: a key is the name half of the attribute
+    /// the entry is written under, and a number names none. What a rule
+    /// derives never fails a commit: the firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives.
+    #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
+    HeadKeyNotText {
+        /// The rule that fired.
+        rule: Entity,
+        /// The collection its head writes.
+        attribute: String,
+        /// What the body bound the key to.
         value: String,
     },
 
@@ -705,9 +784,13 @@ pub enum CommitError {
         branch: String,
     },
 
-    /// A read the body of a [`Stack::transact`](crate::Stack::transact)
-    /// made through the stack failed: the transaction writes nothing.
-    #[error("A read in the transaction's body failed: {0}")]
+    /// A read the transaction made failed with what the rules or the data
+    /// it read raise, the store aside: one the body of a
+    /// [`Stack::transact`](crate::Stack::transact) made through the stack,
+    /// or the read of what rules derive of a cell a write of cardinality
+    /// one succeeds. The transaction writes nothing. A rule's firing that
+    /// meets one is set aside instead and never fails the commit.
+    #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 
     /// The body of a [`Stack::transact`](crate::Stack::transact) gave
@@ -818,6 +901,27 @@ pub enum PullError {
         theirs: Box<Revision>,
     },
 
+    /// The head the pull would adopt points the durable layer `layer` at
+    /// `tree`, and the pull could not bring that tree as its
+    /// [`Download`](crate::Download) asks: no store the pull reaches holds
+    /// it, or a read of it failed. The pull follows its download for every
+    /// tree it adopts, the head's and each pointed one's, so it fails and
+    /// nothing moves: no head, cell or layer state.
+    /// [`Download::MinimalRanges`](crate::Download::MinimalRanges) brings
+    /// no tree and is never refused this way.
+    #[error(
+        "The tree {tree:?} the upstream points layer {layer} at could not be brought: {reason}"
+    )]
+    Unbrought {
+        /// The durable layer the adopted head points.
+        layer: Entity,
+        /// The tree the pointer names.
+        tree: TreeReference,
+        /// Why the download of the tree failed, naming the block, blob or
+        /// value it could not bring.
+        reason: Box<DownloadError>,
+    },
+
     /// The branch's upstreams could not be resolved.
     #[error(transparent)]
     Upstreams(#[from] ResolveUpstreamsError),
@@ -884,6 +988,23 @@ pub enum PushError {
         /// The upstream branch entity.
         upstream: String,
         /// Why its peer could not be resolved.
+        reason: String,
+    },
+
+    /// A tree a pointer claim of the head names has content no store the
+    /// push can ask holds: not this replica, not the target, not any
+    /// tracked remote. The head is not published to that upstream, and
+    /// nothing of the tree above that content lands there, so the
+    /// upstream holds no block of the tree without every block under
+    /// it. Pushes to other upstreams are not held back
+    /// ([`PushError::Partial`]).
+    #[error("The tree {tree:?} that a claim of layer {layer} names cannot be carried: {reason}")]
+    Uncarried {
+        /// The durable layer the claim points.
+        layer: Entity,
+        /// The tree the claim names.
+        tree: TreeReference,
+        /// What could not be found, naming the block, blob or value.
         reason: String,
     },
 
@@ -1032,6 +1153,32 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// The branch's head is at a format level past what this release
+    /// reads: a newer release wrote it, and its tree is not read here.
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// The branch's head carries a critical format field this release
+    /// does not know.
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
+
+    /// The branch's head carries format fields that do not read.
+    #[error("Malformed head: {0}")]
+    MalformedHead(String),
 }
 
 impl AuthorizationFailure for ResolveError {
@@ -1302,6 +1449,10 @@ pub enum DownloadError {
     /// download.
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
+
+    /// The revision to download is one this release does not read.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
 }
 
 /// Errors from snapshot export and import.

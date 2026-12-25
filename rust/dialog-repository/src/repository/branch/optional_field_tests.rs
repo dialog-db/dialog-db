@@ -25,6 +25,7 @@ use dialog_query::{
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
+use super::second_body_tests::errors;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -382,6 +383,83 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     Ok(())
 }
 
+/// A rule 0.5.0 stored, under the entity 0.5.0's own hash gave it, is the
+/// same beside another body as alone: before the upgrade it answers what
+/// it answers alone and is reported for the same reason, and after it the
+/// rule derives for every account.
+async fn beside_another_body_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let name = "optional_bound_once";
+    let release = stored_by(Build::Release, name);
+    let mut before: Option<(Vec<Value>, Vec<String>)> = None;
+    // The body 0.5.0 stored is read between the two others.
+    for other in [None, Some(vec![1, 2, 3]), Some(vec![0xff; 3])] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        seed(&branch, session).await?;
+        let mut changes = Changes::new();
+        for fact in installed_by(Build::Release, name) {
+            fact.assert(&mut changes);
+        }
+        if let Some(other) = &other {
+            AttributeStatement {
+                the: Relation::from(source_attr()),
+                of: release.clone(),
+                is: Value::Bytes(other.clone()),
+                cardinality: Some(Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
+        arrive(&branch, session, changes).await?;
+        branch.refresh(session).await?;
+
+        let answered = viewed(&repo, session).await?;
+        let told = errors(&branch, session, &release).await?;
+        match &before {
+            None => before = Some((answered, told)),
+            Some((alone, reasons)) => {
+                assert_eq!(&answered, alone, "{other:?}: before the upgrade");
+                for reason in reasons {
+                    assert!(told.contains(reason), "{other:?}: {told:?}");
+                }
+                assert_eq!(told.len(), reasons.len() + 1, "{other:?}: {told:?}");
+            }
+        }
+
+        let upgraded = branch.upgrade_rules().perform(session).await?;
+        assert_eq!(
+            upgraded.undecodable.len(),
+            usize::from(other.is_some()),
+            "{upgraded:?}"
+        );
+        assert_eq!(
+            viewed(&repo, session).await?,
+            vec![text("alice"), text("bob")],
+            "{other:?}: the upgraded rule derives for every account"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_rule_0_5_stored_beside_another_body() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    beside_another_body_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_keeps_a_rule_0_5_stored_beside_another_body` pins the same scenario
+/// on the browser's storage.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_rule_0_5_stored_beside_another_body_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    beside_another_body_scenario(&session, &peer).await
+}
+
 /// The bodies a build between #893 and #921 stored for rules binding an
 /// optional field once, which blank the variable, landed as a replica on
 /// that build holds them. Such a body is no rule here until it is
@@ -576,17 +654,17 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2",
+            "rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR",
         ),
         (
             "optional_bound_again",
             bound_again()?.this(),
-            "rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c",
+            "rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA",
         ),
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6",
+            "rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc",
         ),
     ];
     assert_eq!(

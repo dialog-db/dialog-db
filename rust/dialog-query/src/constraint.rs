@@ -7,6 +7,7 @@
 pub mod coalesce;
 pub mod compare;
 pub mod equality;
+pub mod partition;
 pub mod starts_with;
 pub mod type_of;
 
@@ -15,6 +16,7 @@ use std::fmt;
 pub use coalesce::Coalesce;
 pub use compare::{AtLeast, AtMost, GreaterThan, LessThan};
 pub use equality::Equality;
+pub use partition::Partition;
 pub use starts_with::StartsWith;
 pub use type_of::TypeOf;
 
@@ -64,9 +66,26 @@ pub enum Constraint {
     /// kinds.
     #[serde(rename = ">=")]
     AtLeast(AtLeast),
+    /// A list or a set parted by a pattern into the members that fit
+    /// it and the others.
+    #[serde(rename = "collection/partition")]
+    Partition(Partition),
 }
 
 impl Constraint {
+    /// The name each constraint is asserted by, as its premise writes it.
+    pub(crate) const NAMES: [&'static str; 9] = [
+        "==",
+        "coalesce",
+        "type",
+        "starts-with",
+        "<",
+        "<=",
+        ">",
+        ">=",
+        "collection/partition",
+    ];
+
     /// Returns the schema for this constraint.
     pub fn schema(&self) -> Schema {
         match self {
@@ -78,6 +97,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.schema(),
             Constraint::GreaterThan(c) => c.schema(),
             Constraint::AtLeast(c) => c.schema(),
+            Constraint::Partition(c) => c.schema(),
         }
     }
 
@@ -92,6 +112,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.estimate(env),
             Constraint::GreaterThan(c) => c.estimate(env),
             Constraint::AtLeast(c) => c.estimate(env),
+            Constraint::Partition(c) => c.estimate(env),
         }
     }
 
@@ -106,6 +127,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.parameters(),
             Constraint::GreaterThan(c) => c.parameters(),
             Constraint::AtLeast(c) => c.parameters(),
+            Constraint::Partition(c) => c.parameters(),
         }
     }
 
@@ -154,6 +176,9 @@ impl Constraint {
                 Constraint::GreaterThan(GreaterThan::new(slot("of"), slot("with")))
             }
             Constraint::AtLeast(_) => Constraint::AtLeast(AtLeast::new(slot("of"), slot("with"))),
+            Constraint::Partition(c) => {
+                Constraint::Partition(c.over(slot("of"), slot("match"), slot("rest")))
+            }
         }
     }
 
@@ -169,6 +194,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.evaluate(selection),
             Constraint::GreaterThan(c) => c.evaluate(selection),
             Constraint::AtLeast(c) => c.evaluate(selection),
+            Constraint::Partition(c) => c.evaluate(selection),
         }
     }
 }
@@ -184,6 +210,7 @@ impl Display for Constraint {
             Constraint::AtMost(c) => Display::fmt(c, f),
             Constraint::GreaterThan(c) => Display::fmt(c, f),
             Constraint::AtLeast(c) => Display::fmt(c, f),
+            Constraint::Partition(c) => Display::fmt(c, f),
         }
     }
 }
@@ -197,5 +224,11 @@ impl From<Equality> for Constraint {
 impl From<Coalesce> for Constraint {
     fn from(constraint: Coalesce) -> Self {
         Constraint::Coalesce(constraint)
+    }
+}
+
+impl From<Partition> for Constraint {
+    fn from(constraint: Partition) -> Self {
+        Constraint::Partition(constraint)
     }
 }

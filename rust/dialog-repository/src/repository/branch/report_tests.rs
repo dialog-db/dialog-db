@@ -309,6 +309,103 @@ async fn cycle_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// A rule needing a relation derived (`DeductiveRule::needing`) that no
+/// rule derives is set aside and reported, `RuleError::Needs` naming the
+/// relation, in the report of a query reaching it and under
+/// `dialog.rule/error`, and answers nothing; once a rule deriving the
+/// relation is installed it answers and nothing is reported.
+async fn needs_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let needing = relay("seen", "derived")?.needing(vec!["doc/derived".into()])?;
+    let install = |rule: DeductiveRule| {
+        let branch = branch.clone();
+        async move {
+            branch
+                .transaction()
+                .assert(rule)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            branch.refresh(session).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    install(needing.clone()).await?;
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/label")
+                .of("id:a".parse::<Entity>()?)
+                .is("x".to_string()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let seen = concept_query("doc/seen", "value")?;
+    let (rows, report) = branch
+        .query()
+        .select(seen.clone())
+        .perform(session)
+        .try_report()
+        .await?;
+    assert!(rows.is_empty());
+    let entries = report.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            Entry::RuleSkipped { rule, reason: RuleError::Needs { relation }, .. }
+                if *rule == needing.this() && relation == "doc/derived"
+        )),
+        "{entries:?}"
+    );
+    let errors = rule_errors(&branch, session).await?;
+    assert!(
+        matches!(errors.as_slice(), [(rule, error)] if *rule == needing.this()
+            && error.starts_with("needs:") && error.contains("doc/derived")),
+        "{errors:?}"
+    );
+
+    install(relay("derived", "label")?).await?;
+    let (rows, report) = branch
+        .query()
+        .select(seen)
+        .perform(session)
+        .try_report()
+        .await?;
+    assert_eq!(rows.len(), 1);
+    assert!(report.entries().is_empty(), "{:?}", report.entries());
+    let errors = rule_errors(&branch, session).await?;
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(())
+}
+
+/// The rules `branch` answers under `dialog.rule/error`, each with its
+/// diagnostic.
+async fn rule_errors<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(Entity, String)>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+        "error": { "the": "dialog.rule/error", "as": "text:" }
+    }}))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::var("this"));
+    terms.insert("error".to_string(), Term::<Any>::var("error"));
+    let (rows, _) = branch
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(session)
+        .try_report()
+        .await?;
+    rows.iter()
+        .map(|row| Ok((row.get::<Entity>("this")?, row.get::<String>("error")?)))
+        .collect()
+}
+
 /// `doc/<head>(x) := value :- doc/<body>(x) = value`: a rule whose
 /// premise is a concept another rule may derive.
 fn relay(head: &str, body: &str) -> Result<DeductiveRule> {
@@ -437,6 +534,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 cycle_reported(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reports_a_rule_set_aside_for_a_relation_no_rule_derives() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                needs_reported(&session, &peer).await
             }
 
             #[dialog_common::test]

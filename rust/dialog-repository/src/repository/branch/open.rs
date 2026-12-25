@@ -44,7 +44,7 @@ impl OpenBranch {
         }
 
         let revision = self.branch.revision();
-        revision.resolve().perform(env).await?;
+        super::resolve_readable(&revision, env).await?;
 
         let tracking = self.branch.tracking();
         tracking.resolve().perform(env).await?;
@@ -78,11 +78,13 @@ impl OpenBranch {
             spine: caches.spine,
             identity_cache: Arc::new(Mutex::new(None)),
             metadata_cache: Arc::new(Mutex::new(None)),
+            dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
-            overlay: Ephemeral::default(),
+            overlay: Ephemeral::session_store(),
             answers: Arc::default(),
             routes: held.routes(),
         };
+        branch.load_dropped();
         // From here on a miss of this repository's blocks through `env`
         // hydrates from what the branch tracks, for as long as a handle of
         // it is open.

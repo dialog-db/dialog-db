@@ -14,9 +14,12 @@
 //!   news and pass through (a same-key contest between two unobserved
 //!   byte-variants of the same fact falls to the tree's deterministic
 //!   hash race — both assert the same value).
-//! - **R2** — incoming removes pass through untouched; the tree's
-//!   byte-guarded remove (only delete what matches exactly) is already
-//!   the correct observed-remove rule.
+//! - **R2** — incoming removes of an entry the upstream no longer holds
+//!   pass through; the tree's byte-guarded remove (only delete what
+//!   matches exactly) is already the correct observed-remove rule. An
+//!   entry the upstream *changed*, which a differential says as a remove
+//!   and an add at one key, is not removed: the versions of it that went
+//!   are retired by R3, and those that stay are not news.
 //! - **R3** — incoming history records that *cover* claims (a
 //!   retraction's `cause`, a replace's `supersedes`) are applied to the
 //!   local live set: for each covered version still live locally, a
@@ -45,7 +48,7 @@ use crate::reads::*;
 use core::ops::RangeInclusive;
 use dialog_capability::Provider;
 use dialog_effects::archive::prelude::ArchiveScope;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::iter::repeat_n;
 use std::sync::{Arc, Mutex};
 
@@ -251,6 +254,10 @@ const SCREEN_LOOKAHEAD: usize = 16;
 /// screened changes are emitted in the records' own order (a record's
 /// append precedes the removes it causes, and records keep their stream
 /// order), which is what the integrate that follows relies on.
+///
+/// A place among those screened is as large as the largest future it can
+/// hold, and most records cover nothing. Those that do have their scan
+/// boxed, so that the others do not each allocate the room for one.
 pub fn screen_history<'a, Backend, C>(
     changes: C,
     local: Corpus,
@@ -265,28 +272,49 @@ where
         + 'a,
     C: Differential<Key, State<Datum>> + 'a,
 {
+    use futures_util::future::{Either, ready};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
     changes
-        .map(move |change| {
-            let local = local.clone();
-            let storage = storage.clone();
-            async move { screen_record(change?, &local, &storage).await }
+        .map(move |change| match change {
+            Ok(Change::Add(entry)) if covers(&entry) => {
+                let local = local.clone();
+                let storage = storage.clone();
+                Either::Right(Box::pin(async move {
+                    screen_record(entry, &local, &storage).await
+                }))
+            }
+            // A history key vanishing from the upstream would mean history
+            // was rewritten; the guarded remove makes it a no-op unless our
+            // copy matches theirs byte for byte.
+            change => Either::Left(ready(change.map(Screened::plain))),
         })
         .buffered(SCREEN_LOOKAHEAD)
-        .map_ok(|screened| stream::iter(screened.into_iter().map(Ok)))
+        .map_ok({
+            let mut retired = Retired::default();
+            move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
+        })
         .try_flatten()
 }
 
-/// One record's screening: the record itself, followed by the guarded
-/// removes (and surviving-claim re-adds) for every claim it covers that is
-/// still live in `local`. Self-contained, so [`screen_history`] can run
-/// several at once.
+/// Whether `entry` is a record that covers claims: one of the history
+/// region whose supersedes set is non-empty (a retraction's cause and a
+/// replace's superseded priors both land there, see `Record::into_entry`).
+/// A genesis retraction covers nothing and needs no scan.
+fn covers(entry: &Entry<Key, State<Datum>>) -> bool {
+    matches!(&entry.value, State::Added(datum)
+        if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
+            && !datum.supersedes.is_empty())
+}
+
+/// The screening of a record that [`covers`] claims: the record itself, with
+/// what it covers that is still live in `local`. Self-contained, so
+/// [`screen_history`] can run several at once.
 async fn screen_record<Backend>(
-    change: Change<Key, State<Datum>>,
+    entry: Entry<Key, State<Datum>>,
     local: &Corpus,
     storage: &Backend,
-) -> Result<Vec<Change<Key, State<Datum>>>, DialogSearchTreeError>
+) -> Result<Screened, DialogSearchTreeError>
 where
     Backend: Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
@@ -294,29 +322,13 @@ where
         + Clone
         + dialog_common::ConditionalSync,
 {
-    let entry = match change {
-        Change::Add(entry) => entry,
-        // A history key vanishing from the upstream would mean history
-        // was rewritten; the guarded remove makes it a no-op unless our
-        // copy matches theirs byte for byte.
-        remove @ Change::Remove(_) => return Ok(vec![remove]),
-    };
-
-    // A record covers claims iff its supersedes set is non-empty (a
-    // retraction's cause and a replace's superseded priors both land
-    // there — see `Record::into_entry`). A genesis retraction covers
-    // nothing and needs no scan. The slot a record covers is named by
-    // its KEY (entity and attribute live there now), so carry the key.
+    // The slot a record covers is named by its KEY (entity and attribute
+    // live there now), so carry the key.
     let covering = match &entry.value {
-        State::Added(datum)
-            if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
-                && !datum.supersedes.is_empty() =>
-        {
-            Some((entry.key.clone(), datum.supersedes.clone()))
-        }
-        _ => None,
+        State::Added(datum) => Some((entry.key.clone(), datum.supersedes.clone())),
+        State::Removed => None,
     };
-    let mut screened = vec![Change::Add(entry)];
+    let mut screened = Screened::plain(Change::Add(entry));
 
     // R3: the record covers claims — retire any still live locally in
     // the record's (entity, attribute) slot. Covered claims are matched
@@ -336,6 +348,7 @@ where
             );
             return Ok(screened);
         };
+        let mut covered = Vec::new();
         let candidates = local.stream_range(range, storage);
         futures_util::pin_mut!(candidates);
         while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
@@ -346,31 +359,108 @@ where
             if !datum.versions().any(|version| superseded.contains(version)) {
                 continue;
             }
-            // The entry may collapse several same-value claims; the
-            // record retires exactly the ones it names. Full coverage
-            // removes the entry (guarded, so a claim the record never
-            // observed is untouched); partial coverage replaces it with
-            // the entry standing on its surviving claims, at all three
-            // orderings.
-            let Some(keys) = covered_keys(&candidate.key) else {
+            covered.push((candidate.key, datum.clone()));
+        }
+        if !covered.is_empty() {
+            screened.covering = Some(Box::new(Covering {
+                superseded,
+                covered,
+            }));
+        }
+    }
+    Ok(screened)
+}
+
+/// One change of the history region, with what it covers. Small on purpose:
+/// it is the result of every future [`screen_history`] buffers.
+struct Screened {
+    /// The change itself, and in the end those it makes.
+    changes: Vec<Change<Key, State<Datum>>>,
+    /// What it covers of the receiver's snapshot, when it covers any.
+    covering: Option<Box<Covering>>,
+}
+
+/// What a record covers of the receiver's snapshot.
+struct Covering {
+    /// The versions the record supersedes.
+    superseded: Vec<Version>,
+    /// The entries holding one of them.
+    covered: Vec<(Key, Datum)>,
+}
+
+impl Screened {
+    /// A change that covers nothing.
+    fn plain(change: Change<Key, State<Datum>>) -> Self {
+        Self {
+            changes: vec![change],
+            covering: None,
+        }
+    }
+}
+
+/// What the records of one delta have left of the entries they cover.
+///
+/// The records are screened side by side, each against the receiver's
+/// snapshot, and an entry may collapse several claims that several records
+/// of one delta cover between them. Each record therefore retires its claims
+/// from what the records before it left, not from the snapshot: worked out
+/// from the snapshot, the second would miss its guarded remove, or put back
+/// a claim the first retired.
+///
+/// Holds only entries of more than one version: a record that covers an
+/// entry of one version covers all of it, whichever records came before.
+#[derive(Default)]
+struct Retired(HashMap<Key, Option<Datum>>);
+
+impl Retired {
+    /// The changes `screened` makes: the record, and for each entry it
+    /// covers a guarded remove, with the entry standing on its surviving
+    /// claims beside it when some do, at all three orderings.
+    fn settle(&mut self, screened: Screened) -> Vec<Change<Key, State<Datum>>> {
+        let Screened {
+            mut changes,
+            covering,
+        } = screened;
+        let Some(covering) = covering else {
+            return changes;
+        };
+        let Covering {
+            superseded,
+            covered,
+        } = *covering;
+        for (key, held) in covered {
+            let Some(keys) = covered_keys(&key) else {
                 continue;
             };
-            let surviving = datum.retire_covered(&superseded);
+            let several = held.versions().nth(1).is_some();
+            let Some(standing) = self.0.get(&key).cloned().unwrap_or(Some(held)) else {
+                continue;
+            };
+            if !standing
+                .versions()
+                .any(|version| superseded.contains(version))
+            {
+                continue;
+            }
+            let surviving = standing.retire_covered(&superseded);
             for key in keys {
-                screened.push(Change::Remove(Entry::new(
+                changes.push(Change::Remove(Entry::new(
                     key.clone(),
-                    candidate.value.clone(),
+                    State::Added(standing.clone()),
                 )));
                 if let Some(surviving) = &surviving {
-                    screened.push(Change::Add(Entry::new(
+                    changes.push(Change::Add(Entry::new(
                         key,
                         State::Added(surviving.clone()),
                     )));
                 }
             }
+            if several {
+                self.0.insert(key, surviving);
+            }
         }
+        changes
     }
-    Ok(screened)
 }
 
 /// Whether two replicas have never observed one another: no origin
@@ -410,46 +500,101 @@ where
     let context: Arc<Context> = context.into();
     async_stream::try_stream! {
         futures_util::pin_mut!(changes);
+        // The remove just read, until the change after it says whether the
+        // upstream dropped the entry or changed it.
+        let mut held: Option<Entry<Key, State<Datum>>> = None;
         while let Some(change) = futures_util::StreamExt::next(&mut changes).await {
             match change? {
-                Change::Add(entry) => match &entry.value {
-                    // Legacy tombstones from pre-observed-remove trees
-                    // never propagate: deletion travels as history now.
-                    State::Removed => continue,
-                    State::Added(datum) => {
-                        // R1, per CLAIM: an entry stands for every claim
-                        // version it collapses (same-value claims share
-                        // one key), and each is screened independently.
-                        // An observed claim is never news — either it is
-                        // still live locally (the contest fuses it back
-                        // in) or some local record covered it
-                        // (re-applying it would resurrect a deletion) —
-                        // so observed versions are STRIPPED; the entry
-                        // passes on its unobserved claims alone, and is
-                        // dropped when none remain. Entries without
-                        // version tags (unversioned writes) cannot be
-                        // reasoned about and pass through.
-                        let observed: Vec<_> = datum
-                            .versions()
-                            .filter(|version| context.observes(version))
-                            .copied()
-                            .collect();
-                        if observed.is_empty() {
-                            yield Change::Add(entry);
-                            continue;
-                        }
-                        let Some(surviving) = datum.retire_covered(&observed) else {
-                            continue;
-                        };
-                        yield Change::Add(Entry::new(entry.key, State::Added(surviving)));
+                Change::Remove(entry) => {
+                    if let Some(removed) = held.replace(entry) {
+                        yield Change::Remove(removed);
                     }
-                },
-                // R2: guarded removes pass through; integrate applies
-                // them only when the local bytes match exactly.
-                remove @ Change::Remove(_) => yield remove,
+                }
+                Change::Add(entry) => {
+                    let replaced = held.take_if(|old| old.key == entry.key);
+                    if let Some(removed) = held.take() {
+                        yield Change::Remove(removed);
+                    }
+                    match screen_entry(&entry, &context) {
+                        News::Whole => {
+                            if let Some(old) = replaced
+                                && !(versioned(&old) && versioned(&entry))
+                            {
+                                yield Change::Remove(old);
+                            }
+                            yield Change::Add(entry);
+                        }
+                        News::Part(datum) => {
+                            yield Change::Add(Entry::new(entry.key, State::Added(*datum)));
+                        }
+                        News::Nothing => {}
+                        News::Tombstone => {
+                            if let Some(old) = replaced {
+                                yield Change::Remove(old);
+                            }
+                        }
+                    }
+                }
             }
         }
+        // R2: guarded removes pass through; integrate applies them only
+        // when the local bytes match exactly.
+        if let Some(removed) = held {
+            yield Change::Remove(removed);
+        }
     }
+}
+
+/// What of an entry the upstream holds is news to the receiver.
+enum News {
+    /// All of it.
+    Whole,
+    /// The writes the receiver has not seen.
+    Part(Box<Datum>),
+    /// None of it: the receiver has seen every write.
+    Nothing,
+    /// A legacy tombstone, from before observed removes. It never
+    /// propagates: deletion travels as history now.
+    Tombstone,
+}
+
+/// Whether `entry` holds writes told apart by version.
+fn versioned(entry: &Entry<Key, State<Datum>>) -> bool {
+    matches!(&entry.value, State::Added(datum) if datum.version.is_some())
+}
+
+/// Screen one entry the upstream holds and the sync base does not, by the
+/// receiver's `context` (R1).
+///
+/// R1 is per CLAIM: an entry stands for every claim version it collapses
+/// (same-value claims share one key), and each is screened independently.
+/// An observed claim is never news: either it is still live locally (the
+/// contest fuses it back in) or some local record covered it (re-applying it
+/// would resurrect a deletion). So observed versions are stripped; the entry
+/// passes on its unobserved claims alone, and is dropped when none remain.
+/// Entries without version tags (unversioned writes) cannot be reasoned
+/// about and pass through.
+///
+/// An entry of the sync base that this one replaces is never removed when
+/// both hold versions: the upstream still holds the fact, and of the versions
+/// it dropped, the records that cover them retire the receiver's copies (R3).
+/// Removing it would retire the versions both sides hold, which nothing
+/// covered, and with them, in the end, a fact nobody retracted.
+fn screen_entry(entry: &Entry<Key, State<Datum>>, context: &Context) -> News {
+    let State::Added(datum) = &entry.value else {
+        return News::Tombstone;
+    };
+    let observed: Vec<Version> = datum
+        .versions()
+        .filter(|version| context.observes(version))
+        .copied()
+        .collect();
+    if observed.is_empty() {
+        return News::Whole;
+    }
+    datum
+        .retire_covered(&observed)
+        .map_or(News::Nothing, |datum| News::Part(Box::new(datum)))
 }
 
 /// Wrap a data-region differential, collecting the version of every
@@ -1060,3 +1205,10 @@ mod screen_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod changed_entry_tests;
+#[cfg(test)]
+mod model_tests;
+#[cfg(test)]
+mod shared_coverage_tests;

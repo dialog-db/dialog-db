@@ -54,7 +54,9 @@ use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
@@ -63,9 +65,6 @@ use std::sync::LazyLock;
 /// The relation a rule's body is stored under, built once: every commit
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
-
-/// The prefix of every relation a rule is stored under.
-const RULE: &str = "dialog.rule/";
 
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
@@ -213,6 +212,11 @@ async fn withdraw_at(
             withdraw.push(Change::Retract(Value::Bytes(bytes)));
         }
     }
+    // The engine's own retraction, written as machinery where nothing
+    // else wrote the cell.
+    if !withdraw.is_empty() {
+        changes.mark_recorded(None, body, place);
+    }
     changes.put_cell(body.clone(), place.clone(), withdraw);
     Ok(())
 }
@@ -232,6 +236,42 @@ pub(crate) async fn settle_retracted_rules(
     for place in retracted_rules(changes) {
         settle_at(source, env, changes, &place).await?;
     }
+    Ok(())
+}
+
+/// Withdraw every source map stored on the rule at `place`
+/// ([`dialog_query::rule::source`]), which no body is left at: a map
+/// says how a rule was written, and outlives no rule. A map the commit
+/// retracts itself, as a rule's retraction through its statement
+/// withdraws its own, is not retracted twice.
+async fn withdraw_maps(
+    source: &Source,
+    env: &Erased,
+    changes: &mut Changes,
+    place: &Entity,
+) -> Result<(), CommitError> {
+    let names = names_attr();
+    let held = stored(
+        source,
+        env,
+        Selector::new().the(names.clone()).of(place.clone()),
+    )
+    .await?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    let mut cell = changes.take_cell(&names, place);
+    for (_, _, is) in held {
+        let retracted = cell
+            .iter()
+            .any(|change| matches!(change, Change::Retract(held) if *held == is));
+        if !retracted {
+            cell.push(Change::Retract(is));
+        }
+    }
+    // The engine's own retraction, written as machinery.
+    changes.mark_recorded(None, &names, place);
+    changes.put_cell(names, place.clone(), cell);
     Ok(())
 }
 
@@ -266,6 +306,10 @@ async fn settle_at(
             Read::Unmapped(_) | Read::Undecodable => opaque = true,
         }
     }
+    // No body is left: the rule is gone, and its source maps with it.
+    if left.is_empty() && !opaque {
+        withdraw_maps(source, env, changes, place).await?;
+    }
     // The index facts a body left under the entity writes, which stay.
     let mut kept: HashSet<(Relation, Value)> = HashSet::new();
     for decoded in &left {
@@ -298,8 +342,13 @@ async fn settle_at(
     // fact is the one that holds: a commit retracting a rule and
     // installing it again asserts its indexes after it retracts them.
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
+    // A fact under `dialog.rule/` that is no rule's storage, a peer's
+    // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
+    // it. What retires the entity whole, `Branch::upgrade_rules`,
+    // withdraws it as machinery.
+    let index = |the: &Relation| is_rule_storage(the.as_str());
     for (of, the, change) in changes.iter() {
-        if of != place || the == body || !the.as_str().starts_with(RULE) {
+        if of != place || the == body || !index(the) {
             continue;
         }
         let fact = (the.clone(), change.value().clone());
@@ -315,7 +364,7 @@ async fn settle_at(
         .map(|(fact, _)| fact.clone())
         .collect();
     for (the, _, is) in stored(source, env, Selector::new().of(place.clone())).await? {
-        if the == *body || !the.as_str().starts_with(RULE) {
+        if the == *body || !index(&the) {
             continue;
         }
         let fact = (the, is);
@@ -327,6 +376,9 @@ async fn settle_at(
         if kept.contains(&(the.clone(), is.clone())) {
             continue;
         }
+        // The engine's own retraction, written as machinery where
+        // nothing else wrote the cell.
+        changes.mark_recorded(None, &the, place);
         changes.put_cell(the, place.clone(), vec![Change::Retract(is)]);
     }
     Ok(())

@@ -1,3 +1,4 @@
+use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -7,19 +8,27 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
+use std::future::{Future, poll_fn, ready};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
+#[cfg(target_arch = "wasm32")]
+use std::time::Duration;
 
-use dialog_capability::{Command, Provider, Resume, Subject};
+use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
+#[cfg(target_arch = "wasm32")]
+use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
 use dialog_search_tree::{NodeBody, PersistentNode};
-use parking_lot::Mutex;
-use std::collections::HashSet;
+use parking_lot::{Mutex, MutexGuard};
+use std::collections::{HashMap, HashSet};
+
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
 
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
@@ -130,7 +139,6 @@ use base58::ToBase58 as _;
 use dialog_credentials::Credential;
 #[cfg(test)]
 use dialog_effects::archive::prelude::DEFAULT_CATALOG;
-#[cfg(test)]
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Read as BlobRead;
 #[cfg(test)]
@@ -277,17 +285,13 @@ where
     Ok(delegations)
 }
 
-#[cfg(test)]
-#[cfg(test)]
 use dialog_capability::Fork;
-#[cfg(test)]
 use dialog_effects::archive::Put;
-#[cfg(test)]
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-#[cfg(test)]
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -319,6 +323,12 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    gate: Arc<Gate>,
+    fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    rounds: Arc<Mutex<Rounds>>,
+    /// Whether hints of what to fetch ahead are taken by nobody
+    /// ([`Counting::on_demand`]).
+    on_demand: bool,
     loads: Loads<P>,
 }
 
@@ -451,6 +461,187 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
+}
+
+/// The round trips of a [`Counting`] that answers its remote fetches a
+/// round at a time ([`Counting::in_rounds`]).
+#[derive(Debug, Default)]
+struct Rounds {
+    /// Whether fetches wait for their round.
+    held: bool,
+    /// The rounds answered.
+    answered: u64,
+    /// The fetches of the round not answered yet.
+    open: Vec<Arc<InTransit>>,
+    /// The blocks asked for in the round not answered yet. One can be in
+    /// the local store before the round is answered: whoever reads it there
+    /// waits for the round with the reader that fetched it, or what a read
+    /// finds would depend on how soon a block came.
+    wanted: Vec<Blake3Hash>,
+    /// The blocks of the rounds answered. A reader that missed one in the
+    /// local store just before it was written there still asks to hydrate
+    /// it, and is answered by the store: that is no fetch, and opens no
+    /// round.
+    arrived: HashSet<Blake3Hash>,
+}
+
+impl Rounds {
+    /// Whether the block of every fetch of the round is here.
+    fn full(&self) -> bool {
+        self.open.iter().all(|fetch| fetch.here())
+    }
+
+    /// End the round: what was asked for in it has arrived.
+    fn answer(&mut self) {
+        self.answered += 1;
+        self.open.clear();
+        self.arrived.extend(self.wanted.drain(..));
+    }
+}
+
+/// One fetch of a round, and what is known of its block.
+#[derive(Debug, Default)]
+struct InTransit {
+    /// The reader took the block and waits for the round.
+    taken: AtomicBool,
+    /// Something arrived for the fetch since it was last looked into. The
+    /// stream that started a fetch may leave it for a while to read
+    /// elsewhere first, and the block does not wait for that.
+    woken: AtomicBool,
+}
+
+impl InTransit {
+    fn here(&self) -> bool {
+        self.taken.load(Ordering::SeqCst) || self.woken.load(Ordering::SeqCst)
+    }
+}
+
+/// Wakes whoever polls a fetch, and notes that it was woken.
+struct Arrival {
+    fetch: Arc<InTransit>,
+    reader: Waker,
+}
+
+impl Wake for Arrival {
+    fn wake(self: Arc<Self>) {
+        self.fetch.woken.store(true, Ordering::SeqCst);
+        self.reader.wake_by_ref();
+    }
+}
+
+/// How often a full round is looked at again before it is answered: a
+/// fetch the work beside it issues meanwhile belongs to it. Polls, so
+/// what a slow machine does between two of them does not count.
+#[cfg(not(target_arch = "wasm32"))]
+const SETTLED: usize = 64;
+/// How often a full round is looked at again before it is answered. Each
+/// look waits for a turn of the browser's event loop, some milliseconds, so
+/// fewer of them give the work beside the round its time.
+#[cfg(target_arch = "wasm32")]
+const SETTLED: usize = 8;
+
+/// Let everything else run once before the round is looked at again.
+///
+/// In a browser a block arrives on the event loop, which does not turn
+/// while a task only yields: a round that did would wait for ever for the
+/// fetches beside it.
+async fn look_away() {
+    #[cfg(not(target_arch = "wasm32"))]
+    yield_once().await;
+    #[cfg(target_arch = "wasm32")]
+    sleep(Duration::ZERO).await;
+}
+
+/// One fetch of a round, taken out of it when it is dropped unanswered.
+struct InRound<'a> {
+    rounds: &'a Mutex<Rounds>,
+    round: u64,
+    fetch: Arc<InTransit>,
+}
+
+impl<'a> InRound<'a> {
+    /// Join the round with a fetch of `digest`: none where rounds are not
+    /// held, or the block came with an earlier one.
+    fn fetching(rounds: &'a Mutex<Rounds>, digest: &Blake3Hash) -> Option<Self> {
+        let mut state = rounds.lock();
+        if !state.held || state.arrived.contains(digest) {
+            return None;
+        }
+        state.wanted.push(digest.clone());
+        Some(Self::join(rounds, state))
+    }
+
+    /// Join the round with a read of `digest` from the local store, where
+    /// the block is one the round brings.
+    fn reading(rounds: &'a Mutex<Rounds>, digest: &Blake3Hash) -> Option<Self> {
+        let state = rounds.lock();
+        (state.held && state.wanted.contains(digest)).then(|| Self::join(rounds, state))
+    }
+
+    fn join(rounds: &'a Mutex<Rounds>, mut state: MutexGuard<'a, Rounds>) -> Self {
+        let fetch = Arc::new(InTransit::default());
+        state.open.push(fetch.clone());
+        let round = state.answered;
+        drop(state);
+        Self {
+            rounds,
+            round,
+            fetch,
+        }
+    }
+
+    /// Run the fetch, and give its answer once every fetch of the round
+    /// has arrived and no other joins it.
+    async fn answered<T>(self, answer: impl Future<Output = T>) -> T {
+        let mut answer = pin!(answer);
+        let output = poll_fn(|context| {
+            self.fetch.woken.store(false, Ordering::SeqCst);
+            let arrival = Waker::from(Arc::new(Arrival {
+                fetch: self.fetch.clone(),
+                reader: context.waker().clone(),
+            }));
+            answer.as_mut().poll(&mut Context::from_waker(&arrival))
+        })
+        .await;
+        self.fetch.taken.store(true, Ordering::SeqCst);
+        self.closed().await;
+        output
+    }
+
+    async fn closed(&self) {
+        let (mut settled, mut joined) = (0, 0);
+        loop {
+            {
+                let mut state = self.rounds.lock();
+                if state.answered != self.round {
+                    return;
+                }
+                if state.full() && state.open.len() == joined {
+                    settled += 1;
+                } else {
+                    (settled, joined) = (0, state.open.len());
+                }
+                if settled == SETTLED {
+                    state.answer();
+                    return;
+                }
+            }
+            look_away().await;
+        }
+    }
+}
+
+impl Drop for InRound<'_> {
+    fn drop(&mut self) {
+        let mut state = self.rounds.lock();
+        if state.answered == self.round {
+            state.open.retain(|fetch| !Arc::ptr_eq(fetch, &self.fetch));
+        }
+    }
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -477,6 +668,10 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            gate: Arc::default(),
+            fetched: Arc::new(Mutex::new(Vec::new())),
+            rounds: Arc::new(Mutex::new(Rounds::default())),
+            on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -530,6 +725,35 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn fetch_chain(&self) -> u64 {
+        self.forks.lock().longest_chain
+    }
+
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is answered, in
+    /// `order`. Returns how many blocks each round fetched, one asked for
+    /// twice counted once.
+    ///
+    /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
+    /// reads as two because chance answered one of them first. What a
+    /// program asks for may still depend on the order of the answers, so a
+    /// test asks in each ([`Order::ALL`]).
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
+    }
+
+    /// Take no hint of what to fetch ahead: what is fetched is what is
+    /// read, the same on every run.
+    pub fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -546,8 +770,47 @@ impl<P> Counting<P> {
         self.count("archive::Get")
     }
 
-    /// Clear the tally and the observed concurrency.
+    /// The blocks fetched from a remote, each once, in the order they
+    /// arrived: tree nodes and spilled values alike, so a test can say what
+    /// was fetched and not only how much. Several reads that asked for one
+    /// block while it was on its way were answered by one fetch, and a
+    /// block is here once however many asked.
+    pub fn fetched(&self) -> Vec<Arc<Vec<u8>>> {
+        self.fetched.lock().clone()
+    }
+
+    /// How many blocks were [`fetched`](Self::fetched), and their bytes.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let fetched = self.fetched.lock();
+        let bytes: usize = fetched.iter().map(|block| block.len()).sum();
+        (fetched.len() as u64, bytes as u64)
+    }
+
+    /// Answer remote fetches a round at a time from now: a fetch waits
+    /// until every one in flight with it has arrived and the work beside
+    /// them issues no more, as over a link on which every request takes
+    /// equally long. [`round_trips`](Self::round_trips) then counts the
+    /// round trips something waits for, whatever the machine is doing.
+    pub fn in_rounds(self) -> Self {
+        self.rounds.lock().held = true;
+        self
+    }
+
+    /// The rounds of remote fetches answered, for an env made
+    /// [`in_rounds`](Self::in_rounds).
+    pub fn round_trips(&self) -> u64 {
+        self.rounds.lock().answered
+    }
+
+    /// Clear the tally, the observed concurrency, the fetched blocks and
+    /// the rounds. No fetch may be in flight.
     pub fn reset(&self) {
+        {
+            let mut rounds = self.rounds.lock();
+            rounds.answer();
+            rounds.answered = 0;
+        }
+        self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
@@ -599,6 +862,8 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
+        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
+            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))
@@ -612,10 +877,14 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone());
 
         // What costs a round trip, and what does not.
         //
@@ -634,11 +903,14 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -649,15 +921,55 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
-        let output = self.inner.execute(input).await;
-        gauge.lock().current -= 1;
-
+        let running = self.gate.begin(fetched).await;
+        let requested = &input as &dyn Any;
+        let read = requested
+            .downcast_ref::<Capability<Get>>()
+            .map(|request| Get::of(request).digest.clone());
+        let round = requested
+            .downcast_ref::<crate::HydrationRequest>()
+            .and_then(|request| InRound::fetching(&self.rounds, &request.digest));
+        // A block is noted as it arrives, not as its reader goes on after
+        // the round: the reader may be gone by then, and the block has been
+        // fetched and may have been read all the same.
+        let answer = async {
+            let output = self.inner.execute(input).await;
+            if name == type_name::<crate::Hydrate>()
+                && let Some(Ok(Some(block))) =
+                    (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+            {
+                let mut fetched = self.fetched.lock();
+                if !fetched.iter().any(|held| held == block) {
+                    fetched.push(block.clone());
+                }
+            }
+            output
+        };
+        let output = match round {
+            Some(round) => round.answered(answer).await,
+            None => answer.await,
+        };
+        drop(running);
+        let found = matches!(
+            (&output as &dyn Any).downcast_ref::<<Get as Command>::Output>(),
+            Some(Ok(Some(_)))
+        );
+        if found
+            && let Some(round) = read.and_then(|digest| InRound::reading(&self.rounds, &digest))
+        {
+            round.answered(ready(())).await;
+        }
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
         output
     }
 }
@@ -844,6 +1156,166 @@ where
     }
 }
 
+/// How a [`Failing`] env answers the read of the tree node it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The store fails to answer, however the read is asked: a backend
+    /// that could not be read.
+    Fails,
+    /// The store answers bytes that are not the block, however the read
+    /// is asked: this replica holds the block and it does not verify.
+    Corrupt,
+    /// No store holds the block: the local archive and the remote both
+    /// answer that they do not have it.
+    Absent,
+    /// The local archive does not hold the block and the remote does not
+    /// answer.
+    Away,
+    /// The local archive does not hold the block and the remote answers
+    /// bytes that are not it.
+    Tampered,
+}
+
+/// A [`Provider`] wrapper whose storage does not read some tree nodes:
+/// forwards every effect to the env it wraps, except a read of a node a
+/// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
+/// answered as its [`Fault`] says.
+///
+/// This is how a test tells a store that failed, or that holds bytes
+/// that do not verify, from a block that is not held: the first two must
+/// fail the operation that read it, where the last is a claim passed
+/// over.
+///
+/// Clones share the nodes, the count and the record of what was asked.
+pub struct Failing<P> {
+    inner: P,
+    nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
+    failed: Arc<AtomicU64>,
+    asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+}
+
+impl<P: fmt::Debug> fmt::Debug for Failing<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failing")
+            .field("inner", &self.inner)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P: Clone> Clone for Failing<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            nodes: Arc::clone(&self.nodes),
+            failed: Arc::clone(&self.failed),
+            asked: Arc::clone(&self.asked),
+        }
+    }
+}
+
+impl<P> Failing<P> {
+    /// Wrap `inner`, failing nothing: every read is answered as the
+    /// wrapped env answers it.
+    pub fn new(inner: P) -> Self {
+        Self {
+            inner,
+            nodes: Arc::new(Mutex::new(HashMap::new())),
+            failed: Arc::new(AtomicU64::new(0)),
+            asked: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    /// The env this one wraps.
+    pub fn inner(&self) -> &P {
+        &self.inner
+    }
+
+    /// Fail every read of the tree node `node` from now.
+    pub fn fail(&self, node: Blake3Hash) {
+        self.fault(node, Fault::Fails);
+    }
+
+    /// Answer every read of the tree node `node` as `fault` says from
+    /// now, beside the nodes named before.
+    pub fn fault(&self, node: Blake3Hash, fault: Fault) {
+        self.nodes.lock().insert(node, fault);
+    }
+
+    /// Answer every read again.
+    pub fn heal(&self) {
+        self.nodes.lock().clear();
+    }
+
+    /// Every tree node a read has asked for, answered as a fault says
+    /// or not: how a test learns which blocks a path reads.
+    pub fn asked(&self) -> HashSet<Blake3Hash> {
+        self.asked.lock().clone()
+    }
+
+    /// How many reads have been answered as the fault says.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.inner.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.inner.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.inner.held_or(key, make)
+    }
+}
+
+impl<C, P> Provider<C> for Failing<P>
+where
+    C: Command + 'static,
+    C::Input: ConditionalSend + 'static,
+    C::Output: ConditionalSend + 'static,
+    P: Provider<C> + ConditionalSync,
+{
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<nodes::Read<CorpusNode>>()
+            .and_then(|read| {
+                self.asked.lock().insert(read.name.clone());
+                self.nodes
+                    .lock()
+                    .get(&read.name)
+                    .map(|fault| (*fault, read.local))
+            });
+        if let Some((fault, local)) = hit {
+            use dialog_storage::DialogStorageError;
+            let storage = |error| Err(DialogSearchTreeError::Storage(error));
+            let unverified = || {
+                DialogStorageError::Verification(
+                    "Retrieved bytes did not match the provided hash".into(),
+                )
+            };
+            let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
+                (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
+                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => storage(DialogStorageError::Storage(
+                    "the remote did not answer".into(),
+                )),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        self.inner.execute(input)
+    }
+}
+
 /// The tree nodes of `subject`'s index that `roots` reach, by digest: each
 /// root, and every node an index node among them links to, down to the
 /// leaves. A root the archive does not hold is counted and not descended.
@@ -925,12 +1397,16 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// Land `changes` on `branch` as facts that arrive from elsewhere, a
 /// replica on another release or another implementation: through the
 /// machinery's commit, which neither refuses a rule body that does not
-/// compile here, nor induces, nor settles successions, as a pull lands
-/// what another replica wrote. What a test of foreign or older data
-/// writes with; a transaction refuses a rule body that is no rule here.
-#[cfg(test)]
-pub(crate) async fn arrive<Env>(
-    branch: &Branch,
+/// compile here, nor induces, nor settles successions, nor refuses a
+/// reserved `dialog.` relation (a durable layer's pointer, say), as a
+/// pull lands what another replica wrote. What a test of foreign or
+/// older data writes with; a transaction refuses a rule body that is no
+/// rule here, and a `dialog.` relation an application writes. It grants
+/// nothing a pull from such a peer does not; an embedder must not call
+/// it.
+#[doc(hidden)]
+pub async fn arrive<Env>(
+    branch: &crate::Branch,
     env: &Env,
     changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>
@@ -956,10 +1432,26 @@ where
         + 'static,
 {
     use futures_util::stream::iter;
-    branch
-        .commit(iter(changes.into_instructions()))
-        .perform(env)
-        .await
+    Box::pin(
+        branch
+            .commit(iter(changes.into_instructions()))
+            .machinery()
+            .perform(env),
+    )
+    .await
+}
+
+/// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
+/// program analysis, as the analysis would not see a cycle a peer's rules
+/// close through an edge it does not model. Evaluation still follows
+/// them: a read going round the cycle meets what the analysis missed.
+/// Only `branch` is affected, for as long as it is held, so no other
+/// test's branch is.
+pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().hide(node);
 }
 
 #[cfg(test)]
