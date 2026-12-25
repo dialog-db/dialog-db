@@ -470,6 +470,97 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
+/// What is said of a claim is what the last document said, one said before
+/// again among them, by us or by a peer (#1484). Said again unchanged it makes
+/// no revision, and neither do two descriptions of one claim in one document.
+async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let says = |said: &str| {
+        format!(
+            "(claim (:my/tag text) :app.my/tag) (claim (:my/tags* text) :app.my/tags)
+             (claim (:todo/title text) :app.todo/title {said})"
+        )
+    };
+    let this = stored("(claim (:todo/title text) :app.todo/title)")?.this;
+    desk.submit(
+        "(claim (:meta/description text) :dialog.meta/description) (claim (:my/tag text) :app.my/tag)",
+    )
+    .await?;
+    for (key, relation) in [("description", "meta/description"), ("my/tag", "my/tag")] {
+        let read = format!("(select ({this} :{relation} ?said))");
+        let peers = |said: &str| -> Result<Meta> {
+            Ok(Meta {
+                the: "dialog.meta/description".parse()?,
+                of: this.clone(),
+                is: Value::String(said.into()),
+            })
+        };
+        let said = async |said: &str| -> Result<()> {
+            let text = says(&format!("@{key} \"{said}\""));
+            desk.submit(&text).await?;
+            let revision = desk.branch.revision();
+            let rows = desk.submit(&read).await?;
+            assert!(
+                matches!(rows.as_slice(), [row] if row.contains(&format!("\"{said}\""))),
+                "{key} {said}: {rows:?}"
+            );
+            desk.submit(&text).await?;
+            assert_eq!(desk.branch.revision(), revision, "{key} {said}");
+            Ok(())
+        };
+        for each in ["A.", "C.", "A.", "C."] {
+            said(each).await?;
+        }
+        if key == "description" {
+            for each in ["P.", "Q."] {
+                let fact = peers(each)?;
+                desk.arrive(|changes| fact.assert(changes)).await?;
+            }
+            said("P.").await?;
+        }
+    }
+    let two = format!(
+        "{} (claim (:todo/name text) :app.todo/title @description \"D.\")",
+        says("@description \"B.\"")
+    );
+    desk.submit(&two).await?;
+    let revision = desk.branch.revision();
+    desk.submit(&two).await?;
+    assert_eq!(desk.branch.revision(), revision);
+    // A name has every claim stored of it, so one changed and changed back is
+    // among them still: there is nothing to write, and it reads as before.
+    let claims = |kind: &str| format!("(claim (:todo/size {kind}) :app.todo/size)");
+    for kind in ["text", "natural"] {
+        desk.submit(&claims(kind)).await?;
+    }
+    let read = "(select (?t :todo/size ?x))";
+    let (revision, before) = (desk.branch.revision(), desk.check(read).await?);
+    desk.submit(&claims("text")).await?;
+    assert_eq!(desk.branch.revision(), revision);
+    let after = desk.check(read).await?;
+    assert_eq!(
+        format!("{:?}", after.refusals().collect::<Vec<_>>()),
+        format!("{:?}", before.refusals().collect::<Vec<_>>())
+    );
+    assert_eq!(after.taken().len(), before.taken().len());
+    // Each name given is a name, whichever was given last.
+    for name in ["one", "two", "one"] {
+        desk.submit(&says(&format!("@name :todo/{name}"))).await?;
+    }
+    for name in ["one", "two", "title"] {
+        no_refusal(
+            &desk
+                .check(&format!("(select (?t :todo/{name} ?x))"))
+                .await?,
+        );
+    }
+    Ok(())
+}
+on_both!(
+    says_again_what_was_changed,
+    it_says_again_what_was_changed_on_a_volatile_branch,
+    it_says_again_what_was_changed_on_a_filesystem_branch
+);
+
 /// A retraction may take back what no claim of the name types, so with a
 /// claim a peer wrote beside ours it says which it means, whichever of the
 /// two types the value.

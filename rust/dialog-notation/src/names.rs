@@ -31,7 +31,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
 use dialog_corpus::{Entity, Value};
+use dialog_query::Cardinality;
 use dialog_query::Term;
+use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
@@ -271,6 +273,9 @@ async fn warm<S: Read<E>, E: Reader>(
     .await;
 }
 
+/// What `@description` and the comment above a form say of it.
+const META_DESCRIPTION: &str = "dialog.meta/description";
+
 /// What a document says of claims that the database holds already, so it is
 /// not written again.
 #[derive(Debug, Default)]
@@ -327,27 +332,47 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         let holds = values.iter().any(|fact| fact.is == stored.value);
         holds.then(|| (stored.this.clone(), stored.name.clone()))
     }));
-    let said = checked.steps().iter().filter_map(|step| match step {
-        Step::Relate(said) => {
-            let of = match said.the.as_str() == CLAIM_VALUE {
-                true => claimed::entity(&said.is).ok()?,
-                false => said.of.clone(),
-            };
-            (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
-        }
-        _ => None,
-    });
-    let said = join_all(said.map(|said| async move {
-        let query = AttributeQueryAll::new(
+    let said: Vec<&crate::Meta> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Relate(said) => {
+                let of = match said.the.as_str() == CLAIM_VALUE {
+                    true => claimed::entity(&said.is).ok()?,
+                    false => said.of.clone(),
+                };
+                (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
+            }
+            _ => None,
+        })
+        .collect();
+    let all = &said;
+    let said = join_all(said.iter().map(|&said| async move {
+        // A claim is read by each of its names, and has one description: the
+        // one that is read, and not each that is stored. One that lost to a
+        // later one is written again.
+        let one = said.the.as_str() == META_DESCRIPTION;
+        let query = DynamicAttributeQuery::new(
             Term::from(dialog_query::Relation::from(said.the.clone())),
             Term::from(said.of.clone()),
             Term::var("is"),
             Term::var("cause"),
+            Some(match one {
+                true => Cardinality::One,
+                false => Cardinality::Many,
+            }),
         )
         .with_layer(Term::from(primary.clone()));
         let held = store.read(query, &[], env).await.ok()?.rows;
         held.iter()
-            .any(|fact| fact.is == said.is)
+            .any(|fact| match one {
+                // Where the document says two of one claim, either stands:
+                // to write the other would change them at each evaluation.
+                true => all.iter().any(|other| {
+                    (&other.the, &other.of, &other.is) == (&said.the, &said.of, &fact.is)
+                }),
+                false => fact.is == said.is,
+            })
             .then(|| said.clone())
     }));
     let on = claims
