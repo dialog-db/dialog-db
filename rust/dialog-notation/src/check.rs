@@ -972,7 +972,7 @@ fn unlabeled(
     }
     let definition = Definition::read(tree).ok()?;
     let written = trees.get(origin)?;
-    if definition.kind != Kind::Deduce || !matches!(written.applies(), Some("deduce" | "deduce*")) {
+    if definition.kind != Kind::Deduce || !matches!(written.applies(), Some("deduce")) {
         return None;
     }
     let name = definition.key("name")?.as_label()?.to_string();
@@ -2245,7 +2245,8 @@ mod tests {
         );
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics);
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
+        // A concept declares the relation it derives, beside its claim.
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 7]);
         assert_eq!(checked.step_forms.len(), checked.steps.len());
         assert!(
             checked
@@ -2284,7 +2285,8 @@ mod tests {
         };
         assert!(matches!(refusal.refusal, Some(Error::Unknown(_))));
         assert_eq!(refusal.path.first(), Some(&Segment::Item(6)));
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
+        // A concept declares the relation it derives, beside its claim.
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 7]);
         assert!(!checked.steps.is_empty());
         assert!(checked.step_forms.contains(&7));
         // The steps carry the rule's description, as `check` gives it.

@@ -41,7 +41,7 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 | `(_ :grocery/toggle! {:item ?item})` | `(_ :grocery/toggle {:item ?item} :in :channel)` |
 | `(?item :grocery/done ?done :in :session)` | the layer it names |
 
-So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
+So with no `:in`, a fact is in `:memory`, and a read sees what rules derive too, which is in no layer. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
 An app that never mentions a layer therefore works with the branch alone. A value that some other layer holds does not turn up in its reads by surprise.
 

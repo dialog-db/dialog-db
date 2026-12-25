@@ -294,7 +294,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
 fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     let text = format!(
         "{DEDUCE} @my/tag* :a/b)
-         (deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} @my/unclaimed 1)"
+         (deduce {{:when #{{(?t :todo/title ?x)}} :assert #{{(?t :todo/seen ?x)}}}} @my/unclaimed 1)"
     );
     let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), 1);
