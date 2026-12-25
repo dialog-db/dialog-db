@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A live query over a recursion takes in a change by what the change moves
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
+[#1760](https://github.com/dialog-db/dialog-db/pull/1760), for
 [#1335](https://github.com/dialog-db/dialog-db/issues/1335),
 [#1337](https://github.com/dialog-db/dialog-db/issues/1337) and
 [#1338](https://github.com/dialog-db/dialog-db/issues/1338).
