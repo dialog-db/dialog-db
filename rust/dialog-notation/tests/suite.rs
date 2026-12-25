@@ -88,14 +88,16 @@ mod every_place;
 mod fallback_types;
 #[path = "fired_numbers.rs"]
 mod fired_numbers;
-#[path = "float32_boundaries.rs"]
-mod float32_boundaries;
-#[path = "float32_class.rs"]
-mod float32_class;
-#[path = "float32_members.rs"]
-mod float32_members;
-#[path = "float32_rereview.rs"]
-mod float32_rereview;
+#[path = "float_boundaries.rs"]
+mod float_boundaries;
+#[path = "float_class.rs"]
+mod float_class;
+#[path = "float_joins.rs"]
+mod float_joins;
+#[path = "float_members.rs"]
+mod float_members;
+#[path = "float_rereview.rs"]
+mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
 #[path = "forms.rs"]

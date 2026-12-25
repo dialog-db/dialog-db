@@ -371,13 +371,13 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
 
 /// A write between numbers whose annotations agree, the value's type
 /// contained in the field's, is accepted and runs (`integer64` into
-/// `integer`, `natural` into `integer`, `float32` into `float`,
+/// `integer`, `natural` into `integer`, `float` into `float`,
 /// `natural8` into `natural`). One whose annotations disagree is a
 /// compile error, `Error::Mistyped` naming both (the maintainer,
 /// 2026-12-14: "We share one number band but if two type annotations
 /// disagree that should be a compile error"): `integer` into `integer64`
 /// or `integer8`, of a size the check cannot bound, `integer` into
-/// `float32`, and `integer` into `natural`. Before, every annotation fit
+/// `float`, and `integer` into `natural`. Before, every annotation fit
 /// every other: the first two ran, `7` and `7.0`, and `300` and `-3`
 /// concluded nothing. The rule is not installed, and the data written
 /// beside it, an unrelated fact among it, lands. A retract is checked as
@@ -389,8 +389,8 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         ("integer", "integer64", "7", Err(("integer64", "integer"))),
         ("integer64", "integer", "7", Ok("7")),
         ("natural", "integer", "7", Ok("7")),
-        ("float32", "float", "1.5", Ok("1.5")),
-        ("integer", "float32", "7", Err(("float32", "integer"))),
+        ("float", "float", "1.5", Ok("1.5")),
+        ("integer", "float", "7", Err(("float", "integer"))),
         ("natural8", "natural", "7", Ok("7")),
         ("integer", "integer8", "300", Err(("integer8", "integer"))),
         ("integer", "natural", "-3", Err(("natural", "integer"))),

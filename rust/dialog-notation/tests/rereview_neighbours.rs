@@ -1,5 +1,5 @@
 //! The classes the re-review's probes (`legacy_rereview.rs`) stand for,
-//! beyond each probe's seed: a number written out where a `float32`
+//! beyond each probe's seed: a number written out where a `float`
 //! stands, wherever it is written and however it is read; a number
 //! written out reaching a formula through any variable; a concept's
 //! relation once its rule is retracted; and one variable tied to one
@@ -18,17 +18,17 @@ use session::Notebook;
 const CLAIMS: &str = r#"
 (claim (:src/n natural) :xyz.src/n)
 (claim (:src/i integer) :xyz.src/i)
-(claim (:src/f32 float32) :xyz.src/f32)
+(claim (:src/f2 float) :xyz.src/f2)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/any any) :xyz.dst/any)
-(claim (:x/rec {:a float32 :b text}) :xyz.x/rec)
-(claim (:x/keyed {text float32}) :xyz.x.keyed)
+(claim (:x/rec {:a float :b text}) :xyz.x/rec)
+(claim (:x/keyed {text float}) :xyz.x.keyed)
 (claim (:x/pair {:a any :b any}) :xyz.x/pair)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/f32 {:n float32}) :xyz.app/f32)"#;
+(claim (:app/f2 {:n float}) :xyz.app/f2)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -81,80 +81,74 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// The reads of a `float32` field holding `16777217` and `0.1` written
+/// The reads of a `float` field holding `16777217` and `0.1` written
 /// out, each with what it answers: one row ending so. Every way of
-/// reading agrees that the fields hold the nearest `float32`s,
+/// reading agrees that the fields hold the nearest `float`s,
 /// `16777216.0` and `0.10000000149011612`: a pattern of the number
-/// written in, of its nearest `float32`, or of any number of which it is
-/// the nearest `float32`, and a comparison either way round.
+/// written in, of its nearest `float`, or of any number of which it is
+/// the nearest `float`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
-    ("(select (?p :dst/f32 16777216))", ":dst/f32 16777216)"),
-    ("(select (?p :dst/f32 16777217))", ":dst/f32 16777216.0)"),
-    ("(select (?p :dst/f32 16777216.0))", ":dst/f32 16777216.0)"),
+    ("(select (?p :dst/f2 16777216))", ":dst/f2 16777216)"),
+    ("(select (?p :dst/f2 16777217))", ":dst/f2 16777216.0)"),
+    ("(select (?p :dst/f2 16777216.0))", ":dst/f2 16777216.0)"),
+    ("(select (?p :dst/f2 0.1))", ":dst/f2 0.10000000149011612)"),
     (
-        "(select (?p :dst/f32 0.1))",
-        ":dst/f32 0.10000000149011612)",
+        "(select (?p :dst/f2 ?v) (?v <= 0.1))",
+        ":dst/f2 0.10000000149011612)",
     ),
     (
-        "(select (?p :dst/f32 ?v) (?v <= 0.1))",
-        ":dst/f32 0.10000000149011612)",
+        "(select (?p :dst/f2 ?v) (0.1 >= ?v))",
+        ":dst/f2 0.10000000149011612)",
     ),
     (
-        "(select (?p :dst/f32 ?v) (0.1 >= ?v))",
-        ":dst/f32 0.10000000149011612)",
+        "(select (?p :dst/f2 ?v) (?v = 0.1))",
+        ":dst/f2 0.10000000149011612)",
     ),
+    ("(select (?p :dst/f2 ?v) (?v > 0.1))", ":dst/f2 16777216.0)"),
     (
-        "(select (?p :dst/f32 ?v) (?v = 0.1))",
-        ":dst/f32 0.10000000149011612)",
-    ),
-    (
-        "(select (?p :dst/f32 ?v) (?v > 0.1))",
-        ":dst/f32 16777216.0)",
-    ),
-    (
-        "(select (?p :dst/f32 ?v) (?v >= 16777217))",
-        ":dst/f32 16777216.0)",
+        "(select (?p :dst/f2 ?v) (?v >= 16777217))",
+        ":dst/f2 16777216.0)",
     ),
 ];
 
 /// The nearest-float ruling (the maintainer, 2026-12-15: a literal
 /// flowing into a float type takes the nearest value of that type), for
-/// every way a number written out reaches a `float32` field: a write, a
+/// every way a number written out reaches a `float` field: a write, a
 /// rule's head, an inductive rule's head and a command's post (a
 /// handler's send posts as a command does,
-/// `it_posts_a_handlers_float32_literal_as_its_nearest_float32`). What
-/// is kept is the nearest `float32`, so every read of [`READS`] finds
+/// `it_posts_a_handlers_float_literal_as_its_nearest_float32`). What
+/// is kept is the nearest `float`, so every read of [`READS`] finds
 /// it, and a read of the field reports it.
 #[dialog_common::test]
-async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_however_written()
+async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_however_written()
 -> Result<()> {
     let data = "(assert (e:1 :src/n 1)) (assert (e:2 :src/n 2))";
     for steps in [
-        vec!["(assert (x:1 :dst/f32 16777217)) (assert (x:2 :dst/f32 0.1))"],
+        vec!["(assert (x:1 :dst/f2 16777217)) (assert (x:2 :dst/f2 0.1))"],
         vec![
-            "(deduce (?p :dst/f32 16777217) (?p :src/n 1))",
-            "(deduce (?p :dst/f32 0.1) (?p :src/n 2))",
+            "(deduce (?p :dst/f2 16777217) (?p :src/n 1))",
+            "(deduce (?p :dst/f2 0.1) (?p :src/n 2))",
             data,
         ],
         vec![
             "(induce {:when   #{(?p :src/n 1)}
-                      :assert #{(?p :dst/f32 16777217)}})",
+                      :assert #{(?p :dst/f2 16777217)}})",
             "(induce {:when   #{(?p :src/n 2)}
-                      :assert #{(?p :dst/f32 0.1)}})",
+                      :assert #{(?p :dst/f2 0.1)}})",
             data,
         ],
         vec![
-            "(induce {:when   #{(?i :app/f32! {:n ?n})}
-                      :assert #{(?i :dst/f32 ?n)}})",
-            "(:app/f32! {:n 16777217})",
-            "(:app/f32! {:n 0.1})",
+            "(induce {:when   #{(?i :app/f2! {:n ?n})}
+                      :assert #{(?i :dst/f2 ?n)}})",
+            "(:app/f2! {:n 16777217})",
+            "(:app/f2! {:n 0.1})",
         ],
     ] {
         let mut notebook = notebook(&steps).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
+        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
         let mut values: Vec<&str> = rows
             .iter()
-            .filter_map(|row| row.rsplit_once(":dst/f32 ").map(|(_, value)| value))
+            .filter_map(|row| row.rsplit_once(":dst/f2 ").map(|(_, value)| value))
             .collect();
         values.sort();
         assert_eq!(
@@ -173,28 +167,28 @@ async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_h
     Ok(())
 }
 
-/// A handler's send of a number written out into a `float32` field
-/// posts it, and the post keeps the nearest `float32`, as a command
+/// A handler's send of a number written out into a `float` field
+/// posts it, and the post keeps the nearest `float`, as a command
 /// posted directly does.
 #[dialog_common::test]
-async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<()> {
+async fn it_posts_a_handlers_float_literal_as_its_nearest_float32() -> Result<()> {
     for (literal, kept, nearest) in [
         (
             "16777217",
-            ":dst/f32 16777216.0)",
-            "(select (?p :dst/f32 16777216))",
+            ":dst/f2 16777216.0)",
+            "(select (?p :dst/f2 16777216))",
         ),
         (
             "0.1",
-            ":dst/f32 0.10000000149011612)",
-            "(select (?p :dst/f32 ?v) (?v <= 0.1))",
+            ":dst/f2 0.10000000149011612)",
+            "(select (?p :dst/f2 ?v) (?v <= 0.1))",
         ),
     ] {
         let mut notebook = notebook(&[
-            "(induce {:when   #{(?i :app/f32! {:n ?n})}
-                      :assert #{(?i :dst/f32 ?n)}})",
+            "(induce {:when   #{(?i :app/f2! {:n ?n})}
+                      :assert #{(?i :dst/f2 ?n)}})",
             &format!(
-                "(view/html (?p :app/page [:button {{:onclick (:app/f32! {{:n {literal}}})}} \
+                "(view/html (?p :app/page [:button {{:onclick (:app/f2! {{:n {literal}}})}} \
                  \"go\"]) (?p :app/title ?t))"
             ),
             "(assert (x:1 :app/title \"t\"))",
@@ -216,12 +210,12 @@ async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<
             .text()?;
         let (_, said) = notebook.submit(&sent).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
+        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(kept)),
             "{sent}: {rows:?}"
         );
-        for read in [format!("(select (?p :dst/f32 {literal}))"), nearest.into()] {
+        for read in [format!("(select (?p :dst/f2 {literal}))"), nearest.into()] {
             let (rows, _) = notebook.submit(&read).await?;
             assert_eq!(rows.len(), 1, "{sent} {read}: {rows:?}");
         }
@@ -230,10 +224,10 @@ async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<
 }
 
 /// A member of a record and an entry of a keyed collection typed
-/// `float32` keep a number written out as its nearest `float32`, and a
+/// `float` keep a number written out as its nearest `float`, and a
 /// pattern of the number written in finds it.
 #[dialog_common::test]
-async fn it_keeps_a_float32_member_or_entry_as_its_nearest_float32() -> Result<()> {
+async fn it_keeps_a_float_member_or_entry_as_its_nearest_float32() -> Result<()> {
     let mut notebook =
         notebook(&["(assert (x:1 :x/rec {:a 0.1 :b \"t\"})) (assert (x:1 :x/keyed {\"k\" 0.1}))"])
             .await?;
@@ -252,24 +246,24 @@ async fn it_keeps_a_float32_member_or_entry_as_its_nearest_float32() -> Result<(
     Ok(())
 }
 
-/// A rule's comparison of a `float32` read with a number written out
-/// compares the read with the number's nearest `float32`, in `:when` and
+/// A rule's comparison of a `float` read with a number written out
+/// compares the read with the number's nearest `float`, in `:when` and
 /// under `unless`, so a rule over the value `0.1` written in concludes
 /// what a select of it answers.
 #[dialog_common::test]
-async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -> Result<()> {
-    let data = "(assert (e:1 :src/n 1)) (assert (e:1 :src/f32 0.1))";
+async fn it_compares_a_float_read_with_a_numbers_nearest_float_in_a_rule() -> Result<()> {
+    let data = "(assert (e:1 :src/n 1)) (assert (e:1 :src/f2 0.1))";
     for rule in [
-        "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
-        "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (0.1 >= ?v))",
-        "(deduce (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f32 ?v) (unless (?v > 0.1)))",
+        "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 0.1))",
+        "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (0.1 >= ?v))",
+        "(deduce (?p :dst/n ?x) (?p :src/n ?x) (?p :src/f2 ?v) (unless (?v > 0.1)))",
     ] {
         let mut notebook = notebook(&[rule, data]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
         assert_eq!(rows, ["(e:1 :dst/n 1)"], "{rule}");
     }
     let mut notebook = notebook(&[
-        "(induce {:when   #{(?p :src/f32 ?v)
+        "(induce {:when   #{(?p :src/f2 ?v)
                             (?p :src/n ?x)
                             (?v <= 0.1)}
                   :assert #{(?p :dst/n ?x)}})",
@@ -282,35 +276,35 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
 }
 
 /// A rule is one rule whichever number written out stands for one value
-/// of a `float32`: `16777217` and `16777216.0` in a head, `0.1` and its
-/// nearest `float32` in a comparison, and a constant a concept's equality
+/// of a `float`: `16777217` and `16777216.0` in a head, `0.1` and its
+/// nearest `float` in a comparison, and a constant a concept's equality
 /// ties to a read of the field and one written in the read. A number past
-/// `float32`'s range is still refused at the check.
+/// `float`'s range is still refused at the check.
 #[dialog_common::test]
-fn it_identifies_a_rule_by_the_float32_its_numbers_are() {
+fn it_identifies_a_rule_by_the_float_its_numbers_are() {
     for (one, other) in [
         (
-            "(deduce (?p :dst/f32 16777217) (?p :src/n ?x))",
-            "(deduce (?p :dst/f32 16777216.0) (?p :src/n ?x))",
+            "(deduce (?p :dst/f2 16777217) (?p :src/n ?x))",
+            "(deduce (?p :dst/f2 16777216.0) (?p :src/n ?x))",
         ),
         (
-            "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
-            "(deduce (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.10000000149011612))",
+            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 0.1))",
+            "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 0.10000000149011612))",
         ),
         (
-            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f32 ?k))",
-            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f32 0.10000000149011612))",
+            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f2 ?k))",
+            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f2 0.10000000149011612))",
         ),
     ] {
         assert_eq!(identities(one), identities(other), "{one} and {other}");
     }
     for refused in [
-        "(deduce (?p :dst/f32 1e39) (?p :src/n ?x))",
-        "(assert (x:1 :dst/f32 1e39))",
+        "(deduce (?p :dst/f2 1e39) (?p :src/n ?x))",
+        "(assert (x:1 :dst/f2 1e39))",
     ] {
         let errors = refusals(refused);
         assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e39` is no float32")),
+            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e39` is no float")),
             "{refused}: {errors:?}"
         );
     }

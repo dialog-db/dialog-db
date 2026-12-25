@@ -5988,7 +5988,7 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
 #[dialog_common::test]
 fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
-         (claim (:d/f* float32) :xyz.d/f)
+         (claim (:d/f* float) :xyz.d/f)
          (claim (:o/t text) :xyz.o/t)";
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
         let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
@@ -6002,7 +6002,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
             .ok_or_else(|| anyhow::anyhow!("not refused: {rule}"))?;
         assert!(
             matches!(&found.refusal, Some(Error::Mistyped(mistyped))
-                if mistyped.bound == "float32" && mistyped.declared == "text" && !mistyped.folds),
+                if mistyped.bound == "float" && mistyped.declared == "text" && !mistyped.folds),
             "{rule}: {found:?}"
         );
     }

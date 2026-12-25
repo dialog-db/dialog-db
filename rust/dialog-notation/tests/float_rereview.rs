@@ -1,8 +1,7 @@
 //! The second re-review of the legacy-removal fix round (3b7ee1bec): a
-//! `float32` read compared with a number written out by `!=` and under a
-//! select's `unless`, a number written out reaching a `float32` field
-//! through a variable, and a peer's unrounded float under a `float32`
-//! claim.
+//! `float` read compared with a number written out by `!=` and under a
+//! select's `unless`, a number written out reaching a `float` field
+//! through a variable, and a peer's float under a `float` claim.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -14,8 +13,8 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/f32 float32) :xyz.src/f32)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:src/f2 float) :xyz.src/f2)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:hit/a natural) :xyz.hit/a)
 (claim (:hit/b natural) :xyz.hit/b)
@@ -52,27 +51,27 @@ fn subjects(rows: &[String]) -> Vec<String> {
     subjects
 }
 
-/// `(unless (?v = 0.1))` of a `float32` read compares the read with `0.1`'s
-/// nearest `float32` (`view::compared_nearest`), so it answers the subjects
-/// `=` does not, as of the nearest `float32`.
+/// `(unless (?v = 9007199254740993))` of a `float` read compares the read
+/// with the number's nearest float (`view::compared_nearest`), so it answers
+/// the subjects `=` does not.
 #[dialog_common::test]
-async fn it_answers_unequal_of_a_float32_read_as_not_equal() -> Result<()> {
+async fn it_answers_unequal_of_a_float_read_as_not_equal() -> Result<()> {
     let mut notebook = notebook(&[
-        "(assert (x:1 :dst/f32 0.1)) (assert (x:2 :dst/f32 0.5)) (assert (x:3 :dst/f32 16777217))",
+        "(assert (x:1 :dst/f2 0.1)) (assert (x:2 :dst/f2 0.5)) (assert (x:3 :dst/f2 9007199254740993))",
     ])
     .await?;
     for (literal, equal, unequal) in [
         ("0.1", vec!["x:1"], vec!["x:2", "x:3"]),
-        ("16777217", vec!["x:3"], vec!["x:1", "x:2"]),
+        ("9007199254740993", vec!["x:3"], vec!["x:1", "x:2"]),
         ("0.5", vec!["x:2"], vec!["x:1", "x:3"]),
     ] {
         let (rows, _) = notebook
-            .submit(&format!("(select (?p :dst/f32 ?v) (?v = {literal}))"))
+            .submit(&format!("(select (?p :dst/f2 ?v) (?v = {literal}))"))
             .await?;
         assert_eq!(subjects(&rows), equal, "(?v = {literal})");
         let (rows, _) = notebook
             .submit(&format!(
-                "(select (?p :dst/f32 ?v) (unless (?v = {literal})))"
+                "(select (?p :dst/f2 ?v) (unless (?v = {literal})))"
             ))
             .await?;
         assert_eq!(subjects(&rows), unequal, "(unless (?v = {literal}))");
@@ -80,29 +79,27 @@ async fn it_answers_unequal_of_a_float32_read_as_not_equal() -> Result<()> {
     Ok(())
 }
 
-/// A select's comparison under `unless` is not rounded: `(?v = 0.1)`
-/// finds the `0.1` written into a `float32` field, and `(unless (?v =
-/// 0.1))` keeps it too (`phase::ask::lower` rounds the select's own
-/// premises, not those under its `unless`). Required: a comparison under
-/// `unless` compares with the nearest `float32` in a select, as it does
-/// in a rule and a view, and as the changelog says ("in a select, a
-/// rule's `:when` and under `unless`").
+/// A comparison under `unless` compares with the nearest float in a select,
+/// as it does in a rule and a view: 2^53 + 1 written into a `float` field is
+/// kept as 2^53, and equals the number written again.
 #[dialog_common::test]
-async fn it_compares_a_float32_read_under_unless_with_the_nearest_float32() -> Result<()> {
+async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Result<()> {
     let mut notebook = notebook(&[
-        "(assert (x:1 :dst/f32 0.1 :app/title \"a\")) (assert (x:2 :dst/f32 0.5 :app/title \"b\"))",
-        "(deduce (?p :dst/n 1) (?p :dst/f32 ?v) (unless (?v = 0.1)))",
-        "(view/html (?p :app/page [:b \"kept\"]) (?p :dst/f32 ?v) (unless (?v = 0.1)))",
+        "(assert (x:1 :dst/f2 9007199254740993 :app/title \"a\")) \
+         (assert (x:2 :dst/f2 9007199254740996 :app/title \"b\"))",
+        "(deduce (?p :dst/n 1) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(view/html (?p :app/page [:b \"kept\"]) (?p :dst/f2 ?v) \
+         (unless (?v = 9007199254740993)))",
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(select (?p :dst/f32 ?v) (?v = 0.1))")
+        .submit("(select (?p :dst/f2 ?v) (?v = 9007199254740993))")
         .await?;
     assert_eq!(subjects(&rows), ["x:1"]);
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :dst/f32 ?v) (unless (?v = 0.1)))",
-        "(select (?p :dst/f32 ?v) (unless (?v <= 0.1)))",
+        "(select (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(select (?p :dst/f2 ?v) (unless (?v <= 9007199254740993)))",
         "(select (?p :dst/n ?v))",
         "(select (?p :app/page ?v))",
     ] {
@@ -115,42 +112,39 @@ async fn it_compares_a_float32_read_under_unless_with_the_nearest_float32() -> R
     Ok(())
 }
 
-/// A number written out reaching a `float32` field through a variable,
-/// `(?k = 0.1)` or `(?k = 16777217)` sent into the head of a `deduce` or
-/// an inductive rule, is kept as written: `?v` reads its nearest
-/// `float32`, but a pattern of the number written in, which looks up the
-/// nearest `float32` (3b7ee1bec), finds nothing. Required: what is kept
-/// is the nearest `float32`, as when the number is written in the head,
-/// so the pattern finds it.
+/// A number written out reaching a `float` field through a variable,
+/// `(?k = 9007199254740993)` sent into the head of a `deduce` or an
+/// inductive rule, is kept as the nearest float, as when the number is
+/// written in the head, so a pattern of the number finds it.
 #[dialog_common::test]
-async fn it_keeps_a_number_reaching_a_float32_field_through_a_variable_as_its_nearest() -> Result<()>
+async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_nearest() -> Result<()>
 {
     for (rule, literal, kept) in [
         (
-            "(deduce (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
+            "(deduce (?p :dst/f2 ?k) (?p :app/title ?t) (?k = 0.1))",
             "0.1",
-            ":dst/f32 0.10000000149011612)",
+            ":dst/f2 0.1)",
         ),
         (
             "(induce {:when   #{(?p :app/title ?t)
-                                (?k = 0.1)}
-                      :assert #{(?p :dst/f32 ?k)}})",
-            "0.1",
-            ":dst/f32 0.10000000149011612)",
+                                (?k = 9007199254740993)}
+                      :assert #{(?p :dst/f2 ?k)}})",
+            "9007199254740993",
+            ":dst/f2 9007199254740992.0)",
         ),
         (
-            "(deduce (?p :dst/f32 ?j) (?p :app/title ?t) (?k = 16777217) (?j = ?k))",
-            "16777217",
-            ":dst/f32 16777216.0)",
+            "(deduce (?p :dst/f2 ?j) (?p :app/title ?t) (?k = 9007199254740993) (?j = ?k))",
+            "9007199254740993",
+            ":dst/f2 9007199254740992.0)",
         ),
     ] {
         let mut notebook = notebook(&[rule, "(assert (x:1 :app/title \"a\"))"]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
+        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(kept)),
             "{rule}: {rows:?}"
         );
-        let read = format!("(select (?p :dst/f32 {literal}))");
+        let read = format!("(select (?p :dst/f2 {literal}))");
         let (rows, _) = notebook.submit(&read).await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(kept)),
@@ -183,50 +177,40 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
     Ok(())
 }
 
-/// A peer's fact holding the 64-bit `0.1` under an attribute a `float32`
-/// claim reads, as a peer, a wider claim of the attribute or a build
-/// before 3b7ee1bec writes it. Every read through the claim must agree
-/// on it: `?v` reads `0.10000000149011612`, and `(?v <= 0.1)` and `(?v >=
-/// 0.1)` hold of it, but since 3b7ee1bec a pattern of `0.1`, `(?v =
-/// 0.1)`, a rule of either, and `unless` of the pattern no longer find
-/// it (on 7b12b5347 the pattern did). Required: every way of reading
-/// answers it as the `float32` it reads as, and the rest of the branch
-/// answers as before.
+/// A peer's fact holding `0.1` under an attribute a `float` claim reads:
+/// every way of reading through the claim answers it, and the rest of the
+/// branch answers as before.
 #[dialog_common::test]
-async fn it_reads_a_peers_unrounded_float_under_a_float32_claim_one_way() -> Result<()> {
+async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
     let mut notebook = notebook(&[
         "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\"))",
-        "(assert (x:3 :app/title \"c\")) (assert (x:3 :dst/f32 0.5))",
-        "(deduce (?p :hit/a 1) (?p :dst/f32 0.1))",
-        "(deduce (?p :hit/b 1) (?p :dst/f32 ?v) (?v = 0.1))",
+        "(assert (x:3 :app/title \"c\")) (assert (x:3 :dst/f2 0.5))",
+        "(deduce (?p :hit/a 1) (?p :dst/f2 0.1))",
+        "(deduce (?p :hit/b 1) (?p :dst/f2 ?v) (?v = 0.1))",
     ])
     .await?;
     planted(
         &notebook,
-        "xyz.dst/f32",
+        "xyz.dst/f2",
         "x:1",
         dialog_query::Value::Float(0.1),
     )
     .await?;
     let (rows, _) = notebook.submit("(select (?p :app/title ?t))").await?;
     assert_eq!(subjects(&rows), ["x:1", "x:2", "x:3"], "unrelated reads");
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
-    assert_eq!(
-        rows,
-        ["(x:1 :dst/f32 0.10000000149011612)", "(x:3 :dst/f32 0.5)"]
-    );
+    let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
+    assert_eq!(rows, ["(x:1 :dst/f2 0.1)", "(x:3 :dst/f2 0.5)"]);
     let mut wrong = Vec::new();
     for (read, answer) in [
-        ("(select (?p :dst/f32 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f32 0.10000000149011612))", vec!["x:1"]),
-        ("(select (?p :dst/f32 ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f32 ?v) (?v <= 0.1))", vec!["x:1"]),
-        ("(select (?p :dst/f32 ?v) (?v >= 0.1))", vec!["x:1", "x:3"]),
-        ("(select (?p :dst/f32 ?v) (unless (?v = 0.1)))", vec!["x:3"]),
+        ("(select (?p :dst/f2 0.1))", vec!["x:1"]),
+        ("(select (?p :dst/f2 ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(select (?p :dst/f2 ?v) (?v <= 0.1))", vec!["x:1"]),
+        ("(select (?p :dst/f2 ?v) (?v >= 0.1))", vec!["x:1", "x:3"]),
+        ("(select (?p :dst/f2 ?v) (unless (?v = 0.1)))", vec!["x:3"]),
         ("(select (?p :hit/a ?n))", vec!["x:1"]),
         ("(select (?p :hit/b ?n))", vec!["x:1"]),
         (
-            "(select (?p :app/title ?t) (unless (?p :dst/f32 0.1)))",
+            "(select (?p :app/title ?t) (unless (?p :dst/f2 0.1)))",
             vec!["x:2", "x:3"],
         ),
     ] {

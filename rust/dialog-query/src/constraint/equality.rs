@@ -82,8 +82,7 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 
 /// `value` read as a value of `kind`, the type of the variable an
 /// equality carries it into: through its lens where `kind` holds
-/// `value`'s own type (a `float:32` reads a peer's `0.1` as its own
-/// `0.1`), and only as the number it is where `kind` holds another
+/// `value`'s own type (a `natural:8` reads a peer's `300` as nothing), and only as the number it is where `kind` holds another
 /// number type, as a join of a read of one number type with a read of
 /// another matches by exact value (#1078): the float `3.0` is the
 /// integer `3`, the float `3.5` is no integer. `None` for a value
@@ -160,7 +159,7 @@ impl Equality {
     /// declared types are compared as one variable read by both reads
     /// them: through the meet of their types ([`Kind::intersect`]), as a
     /// join of the two reads binds one variable of that type, so a peer's
-    /// `0.1` read as `any` and a `float:32` read of `0.1` are one value
+    /// `2^53 + 1` read as `any` and a `float:` read of it are one value
     /// here as they are one in the join, and `!=`, which is the absence
     /// of this, keeps exactly the rows the join leaves out. A value the
     /// meet does not read is no value of the joined variable, so it equals

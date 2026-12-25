@@ -24,12 +24,12 @@ const READ: [&str; 8] = [
     "integer8",
     "integer32",
     "float",
-    "float32",
+    "float",
 ];
 
 /// What `?n` is written into.
 const WRITTEN: [&str; 6] = [
-    "natural", "natural8", "integer", "integer8", "float", "float32",
+    "natural", "natural8", "integer", "integer8", "float", "float",
 ];
 
 /// A claim of each type for a read and for a write, `c:1`, which holds 3 as
@@ -80,18 +80,18 @@ fn is_written(a: &str, b: &str, into: &str) -> bool {
             "integer32",
         ],
         "integer8" => &["integer8"],
-        "float" => &["float", "float32"],
-        "float32" => &["float32"],
+        "float" => &["float", "float"],
+        "float" => &["float"],
         other => panic!("no {other} is written here"),
     };
     holds.contains(&a) || holds.contains(&b)
 }
 
 /// Whether a rule concludes such a number into `into`: as [`is_written`], but
-/// one read as a `float32` only where `into` holds both, as the engine rounds
-/// what it joins with a `float32` (#1142).
+/// one read as a `float` only where `into` holds both, as the engine rounds
+/// what it joins with a `float` (#1142).
 fn is_concluded(a: &str, b: &str, into: &str) -> bool {
-    match a == "float32" || b == "float32" {
+    match a == "float" || b == "float" {
         true => into == "float" && a.starts_with("float") && b.starts_with("float"),
         false => is_written(a, b, into),
     }
@@ -244,16 +244,16 @@ async fn it_writes_a_number_tied_along_a_chain_to_one_of_another_type() -> Resul
     written_scenario(2).await
 }
 
-/// A `float32` and a number of another type are one where a `float32` holds
+/// A `float` and a number of another type are one where a `float` holds
 /// it, and only that number is written, never the nearest one: `0.1` and
-/// 16777217 match no `float32`. A rule, which would conclude the nearest
+/// 16777217 match no `float`. A rule, which would conclude the nearest
 /// (#1142), is refused where a select and a page are taken.
 #[dialog_common::test]
 async fn it_never_writes_the_nearest_float32() -> Result<()> {
     for (kind, into, facts, one, sent) in [
         (
             "float",
-            "float32",
+            "float",
             "(assert (c:1 :c/a 0.5)) (assert (c:1 :c/g 0.5))
              (assert (c:2 :c/a 0.1)) (assert (c:2 :c/g 0.1))
              (assert (c:3 :c/a 16777217.0)) (assert (c:3 :c/g 16777216.0))",
@@ -271,7 +271,7 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
         // Written into the float it is tied to, a whole number is that float.
         (
             "natural",
-            "float32",
+            "float",
             "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
              (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
             "3.0",
@@ -289,7 +289,7 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float32) :mt.c/g)
+                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float) :mt.c/g)
                  (claim (:o/x {into}) :mt.o/x) (claim (:r/x* {into}) :mt.r/x)
                  (claim (:send/x {{:x {into}}}) :mt.send/x) {facts}"
             ))
@@ -337,7 +337,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(&document()).await?;
     let premises = "(?c :c/float ?n) (?c :c/integer ?b) (?n <= ?b) (?n >= ?b)";
-    let sized = "(?c :c/natural ?n) (?c :c/float32 ?b) (?n <= ?b) (?n >= ?b)";
+    let sized = "(?c :c/natural ?n) (?c :c/float ?b) (?n <= ?b) (?n >= ?b)";
     for (definition, select, row) in [
         (
             String::new(),
@@ -363,7 +363,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(select (?c :ind/k0 ?v))".to_string(),
             "(c:1 :ind/k0 3.0)",
         ),
-        // The way left to a rule where a tie to a `float32` is refused.
+        // The way left to a rule where a tie to a `float` is refused.
         (
             induce("1", "natural", sized),
             "(select (?c :ind/k1 ?v))".to_string(),

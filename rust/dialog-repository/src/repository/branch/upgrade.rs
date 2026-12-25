@@ -188,7 +188,7 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobS
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
-    Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
@@ -600,7 +600,7 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction().restating();
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
-        let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
+        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
@@ -740,11 +740,12 @@ impl UpgradeRules<'_> {
                 continue;
             };
             let identity = rule.identity();
+            let floats = SizedFloats::of_head(bytes);
             if !conclusions
                 .iter()
-                .any(|known| known.this() == rule.conclusion().this())
+                .any(|(known, read)| *read == floats && known.this() == rule.conclusion().this())
             {
-                conclusions.push(rule.conclusion().clone());
+                conclusions.push((rule.conclusion().clone(), floats));
             }
             if identity == stored.of {
                 // Under its identity: rewritten if its body is in an
@@ -863,10 +864,13 @@ impl UpgradeRules<'_> {
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.
-        for concept in conclusions {
+        for (concept, floats) in conclusions {
             let current = concept.this();
-            for earlier in [concept_identity_v0(&concept), concept_identity_v1(&concept)] {
-                if earlier == current {
+            for earlier in [
+                concept_identity_v0(&concept),
+                concept_identity_v1_of(&concept, &floats),
+            ] {
+                if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                     continue;
                 }
                 let marked = branch

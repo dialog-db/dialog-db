@@ -29,17 +29,17 @@ const CLAIMS: &str = r#"
 (claim (:a/n natural) :xyz.a/n)
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/any any) :xyz.a/any)
 (claim (:b/n natural) :xyz.b/n)
 (claim (:b/i integer) :xyz.b/i)
 (claim (:b/f float) :xyz.b/f)
-(claim (:b/f32 float32) :xyz.b/f32)
+(claim (:b/f2 float) :xyz.b/f2)
 (claim (:b/any any) :xyz.b/any)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/i integer) :xyz.r/i)
 (claim (:r/f float) :xyz.r/f)
-(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/f2 float) :xyz.r/f2)
 (claim (:r/any any) :xyz.r/any)
 (claim (:dst/any any) :xyz.dst/any)"#;
 
@@ -362,7 +362,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
 }
 
 /// A notebook holding a peer's unrounded `0.1` read as `any` beside a
-/// `float32` `0.1` (x:1), the `float32` nearest of `0.1` read as `any`
+/// `float` `0.1` (x:1), the `float` nearest of `0.1` read as `any`
 /// beside the same (x:2), and `0.1` read through `:b/f` of both.
 async fn two_reads() -> Result<Notebook> {
     let notebook = notebook().await?;
@@ -370,13 +370,13 @@ async fn two_reads() -> Result<Notebook> {
         &notebook,
         &[
             ("xyz.a/any".into(), "x:1".into(), Value::Float(0.1)),
-            ("xyz.a/f32".into(), "x:1".into(), Value::Float(0.1)),
+            ("xyz.a/f2".into(), "x:1".into(), Value::Float(0.1)),
             (
                 "xyz.a/any".into(),
                 "x:2".into(),
                 Value::Float(f64::from(0.1f32)),
             ),
-            ("xyz.a/f32".into(), "x:2".into(), Value::Float(0.1)),
+            ("xyz.a/f2".into(), "x:2".into(), Value::Float(0.1)),
             ("xyz.b/f".into(), "x:1".into(), Value::Float(0.1)),
             ("xyz.b/f".into(), "x:2".into(), Value::Float(0.1)),
             ("xyz.b/n".into(), "x:1".into(), Value::UnsignedInt(0)),
@@ -390,17 +390,17 @@ async fn two_reads() -> Result<Notebook> {
 /// What re-review 4's third probe asks past the rows the narrowing
 /// refuses: the join of two reads of other types answers both rows in
 /// either order, and `(?x = 0.1)` answers as the comparisons do. The
-/// read of no declared type is a hole the `float32` read fills (#1071),
-/// so `0.1` is the `float32` nearest it in both reads; it was refused as
+/// read of no declared type is a hole the `float` read fills (#1071),
+/// so `0.1` is the `float` nearest it in both reads; it was refused as
 /// `Unsupported` before.
 #[dialog_common::test]
 async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     let mut notebook = two_reads().await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
-        "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
-        "(select (?p :a/any ?x) (?p :a/f32 ?x) (?y = 0.1) (?x = ?y))",
+        "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
+        "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
+        "(select (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
     ] {
         let refused = refusals(read);
         if !refused.is_empty() {
@@ -409,37 +409,37 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     }
     for (read, expected) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
             vec!["x:1", "x:2"],
         ),
         (
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
             vec!["x:1", "x:2"],
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?y = 0.1) (?x = ?y))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
             vec!["x:1", "x:2"],
         ),
-        ("(select (?p :a/any ?x) (?p :a/f32 ?x))", vec!["x:1", "x:2"]),
-        ("(select (?p :a/f32 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
+        ("(select (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1", "x:2"]),
+        ("(select (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x <= 0.1) (?x >= 0.1))",
-            vec!["x:1", "x:2"],
-        ),
-        (
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1", "x:2"],
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (unless (?x = 0.1)))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            vec!["x:1", "x:2"],
+        ),
+        (
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
             vec![],
         ),
         (
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
             vec![],
         ),
         ("(select (?p :a/any 0.1))", vec!["x:1"]),
-        ("(select (?p :a/f32 0.1))", vec!["x:1", "x:2"]),
+        ("(select (?p :a/f2 0.1))", vec!["x:1", "x:2"]),
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = expected.into_iter().map(String::from).collect();
@@ -449,12 +449,12 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     }
     let concluded = answer(
         &mut notebook,
-        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f32 ?x))",
+        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
     )
     .await;
     let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;
     if concluded.is_err() || rows.as_ref().map(BTreeSet::len) != Ok(2) {
-        wrong.push(format!("any and float32 into any: {concluded:?} {rows:?}"));
+        wrong.push(format!("any and float into any: {concluded:?} {rows:?}"));
     }
     assert!(
         wrong.is_empty(),
@@ -474,34 +474,34 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
 async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly() -> Result<()> {
     let mut notebook = two_reads().await?;
     let (_, said) = notebook
-        .submitted("(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))")
+        .submitted("(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
-        .submitted("(concept (?p :c/j {:x ?x}) (?p :a/f32 ?x) (?p :a/any ?x))")
+        .submitted("(concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();
     for (one, other) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/f ?x))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/f ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/f ?z) (?x = ?z))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) (?x = ?z))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
         ),
         ("(select (?p :c/k {:x 0.1}))", "(select (?p :c/j {:x 0.1}))"),
         (
@@ -527,8 +527,8 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     Ok(())
 }
 
-/// Re-review 4's `(select (?p :a/f32 _) (unless (?p :a/f32 0)))`, which
-/// #1049 refuses for its `_`, asked with a variable: a `float32` read of
+/// Re-review 4's `(select (?p :a/f2 _) (unless (?p :a/f2 0)))`, which
+/// #1049 refuses for its `_`, asked with a variable: a `float` read of
 /// a peer's `-1e-50` is zero, so `unless` of `0` leaves it out.
 #[dialog_common::test]
 async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
@@ -536,17 +536,17 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
     planted(
         &notebook,
         &[
-            ("xyz.a/f32".into(), "x:1".into(), Value::Float(-1e-50)),
-            ("xyz.a/f32".into(), "x:2".into(), Value::Float(0.5)),
+            ("xyz.a/f2".into(), "x:1".into(), Value::Float(-1e-50)),
+            ("xyz.a/f2".into(), "x:2".into(), Value::Float(0.5)),
         ],
     )
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :a/f32 ?v) (unless (?p :a/f32 0)))",
-        "(select (?p :a/f32 ?v) (unless (?p :a/f32 0.0)))",
-        "(select (?p :a/f32 ?v) (unless (?p :a/f32 -0.0)))",
-        "(select (?p :a/f32 ?v) (unless (?v = 0)))",
+        "(select (?p :a/f2 ?v) (unless (?p :a/f2 0)))",
+        "(select (?p :a/f2 ?v) (unless (?p :a/f2 0.0)))",
+        "(select (?p :a/f2 ?v) (unless (?p :a/f2 -0.0)))",
+        "(select (?p :a/f2 ?v) (unless (?v = 0)))",
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = ["x:2".to_string()].into();
@@ -555,7 +555,7 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
         }
     }
     // #1049 itself: `_` as a select's value.
-    let blank = answer(&mut notebook, "(select (?p :a/f32 _))").await;
+    let blank = answer(&mut notebook, "(select (?p :a/f2 _))").await;
     println!("#1049: {blank:?}");
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
@@ -564,7 +564,7 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
 /// The smallest cases of an infix result compared through the type of
 /// the claim that reads the variable it is written equal to, where the
 /// same formula by the engine's name compares the number made. Each
-/// expects x:1 alone. `3 + 2` is not a `float32` read of `7` beside a
+/// expects x:1 alone. `3 + 2` is not a `float` read of `7` beside a
 /// row whose `7 + 0` is (right at 7d32a1457, wrong at 62ce3f3f6: x:2 is
 /// answered only while x:1 is stored); `3 * 0` is not an `any` holding
 /// `0.6`, and `3 / 2` is not a natural `1` (wrong at both).
@@ -577,12 +577,12 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
             vec![
                 ("xyz.a/n", "x:1", n(7)),
                 ("xyz.b/n", "x:1", n(0)),
-                ("xyz.r/f32", "x:1", n(7)),
+                ("xyz.r/f2", "x:1", n(7)),
                 ("xyz.a/n", "x:2", n(3)),
                 ("xyz.b/n", "x:2", n(2)),
-                ("xyz.r/f32", "x:2", n(7)),
+                ("xyz.r/f2", "x:2", n(7)),
             ],
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f32 ?r) ({:of ?x :with ?y} math/sum ?r))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math/sum ?r))",
         ),
         (
             vec![
@@ -613,7 +613,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
         planted(&notebook, &facts).await?;
         // Each is a mix of number types, refused at the check (the
         // maintainer, 2026-12-16, "Approve narrowing"): naturals into a
-        // `float32`, `any` reads, and a quotient, a float, into a natural.
+        // `float`, `any` reads, and a quotient, a float, into a natural.
         let found = answer(&mut notebook, read).await;
         if !matches!(refusals(read).as_slice(), [Error::Unsupported(_)]) || found.is_ok() {
             wrong.push(format!("{read}: {found:?}"));
