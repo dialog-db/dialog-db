@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A credential store keeps every key when threads open it at once
+
+For [#1677](https://github.com/dialog-db/dialog-db/issues/1677).
+
+Two threads that opened the keys of one directory for the first time at the
+same moment each opened a space for them, and the second took the place of the
+first. In memory that space was empty, so a key the first had just kept was
+gone, and the next open of its name made another key.
+
+What this changes for you:
+
+- Every thread goes on with the first space kept for a directory. A
+  `CredentialStore` on disk or in the browser answers as before.
+- `Pool` has a new method, `get_or_insert`.
+
+Why: a peer opened twice under one name has to act with one key.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
