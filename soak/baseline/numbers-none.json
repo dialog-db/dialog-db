@@ -26,6 +26,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -49,6 +50,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -66,6 +68,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -83,6 +86,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -106,6 +110,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -123,6 +128,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -140,6 +146,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -163,6 +170,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -180,6 +188,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -197,6 +206,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -220,6 +230,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -237,6 +248,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -254,6 +266,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -277,6 +290,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -294,6 +308,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -311,6 +326,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -334,6 +350,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -351,6 +368,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,

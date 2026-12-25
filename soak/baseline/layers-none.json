@@ -11,7 +11,7 @@
   "facts": 1920,
   "commits": 44,
   "vault_files": 1145,
-  "vault_bytes": 46319287,
+  "vault_bytes": 46319595,
   "seed": 6840353898566254593,
   "seeded_root": "5b216491c867f1751e1e18911a4aaadcf1620bf64567a61c557aaa90419ccef4",
   "phases": [
@@ -26,6 +26,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -49,6 +50,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -66,6 +68,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -83,6 +86,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -100,6 +104,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -117,6 +122,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -140,6 +146,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -157,6 +164,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -174,6 +182,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -191,6 +200,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -199,15 +209,16 @@
     },
     {
       "name": "stored-1",
-      "virtual_ms": 16,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 16,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 16,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -224,13 +235,14 @@
       "name": "stored-1#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -241,13 +253,14 @@
       "name": "stored-1#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -258,13 +271,14 @@
       "name": "stored-1#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -275,13 +289,14 @@
       "name": "stored-1#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -299,6 +314,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -322,6 +338,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -339,6 +356,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -356,6 +374,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -373,6 +392,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -381,15 +401,16 @@
     },
     {
       "name": "derived-1",
-      "virtual_ms": 28,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 28,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 28,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -406,13 +427,14 @@
       "name": "derived-1#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -423,13 +445,14 @@
       "name": "derived-1#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -440,13 +463,14 @@
       "name": "derived-1#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -457,13 +481,14 @@
       "name": "derived-1#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -472,15 +497,16 @@
     },
     {
       "name": "derived-1-ahead",
-      "virtual_ms": 20,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 20,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 40,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -497,13 +523,14 @@
       "name": "derived-1-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 5,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -514,13 +541,14 @@
       "name": "derived-1-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 5,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -531,13 +559,14 @@
       "name": "derived-1-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 5,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -548,13 +577,14 @@
       "name": "derived-1-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 5,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -563,15 +593,16 @@
     },
     {
       "name": "chained-1",
-      "virtual_ms": 36,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 36,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 36,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -588,13 +619,14 @@
       "name": "chained-1#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -605,13 +637,14 @@
       "name": "chained-1#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -622,13 +655,14 @@
       "name": "chained-1#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -639,13 +673,14 @@
       "name": "chained-1#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -654,15 +689,16 @@
     },
     {
       "name": "chained-1-ahead",
-      "virtual_ms": 28,
+      "virtual_ms": 20,
       "rounds": 0.0,
-      "round_trips": 28,
+      "round_trips": 20,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 48,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -679,13 +715,14 @@
       "name": "chained-1-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -696,13 +733,14 @@
       "name": "chained-1-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -713,13 +751,14 @@
       "name": "chained-1-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -730,13 +769,14 @@
       "name": "chained-1-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -745,15 +785,16 @@
     },
     {
       "name": "fact-1",
-      "virtual_ms": 28,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 28,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 28,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -770,13 +811,14 @@
       "name": "fact-1#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -787,13 +829,14 @@
       "name": "fact-1#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -804,13 +847,14 @@
       "name": "fact-1#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -821,13 +865,14 @@
       "name": "fact-1#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -836,15 +881,16 @@
     },
     {
       "name": "fact-1-ahead",
-      "virtual_ms": 28,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 28,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 28,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -861,13 +907,14 @@
       "name": "fact-1-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -878,13 +925,14 @@
       "name": "fact-1-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -895,13 +943,14 @@
       "name": "fact-1-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -912,13 +961,14 @@
       "name": "fact-1-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -932,20 +982,21 @@
       "round_trips": 20,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 20,
+      "unique_blocks": 28,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            20,
-            1792072
+            28,
+            2468808
           ]
         ],
-        "requests": 20,
-        "bytes": 1792072
+        "requests": 28,
+        "bytes": 2468808
       }
     },
     {
@@ -959,6 +1010,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -976,6 +1028,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -993,6 +1046,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1010,6 +1064,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1023,20 +1078,21 @@
       "round_trips": 20,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 20,
+      "unique_blocks": 28,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            20,
-            1792072
+            28,
+            2468808
           ]
         ],
-        "requests": 20,
-        "bytes": 1792072
+        "requests": 28,
+        "bytes": 2468808
       }
     },
     {
@@ -1050,6 +1106,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1067,6 +1124,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1084,6 +1142,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1101,6 +1160,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1109,21 +1169,22 @@
     },
     {
       "name": "sync-1",
-      "virtual_ms": 54,
+      "virtual_ms": 50,
       "rounds": 0.0,
-      "round_trips": 54,
+      "round_trips": 50,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 97,
-      "duplicate_requests": 4,
-      "duplicate_bytes": 34848,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            101,
-            4208180
+            97,
+            4173332
           ],
           [
             "archive.put",
@@ -1133,29 +1194,30 @@
           [
             "memory.resolve",
             8,
-            2392
+            2480
           ],
           [
             "memory.publish",
             4,
-            1200
+            1244
           ]
         ],
-        "requests": 176,
-        "bytes": 6852340
+        "requests": 172,
+        "bytes": 6817624
       }
     },
     {
       "name": "sync-1#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1166,13 +1228,14 @@
       "name": "sync-1#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 14,
+      "round_trips": 13,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1183,13 +1246,14 @@
       "name": "sync-1#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1200,13 +1264,14 @@
       "name": "sync-1#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 14,
+      "round_trips": 13,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1220,16 +1285,17 @@
       "round_trips": 54,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 96,
-      "duplicate_requests": 4,
-      "duplicate_bytes": 57480,
+      "unique_blocks": 100,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
             100,
-            4132424
+            4101696
           ],
           [
             "archive.put",
@@ -1239,16 +1305,16 @@
           [
             "memory.resolve",
             8,
-            2396
+            2484
           ],
           [
             "memory.publish",
             4,
-            1193
+            1237
           ]
         ],
         "requests": 175,
-        "bytes": 6870105
+        "bytes": 6839509
       }
     },
     {
@@ -1262,6 +1328,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1279,6 +1346,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1296,6 +1364,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1313,6 +1382,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1321,15 +1391,16 @@
     },
     {
       "name": "open-3",
-      "virtual_ms": 32,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 32,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1346,13 +1417,14 @@
       "name": "open-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1363,13 +1435,14 @@
       "name": "open-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1380,13 +1453,14 @@
       "name": "open-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1397,13 +1471,14 @@
       "name": "open-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1412,15 +1487,16 @@
     },
     {
       "name": "open-3-ahead",
-      "virtual_ms": 32,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 32,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1437,13 +1513,14 @@
       "name": "open-3-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1454,13 +1531,14 @@
       "name": "open-3-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1471,13 +1549,14 @@
       "name": "open-3-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1488,13 +1567,14 @@
       "name": "open-3-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1503,15 +1583,16 @@
     },
     {
       "name": "stored-3",
-      "virtual_ms": 32,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 32,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 32,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1528,13 +1609,14 @@
       "name": "stored-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1545,13 +1627,14 @@
       "name": "stored-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1562,13 +1645,14 @@
       "name": "stored-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1579,13 +1663,14 @@
       "name": "stored-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 8,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1594,38 +1679,40 @@
     },
     {
       "name": "stored-3-ahead",
-      "virtual_ms": 16,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 16,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 76,
+      "unique_blocks": 44,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 16,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            76,
-            5234528
+            44,
+            3822304
           ]
         ],
-        "requests": 76,
-        "bytes": 5234528
+        "requests": 44,
+        "bytes": 3822304
       }
     },
     {
       "name": "stored-3-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1636,13 +1723,14 @@
       "name": "stored-3-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1653,13 +1741,14 @@
       "name": "stored-3-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1670,13 +1759,14 @@
       "name": "stored-3-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 4,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1685,15 +1775,16 @@
     },
     {
       "name": "derived-3",
-      "virtual_ms": 52,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 52,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 52,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1710,13 +1801,14 @@
       "name": "derived-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1727,13 +1819,14 @@
       "name": "derived-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1744,13 +1837,14 @@
       "name": "derived-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1761,13 +1855,14 @@
       "name": "derived-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1776,15 +1871,16 @@
     },
     {
       "name": "derived-3-ahead",
-      "virtual_ms": 36,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 36,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 96,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1801,13 +1897,14 @@
       "name": "derived-3-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1818,13 +1915,14 @@
       "name": "derived-3-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1835,13 +1933,14 @@
       "name": "derived-3-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1852,13 +1951,14 @@
       "name": "derived-3-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1867,15 +1967,16 @@
     },
     {
       "name": "chained-3",
-      "virtual_ms": 60,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 60,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 60,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1892,13 +1993,14 @@
       "name": "chained-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 15,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1909,13 +2011,14 @@
       "name": "chained-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 15,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1926,13 +2029,14 @@
       "name": "chained-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 15,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1943,13 +2047,14 @@
       "name": "chained-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 15,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -1958,15 +2063,16 @@
     },
     {
       "name": "chained-3-ahead",
-      "virtual_ms": 44,
+      "virtual_ms": 20,
       "rounds": 0.0,
-      "round_trips": 44,
+      "round_trips": 20,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 104,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -1983,13 +2089,14 @@
       "name": "chained-3-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 11,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2000,13 +2107,14 @@
       "name": "chained-3-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 11,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2017,13 +2125,14 @@
       "name": "chained-3-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 11,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2034,13 +2143,14 @@
       "name": "chained-3-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 11,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2049,15 +2159,16 @@
     },
     {
       "name": "fact-3",
-      "virtual_ms": 48,
+      "virtual_ms": 36,
       "rounds": 0.0,
-      "round_trips": 48,
+      "round_trips": 36,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 52,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2074,13 +2185,14 @@
       "name": "fact-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2091,13 +2203,14 @@
       "name": "fact-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2108,13 +2221,14 @@
       "name": "fact-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2125,13 +2239,14 @@
       "name": "fact-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2140,15 +2255,16 @@
     },
     {
       "name": "fact-3-ahead",
-      "virtual_ms": 48,
+      "virtual_ms": 36,
       "rounds": 0.0,
-      "round_trips": 48,
+      "round_trips": 36,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 52,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2165,13 +2281,14 @@
       "name": "fact-3-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2182,13 +2299,14 @@
       "name": "fact-3-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2199,13 +2317,14 @@
       "name": "fact-3-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2216,13 +2335,14 @@
       "name": "fact-3-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 9,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2236,20 +2356,21 @@
       "round_trips": 32,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 36,
+      "unique_blocks": 52,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            36,
-            2864072
+            52,
+            4203368
           ]
         ],
-        "requests": 36,
-        "bytes": 2864072
+        "requests": 52,
+        "bytes": 4203368
       }
     },
     {
@@ -2263,6 +2384,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2280,6 +2402,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2297,6 +2420,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2314,6 +2438,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2327,20 +2452,21 @@
       "round_trips": 32,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 36,
+      "unique_blocks": 52,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            36,
-            2864072
+            52,
+            4203368
           ]
         ],
-        "requests": 36,
-        "bytes": 2864072
+        "requests": 52,
+        "bytes": 4203368
       }
     },
     {
@@ -2354,6 +2480,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2371,6 +2498,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2388,6 +2516,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2405,6 +2534,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2413,21 +2543,22 @@
     },
     {
       "name": "sync-3",
-      "virtual_ms": 54,
+      "virtual_ms": 50,
       "rounds": 0.0,
-      "round_trips": 54,
+      "round_trips": 50,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 97,
-      "duplicate_requests": 4,
-      "duplicate_bytes": 34848,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            101,
-            4213108
+            97,
+            4178260
           ],
           [
             "archive.put",
@@ -2437,29 +2568,30 @@
           [
             "memory.resolve",
             8,
-            2394
+            2482
           ],
           [
             "memory.publish",
             4,
-            1189
+            1233
           ]
         ],
-        "requests": 176,
-        "bytes": 6870475
+        "requests": 172,
+        "bytes": 6835759
       }
     },
     {
       "name": "sync-3#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2470,13 +2602,14 @@
       "name": "sync-3#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 14,
+      "round_trips": 13,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2487,13 +2620,14 @@
       "name": "sync-3#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 13,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2504,13 +2638,14 @@
       "name": "sync-3#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 14,
+      "round_trips": 13,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2524,16 +2659,17 @@
       "round_trips": 54,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 96,
-      "duplicate_requests": 4,
-      "duplicate_bytes": 57480,
+      "unique_blocks": 100,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
             "archive.get",
             100,
-            4136576
+            4105848
           ],
           [
             "archive.put",
@@ -2543,16 +2679,16 @@
           [
             "memory.resolve",
             8,
-            2402
+            2490
           ],
           [
             "memory.publish",
             4,
-            1194
+            1238
           ]
         ],
         "requests": 175,
-        "bytes": 6887504
+        "bytes": 6856908
       }
     },
     {
@@ -2566,6 +2702,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2583,6 +2720,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2600,6 +2738,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2617,6 +2756,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2634,6 +2774,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2657,6 +2798,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2674,6 +2816,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2691,6 +2834,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2708,6 +2852,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2725,6 +2870,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2748,6 +2894,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2765,6 +2912,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2782,6 +2930,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2799,6 +2948,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2816,6 +2966,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2839,6 +2990,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2856,6 +3008,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2873,6 +3026,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2890,6 +3044,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2907,6 +3062,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -2930,6 +3086,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2947,6 +3104,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2964,6 +3122,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2981,6 +3140,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -2998,6 +3158,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3021,6 +3182,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3038,6 +3200,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3055,6 +3218,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3072,6 +3236,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3089,6 +3254,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3112,6 +3278,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3129,6 +3296,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3146,6 +3314,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3163,6 +3332,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3180,6 +3350,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3203,6 +3374,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3220,6 +3392,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3237,6 +3410,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3254,6 +3428,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3271,6 +3446,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3294,6 +3470,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3311,6 +3488,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3328,6 +3506,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3345,6 +3524,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3362,6 +3542,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3385,6 +3566,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3402,6 +3584,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3419,6 +3602,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3436,6 +3620,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3453,6 +3638,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3476,6 +3662,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3493,6 +3680,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3510,6 +3698,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3527,6 +3716,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3544,6 +3734,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3567,6 +3758,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3584,6 +3776,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3601,6 +3794,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3618,6 +3812,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3635,6 +3830,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3658,6 +3854,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3675,6 +3872,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3692,6 +3890,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3709,6 +3908,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3726,6 +3926,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3749,6 +3950,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3766,6 +3968,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3783,6 +3986,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3800,6 +4004,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3817,6 +4022,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3840,6 +4046,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3857,6 +4064,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3874,6 +4082,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3891,6 +4100,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3908,6 +4118,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -3931,6 +4142,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3948,6 +4160,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3965,6 +4178,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3982,6 +4196,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -3999,6 +4214,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4022,6 +4238,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4039,6 +4256,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4056,6 +4274,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4073,6 +4292,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4090,6 +4310,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4113,6 +4334,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4130,6 +4352,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4147,6 +4370,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4164,6 +4388,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4181,6 +4406,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4204,6 +4430,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4221,6 +4448,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4238,6 +4466,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4255,6 +4484,7 @@
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4263,15 +4493,16 @@
     },
     {
       "name": "stored-3-lean",
-      "virtual_ms": 24,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 24,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 24,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4288,13 +4519,14 @@
       "name": "stored-3-lean#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 6,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4305,13 +4537,14 @@
       "name": "stored-3-lean#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 6,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4322,13 +4555,14 @@
       "name": "stored-3-lean#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 6,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4339,13 +4573,14 @@
       "name": "stored-3-lean#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 6,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4354,38 +4589,40 @@
     },
     {
       "name": "stored-3-lean-ahead",
-      "virtual_ms": 12,
+      "virtual_ms": 8,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 8,
       "blob_requests": 0,
       "blob_bytes": 0,
-      "unique_blocks": 64,
+      "unique_blocks": 48,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 16,
       "traffic": {
         "rows": [
           [
             "archive.get",
-            64,
-            4007040
+            48,
+            3131552
           ]
         ],
-        "requests": 64,
-        "bytes": 4007040
+        "requests": 48,
+        "bytes": 3131552
       }
     },
     {
       "name": "stored-3-lean-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 3,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4396,13 +4633,14 @@
       "name": "stored-3-lean-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 3,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4413,13 +4651,14 @@
       "name": "stored-3-lean-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 3,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4430,13 +4669,14 @@
       "name": "stored-3-lean-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 3,
+      "round_trips": 2,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4445,15 +4685,16 @@
     },
     {
       "name": "derived-3-lean",
-      "virtual_ms": 40,
+      "virtual_ms": 16,
       "rounds": 0.0,
-      "round_trips": 40,
+      "round_trips": 16,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 40,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4470,13 +4711,14 @@
       "name": "derived-3-lean#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 10,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4487,13 +4729,14 @@
       "name": "derived-3-lean#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 10,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4504,13 +4747,14 @@
       "name": "derived-3-lean#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 10,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4521,13 +4765,14 @@
       "name": "derived-3-lean#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 10,
+      "round_trips": 4,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4536,15 +4781,16 @@
     },
     {
       "name": "derived-3-lean-ahead",
-      "virtual_ms": 28,
+      "virtual_ms": 12,
       "rounds": 0.0,
-      "round_trips": 28,
+      "round_trips": 12,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 80,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4561,13 +4807,14 @@
       "name": "derived-3-lean-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4578,13 +4825,14 @@
       "name": "derived-3-lean-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4595,13 +4843,14 @@
       "name": "derived-3-lean-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4612,13 +4861,14 @@
       "name": "derived-3-lean-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 7,
+      "round_trips": 3,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4627,15 +4877,16 @@
     },
     {
       "name": "chained-3-lean",
-      "virtual_ms": 48,
+      "virtual_ms": 24,
       "rounds": 0.0,
-      "round_trips": 48,
+      "round_trips": 24,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 48,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4652,13 +4903,14 @@
       "name": "chained-3-lean#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4669,13 +4921,14 @@
       "name": "chained-3-lean#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4686,13 +4939,14 @@
       "name": "chained-3-lean#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4703,13 +4957,14 @@
       "name": "chained-3-lean#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 12,
+      "round_trips": 6,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4718,15 +4973,16 @@
     },
     {
       "name": "chained-3-lean-ahead",
-      "virtual_ms": 36,
+      "virtual_ms": 20,
       "rounds": 0.0,
-      "round_trips": 36,
+      "round_trips": 20,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 88,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [
           [
@@ -4743,13 +4999,14 @@
       "name": "chained-3-lean-ahead#0",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4760,13 +5017,14 @@
       "name": "chained-3-lean-ahead#1",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4777,13 +5035,14 @@
       "name": "chained-3-lean-ahead#2",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
@@ -4794,13 +5053,14 @@
       "name": "chained-3-lean-ahead#3",
       "virtual_ms": 0,
       "rounds": 0.0,
-      "round_trips": 9,
+      "round_trips": 5,
       "blob_requests": 0,
       "blob_bytes": 0,
       "unique_blocks": 0,
       "duplicate_requests": 0,
       "duplicate_bytes": 0,
       "empty_requests": 0,
+      "given_up": 0,
       "traffic": {
         "rows": [],
         "requests": 0,
