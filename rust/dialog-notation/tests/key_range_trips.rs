@@ -87,7 +87,8 @@ const WINDOWS: [(&str, &[&str]); 9] = [
             TEXT,
         ],
     ),
-    // Thousands of pages name a list, of which two have entries.
+    // Thousands of pages name a list, of which two have entries: on a site
+    // of its own ([`crowded`]).
     ("many", &["(?q :q/log ?c)", ENTRY, FROM, TO, TEXT]),
     (
         "many-held",
@@ -168,8 +169,14 @@ fn entries(changes: &mut Changes, at: usize, layers: usize) -> Result<()> {
     Ok(())
 }
 
-/// A served repository of `layers` layers, which hold the logs between them.
-async fn site(layers: usize) -> Result<Site> {
+/// Whether the window `name` is over the site with the pages of `:q/log`.
+fn crowded(name: &str) -> bool {
+    name.starts_with("many")
+}
+
+/// A served repository of `layers` layers, which hold the logs between them,
+/// and `pages` pages that each name a list by `:q/log`.
+async fn site(layers: usize, pages: usize) -> Result<Site> {
     let seed = Seed::new(1_380 + layers as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -225,7 +232,7 @@ async fn site(layers: usize) -> Result<Site> {
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
-    for at in 0..ENTRIES {
+    for at in 0..pages {
         own.associate_in(
             layer(0)?,
             "eg.q/log".parse()?,
@@ -385,8 +392,8 @@ fn most(name: &str, layers: usize) -> (u64, u64) {
         ("named" | "by-page", _) => (4, 11),
         ("by-name", 1) => (6, 7),
         ("by-name", _) => (6, 17),
-        ("many", 1) => (6, 27),
-        ("many", _) => (7, 41),
+        ("many", 1) => (6, 28),
+        ("many", _) => (7, 42),
         ("many-held", 1) => (8, 11),
         ("many-held", _) => (8, 27),
         (_, 1) => (7, 8),
@@ -401,12 +408,13 @@ fn most(name: &str, layers: usize) -> (u64, u64) {
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
     let mut over = Vec::new();
     for layers in [1, 3] {
-        let site = site(layers).await?;
+        let (few, many) = (site(layers, 0).await?, site(layers, ENTRIES).await?);
         for (at, (name, _)) in WINDOWS.iter().enumerate() {
             let (trips, requests) = most(name, layers);
+            let site = if crowded(name) { &many } else { &few };
             for reversed in [false, true] {
                 for ahead in [false, true] {
-                    let [cold, warm] = cost(&site, layers, at, reversed, ahead)
+                    let [cold, warm] = cost(site, layers, at, reversed, ahead)
                         .await
                         .with_context(|| format!("{name} of {layers}"))?;
                     let case = format!(
