@@ -124,6 +124,33 @@ async fn looked_up_in<S: PeerSpace>(
         .collect())
 }
 
+/// The blocks under the root of the tree `layer` stands at that reading its
+/// whole trigger index reads, as a sync does.
+async fn read_whole_in<S: PeerSpace>(
+    replica: &Apart<S>,
+    layer: &Entity,
+) -> Result<BTreeSet<Blake3Hash>> {
+    let env = Failing::new(replica.operator.clone());
+    let revision = replica.stack.pointed(layer).context("a tree")?;
+    let root = Blake3Hash::from(*revision.tree.hash());
+    let durables = replica.stack.durables();
+    let lines = durables.lines(&durables.pinned());
+    let line = lines
+        .iter()
+        .find(|line| line.layer == *layer)
+        .context("a layer of the stack")?;
+    for index in [on_attr(), reads_attr()] {
+        Select::from_view(line.view_at(Some(&revision)), Selector::new().the(index))
+            .perform(&env)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+    }
+    let mut read = BTreeSet::from_iter(env.asked());
+    read.remove(&root);
+    Ok(read)
+}
+
 /// Two replicas, `a` with the rules of `b`'s layers: `a` writes a note,
 /// and `b` writes a note and [`HELD`] rules into each of `layers`, which
 /// `a` takes whole.
@@ -704,7 +731,9 @@ async fn looked_at_when_moved<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<(
     let moved = b.stack.pointed(&notes()).context("a tree")?.tree;
     assert_ne!(moved, theirs);
     // A sync reads the triggers whole, by another index than a commit does.
-    for block in trigger_blocks(&b, &moved).await? {
+    let whole = read_whole_in(&b, &notes()).await?;
+    assert!(!whole.is_empty(), "the triggers are in blocks of their own");
+    for block in whole {
         failing.fault(block, Fault::Absent);
     }
     stack

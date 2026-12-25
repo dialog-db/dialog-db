@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
@@ -368,16 +369,21 @@ async fn trips_over(count: usize) -> Result<Vec<u64>> {
     Ok(took)
 }
 
-/// Layers that each lack a block their merge reads are waited for together:
-/// a sync, the first one or a later one, waits no longer with ten layers than
-/// with three.
+/// Layers that each lack a block their merge reads are waited for together: a
+/// sync takes 3 round trips at first and 2 later, 4 where its blocks part so,
+/// with one layer as with ten. Merged one after another, ten layers took 12 at
+/// the first.
 #[dialog_common::test]
 async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
     let mut took = Vec::new();
     for count in [1, 3, 10] {
         took.push(trips_over(count).await?);
     }
-    panic!("{took:?}");
+    assert!(
+        took.iter().flatten().all(|trips| *trips <= 4),
+        "round trips of each sync over 1, 3 and 10 layers: {took:?}"
+    );
+    Ok(())
 }
 
 /// The two revisions of a merge, each by the root of its tree and its
@@ -561,16 +567,24 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
 
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
+        let published = Arc::new(AtomicBool::new(false));
+        let done = published.clone();
         env.under(Under::NodeRead, at, move |_| {
             Box::pin(async move {
                 write(&racing, noted(["racing".into()]), &writer)
                     .await
                     .expect("the other replica publishes");
+                done.store(true, Ordering::Relaxed);
             })
         });
         let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
         if !env.fired() {
             break;
+        }
+        // A read the sync made ahead and let go of took the write under it
+        // along, before it was published: there is nothing to lose.
+        if !published.load(Ordering::Relaxed) {
+            continue;
         }
         match synced {
             Ok(()) => landed += 1,
