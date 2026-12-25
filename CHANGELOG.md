@@ -377,6 +377,26 @@ What this changes for you:
 Why: what a claim may declare, a read has to be able to name, or the claim
 cannot be read once its name is shared.
 
+### A document's selects are read side by side
+
+[#1713](https://github.com/dialog-db/dialog-db/pull/1713), for [#1682](https://github.com/dialog-db/dialog-db/issues/1682).
+
+The selects of a document were answered one after another, and so were the
+lists of a page that share nothing. On a replica that holds the head and none of
+the tree, each waited for its own blocks alone.
+
+What this changes for you:
+
+- 16 selects wait for as many round trips as the slowest of them alone: 4 where
+  they waited for 17. 200 wait for 7 where they waited for 48. As many blocks
+  are asked for as before, more of them at the same time.
+- At most 64 selects of a document, and at most 16 lists of a page, are read at
+  once.
+- The answers, their order and the failure of a select that cannot be answered
+  are what they were.
+
+Why: none of them depends on another's rows, so nothing was gained by waiting.
+
 ### Breaking: a history says which revisions it has no record of, and a dropped merge leaves its record
 
 For [#1507](https://github.com/dialog-db/dialog-db/issues/1507).
