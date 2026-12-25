@@ -2073,6 +2073,8 @@ Not verified:
 - What cannot be asked of a part is refused where the rule is read: a formula over
   it, one part ordered against another, a pattern of it without a backtick, a
   member of what is no run, and any comparison of a part another rule passed on.
+- Not refused, since each works by the value: `(?xs = [])` of a run, and a part that
+  another rule passed on compared after a backtick or a quote, ``(?p = `(foo 1))``.
 - Left: `(unless (?xs collection/member 1))` is refused as not supported. A rule of
   its own says it by a relation of the form, and `unless` denies that one.
 - Left: a part inside a record or a list a rule concludes, `{:kind 1 :part ?x}`, is

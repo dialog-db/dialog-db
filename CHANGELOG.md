@@ -28,7 +28,7 @@ What this changes for you:
   may stand under `unless`.
 - What cannot be asked of a part is refused by `check` (`Error::Refused`): a
   formula over it, one part ordered against another, a test of a part that
-  another rule passed on, and `(unless (?xs collection/member 1))`.
+  another rule passed on (after a backtick, ``(?p = `(foo 1))``, it is compared), and `(unless (?xs collection/member 1))`.
 - The key `{?k ?v}` takes is the keyword it is written as: `(app/o ?k ?v)` gives
   `(app/o :k 1)` where it gave `(app/o k 1)`.
 - `(?xs collection/member ?x)` over the rest of a call gives its parts.

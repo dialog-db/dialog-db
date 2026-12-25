@@ -3529,6 +3529,8 @@ async fn a_part_is_compared_with_what_a_rule_writes_out() -> Result<()> {
         ("(?x = `1)", "1", is),
         ("(?x = `(foo 1))", "(foo 1)", is),
         ("(?x = `(foo 1))", "(foo 2)", not),
+        ("(?x = '(foo 1))", "(foo 1)", is),
+        ("(?x = '(foo 1))", "(foo 2)", not),
         ("(?x > 1)", "2", is),
         ("(?x > 1)", "1", not),
         ("(?x > 1)", ":k", not),
@@ -3543,7 +3545,18 @@ async fn a_part_is_compared_with_what_a_rule_writes_out() -> Result<()> {
         let form = format!("(app/a {part})");
         comes_to(&BOTH, &[(&rules, &form, expected)]).await?;
     }
-    // By another name for the part.
+    // By another name for the part, and for the constant.
+    let named = "(deduce (?f :syntax/expansion* `(app/not))
+         (?f :syntax/form `(app/a ?x)) (?z = 1) (?y = ?z) (unless (?x = ?y)))
+         (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))";
+    comes_to(
+        &BOTH,
+        &[
+            (named, "(app/a 1)", Ok(&["(app/any)"])),
+            (named, "(app/a 2)", Ok(&["(app/any)", "(app/not)"])),
+        ],
+    )
+    .await?;
     let renamed = "(deduce (?f :syntax/expansion* `(app/is))
          (?f :syntax/form `(app/a ?x)) (?z = 1) (?x = ?z))";
     comes_to(&BOTH, &[(renamed, "(app/a 1)", is)]).await
@@ -3671,6 +3684,73 @@ async fn a_key_a_pattern_takes_is_a_keyword() -> Result<()> {
             (&twice, "(app/a {:k 1} k)", Ok(&["(app/any)"])),
             (&asked, "(app/a 0 {:k 1})", Ok(&["(app/is)"])),
             (&asked, "(app/a 0 {:l 1})", Ok(&["(app/not)"])),
+        ],
+    )
+    .await
+}
+
+/// A run is told from an empty one, and any part is a blank.
+#[dialog_common::test]
+async fn a_run_is_told_from_an_empty_one() -> Result<()> {
+    let empty = told_apart("(app/a [... ?xs])", "(?xs = [])");
+    let named = "(deduce (?f :syntax/expansion* `(app/some))
+         (?f :syntax/form `(app/a [... ?xs])) (?z = []) (unless (?xs = ?z)))
+         (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))";
+    let blank = "(deduce (?f :syntax/expansion* `(app/any))
+         (?f :syntax/form `(app/a ?x)) (?x = _))";
+    comes_to(
+        &BOTH,
+        &[
+            (&empty, "(app/a [])", Ok(&["(app/is)"])),
+            (&empty, "(app/a [1])", Ok(&["(app/not)"])),
+            (named, "(app/a [])", Ok(&["(app/any)"])),
+            (named, "(app/a [1])", Ok(&["(app/any)", "(app/some)"])),
+            (blank, "(app/a 1)", Ok(&["(app/any)"])),
+        ],
+    )
+    .await
+}
+
+/// A part another rule passed on is a tree, and is compared with what
+/// stands after a backtick or a quote.
+#[dialog_common::test]
+async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
+    let rules = |test: &str| {
+        format!(
+            "(claim (:my/part* any) :my.form/part)
+             (deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))
+             (deduce (?f :syntax/expansion* `(app/is))
+               (?f :syntax/form `(app/a _)) (?f :my/part* ?p) {test})
+             (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))"
+        )
+    };
+    for (written, part) in [
+        ("`(foo 1)", "(foo 1)"),
+        ("`[1]", "[1]"),
+        ("`#{1}", "#{1}"),
+        ("`name", "name"),
+        ("'(foo 1)", "(foo 1)"),
+    ] {
+        let rules = rules(&format!("(?p = {written})"));
+        comes_to(
+            &BOTH,
+            &[
+                (
+                    &rules,
+                    &format!("(app/a {part})"),
+                    Ok(&["(app/any)", "(app/is)"]),
+                ),
+                (&rules, "(app/a (foo 2))", Ok(&["(app/any)"])),
+            ],
+        )
+        .await?;
+    }
+    let denied = rules("(unless (?p = '(foo 1)))");
+    comes_to(
+        &BOTH,
+        &[
+            (&denied, "(app/a (foo 1))", Ok(&["(app/any)"])),
+            (&denied, "(app/a (foo 2))", Ok(&["(app/any)", "(app/is)"])),
         ],
     )
     .await
