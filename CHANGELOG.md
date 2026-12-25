@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A read of a ranked field costs less
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+[#1775](https://github.com/dialog-db/dialog-db/pull/1775), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
 
 A read of a field that rules state several cases for, picked by `max`, `min`
 or `top`, hashed each entity again as its table grew, copied it, and moved
