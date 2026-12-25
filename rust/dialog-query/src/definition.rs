@@ -329,7 +329,8 @@ pub enum Shape {
     /// A variable, a blank or a constant.
     Term(Term),
     /// `{:name ?0 ... ?1}`: a map, taken apart by its keys. With no rest it is
-    /// the map of these entries alone.
+    /// the map of these entries alone, but in the read of a fact, which takes
+    /// one that holds more, as it does with `... _`.
     Record {
         /// Its entries. A key is a constant that is no composite.
         entries: Vec<(Value, Shape)>,

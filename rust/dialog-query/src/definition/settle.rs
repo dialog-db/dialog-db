@@ -23,6 +23,11 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
+    for held in when.iter_mut() {
+        if let Premise::Fact(fact) = premise_of(held) {
+            opened(&mut fact.is, false);
+        }
+    }
     untied(when, &mut writes)?;
     let mut written = BTreeSet::new();
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
@@ -227,6 +232,37 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
         constraint.is = turned;
     }
     Ok(())
+}
+
+/// Says `... _` in each record of `shape`, which a fact is read through, that
+/// says no rest: a read takes a record that holds more, where a constant is
+/// the record it is. Whether `shape` is a constant. In a list, `listed`, what
+/// has no variable in it is one, since it is written as the data it is.
+fn opened(shape: &mut Shape, listed: bool) -> bool {
+    // Each is to be opened, so none is left out once one is no constant.
+    let all = |held: &mut dyn Iterator<Item = &mut Shape>, listed| {
+        let mut constant = true;
+        for held in held {
+            constant &= opened(held, listed);
+        }
+        constant
+    };
+    match shape {
+        Shape::Term(term) => matches!(term, Term::Constant(_)),
+        Shape::Optional(held) => {
+            opened(held, listed);
+            false
+        }
+        Shape::Tuple(Items { first, rest }) => all(&mut first.iter_mut(), listed) && rest.is_none(),
+        Shape::List(Items { first, rest }) => all(&mut first.iter_mut(), true) && rest.is_none(),
+        Shape::Record { entries, rest } => {
+            let constant = all(&mut entries.iter_mut().map(|(_, held)| held), listed);
+            if rest.is_none() && !(listed && constant) {
+                *rest = Some(Term::Blank { kind: None });
+            }
+            rest.is_none()
+        }
+    }
 }
 
 /// Makes a composite that has no variable in it a constant: `[1 2]` is

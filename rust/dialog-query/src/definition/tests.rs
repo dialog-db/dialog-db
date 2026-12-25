@@ -1158,7 +1158,6 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     for (parts, constant) in [
         ("[1 :b]", "'[1 :b]"),
         ("[]", "'[]"),
-        ("{:a [1] :b '{:c 2}}", "'{:a [1] :b {:c 2}}"),
         ("`(f [1])", "'(f [1])"),
         ("(option [1])", "(option '[1])"),
     ] {
@@ -1169,6 +1168,11 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
             "{parts}"
         );
     }
+    let equal = |is: &str| {
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({{1}} = {is})");
+        canonical_of(&said, &names(2, 0))
+    };
+    assert_eq!(equal("{:a [1] :b '{:c 2}}"), equal("'{:a [1] :b {:c 2}}"));
     assert_ne!(one("[1 _]"), one("[1 '_]"));
     assert_ne!(one("[1 ... _]"), one("[1]"));
     let input = |input: &str| {
@@ -1178,6 +1182,49 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_ne!(input("{:a 1}"), input("'{:a 1}"));
     assert_eq!(input("{:a [1]}"), input("{:a '[1]}"));
     assert_eq!(input("[1]"), input("'[1]"));
+}
+
+/// A fact is read through a record by the entries it names, and by no more
+/// than those where the record is a constant. So the two are two rules, and
+/// `... _` says what a record with no rest does. Where a record is compared
+/// or written it is all there is.
+#[dialog_common::test]
+fn it_reads_a_record_that_may_hold_more() {
+    let read = |is: &str| canonical_of(&fact("_", ":a/b", "{0}", is), &names(3, 0));
+    for (one, other) in [
+        ("{:k 1}", "{:k 1 ... _}"),
+        ("{:k 1}", "{:k 1 ... {2}}"),
+        ("{}", "{... _}"),
+        ("{:k {:m 1}}", "{:k {:m 1 ... _} ... _}"),
+        ("[{:k 1} 2]", "[{:k 1 ... _} 2]"),
+        ("`(a {:k _})", "`(a {:k _ ... _})"),
+        ("`(a {:k 1} _)", "`(a {:k 1} _)"),
+    ] {
+        assert_eq!(read(one), read(other), "{one}");
+    }
+    for (one, other) in [
+        ("{:k 1}", "'{:k 1}"),
+        ("{}", "'{}"),
+        ("[{:k 1}]", "'[{:k 1}]"),
+        ("{:k {:m 1}}", "{:k '{:m 1}}"),
+        ("`(a {:k _})", "`(a {:k 1})"),
+        ("`(a {:k 1} _)", "`(a {:k 1 ... _} _)"),
+    ] {
+        assert_ne!(read(one), read(other), "{one}");
+    }
+    // The number is put in its place in the record as it is read.
+    let tied = |is: &str| canonical_of(&(fact("_", ":a/b", "{0}", is) + "({1} = 1)"), &names(2, 0));
+    assert_eq!(tied("{:k {1}}"), read("{:k 1}"));
+    assert_eq!(tied("`(a {:k {1}})"), read("`(a {:k 1 ... _})"));
+
+    let equal = |is: &str| {
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({{1}} = {is})");
+        canonical_of(&said, &names(3, 0))
+    };
+    assert_eq!(equal("{:k 1}"), equal("'{:k 1}"));
+    assert_ne!(equal("{:k _}"), equal("{:k _ ... _}"));
+    assert_eq!(ruled("", "{:k 1}"), ruled("", "'{:k 1}"));
+    assert_ne!(ruled("", "{:k ?p}"), ruled("", "{:k ?p ... ?p}"));
 }
 
 /// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.
