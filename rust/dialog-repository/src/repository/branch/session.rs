@@ -4998,9 +4998,6 @@ impl<'a> QueryEnv<'a> {
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut every: Option<Box<ConceptRules>> = None;
             let mut bundle = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
-            for head in builtin_deriving(&concept) {
-                bundle.install(head);
-            }
             // The one source rule every head comes from, if it is one
             // and none of them folds: while nothing is stored under the
             // attribute, that rule re-headed onto the concept is its
@@ -5026,14 +5023,30 @@ impl<'a> QueryEnv<'a> {
             let single = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
                 field.descriptor().clone().plain(),
             ));
-            if let Some(on) = derives_keys(&single).into_iter().next() {
+            let on = derives_keys(&single).into_iter().next();
+            let builtins = on.as_ref().map(builtin_deriving).unwrap_or_default();
+            // A built-in head is found and narrowed by its type as any
+            // other is.
+            let kind = field.content_type();
+            if builtins.iter().any(|head| !head.concludes_for(kind)) {
+                let mut all = ConceptRules::with_plan_cache(&canonical, plan_cache.clone());
+                for head in builtins {
+                    all.install(head.clone());
+                }
+                every = Some(Box::new(all));
+            }
+            for head in builtins {
+                if head.concludes_for(kind) {
+                    bundle.install(head.clone());
+                }
+            }
+            if let Some(on) = on {
                 // A rule reading a keyed collection some rule concludes
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 // Only the keys the body's own reads name are asked.
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
                     let heads = match self.head_for(&rule, &on) {
@@ -5082,7 +5095,7 @@ impl<'a> QueryEnv<'a> {
             }
             // A verdict evaluates nothing, so it asks for no covering rule.
             if self.verdict_on().is_none()
-                && builtin_deriving(&concept).is_empty()
+                && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
                 && let Some(covering) = source
@@ -5122,14 +5135,20 @@ impl<'a> QueryEnv<'a> {
             // Keyed by the relation's own attribute concept, read
             // plainly, which is what a legacy rule concluded.
             let entity = relation_concept(field);
-            let builtins = builtin_deriving(&entity);
-            let mut rules = builtins.clone();
+            let keys = derives_keys(&attribute);
+            let kind = field.content_type();
+            let mut rules: Vec<DeductiveRule> = keys
+                .iter()
+                .flat_map(builtin_deriving)
+                .filter(|head| head.concludes_for(kind))
+                .cloned()
+                .collect();
+            let from_builtin = !rules.is_empty();
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
-            for on in derives_keys(&attribute) {
+            for on in keys {
                 let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
@@ -5160,7 +5179,7 @@ impl<'a> QueryEnv<'a> {
             if !rules.is_empty() {
                 let candidate = match (&sole, field.the().attribute()) {
                     (Some(None), _) | (_, None) => None,
-                    _ if !builtins.is_empty() => None,
+                    _ if from_builtin => None,
                     (current, Some(attribute)) => {
                         let mut found: Option<(DeductiveRule, Vec<dialog_corpus::Relation>)> =
                             current.clone().flatten();
