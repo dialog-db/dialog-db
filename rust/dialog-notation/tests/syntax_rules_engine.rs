@@ -654,29 +654,6 @@ async fn expansions_that_double_at_each_step_are_refused() -> Result<()> {
     Ok(())
 }
 
-/// Two expansions of a form inside another are refused, naming both
-/// rules: one form stands in the place of one.
-#[dialog_common::test]
-async fn two_expansions_of_a_form_inside_another_are_refused() -> Result<()> {
-    let rules = r#"
-(deduce (?f :syntax/expansion* `(?t :todo/done true)) :name :app/done
-  (?f :syntax/form `(app/done ?t)))
-(deduce (?f :syntax/expansion* `(?t :todo/closed true)) :name :app/closed
-  (?f :syntax/form `(app/done ?t)))"#;
-    let error = refusal(
-        rules,
-        "(deduce (?t :todo/hidden true) (?t :todo/title _) (app/done ?t))",
-    )
-    .await?;
-    let Error::Several(form, named, why) = &error else {
-        bail!("{error:?}");
-    };
-    assert_eq!(form, "(app/done ?t)");
-    assert_eq!(named, &["`app/closed`", "`app/done`"]);
-    assert!(why.contains("one form stands in its place"), "{why}");
-    Ok(())
-}
-
 /// A form of a word no rule takes is left for the compiler, which
 /// refuses it as it does today; a form of a word a rule takes that no
 /// rule concludes anything about is refused the same way.
@@ -1388,10 +1365,10 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
 }
 
 /// A premise of an `effect` is expanded once the effect is its core
-/// form, and a form inside what is no core form is left alone. As
-/// today's expander.
+/// form, as today's expander does, and one of a `select` where it stands.
+/// A form inside any other form that is no core form is left alone.
 #[dialog_common::test]
-async fn only_a_core_form_is_looked_into() -> Result<()> {
+async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
     let rules = r#"(deduce (?f :syntax/expansion* `(?t :todo/done false)) :name :app/open
   (?f :syntax/form `(app/open ?t)))"#;
     let today = ["(deduce {:when #{(?f :syntax/form `(app/open ?t))} \
@@ -1409,15 +1386,15 @@ async fn only_a_core_form_is_looked_into() -> Result<()> {
     assert_eq!(assert, ["(?todo :todo/done true)"]);
     assert_eq!(sets(&made)?, todays_sets(&today, form)?);
 
-    for left in [
-        "(select (?t :todo/title ?x) (app/open ?t))",
-        "(retract (effect :todo/toggle! :name :app.todo/flip))",
-    ] {
-        let mut expanded = expanded(rules, &[left]).await?;
-        let expanded = expanded.remove(0)?;
-        assert!(expanded.through.is_empty(), "{left}");
-        assert_eq!(expanded.forms, [tree(left)?], "{left}");
-    }
+    let asked = one(rules, "(select (?t :todo/title ?x) (app/open ?t))").await?;
+    let expected = tree("(select (?t :todo/title ?x) (?t :todo/done false))")?;
+    assert_eq!(asked, expected);
+
+    let left = "(retract (effect :todo/toggle! :name :app.todo/flip))";
+    let mut expanded = expanded(rules, &[left]).await?;
+    let expanded = expanded.remove(0)?;
+    assert!(expanded.through.is_empty(), "{left}");
+    assert_eq!(expanded.forms, [tree(left)?], "{left}");
     Ok(())
 }
 

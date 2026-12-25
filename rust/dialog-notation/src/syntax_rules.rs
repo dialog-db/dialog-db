@@ -57,8 +57,13 @@
 //! - an error refuses the written form, and a warning is said of it;
 //! - a result, a claim, an induction or a deduction, is refused: it is
 //!   what a form written on its own stands for;
-//! - several expansions are refused, naming the rules: one form stands in
-//!   the place of one.
+//! - several expansions of a premise mean either: the form around it is
+//!   compiled once for each, and under `(unless …)`, where none may hold,
+//!   once with all of them denied. Anywhere else, where one form stands
+//!   in the place of one, they are refused, naming the rules.
+//!
+//! A form inside a `select`, its pattern or a premise, is taken the same
+//! way, and a select with a premise that means either is one query.
 //!
 //! The form around a form inside is not asked about again once that
 //! form is expanded, and nothing inside a quote or a backtick is
@@ -205,5 +210,5 @@ mod spelling;
 pub use checked::{check, check_on};
 
 pub use approval::Approvals;
-pub use engine::{Answers, Expanded, Held, Outcome, Rules};
+pub use engine::{Answers, Either, Expanded, Held, Outcome, Rules};
 pub use stored::{Compiled, expand_stored, stored, told};

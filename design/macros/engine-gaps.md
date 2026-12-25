@@ -1528,11 +1528,64 @@ each step, not by the round a chain ended in.
   step after the first split, so a rule that gives two expansions at each
   step is refused after a few rounds. A form that two chains reach is gone on
   from once.
-- **A form inside another** still takes one expansion: several are refused
-  with `Error::Several`. Nothing decided says whether two of them would be
-  two premises that must both hold, two rules, or two parts. So a second
-  rule for a form can still stop a text that writes the form inside another.
-  This is open, and is the maintainer's to decide.
+- **A form inside another** that stands as a premise means either of its
+  expansions, below. Anywhere else it takes one, and several are refused.
+
+### A premise with several expansions means either
+
+Decided by the maintainer, 2026-12-25 (`design-clauses.md`). The premise holds
+where one of its expansions holds, as a concept defined twice does, and
+`(unless …)` of it holds where none does. `tests/syntax_either.rs` asks it of
+facts on a branch.
+
+- A rule with such a premise becomes one rule an expansion, and one rule a
+  choice where it has several such premises. What an expansion goes on to is
+  followed in its own rule. Under `unless` it stays one rule, `(unless A B)`,
+  which denies each.
+- Whether a form stands as a premise is asked of the notation's own rules
+  (`premise` in `engine.rs`): the form is marked, the rule around it is taken to
+  its primitive form, and the mark has to be among the premises there. So a
+  `concept`, an `effect` and a rule written in the primitive form are read alike.
+- One rule that gives a premise two expansions means either too. There is no
+  pair, so no warning.
+- **Bound.** One written form comes to 64 rules at the most, and the syntax
+  nodes of all of them together count against the size it may grow to. Past
+  either it is refused at the form, `Error::Several`, before the rules are made.
+- **Refused**, `Error::Several`, with the reason: a value, a head, an effect,
+  since one form stands there; and a held premise of a rule that gathers in its
+  head, `(count ?x)`, since each rule would count its own rows.
+- **Not refused**: a gathering written in a premise, `(?t :todo/tag* (count
+  ?n))`, which a rule of its own counts over the relation, whichever expansion
+  stands beside it; and a denied premise in a rule that gathers, which stays one
+  rule.
+
+- **A view** with a held premise of several expansions is refused with the way
+  round it, a concept that holds the premise. A view is kept by one rule.
+- **One value.** A rule that gives a relation of one value two, one from each
+  expansion, is refused. The check is the notation's own: the rule is read once
+  more with each such premise a read of a relation of many values (`Either::read`),
+  and what that check says of it is said at the form. It is read only where a
+  rule has such a premise. Where the read itself is refused for another reason,
+  nothing is said of the values.
+
+### A form in a select
+
+A select's pattern and its premises are expanded where they are written.
+
+- With several expansions of a premise the select is one query. Each expansion
+  is compiled as a select of its own, and a select already derives its rows into
+  a relation of its own by a rule, laid for that query. `Query::either` makes the
+  rules of all derive one relation, which the query reads. So a row is given
+  once, each expansion reads through its own types, and a select kept current
+  works as before. The query engine is not changed.
+- The relation is named by all the expansions, so a select of one of them, kept
+  beside this one on the same branch, does not share its rows.
+- Refused: several expansions of the pattern, by which the rows are told
+  [answer rows of two patterns, which no one relation holds]; of a premise whose
+  rows the pattern gathers; and beside a formula of the notation's own,
+  `syntax/read`, which no rule may hold.
+- The old expander still leaves a select's premises alone
+  (`tests/inner_forms.rs`).
 
 ### The warning
 
@@ -1618,9 +1671,10 @@ wrote sets one aside instead, which is the business of the store of rules.
    expansion, which is the author's choice the maintainer did not take;
    accept it as the same relation, which gives a name with no star several
    values].
-2. Several expansions inside another form are refused [splice them all,
-   which is right only where the form stands among members of a set; write
-   the form around them once for each].
+2. Several expansions of a premise: a rule that gathers in its head stays
+   refused [count over both, which wants one rule over a relation of its own
+   that either expansion concludes]; the bound is 64 rules [no bound but the
+   size, by which a short text makes thousands of small rules].
 3. An expansion and a result of one form are both compiled [keep refusing
    them, which #1692 rules out by counting two relations among the cases of
    the warning].
@@ -1630,13 +1684,17 @@ wrote sets one aside instead, which is the business of the store of rules.
 5. `Origin::relation` stays in the Rust type, for a host [leave it out as
    `:kind` is, and have a host join].
 6. A second author's rule can warn and still not stop a text, except where
-   its form is inside another, where it leads to an operator nothing knows,
-   or where it goes round: those are errors of the whole text [drop the chain
+   its form is inside another and is no premise it can mean either in, where it
+   leads to an operator nothing knows, or where it goes round: those are errors of the whole text [drop the chain
    that fails and warn, which hides a broken rule behind one that works].
 
 ### What is open
 
-- Several expansions of a form inside another (above).
+- `(unless (?t :todo/done true :todo/urgent true))`, one fact of several
+  relations, denies each relation apart: a task that is done and not urgent does
+  not pass. It is so with no rule about syntax, and an expansion of that shape
+  under `unless` does the same. Whether that is what an author means was not
+  asked.
 - A rule that takes apart, denies or gathers a relation which a gathering
   rule concludes is refused with its whole set, by the lowering.
 - On this base, a relation a fold concludes, joined with a pattern of the
