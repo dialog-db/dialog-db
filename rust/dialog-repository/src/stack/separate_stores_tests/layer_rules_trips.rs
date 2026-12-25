@@ -128,11 +128,11 @@ async fn it_reads_the_layers_beside_the_primary() -> Result<()> {
     Ok(())
 }
 
-/// After a sync of the stack, which reads where its layers stand and the
-/// rules that wake on what arrived, the poll waits for nothing.
+/// A sync of the stack reads where its layers stand, their roots among it, so
+/// the poll waits only for the block of each beside its rules.
 #[dialog_common::test]
-async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
+async fn it_waits_for_one_round_trip_after_a_sync() -> Result<()> {
     let rounds = waits(2, None).await?;
-    assert_eq!(rounds, [0usize; 0]);
+    assert_eq!(rounds, [2]);
     Ok(())
 }

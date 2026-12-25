@@ -197,10 +197,10 @@ What this changes for you:
 - Rows a rule in another layer derives arrive and leave with the rule.
 - A write of facts into a layer the query reads no fact in evaluates nothing
   again. The poll compares the rules of a layer that was written into, and those
-  alone. After `Stack::sync` it does so from what the sync read. After a pull of
-  the primary alone that brings no blocks, it waits for up to two round trips
-  more, for the new root of the layer and the block beside its rules, however
-  many layers were written into.
+  alone. Where their blocks are not held, it waits for them: for up to two
+  round trips more after a pull of the primary alone (the new root of the
+  layer, and the block beside its rules), and for one after `Stack::sync`. More
+  layers add none.
 
 Why: a live query and a fresh read are the same question.
 
