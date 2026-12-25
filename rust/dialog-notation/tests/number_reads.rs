@@ -2,8 +2,9 @@
 //! written under, as a stored number is (#1592): over a stored `4.3`,
 //! `(?p :a/int 4)` finds it, as `(?p :a/int ?v) (?v = 4)` does, for an
 //! `integer` reads `4.3` as `4`. In every form, in either premise order,
-//! asked anew and kept live, and for a member of a record. The two
-//! spellings are one rule.
+//! asked anew and kept live. The two spellings are one rule. A record that
+//! holds `4.3` where its claim says `integer` does not fit the claim, so a
+//! read of the member finds it by neither spelling.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -72,8 +73,10 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
         if word == "natural" && *number < 0.0 {
             continue;
         }
-        let met = met(word, *number);
-        let unmet: BTreeSet<String> = every.difference(&met).cloned().collect();
+        let whole = met(word, *number);
+        // A record fits its claim only where each member is of its type.
+        let member = met("any", *number);
+        let unmet: BTreeSet<String> = every.difference(&whole).cloned().collect();
         for (by, (read, tie)) in [
             (format!("(?p :x/typed{many} {spelled})"), String::new()),
             (
@@ -91,6 +94,10 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
         {
             let name = format!("{at}x{by}");
             let go = "(?p :x/go true)";
+            let met = match read.contains(":x/member") {
+                true => &member,
+                false => &whole,
+            };
             for out in ["a", "b", "u", "e", "h"] {
                 document += &format!("(claim (:o/{out}{name} boolean) :nb.o/{out}{name})\n");
             }
