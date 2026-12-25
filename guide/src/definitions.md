@@ -4,7 +4,7 @@ The [Queries](./queries.md) chapter ended with rules: Bob's phone pulls a rule A
 
 A **definition** is a claim, a concept, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. Between the two lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
 
-The design described here is settled. Parts of it are not built yet, and [the end of the chapter](#what-is-not-built-yet) lists them.
+Most of the design described here is settled. [The end of the chapter](#what-is-not-built-yet) lists what is not built yet and what is still open.
 
 ## Bob's list
 
@@ -101,7 +101,7 @@ The Out of each step below is the In of the next.
 
 Reading parses the text into forms. The layout is gone. What is left is data: lists, keywords and variables that later steps can take apart. A comma is a blank inside `[ ]`, `{ }` and `#{ }`.
 
-A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app writes its own in full, as in `@demo.docs/tag* :list, :toggle`.
+A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim (:docs/tag* keyword) :demo.docs/tag)`, and writes `@docs/tag* :list, :toggle`.
 
 **Out:**
 
@@ -140,7 +140,7 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
   (?form :syntax/form `(app/greet ?who ?text)))
 ```
 
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
 
 No order decides between rules about syntax. If two of them turn one form into two different definitions, the form is refused, and the error names both. Definitions that were compiled before stay as they are.
 
@@ -276,6 +276,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 | The chapter says | The code today | Task |
 |---|---|---|
+| A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
 | An effect is named with `@name`, which is no part of it | An effect takes `:name`, and the name is part of its identity | [#1481](https://github.com/dialog-db/dialog-db/issues/1481) |
 | A concept is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
 | A rule about syntax reads `:syntax/form`, and order decides nothing | It is written `(expand …)` and `(syntax …)`, and the first that matches is taken | [#1234](https://github.com/dialog-db/dialog-db/issues/1234), [#1235](https://github.com/dialog-db/dialog-db/issues/1235) |
@@ -288,7 +289,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1550](https://github.com/dialog-db/dialog-db/issues/1550)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
+**What is still open.** Whether a premise tested for absence is a member of `:when`, `(unless …)`, or has a key `:unless` of its own in the rule. Whether `:syntax/expansion` takes many values, as its star says here. In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)). What becomes of a name that two replicas change at once ([#1481](https://github.com/dialog-db/dialog-db/issues/1481)).
 
 </div>
 
