@@ -19,7 +19,7 @@ use crate::{ConceptDescriptor, DeductiveRule, Parameters};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use std::iter::once;
-use from_ref;
+use std::slice::from_ref;
 
 fn list(items: &[Value]) -> Value {
     Composite::list(items.iter().cloned())
