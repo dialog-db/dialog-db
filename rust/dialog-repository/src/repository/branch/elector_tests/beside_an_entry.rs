@@ -317,6 +317,113 @@ async fn elects_every_entry_beside_one<S: PeerSpace>(
     Ok(())
 }
 
+/// The keys of the collection holding `is`, read as `declared`, and what each
+/// was read as.
+async fn holding<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    declared: Option<&str>,
+    is: Json,
+) -> Result<Vec<String>> {
+    let mut field = json!({ "the": best(), "cardinality": "one" });
+    if let Some(declared) = declared {
+        field["as"] = json!(declared);
+    }
+    let premise = json!({
+        "assert": { "with": { "value": field } },
+        "where": { "this": variable("p"), "value": is, "value/key": variable("key") }
+    });
+    let premise = Premise::Assert(serde_json::from_value::<Proposition>(premise)?);
+    let query = PremiseQuery::new(vec![premise], ["p", "key", "value"])?.this("p")?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut found: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{:?} {:?}", row.get("key"), row.get("value")))
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// An entry an elector gives answers a number as it does where no loop of
+/// rules is beside it: one written out is met by the number the elector
+/// elected, and not by what the type of the read makes of it.
+async fn meets_the_number_elected<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let z = entry_of("z", Some("max"), "e/at")?;
+    let plain = entry_of("x", None, "p/lo")?;
+    // `x` and `y` read each other, so the collection is on a cycle.
+    let there = entry(json!({ "text:": "y" }), None, vec![best_of("p", "x")])?;
+    let back = entry(json!({ "text:": "x" }), None, vec![best_of("p", "y")])?;
+    let apart = repo.branch("apart").open().perform(session).await?;
+    let looped = repo.branch("looped").open().perform(session).await?;
+    let float = |the: &str, is: f64| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            is: Value::Float(is),
+            ..claim(the, 0)?
+        })
+    };
+    for branch in [&apart, &looped] {
+        for (the, is) in [("e/at", 1.5), ("e/at", 3.75), ("e/at", 3.25), ("p/lo", 2.5)] {
+            branch
+                .transaction()
+                .assert(float(the, is)?)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+        }
+        install(branch, session, &[z.clone(), plain.clone(), there.clone()]).await?;
+    }
+    install(&looped, session, &[back]).await?;
+    assert_eq!(set_aside(&looped, session).await?, 0);
+
+    let mut met = 0;
+    for declared in [
+        None,
+        Some("float:"),
+        Some("integer:"),
+        Some("natural:"),
+        Some("decimal:1"),
+    ] {
+        for is in [
+            variable("value"),
+            json!({ "float:": 3.75 }),
+            json!({ "float:": 3.25 }),
+            json!({ "natural:": 3 }),
+            json!({ "natural:": 4 }),
+            json!({ "float:": 2.5 }),
+        ] {
+            let why = format!("{declared:?} {is}");
+            let expected = holding(&apart, session, declared, is.clone()).await?;
+            assert_eq!(
+                holding(&looped, session, declared, is).await?,
+                expected,
+                "{why}"
+            );
+            met += expected.len();
+        }
+    }
+    assert!(met > 6, "the reads meet something: {met}");
+    let written = json!({ "float:": 3.75 });
+    let found = holding(&looped, session, None, written).await?;
+    assert_eq!(found.len(), 1, "the greatest: {found:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_meets_the_number_elected_beside_a_loop() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    meets_the_number_elected(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_elects_every_entry_beside_one_that_elects() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

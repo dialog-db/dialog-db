@@ -936,6 +936,7 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
     let claims = "(claim (:app/button {:html any}) :xyz.app/button)
          (claim (:c/label text) :xyz.c/label)
          (claim (:c/any any) :xyz.c/any)
+         (claim (:c/many* any) :xyz.c/many)
          (claim (:c/r {:m any}) :xyz.c/r)
          (claim (:c/done [:done]) :xyz.c/done)
          (claim (:out/v* [:done]) :xyz.out/v)
@@ -951,7 +952,7 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         "(?t :c/any ?v)",
         "(?t :c/r {:m ?v})",
         "(?t :c/any ?w) (?v = ?w)",
-        "(?t :c/any (max ?v))",
+        "(?t :c/many* (max ?v))",
     ] {
         for write in [
             "(effect (?t :c/label ?l) :name :app/e READ (assert (?t :out/v* ?v)))",

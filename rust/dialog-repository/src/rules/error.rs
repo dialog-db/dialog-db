@@ -57,6 +57,13 @@ pub enum RuleError {
     },
     /// The body is a rule, stored under an entity it does not hash to.
     Forged,
+    /// Another body stands under the entity of a rule this release reads:
+    /// it is set aside, and the rule answers by its own body as if the
+    /// other were not there.
+    Beside {
+        /// Why the other body is no rule there.
+        reason: Box<RuleError>,
+    },
     /// The bytes decode to no rule body.
     Undecodable {
         /// Why they do not.
@@ -213,12 +220,36 @@ pub enum RuleError {
 }
 
 impl RuleError {
+    /// Whether this refuses the body that is the entity's own, for what
+    /// it concludes, and not a body that is none of the entity's.
+    pub(crate) fn of_own_body(&self) -> bool {
+        matches!(
+            self,
+            RuleError::Reserved { .. }
+                | RuleError::ChannelConclusion { .. }
+                | RuleError::Placed { .. }
+        )
+    }
+
+    /// How near the body this refuses is to being the entity's rule: the
+    /// entity's own, refused for what it concludes, before one in another
+    /// format, which an upgrade or a newer release may read as the rule,
+    /// before one that is none of the entity's.
+    pub(crate) fn nearness(&self) -> u8 {
+        match self {
+            own if own.of_own_body() => 2,
+            RuleError::Older { .. } | RuleError::Newer { .. } => 1,
+            _ => 0,
+        }
+    }
+
     /// The kind, as the diagnostic under `dialog.rule/error` begins.
     pub fn code(&self) -> &'static str {
         match self {
             RuleError::Older { .. } => "older",
             RuleError::Newer { .. } => "newer",
             RuleError::Forged => "forged",
+            RuleError::Beside { .. } => "beside",
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
@@ -404,6 +435,11 @@ impl Display for RuleError {
             RuleError::Forged => {
                 f.write_str("the body does not hash to the identity it is stored under")
             }
+            RuleError::Beside { reason } => write!(
+                f,
+                "another body stored under the rule's entity is set aside, and the rule \
+                 answers by its own ({reason})"
+            ),
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
             }
