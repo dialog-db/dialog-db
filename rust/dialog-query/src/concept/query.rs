@@ -1969,6 +1969,7 @@ impl ConceptQuery {
                                             deduced: true,
                                             met: true,
                                             unbound,
+                                            elector: None,
                                         };
                                         if placed.is_ok() {
                                             candidates.push(candidate);
@@ -2051,6 +2052,7 @@ impl ConceptQuery {
                                             deduced: head.is_some(),
                                             met: true,
                                             unbound,
+                                            elector: None,
                                         };
                                         match unplaced {
                                             None => candidates.push(candidate),
@@ -2098,6 +2100,7 @@ impl ConceptQuery {
                                 deduced: true,
                                 met: true,
                                 unbound: false,
+                                elector: None,
                                 source: Source::Folded(folded.answer.layers.clone()),
                             };
                             candidates.push(candidate);
@@ -3096,11 +3099,10 @@ fn merge_candidate(
     let Some(mut merged) = fixpoint::join(input, terms, &row)? else {
         return Ok(None);
     };
-    match candidate.source.cited() {
+    match &candidate.source {
         Source::Owned(source) => merged.adopt_citations(source),
         Source::Shared(rows, index) => merged.adopt_citations(&rows[*index]),
         Source::Folded(layers) => merged.read_from_each(layers),
-        Source::Ranked(_) => {}
     }
     merged.read_from(candidate.layer);
     // The value stands as the claim it was elected as, stored or derived,
@@ -3194,6 +3196,10 @@ struct Candidate {
     /// ([`ConceptRules::unbound`]), which its layer only says where to
     /// answer.
     unbound: bool,
+    /// The elector that ranks it, by its place in [`Electors::named`], if
+    /// one does. It ranks the value held here, which a type that could read
+    /// it as another number reads once the winner stands.
+    elector: Option<usize>,
     source: Source,
 }
 
@@ -3319,9 +3325,7 @@ impl Electors {
         let Some(by) = by else {
             return;
         };
-        let rank = self.named[by].0.rank(&candidate.value);
-        let source = mem::replace(&mut candidate.source, Source::Folded(Layers::default()));
-        candidate.source = Source::Ranked(Box::new(Ranked { by, rank, source }));
+        candidate.elector = Some(by);
     }
 
     /// Whether what `a` holds is elected by `elect` over what `b` holds,
@@ -3345,38 +3349,34 @@ impl Electors {
             return Ok(candidates);
         }
         let mut kept: Vec<Candidate> = Vec::new();
-        // Of each elector and cell, where its winner is kept.
-        let mut at: HashMap<(usize, Vec<u8>), usize> = HashMap::new();
+        // Of each elector and cell, where its winner is kept, and its rank.
+        let mut at: HashMap<(usize, Vec<u8>), (usize, Option<Value>)> = HashMap::new();
         for candidate in candidates {
-            let Some(ranked) = candidate.source.rank() else {
+            let Some(by) = candidate.elector else {
                 kept.push(candidate);
                 continue;
             };
+            let elect = &self.named[by].0;
+            let rank = elect.rank(&candidate.value);
             let key = match &candidate.key {
                 Some(key) => encode_value(key)?,
                 None => Vec::new(),
             };
-            match at.entry((ranked.by, cell(&candidate.entity, &key))) {
+            match at.entry((by, cell(&candidate.entity, &key))) {
                 hash_map::Entry::Vacant(entry) => {
-                    entry.insert(kept.len());
+                    entry.insert((kept.len(), rank));
                     kept.push(candidate);
                 }
-                hash_map::Entry::Occupied(entry) => {
-                    let incumbent = &mut kept[*entry.get()];
-                    let held = incumbent
-                        .source
-                        .rank()
-                        .and_then(|ranked| ranked.rank.as_ref());
+                hash_map::Entry::Occupied(mut entry) => {
+                    let (place, held) = entry.get_mut();
+                    let incumbent = &mut kept[*place];
                     if Self::elected(
-                        &self.named[ranked.by].0,
-                        (
-                            ranked.rank.as_ref(),
-                            &candidate.value,
-                            candidate.standing.as_ref(),
-                        ),
-                        (held, &incumbent.value, incumbent.standing.as_ref()),
+                        elect,
+                        (rank.as_ref(), &candidate.value, candidate.standing.as_ref()),
+                        (held.as_ref(), &incumbent.value, incumbent.standing.as_ref()),
                     ) {
                         *incumbent = candidate;
+                        *held = rank;
                     }
                 }
             }
@@ -3863,39 +3863,6 @@ enum Source {
     /// A fold's row, which cites nothing: the layers the input it chose
     /// was read from.
     Folded(Layers),
-    /// Any of these, of a candidate an elector ranks ([`Electors`]). In a
-    /// box, so that a candidate is no larger where none does.
-    Ranked(Box<Ranked>),
-}
-
-/// What an elector ranks a candidate by.
-#[derive(Clone)]
-struct Ranked {
-    /// The elector, by its place in [`Electors::named`].
-    by: usize,
-    /// The rank, taken before the reader's type rounds the value: `None`
-    /// for a record without the member, which ranks below every other.
-    rank: Option<Value>,
-    /// Where the candidate's citations live.
-    source: Source,
-}
-
-impl Source {
-    /// Where the citations live, whatever ranks the candidate.
-    fn cited(&self) -> &Source {
-        match self {
-            Source::Ranked(ranked) => ranked.source.cited(),
-            source => source,
-        }
-    }
-
-    /// What an elector ranks the candidate by, where one does.
-    fn rank(&self) -> Option<&Ranked> {
-        match self {
-            Source::Ranked(ranked) => Some(ranked),
-            _ => None,
-        }
-    }
 }
 
 /// How an attribute concept read elects: under the field's
@@ -3945,11 +3912,10 @@ trait Derived {
 
 impl Derived for Candidate {
     fn layers_read(&self) -> Layers {
-        let mut layers = match self.source.cited() {
+        let mut layers = match &self.source {
             Source::Owned(row) => row.layers(),
             Source::Shared(rows, index) => rows[*index].layers(),
             Source::Folded(layers) => layers.clone(),
-            Source::Ranked(_) => Layers::default(),
         };
         layers.add(self.layer);
         layers
