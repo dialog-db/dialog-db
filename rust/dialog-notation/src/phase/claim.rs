@@ -2373,10 +2373,7 @@ impl Relations {
         };
         if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
         {
-            return Err((
-                None,
-                Error::Contested(format!(":{name}"), listed(&claims, &Claim::line)),
-            ));
+            return Err((None, self.contest(name, listed(&claims, &Claim::line))));
         }
         let fits: Vec<&Claim> = claims
             .iter()

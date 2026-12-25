@@ -493,7 +493,7 @@ async fn a_retraction<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let mut lines = vec![ours.clone(), theirs.clone()];
         lines.sort();
         assert!(
-            matches!(&refused, Error::Contested(_, said) if *said == lines),
+            matches!(&refused, Error::Contested(_, said, _) if *said == lines),
             "{retraction}: {refused:?}"
         );
         assert_eq!(desk.branch.revision(), before);
@@ -771,8 +771,15 @@ async fn a_claim_beside_a_concept<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(claim (:todo/card* any) :peer.todo/card)",
     ] {
         let theirs = stored(claim)?;
+        let back = "(retract (todo:1 :todo/card* {:title \"milk\"}))";
+        // A concept is only read, found by its rules as well.
+        let read = desk.refused(back).await?;
+        assert!(matches!(&read, Error::Derived(_)), "{read:?}");
         desk.arrive(|changes| theirs.clone().assert(changes))
             .await?;
+        // Neither a read nor a retraction chooses.
+        let refused = desk.refused(back).await?;
+        assert!(matches!(&refused, Error::Contested(..)), "{refused:?}");
         let refused = desk.refused(CARDS).await?;
         let Error::Contested(_, lines, _) = &refused else {
             panic!("{refused:?}");
