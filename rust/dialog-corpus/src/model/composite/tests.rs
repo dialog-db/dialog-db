@@ -1769,3 +1769,39 @@ fn two_nested_under_a_key(composite: &Composite) -> bool {
     }
     two_nested(composite)
 }
+
+/// A value described at once is the one its parts make one by one.
+#[test]
+fn a_draft_is_the_value_its_parts_make() {
+    let one = natural(1);
+    let tuple = Composite::tuple([one.clone(), text("a")]).unwrap();
+    let list = Composite::list([Value::Composite(tuple.clone()), one.clone()]).unwrap();
+    let set = Composite::set([one.clone(), Value::Composite(tuple), one.clone()]).unwrap();
+    let map = Composite::map([
+        (text("list"), Value::Composite(list)),
+        (text("set"), Value::Composite(set)),
+    ])
+    .unwrap();
+    let value = |value: &Value| Draft::Value(value.clone());
+    let tuple = Draft::Tuple(vec![value(&one), value(&text("a"))]);
+    let draft = Draft::Map(vec![
+        (
+            text("set"),
+            Draft::Set(vec![value(&one), tuple.clone(), value(&one)]),
+        ),
+        (text("list"), Draft::List(vec![tuple, value(&one)])),
+    ]);
+    assert_eq!(draft.value(), Ok(Value::Composite(map)));
+    assert_eq!(Draft::Value(one.clone()).value(), Ok(one));
+
+    let nan = Draft::Tuple(vec![Draft::Value(Value::Float(f64::NAN))]);
+    assert_eq!(nan.value(), Err(CompositeError::NotANumber));
+    let key = Value::Composite(Composite::tuple([]).unwrap());
+    let keyed = Draft::Map(vec![(key, Draft::Tuple(Vec::new()))]);
+    assert_eq!(keyed.value(), Err(CompositeError::CompositeKey));
+    let mut deep = Draft::Tuple(Vec::new());
+    for _ in 0..MAX_DEPTH {
+        deep = Draft::Tuple(vec![deep]);
+    }
+    assert!(matches!(deep.value(), Err(CompositeError::TooDeep)));
+}

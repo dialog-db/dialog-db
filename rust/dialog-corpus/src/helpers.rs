@@ -1,6 +1,6 @@
 //! Test helpers for generating deterministic test data.
 
-use crate::model::{decoded, scalar_bytes, steps};
+use crate::model::{decoded, encoded, scalar_bytes, steps};
 use std::str::FromStr;
 
 mod counting;
@@ -91,4 +91,10 @@ pub fn composite_steps() -> usize {
 /// before and after to say that a scalar named many times is read once.
 pub fn composite_scalar_bytes() -> usize {
     scalar_bytes()
+}
+
+/// How many bytes this thread has encoded composites into so far: a test
+/// reads it before and after a write to say the write encoded each part once.
+pub fn composite_bytes_encoded() -> usize {
+    encoded()
 }
