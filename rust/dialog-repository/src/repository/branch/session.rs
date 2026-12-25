@@ -4001,7 +4001,8 @@ impl QueryEnv<'_> {
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
     /// that makes a value deeper each time round
-    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that reads would leave out of a cycle typed twice already
+    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
+    /// reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
@@ -4039,21 +4040,23 @@ impl QueryEnv<'_> {
         }
     }
 
-    /// The rule of `written` that closes a cycle making a value deeper each
-    /// time round ([`ProgramAnalysis::deepening`]) in `whole`, the rules in
-    /// force once they are committed, if one does: the first, taken in the
-    /// order of their identities, to close one beside those before it.
+    /// The rule of `written` over which a rule that puts a value deeper each
+    /// time round is set aside ([`ProgramAnalysis::deepening`]) in `whole`,
+    /// the rules in force once they are committed, if one is: the first,
+    /// taken in the order of their identities, over which one is that the
+    /// rules held leave in force.
     ///
-    /// Such a cycle has a rule set aside by every read, so nothing that
-    /// answers is refused. A rule held already that reads set aside counts
-    /// for nothing: a cycle that is broken without what is written refuses
-    /// no commit, nor does writing a rule of it again.
+    /// Every read would set that rule aside, so nothing that answers is
+    /// refused. A cycle may go through rules held that are aside already, as
+    /// a rule closing one with them would answer no more than they do. What
+    /// is broken without anything written refuses no commit, nor does
+    /// writing a rule of it again.
     async fn deepening_closed(
         &self,
         written: &Written,
         whole: &Program,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        if whole.deepening().is_none() {
+        if whole.deepening().is_empty() {
             return Ok(None);
         }
         // Walked from all that `whole` holds, as a rule may be reached there
@@ -4068,21 +4071,37 @@ impl QueryEnv<'_> {
             Box::pin(taking.program_from(&every)).await
         };
         let held = program(0).await?.analysis();
-        let aside = held.quarantined();
-        let Some(mut closed) = whole.without(aside).deepening() else {
+        let left_in = |quarantine: &Quarantine| {
+            let mut aside = held.quarantined().iter();
+            !aside.any(|held| held.rule == quarantine.rule)
+        };
+        let closed = |program: Program| {
+            let deepening = program.deepening();
+            if deepening.is_empty() {
+                return None;
+            }
+            let analysis = program.analysis();
+            let aside = analysis.quarantined().iter();
+            let anew: Vec<&Entity> = aside
+                .filter(|quarantine| left_in(quarantine))
+                .map(|quarantine| &quarantine.rule)
+                .collect();
+            let mut deepening = deepening.into_iter();
+            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+        };
+        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
             return Ok(None);
         };
-        // One that closes such a cycle closes it whatever is taken after it.
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match program(taken).await?.without(aside).deepening() {
-                Some(earlier) => (most, closed) = (taken, earlier),
+            match closed(program(taken).await?) {
+                Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, closed))))
+        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -6460,9 +6479,9 @@ impl Program {
         )
     }
 
-    /// A cycle of these rules that makes a value deeper each time round
+    /// The cycles of these rules that by some way round make a value deeper
     /// ([`ProgramAnalysis::deepening`]).
-    fn deepening(&self) -> Option<Deepening> {
+    fn deepening(&self) -> Vec<Deepening> {
         ProgramAnalysis::deepening(
             self.entries
                 .iter()

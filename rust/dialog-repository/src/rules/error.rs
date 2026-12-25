@@ -143,10 +143,10 @@ pub enum RuleError {
     /// The rule closes a cycle through an absence test, with the other
     /// rules the branch holds or by itself, that puts the value it reads in
     /// a map or a list and reads what it put there, a level deeper each
-    /// time round. A commit writing it is refused, for the first of
-    /// its rules, by identity, that closes such a cycle beside those before
-    /// it. A rule held that reads set aside already counts for nothing
-    /// there. One a peer wrote is set aside as any rule of a cycle is
+    /// time round. A commit writing it is refused, for the first of its
+    /// rules, by identity, over which reads would set a rule of such a cycle
+    /// aside that they do not already. Whether the keys it is put under are
+    /// those it is read from is not looked at. One a peer wrote is set aside as any rule of a cycle is
     /// ([`RuleError::Cycle`]).
     ///
     /// A cycle that makes no value deeper is not refused, and one through
@@ -157,7 +157,7 @@ pub enum RuleError {
         /// The relation the value goes round through, the least where there
         /// are several.
         relation: Entity,
-        /// The concepts of the cycle, sorted.
+        /// The relations of the cycle, sorted.
         cycle: Vec<Entity>,
     },
     /// The rule compiles, and a read went round a cycle through it and
@@ -298,10 +298,12 @@ impl RuleError {
 
     /// Why `rule`, written, is refused: it closes `deepening`.
     pub(crate) fn deepens(rule: &DeductiveRule, deepening: Deepening) -> Self {
+        let cycle: Vec<Entity> = deepening.cycle.into_iter().collect();
+        let concept = Self::concluded_on(rule, &cycle);
         RuleError::Deepens {
-            concept: Self::concluded_on(rule, &deepening.cycle),
-            relation: deepening.relation,
-            cycle: deepening.cycle,
+            relation: cycle.first().unwrap_or(&concept).clone(),
+            concept,
+            cycle,
         }
     }
 
@@ -493,7 +495,7 @@ impl Display for RuleError {
                     write!(f, " {}", named(concept))?;
                 }
                 f.write_str(
-                    ", so values could be made deeper without end: conclude it under another name, or \
+                    ", and no read answers such a cycle in full: conclude it under another name, or \
                      read it from a relation of another name",
                 )
             }

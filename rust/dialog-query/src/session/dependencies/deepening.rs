@@ -11,11 +11,12 @@
 //! a formula computes is not, as nothing says whether it goes on for ever.
 //! What is bound to the rest of a map or a list is not either: it holds less
 //! than the whole, so a rule that wraps it again may come to an end. Which
-//! keys a map is put together and taken apart under is not compared.
+//! keys a map is put together and taken apart under is not compared, so a
+//! cycle found here may come to an end after a round.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::{Node, ProgramAnalysis, RuleEdges};
+use super::{Node, ProgramAnalysis, RuleEdges, components};
 use crate::Entity;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
@@ -27,13 +28,13 @@ use crate::rule::deductive::DeductiveRule;
 use crate::term::Term;
 use crate::types::Any;
 
-/// A cycle of rules that makes a value deeper each time round.
+/// Rules that move values round, and by some way round leave one deeper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deepening {
-    /// The least relation, by entity, that the value goes through.
-    pub relation: Entity,
-    /// The concepts of the cycle, sorted.
-    pub cycle: Vec<Entity>,
+    /// The relations the values go through.
+    pub cycle: BTreeSet<Entity>,
+    /// The rules that move them.
+    pub rules: BTreeSet<Entity>,
 }
 
 /// Whether `rule` puts a value in a map or a list: one that does not makes
@@ -117,43 +118,54 @@ impl Moves {
         self.steps.push(step);
     }
 
-    /// The places of a cycle that leaves a value deeper than it was.
-    fn deepening(&self) -> Option<Vec<&Place>> {
-        // The deepest each place is reached at, over ever longer ways. Ways
-        // longer than there are places go round some cycle, so one that is
-        // deeper still goes round a cycle that deepens.
+    /// The places that values go round among, each set of them once, where
+    /// some way round leaves a value deeper than it was.
+    fn deepening(&self) -> Vec<Vec<&Place>> {
+        let mut out = vec![Vec::new(); self.places.len()];
+        for (from, to, _) in &self.steps {
+            out[*from].push(*to);
+        }
+        let component = components(&out);
+        let mut within: BTreeMap<usize, Vec<&(usize, usize, isize)>> = BTreeMap::new();
+        for step in &self.steps {
+            if component[step.0] == component[step.1] {
+                within.entry(component[step.0]).or_default().push(step);
+            }
+        }
+        within
+            .into_iter()
+            .filter(|(_, steps)| self.deepens(steps))
+            .map(|(at, _)| {
+                let places = self.places.iter().zip(&component);
+                let here = places.filter(|(_, component)| **component == at);
+                here.map(|(place, _)| place).collect()
+            })
+            .collect()
+    }
+
+    /// Whether some way round `steps` leaves a value deeper: whether ever
+    /// longer ways keep reaching some place deeper. A way longer than there
+    /// are places goes round, so one deeper still went round deepening.
+    fn deepens(&self, steps: &[&(usize, usize, isize)]) -> bool {
         let mut deepest = vec![0; self.places.len()];
-        let mut before = vec![None; self.places.len()];
-        let mut last = None;
-        for _ in 0..=self.places.len() {
-            last = None;
-            for (from, to, deeper) in &self.steps {
+        for _ in 0..=steps.len() {
+            let mut moved = false;
+            for (from, to, deeper) in steps {
                 let depth = deepest[*from] + deeper;
                 if depth > deepest[*to] {
                     deepest[*to] = depth;
-                    before[*to] = Some(*from);
-                    last = Some(*to);
+                    moved = true;
                 }
             }
-            last?;
-        }
-        let mut at = last?;
-        for _ in 0..self.places.len() {
-            at = before[at]?;
-        }
-        let start = at;
-        let mut round = vec![&self.places[start]];
-        loop {
-            at = before[at]?;
-            if at == start {
-                return Some(round);
+            if !moved {
+                return false;
             }
-            round.push(&self.places[at]);
         }
+        true
     }
 }
 
-/// Each relation `premise` reads for certain, with the pattern its value is
+/// Each relation `premise` reads, for certain or if it is there, with the pattern its value is
 /// bound to.
 fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
     let query = match premise {
@@ -162,6 +174,12 @@ fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
             Some((query, _)) => query,
             None => return Vec::new(),
         },
+        Premise::Assert(Proposition::OptionalAttribute(read)) => {
+            match read.query().relation_read() {
+                Some((query, _)) => query,
+                None => return Vec::new(),
+            }
+        }
         _ => return Vec::new(),
     };
     let fields = query.predicate.with().iter();
@@ -173,9 +191,9 @@ fn reads(premise: &Premise) -> Vec<(Entity, Pattern)> {
         .collect()
 }
 
-/// A cycle among `rules`, all concluding one of `members` of one component,
-/// that makes a value deeper each time round.
-pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Option<Deepening> {
+/// The cycles among `rules`, all concluding one of `members` of one
+/// component, that by some way round make a value deeper.
+pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Vec<Deepening> {
     let inside: HashSet<&Node> = members.iter().collect();
     // By identity, so that the answer does not follow the order the rules
     // were read in. A concept's own rule only selects its fields.
@@ -185,21 +203,31 @@ pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Option<Dee
         .filter_map(|rule| Some((rule.rule()?, rule.source?)))
         .collect();
     if !sources.values().any(|rule| builds(rule)) {
-        return None;
+        return Vec::new();
     }
     let is_inside = |relation: &Entity| inside.contains(&Node::Concept(relation.clone()));
     let mut moves = Moves::default();
     for (at, rule) in sources.values().enumerate() {
         let variable = |name: &str| Place::Variable(at, name.to_string());
         let read: Vec<(Entity, Pattern)> = rule.analysis().premises().flat_map(reads).collect();
-        // What facts outside of the cycle hold is finitely many values,
-        // whatever else binds the variable.
-        let settled: HashSet<&str> = read
-            .iter()
-            .filter(|(relation, _)| !is_inside(relation))
-            .flat_map(|(_, pattern)| depths(pattern))
-            .map(|(name, _)| name)
-            .collect();
+        // What facts outside of the cycle hold is finitely many values, and
+        // so is what the rule says itself, whatever else binds the variable.
+        let mut settled: HashSet<&str> = HashSet::new();
+        for (_, pattern) in read.iter().filter(|(relation, _)| !is_inside(relation)) {
+            settled.extend(pattern.variables());
+        }
+        for premise in rule.analysis().premises() {
+            if let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) =
+                premise
+            {
+                let (this, is) = (&equality.this, &equality.is);
+                for (one, other) in [(this, is), (is, this)] {
+                    if one.is_constant() {
+                        settled.extend(other.variables());
+                    }
+                }
+            }
+        }
         let is_open = |name: &str| !settled.contains(name);
         for (relation, pattern) in read.iter().filter(|(relation, _)| is_inside(relation)) {
             for (name, depth) in depths(pattern) {
@@ -241,18 +269,21 @@ pub(super) fn deepening(members: &[Node], rules: &[RuleEdges<'_>]) -> Option<Dee
             }
         }
     }
-    let round = moves.deepening()?;
-    let relation = round.into_iter().filter_map(|place| match place {
-        Place::Relation(relation) => Some(relation),
-        Place::Variable(..) => None,
+    let named: Vec<&Entity> = sources.keys().copied().collect();
+    let found = moves.deepening().into_iter().map(|places| {
+        let mut deepening = Deepening {
+            cycle: BTreeSet::new(),
+            rules: BTreeSet::new(),
+        };
+        for place in places {
+            match place {
+                Place::Relation(relation) => deepening.cycle.insert(relation.clone()),
+                Place::Variable(at, _) => deepening.rules.insert(named[*at].clone()),
+            };
+        }
+        deepening
     });
-    let mut cycle: Vec<Entity> = members.iter().map(Node::shown).collect();
-    cycle.sort();
-    cycle.dedup();
-    Some(Deepening {
-        relation: relation.min()?.clone(),
-        cycle,
-    })
+    found.collect()
 }
 
 #[cfg(test)]
@@ -284,19 +315,22 @@ mod tests {
         json!({ "match": { "map": [[{ "text:": "left" }, value]], "...": var("rest") } })
     }
 
-    /// The relation the cycle of the rule concluding `is` of `x/v` from
-    /// `from` of it makes a value deeper through.
-    fn deepens(is: Json, from: Json) -> Result<Option<Entity>> {
+    /// The relations the cycle of the rule concluding `is` of `x/v` from
+    /// `from` of it, and from `beside`, makes a value deeper through.
+    fn deepens_beside(is: Json, from: Json, beside: &[Json]) -> Result<Vec<Entity>> {
+        let mut when = vec![json!({
+            "assert": { "the": { "symbol:": "x/v" }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": from }
+        })];
+        when.extend(beside.iter().cloned());
         let descriptor: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{ "attribute": { "the": "x/v" }, "of": var("this"), "is": is }],
-            "when": [{
-                "assert": { "the": { "symbol:": "x/v" }, "cardinality": "one" },
-                "where": { "of": var("this"), "is": from }
-            }]
+            "when": when
         }))?;
         // As a query resolves it: the head into the relation alone.
         let rule = descriptor.compile()?.heads()?.remove(0).rule;
         let concept = rule.conclusion().clone();
+        let id = rule.compiled_identity().expect("an installed rule has one");
         let node = ProgramAnalysis::node(&concept);
         let mut bundle = ConceptRules::new(&concept);
         bundle.install(rule);
@@ -306,12 +340,25 @@ mod tests {
         assert_eq!(analysis.quarantined().len(), 1);
         let deepening =
             ProgramAnalysis::deepening([(&node, &bundle)], &HashSet::from([node.clone()]));
-        Ok(deepening.map(|deepening| deepening.relation))
+        let rules: Vec<&Deepening> = deepening.iter().collect();
+        assert!(
+            rules
+                .iter()
+                .all(|found| found.rules == BTreeSet::from([id.clone()]))
+        );
+        Ok(deepening
+            .into_iter()
+            .flat_map(|found| found.cycle)
+            .collect())
+    }
+
+    fn deepens(is: Json, from: Json) -> Result<Vec<Entity>> {
+        deepens_beside(is, from, &[])
     }
 
     #[dialog_common::test]
     fn it_sums_the_depth_round_a_cycle() -> Result<()> {
-        let relation = Some("on:x/v".parse::<Entity>()?);
+        let relation = vec!["on:x/v".parse::<Entity>()?];
         let value = || var("v");
         let list = json!({ "match": { "list": [value()] } });
         for (is, from) in [
@@ -328,7 +375,7 @@ mod tests {
             (with_rest(value()), with_rest(value())),
             (left(1, var("rest")), with_rest(value())),
         ] {
-            assert_eq!(deepens(is.clone(), from.clone())?, None, "{is} {from}");
+            assert_eq!(deepens(is.clone(), from.clone())?, vec![], "{is} {from}");
         }
         Ok(())
     }
@@ -337,7 +384,30 @@ mod tests {
     #[dialog_common::test]
     fn it_follows_no_scalar() -> Result<()> {
         let number = serde_json::to_value(Term::<i64>::var("v"))?;
-        assert_eq!(deepens(left(1, var("v")), number)?, None);
+        assert_eq!(deepens(left(1, var("v")), number)?, vec![]);
+        Ok(())
+    }
+
+    /// Facts of a relation off the cycle bound the value, whatever type
+    /// they are read under, and so does the rule itself.
+    #[dialog_common::test]
+    fn it_follows_no_value_bound_beside_the_cycle() -> Result<()> {
+        let number = serde_json::to_value(Term::<i64>::var("v"))?;
+        for is in [var("v"), number, left(1, var("v"))] {
+            let read = json!({
+                "assert": { "the": { "symbol:": "x/i" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": is }
+            });
+            assert_eq!(
+                deepens_beside(left(1, var("v")), var("v"), &[read])?,
+                vec![]
+            );
+        }
+        let said = json!({ "assert": "==", "where": { "this": var("v"), "is": "a" } });
+        assert_eq!(
+            deepens_beside(left(1, var("v")), var("v"), &[said])?,
+            vec![]
+        );
         Ok(())
     }
 }

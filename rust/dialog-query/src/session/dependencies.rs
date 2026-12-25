@@ -2110,18 +2110,18 @@ impl ProgramAnalysis {
         })
     }
 
-    /// A cycle of the program that reads itself through an absence test, so
-    /// that a rule of it is set aside, and that makes a value deeper each
-    /// time round: whatever is installed beside its rules, they never answer
-    /// together. The least of its component by name.
+    /// The rules of the program that move values round and by some way round
+    /// leave one deeper, in cycles that read themselves through an absence
+    /// test, of which reads set rules aside.
     pub fn deepening<'a>(
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
-    ) -> Option<Deepening> {
+    ) -> Vec<Deepening> {
         Self::on_cycles_of(entries, derived, true, |graph, edges| {
-            let unstratified = graph.unstratified();
-            let mut cycles = unstratified.into_iter().map(|at| graph.members(at));
-            cycles.find_map(|members| deepening::deepening(&members, &edges.rules))
+            let unstratified = graph.unstratified().into_iter();
+            unstratified
+                .flat_map(|at| deepening::deepening(&graph.members(at), &edges.rules))
+                .collect()
         })
     }
 
