@@ -248,16 +248,16 @@ async fn session(
 fn it_waits_no_longer_beside_rules_an_operation_does_not_concern() -> Result<()> {
     let _counting = crate::COUNTING.blocking_lock();
     let mut dearer = Vec::new();
-    for (layers, rules, first, theirs, both) in [
-        (1, 0, 5, 3, 10),
-        (1, 10, 5, 3, 10),
-        (1, 300, 5, 4, 11),
-        (3, 0, 5, 3, 9),
-        (3, 10, 5, 3, 9),
-        (3, 300, 5, 4, 10),
-        (10, 0, 4, 3, 9),
-        (10, 10, 4, 3, 9),
-        (10, 300, 5, 3, 10),
+    for (layers, rules, first, theirs, both, both_at_once) in [
+        (1, 0, 5, 3, 10, 11),
+        (1, 10, 5, 3, 10, 10),
+        (1, 300, 5, 4, 11, 11),
+        (3, 0, 5, 3, 9, 10),
+        (3, 10, 5, 3, 9, 9),
+        (3, 300, 5, 4, 10, 10),
+        (10, 0, 4, 3, 9, 10),
+        (10, 10, 4, 3, 9, 10),
+        (10, 300, 5, 3, 10, 10),
     ] {
         for (ahead, at_once) in [(false, false), (true, true)] {
             let took = Builder::new_current_thread()
@@ -272,6 +272,7 @@ fn it_waits_no_longer_beside_rules_an_operation_does_not_concern() -> Result<()>
                     "commit" => 3,
                     "first commit" => first,
                     "sync of another's" => theirs,
+                    _ if at_once => both_at_once,
                     _ => both,
                 };
                 if trips > most {

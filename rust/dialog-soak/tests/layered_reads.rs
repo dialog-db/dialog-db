@@ -414,9 +414,15 @@ async fn cost(site: &Site, layers: usize, read: Read, ahead: bool) -> Result<Cos
 ///
 /// What reads a whole relation meets the next leaf of each layer where the
 /// merge reaches it, one layer after another.
-fn most(read: Read, layers: u64) -> (u64, u64) {
+///
+/// Reading ahead, a read of what a rule derives asks, once it knows its rules,
+/// for the ends of the relations they read in each layer and for their bodies.
+/// This one has its answer by then and waits for none of it: the requests, and
+/// the second round trip, are counted as they are asked for.
+fn most(read: Read, layers: u64, ahead: bool) -> (u64, u64) {
     let several = layers > 1;
     match read {
+        Read::Derived if ahead => (1 + u64::from(several), 4 * layers - 1),
         Read::Key => (1, layers),
         Read::Primary | Read::LastLayer => (2 + u64::from(several), layers + 1),
         Read::Relation | Read::Poll | Read::Join => match layers {
@@ -435,13 +441,15 @@ type Others = (usize, usize, [(u64, u64); 2]);
 
 /// The layers of a stack, the rules of other relations each holds, and the
 /// most round trips and requests a cold read of what a rule derives takes of
-/// it, reading what it asks for alone and reading ahead. Asked in turn it took
-/// as many requests, and 33 where it takes 25.
+/// it, reading what it asks for alone and reading ahead. Reading ahead it asks
+/// for more at once than it reads, by its layers and the rules it reaches, and
+/// waits for fewer round trips: over eight layers of 60 other rules 3 where it
+/// took 5 for 25 requests, and in turn 33.
 const OTHERS: [Others; 4] = [
-    (1, 60, [(3, 3), (3, 4)]),
-    (2, 10, [(3, 4), (3, 4)]),
-    (8, 10, [(3, 14), (4, 16)]),
-    (8, 60, [(4, 18), (5, 25)]),
+    (1, 60, [(3, 3), (2, 5)]),
+    (2, 10, [(3, 4), (2, 7)]),
+    (8, 10, [(3, 14), (2, 23)]),
+    (8, 60, [(4, 18), (3, 37)]),
 ];
 
 /// The round trips of a cold read do not follow how many layers the stack
@@ -452,8 +460,8 @@ async fn it_reads_its_layers_together() -> Result<()> {
     for layers in [1, 2, 3, 8] {
         let site = site(layers, 0).await?;
         for read in READS {
-            let (trips, requests) = most(read, layers as u64);
             for ahead in [false, true] {
+                let (trips, requests) = most(read, layers as u64, ahead);
                 let cost = cost(&site, layers, read, ahead)
                     .await
                     .with_context(|| format!("{read:?} of {layers}"))?;
