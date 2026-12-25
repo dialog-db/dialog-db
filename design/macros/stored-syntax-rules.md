@@ -71,11 +71,11 @@ names is known when the rule is stored, and it stands in the value.
    So only a rule that uses an addition gets the higher number. It stands in one
    function, `Definition::version`. Not taken: one number for the whole grammar,
    which renames every rule each time.
-4. **A written number carries its lens, `(integer 4)`, in what a rule
-   concludes.** Agreed by him on 2026-12-25 for writes: the stored rule keeps
-   the relation and not the claim, so the number has to say how it is meant. An
-   author still writes `4`. For a number in a premise the same form waits for a
-   test on the lead's branch. **Not built here:** the grammar still refuses it.
+4. **A written number carries its lens, `(integer 4)`.** Agreed by him on
+   2026-12-25: the stored rule keeps the relation and not the claim, so the
+   number has to say how it is meant. An author still writes `4`. **Not built
+   here:** it needs a term `(TYPE CONSTANT)` in the grammar of #1669, which has
+   `(TYPE ?0)` alone and belongs to the 0.6 side.
 5. **The grammar gains a set and `... SHAPE`, under a quasiquote alone. [mine]**
    #1669 lets `...` stand only last and before a variable, and has no set. Most
    rules about syntax write `#{…}` in what they conclude. In a list `...` and
@@ -109,19 +109,37 @@ names is known when the rule is stored, and it stands in the value.
     releases can compile one form two ways. The alternative is to refuse the
     forms of that operator until the replica is upgraded, by which a peer that
     can write can stop an operator.
-12. **Rules that are bad only together are set aside together. [mine]** A cycle
-    of relations of authors' own through an `unless` or a fold takes out every
-    rule on it, so replicas that hold the same rules agree. Separately, a rule
-    that reads under an `unless`, by a pattern or into a fold what a rule with a
-    fold concludes is set aside, since the driver cannot evaluate it yet. An
-    author's commit that would cause either is refused.
+12. **Of rules that are bad only together, the newest is set aside. [mine]**
+    Such are a cycle of relations of authors' own through an `unless` or a fold,
+    and a rule that reads, under an `unless`, by a pattern or into a fold, what
+    a rule with a fold concludes, which the driver cannot evaluate yet. The
+    newest is the one installed last, by the order `Installed` gives rules over
+    data, so replicas that hold the same rules agree, and a rule that worked
+    keeps working. An author's commit that would set its own rule aside is
+    refused. Not taken: setting aside every rule of the cycle, as this first
+    did. A peer could then turn off a rule that worked by writing one more.
 13. **A peer's rule is bounded. [mine]** 64 KiB for the value, and the bound on
     work that #1696 sets for the numbering.
+14. **A rule only the driver refuses is set aside at the compile. [mine]**
+    `stored` asks the driver before it makes a rule, so an author of the notation
+    is refused at the check. The repository does not depend on the notation, so a
+    `SyntaxRule` made from a value by hand is committed after the checks of its
+    form and its relations alone, and a peer's arrives after none.
+    `expand_stored` asks the driver of each rule by itself, leaves out what it
+    refuses, and names it in `Compiled::unread`. Not taken: the driver's checks
+    copied into the repository, two lists that would drift apart.
+15. **`:a` and `"a"` are one key where a rule is stored, and it is the name.
+    [mine]** The driver tells them apart: `(app/in {:a ?x})` is a call with a
+    named part, `(app/in {"a" ?x})` a call of one map. The stored form writes both
+    as text. A key of text that could be a name is refused when the rule is
+    stored. Not taken: a name kept as a symbol, which #1669 keeps for words of
+    the grammar.
 
 ## What the review will test, answered first
 
-Asked by the review thread. What is said here is the design; the tests that
-hold it are named once they exist.
+Asked by the review thread. The tests are in
+`dialog-repository/src/repository/branch/syntax_rule_tests.rs`, its `sync.rs`, and
+`dialog-notation/tests/syntax_rules_synced.rs`.
 
 - **A peer's rule that does not read, or names a relation kept for the
   driver.** Set aside and listed under `dialog.rule/invalid`, with the reason.
@@ -138,10 +156,11 @@ hold it are named once they exist.
 - **A peer wrote an index and no rule, or a rule and no index.** The first is
   set aside, on every replica at that revision alike. The second is found by no
   lookup. `dialog.rule/invalid` lists it, since that report reads every rule.
-- **Round trips on a cold replica.** One lookup for all operators asked for,
-  one for all the rules found, then one pair for each further step through a
-  relation of an author's. Several rules of one operator cost what one does. A
-  lookup goes as deep as the tree. To be measured, not only argued.
+- **Round trips on a cold replica.** Measured with 1500 other rules stored: one
+  operator costs three round trips and three of the tree's 31 blocks. Two rules
+  of that operator cost three as well. Each further step through a relation of
+  an author's costs two at most: a lookup, then the rules found. Held by
+  `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
 - **A rule withdrawn here and asserted again there.** Its facts are the same
   facts each time, since the entity is made from the value. They are written
   and withdrawn together, in one commit, so they settle as any fact does.
@@ -155,4 +174,15 @@ hold it are named once they exist.
 
 ## Not done
 
-Filled in as the build goes.
+- **A written number's lens** (call 4), until the grammar has the term.
+- **A claim of a type other than `any`**, a variable key in a map's pattern, a
+  premise in a named layer, a key such as `:doc` beside the body. Each is
+  refused by name when the rule is stored. `:name` is left out of the rule and is
+  the caller's to write as a fact.
+- **The compiler does not call this yet.** A session that checks a document
+  still takes the rules of its own text. `expand_stored` is what it would call,
+  and `stored` what turns a `deduce` in the text into what a commit asserts.
+- **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
+  rule that reads that relation, so such a rule is set aside alone.
+- **Approvals of two rules that expand one form (#1691)** are not looked up here.
+- **What a newer version does** (call 11) is the maintainer's to decide.
