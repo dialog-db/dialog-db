@@ -3578,6 +3578,40 @@ What this changes for you:
 
 Why: an identity follows what a thing means, never how it is written.
 
+### Breaking: a rule that wraps its own answer again is refused where it is saved
+
+[#1656](https://github.com/dialog-db/dialog-db/pull/1656), for [#1563](https://github.com/dialog-db/dialog-db/issues/1563).
+
+`(concept (?t :k/n {:left ?n}) (?t :k/n ?n))`, beside `(claim (:k/n any) :app.k/n)`,
+puts what `:k/n` holds in a value of `:k/n`, which it then reads again, a level
+deeper each time. It was saved without a word, and every read then set its rule
+aside. The commit now refuses it.
+
+What this changes for you:
+
+- A commit that closes such a cycle is refused, `CommitError::InvalidRule` with
+  the new `RuleError::Deepens`, and nothing is written. The message names the
+  relation. Conclude under another name, or read from a relation of another
+  name. The cycle may go through other rules, stored before or written with it.
+  Which keys a value is put under and read from is not compared, so a cycle
+  that would come to an end after a round is refused too.
+- A match over `RuleError` needs an arm for `Deepens`.
+- Nothing that answered in full is refused. Two rules of which one wraps a value
+  and the other takes it out again are saved as before.
+- Not covered yet: a cycle through an absence test that makes no value deeper is
+  still saved, and a rule of it set aside by every read
+  ([#1638](https://github.com/dialog-db/dialog-db/issues/1638)).
+
+Why: a rule that can never answer should be refused while its author can still
+change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A rule of this
+shape that a replica already holds, or that a peer sends, is set aside and
+reported as before. It refuses no commit, not even one that writes it again. A
+new rule that closes such a cycle with it is refused.
+
 ### Breaking: a variable is checked by everything `=` ties it to, at any distance
 
 [#1438](https://github.com/dialog-db/dialog-db/pull/1438), fixes
