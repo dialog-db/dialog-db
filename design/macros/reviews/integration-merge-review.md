@@ -320,8 +320,8 @@ syntax are read from the store by another session.
   from outside the premise is fine and should stay accepted.
 - **E3** (ran): with the expansion `(?t :todo/done true :todo/rank 1)`, a task that is
   done with rank 3 passes neither `(app/one ?t)` nor `(unless (app/one ?t))`. The
-  cause is older and recorded (question 9 of the handover: each relation is
-  denied apart), but the decision of 15:58Z says `(unless …)` means neither
+  cause is older and recorded (#1516, a draft fix in #1615, and question 9 of the
+  handover: each relation is denied apart), but the decision of 15:58Z says `(unless …)` means neither
   expansion holds, and here neither holds and the task does not pass. An
   expansion that names a variable twice, `(?t :todo/tag* ?x :todo/note* ?x)`, is
   refused under `unless` by a name its author did not write, `?x-fcc57c7815f5`.
@@ -338,8 +338,11 @@ with no rule about syntax (`probes/recursion-one-value.rs`):
     (deduce (?t :t/done true) (?t :t/over* true))
 
 With `(t:1 :t/done true)` and `(t:2 :t/drop true)` stored, `:t/over*` holds of both
-and `:t/done` of `t:1` only. With `:t/done*`, many values, it holds of both. No
-issue found by that description; the integration head has moved since.
+and `:t/done` of `t:1` only. With `:t/done*`, many values, it holds of both. This
+is #1638 and no silent loss, as first written here: `:t/done` read at a constant on
+its own cycle counts as an absence test, so the rule that concludes it is set
+aside and reported in `dialog.rule/quarantined` and `dialog.rule/error` (ran). What
+is left is what the issue asks: the document that writes it is accepted.
 
 Not run: wasm, the filesystem store, subscriptions, origins, approved pairs, and
 the branch's own suites.

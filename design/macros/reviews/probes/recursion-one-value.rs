@@ -16,14 +16,10 @@ async fn run(texts: &[&str], ask: &str) -> Result<Vec<String>> {
 }
 #[tokio::test]
 async fn recur() -> Result<()> {
-    let c = "(claim (:t/done boolean) :demo.t/done)(claim (:t/drop boolean) :demo.t/drop)(claim (:t/over* boolean) :demo.t/over)(claim (:s/done* boolean) :demo.s/done)";
+    let c = "(claim (:t/done boolean) :demo.t/done)(claim (:t/drop boolean) :demo.t/drop)(claim (:t/over* boolean) :demo.t/over)(claim (:s/done* boolean) :demo.s/done)(claim (:rule/quarantined* any) :dialog.rule/quarantined)(claim (:rule/error* any) :dialog.rule/error)";
     let f = "(assert (t:1 :t/done true)) (assert (t:2 :t/drop true)) (assert (t:1 :s/done* true))";
-    for (rules, asks) in [
-        ("(deduce (?t :t/over* true) (?t :t/done true))(deduce (?t :t/over* true) (?t :t/drop true))(deduce (?t :t/done true) (?t :t/over* true))", ["(select (?t :t/done ?v))","(select (?t :t/over* ?v))"]),
-        ("(deduce (?t :t/over* true) (?t :t/drop true))(deduce (?t :t/done true) (?t :t/over* true))", ["(select (?t :t/done ?v))","(select (?t :t/over* ?v))"]),
-        ("(deduce (?t :t/over* true) (?t :s/done* true))(deduce (?t :t/over* true) (?t :t/drop true))(deduce (?t :s/done* true) (?t :t/over* true))", ["(select (?t :s/done* ?v))","(select (?t :t/over* ?v))"]),
-        ("(deduce (?t :s/done* true) (?t :s/done* true))(deduce (?t :s/done* true) (?t :t/drop true))", ["(select (?t :s/done* ?v))","(select (?t :t/drop ?v))"]),
-        ("(deduce (?t :t/done true) (?t :t/done true))(deduce (?t :t/done true) (?t :t/drop true))", ["(select (?t :t/done ?v))","(select (?t :t/drop ?v))"]),
-    ] { for ask in asks { println!("%% {rules}\n   {ask} {:?}", run(&[c, rules, f], ask).await); } }
+    let rules = "(deduce (?t :t/over* true) (?t :t/done true))(deduce (?t :t/over* true) (?t :t/drop true))(deduce (?t :t/done true) (?t :t/over* true))";
+    let plain = "(deduce (?t :t/over* true) (?t :t/drop true))";
+    for r in [rules, plain] { for ask in ["(select (?t :t/done ?v))", "(select (?r :rule/quarantined* ?why))", "(select (?r :rule/error* ?why))"] { println!("%% {ask} {:?}", run(&[c, r, f], ask).await); } }
     Ok(())
 }
