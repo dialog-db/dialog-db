@@ -209,9 +209,42 @@ Asked by the review thread. The tests are in
   levels and costs five. An earlier version of this note said three, whatever
   the size. That was the two-level tree and no bound: it grows with the tree, as
   the logarithm of what the branch holds, its facts too and not its rules alone.
-  Not taken: the rule kept in the index beside its entity, which would save the
-  second way and store each rule once more for each operator it reads. Held by
+  The rule kept in the index beside its entity would save the second way: see
+  the first load below. Held by
   `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
+- **The first load, against 0.5.** Irakli's bar (2026-12-25): the first load
+  is to be no worse than in 0.5, and nothing over-engineered for it. 0.5 has
+  no document check, so it is the queries alone there, and in 0.6 a check that
+  looks up a stored rule and then the same queries, on a cold replica of the
+  same space. 1000 and 8000 cards, 135 and 1500 other rules, 30 and 300 rules
+  about syntax, 100 Mbps with 30 ms of latency and 50 ms to authorize. A chain
+  is a form whose expansion three more stored rules expand in turn. "Copy" is a
+  trial that kept each rule in the index too, once for each operator and
+  relation it is found by. It was taken out again.
+
+  | Round trips | 0.5 | 0.6 | 0.6 with the copy |
+  |---|---|---|---|
+  | Every card, by its concept | 10 to 11 | 7 to 8 | 7 to 8 |
+  | Open cards, which a rule concludes | 11 to 22 | 9 to 21 | 10 to 21 |
+  | Every card, after a chain | 10 to 11 | 7 to 10 | 7 to 8 |
+  | Open cards, after a chain | 11 to 22 | 9 to 23 | 10 to 21 |
+
+  The check alone takes 4 trips, and 3 with the copy. It adds none or one to the
+  queries, since they read most of the same blocks: the root, the nodes under it
+  and the rules. A form that leads through a relation of its author's adds up to
+  two. The trips beyond 0.5 are one, for open cards after a chain beside 1500
+  rules, where it is 6% slower (8% at 20 Mbps with 80 ms of latency and 120 ms
+  to authorize). With 135 rules, near the 284 concepts and 135 rules of the
+  largest space known, none takes more trips than 0.5, and the slowest is 4%
+  slower. What an embedder of 0.5 does around these queries was not measured.
+
+  So the copy is not built. It would save nothing on a first load whose macros
+  expand to Dialog's own forms, and one or two trips after a chain, for each
+  rule stored again under each operator and relation, a check of each copy
+  against its rule, since a peer can write either, and a withdrawal of each.
+  Irakli picked it on a card before this was measured, and is asked again: his
+  answer goes here. Held by `it_loads_a_page_first_in_the_trips_of_0_5`
+  (`dialog-soak`), where the load that takes one more is a number of its own.
 - **Round trips of checking a document.** Measured with 300 other rules stored.
   A document whose operators are all Dialog's own: none, held or cold
   (`table.clj` with its views). A form of one operator, held: none. The same on

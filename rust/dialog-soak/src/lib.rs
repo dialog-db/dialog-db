@@ -42,6 +42,8 @@
 
 pub mod catchup;
 pub mod compare;
+#[cfg(test)]
+mod first_load_tests;
 pub mod join;
 #[cfg(test)]
 mod negated_tests;
