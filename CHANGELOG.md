@@ -242,6 +242,47 @@ What this changes for you:
 Why: what a claim may declare, a read has to be able to name, or the claim
 cannot be read once its name is shared.
 
+### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
+
+[#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
+[#1055](https://github.com/dialog-db/dialog-db/issues/1055) and
+[#1493](https://github.com/dialog-db/dialog-db/issues/1493).
+
+A definition that folds in a premise, `(?b :board/score* (count ?n))`,
+stores the fold as a rule of its own, under `dialog.n.f.<hash>/count`. The
+hash was of the read as written, without the type it reads values as, and
+nothing compared a rule stored there with its name. So a peer could store
+another rule, or a fact, under the name and change every count read by it,
+and nobody could retract that rule. Two sessions that claimed one attribute at
+two types shared one name, and each counted what the other's rule read as
+well.
+
+Now the hash is of the rule itself, and a rule is a fold only where the
+name is made from it.
+
+What this changes for you:
+
+- A rule that concludes a fold's relation and is not that fold is refused
+  where a commit writes it, `CommitError::InvalidRule` with
+  `RuleError::Reserved`. One a peer stored is set aside and listed under
+  `dialog.rule/invalid`, and every count answers as before.
+- `(retract rule:…)` of such a rule works. It was refused,
+  `ApplyError::Generated`, as the fold's own rule still is.
+- A fact stored under any relation of the notation's own (`dialog.n`)
+  answers nothing. A commit already refused one; one a peer wrote was
+  added to the counts.
+- A `count` of a `text` claim no longer counts what another session's `any`
+  claim of the same attribute holds.
+- A document that writes the short name of a fold, `:fold-<hash>/count`, is
+  refused, `Error::Reserved`. A name of your own such as
+  `:fold-line/count` is not one.
+- New: `dialog_query::notation::fold` (`name`, `names`, `is_fold`) and
+  `dialog_query::notation::is_own`.
+
+Why: what a count answers must not depend on what a peer chose to store
+under its name, and the name can now be checked from the rule's bytes
+alone.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
@@ -13636,6 +13677,15 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored fold is named by its own rule
+  ([#1608](https://github.com/dialog-db/dialog-db/pull/1608)). v0.5.0
+  stores no fold, so a replica written by a release has nothing to run. One
+  written by an unreleased build may hold folds under names of the earlier
+  kind: each is set aside with the definitions that read it, and
+  `dialog.rule/error` lists both. Store those definitions again and they
+  answer; `Branch::upgrade_rules` does not rename them, and the folds set
+  aside can be retracted. An earlier unreleased build reads the new names,
+  since it checks none.
 - A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`

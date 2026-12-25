@@ -25,7 +25,7 @@ use dialog_corpus::{
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::DeductiveRule;
-use dialog_query::notation::is_laid_only;
+use dialog_query::notation::is_own;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,7 +54,8 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a stored family.
+/// A concept's derived field: a family of stored rules, under which a
+/// stored fact answers nothing either (#1055).
 const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
@@ -180,7 +181,7 @@ async fn range_edges_scenario<S: PeerSpace>(
         };
         let mut expected: Vec<String> = every
             .iter()
-            .filter(|the| covers(the) && !is_laid_only(the))
+            .filter(|the| covers(the) && !is_own(the))
             .map(ToString::to_string)
             .collect();
         expected.sort();

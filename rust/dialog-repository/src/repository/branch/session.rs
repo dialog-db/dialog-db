@@ -80,7 +80,7 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Local, Pinned, judge as judge_read};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, Moment, RemoteSite, Row, Snapshot, Staged};
-use dialog_query::notation::{NAMESPACE, is_laid_only};
+use dialog_query::notation::{NAMESPACE, is_own};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
 };
@@ -2099,15 +2099,16 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_dormant(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
-            // A relation only the notation's laid rules conclude answers
-            // what those rules derive and no stored fact, in any layer: a
-            // fact a peer wrote under a select's report changes nothing it
-            // answers. A commit writes none ([`refuse_laid_facts`]).
+            // A relation of the notation's own answers what its rules,
+            // stored or laid, derive and no stored fact, in any layer: a
+            // fact a peer wrote under a select's report or a stored fold's
+            // count changes nothing it answers. A commit writes none
+            // ([`refuse_laid_facts`], and any `dialog.` fact is refused).
             //
             // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
             if input
                 .attribute()
-                .is_some_and(|attribute| is_laid_only(attribute.as_str()))
+                .is_some_and(|attribute| is_own(attribute.as_str()))
             {
                 let rows: FactStream<'a> = Box::pin(stream::empty());
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -2363,7 +2364,7 @@ impl<'a> QueryEnv<'a> {
                 };
             // A read naming no relation (its relation unbound, a prefix
             // of one, a name or a range) answers no stored fact under a
-            // relation only the notation lays, as a read naming one does
+            // relation of the notation's own, as a read naming one does
             // not: each row's relation is compared with the namespace,
             // borrowed from the row, and the rare one under it is told.
             if unnamed_may_reach_laid(&input) {
@@ -2429,14 +2430,13 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
-/// Whether `row` is a stored fact under a relation only the notation lays
-/// ([`is_laid_only`]): its relation's bytes, borrowed from the row, are
+/// Whether `row` is a stored fact under a relation of the notation's own
+/// ([`is_own`]): its relation's bytes, borrowed from the row, are
 /// compared with the namespace first, so a row under any other relation
 /// costs one comparison.
 fn laid_row(row: &FactView) -> bool {
-    row.the_bytes().is_ok_and(|the| {
-        the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_laid_only)
-    })
+    row.the_bytes()
+        .is_ok_and(|the| the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_own))
 }
 
 /// A write `fact` pending at `edition`, read from `layer` when that is
