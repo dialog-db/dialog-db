@@ -4,6 +4,7 @@
 //! variable to the part of a tree that stands where it stands. A
 //! template is filled from those bindings.
 
+use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
@@ -11,23 +12,79 @@ use dialog_corpus::Value;
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 
+// The driver of the rules about syntax is its one caller, and is not built
+// without the repository.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
+pub mod every;
+pub(crate) mod parts;
+
 /// What a pattern's variable took.
+///
+/// A match borrows what it binds from the tree matched, `'t`: nothing a
+/// variable takes is copied until a template is filled with it. A
+/// binding made of a tree that does not outlive it owns the tree
+/// ([`Binding::into_owned`]).
 #[derive(Clone, Debug, PartialEq)]
-pub enum Binding {
+pub enum Binding<'t> {
     /// One tree.
-    One(Syntax),
+    One(Cow<'t, Syntax>),
     /// The trees a repeated part took, in order.
-    Many(Vec<Syntax>),
+    Many(Vec<Cow<'t, Syntax>>),
     /// The named parts a `... ?rest` took. The parts with no parameter name
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
-    Row(BTreeMap<String, Syntax>),
+    Row(BTreeMap<String, Cow<'t, Syntax>>),
+}
+
+impl Binding<'_> {
+    /// The binding owning what it took, each tree it borrowed copied:
+    /// what outlives the tree matched.
+    pub fn into_owned(self) -> Binding<'static> {
+        let owned = |tree: Cow<'_, Syntax>| Cow::Owned(tree.into_owned());
+        match self {
+            Binding::One(tree) => Binding::One(owned(tree)),
+            Binding::Many(trees) => Binding::Many(trees.into_iter().map(owned).collect()),
+            Binding::Row(row) => Binding::Row(
+                row.into_iter()
+                    .map(|(label, tree)| (label, owned(tree)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 /// The symbol that stands before what takes the parts not named. The
-/// reader gives it no meaning: it is read here, where a pattern is
-/// matched and a template filled.
+/// reader gives it and the form after it as one node, `(... form)`
+/// ([`crate::Form::rest`]), wherever they are written: it is what a
+/// pattern is matched by and a template filled by here ([`rest_of`]),
+/// and what every other stage reads. Among a map's entries it is a key,
+/// and what it applies to its value.
 pub const REST: &str = "...";
+
+/// The form `...` applies to, where `part` is `... form`, the one node
+/// the reader gives for the two.
+pub(crate) fn rest_of(part: &Syntax) -> Option<&Syntax> {
+    match part {
+        Syntax::Application(operator, operand) if dots(operator) && operand.terms.is_empty() => {
+            match operand.items.as_slice() {
+                [form] => Some(form),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `... form` as the one node it is read as ([`rest_of`]).
+pub(crate) fn rest(form: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(Syntax::Reference(REST.into())),
+        Parameters {
+            items: vec![form],
+            ..Parameters::default()
+        },
+    )
+}
 
 /// What the named parts a `... ?name` took are kept under: a key no
 /// variable has, since the name holds the parts with no parameter name.
@@ -36,46 +93,40 @@ pub(crate) fn row_key(name: &str) -> String {
 }
 
 /// A run of parts as a pattern and a template read it.
-struct Run<'a> {
-    /// The parts before `...`.
-    before: &'a [Syntax],
-    /// What follows `...`, which each part not named has to match.
-    /// `...` with nothing after it is `... _`.
+struct Run<'a, P = Syntax> {
+    /// The parts before the first `... form`.
+    before: &'a [P],
+    /// The form of that `... form`, which each part not named has to
+    /// match.
     rest: Option<&'a Syntax>,
     /// The parts after that.
-    after: &'a [Syntax],
+    after: &'a [P],
 }
 
 /// `parts` as a run, burning one for each part it looks at for `...`
-/// ([`burn`]): `None` where the fuel ran out.
-fn split(parts: &[Syntax]) -> Option<Run<'_>> {
-    const BLANK: &Syntax = &Syntax::Blank;
-    let mut at = None;
-    for (index, part) in parts.iter().enumerate() {
+/// ([`burn`]): `None` where the budget ran out.
+fn split<P: Borrow<Syntax>>(parts: &[P]) -> Option<Run<'_, P>> {
+    for (at, part) in parts.iter().enumerate() {
         if !burn(1) {
             return None;
         }
-        if dots(part) {
-            at = Some(index);
-            break;
+        if let Some(rest) = rest_of(part.borrow()) {
+            return Some(Run {
+                before: &parts[..at],
+                rest: Some(rest),
+                after: &parts[at + 1..],
+            });
         }
     }
-    Some(match at {
-        None => Run {
-            before: parts,
-            rest: None,
-            after: &[],
-        },
-        Some(at) => Run {
-            before: &parts[..at],
-            rest: Some(parts.get(at + 1).unwrap_or(BLANK)),
-            after: parts.get(at + 2..).unwrap_or_default(),
-        },
+    Some(Run {
+        before: parts,
+        rest: None,
+        after: &[],
     })
 }
 
 /// What each variable of a pattern took.
-pub type Bindings = BTreeMap<String, Binding>;
+pub type Bindings<'t> = BTreeMap<String, Binding<'t>>;
 
 /// The order a set's members are taken and built in.
 ///
@@ -97,7 +148,7 @@ pub enum Order {
     Written,
 }
 
-fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings> {
+fn bind<'t>(mut bindings: Bindings<'t>, name: &str, binding: Binding<'t>) -> Option<Bindings<'t>> {
     // The name is looked up among those bound, and copied in where it is
     // new.
     if !burn(COPY + name.len()) {
@@ -116,12 +167,12 @@ fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings
 /// What a run of patterns binds against a run of trees. `... p` takes
 /// any number of trees, each matching `p`, and every variable in `p`
 /// takes them all.
-fn run(
-    given: &[Syntax],
+fn run<'t>(
+    given: &'t [Syntax],
     wanted: &[Syntax],
-    mut bindings: Bindings,
+    mut bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
+) -> Option<Bindings<'t>> {
     let Run {
         before,
         rest,
@@ -145,7 +196,7 @@ fn run(
         return None;
     }
     let tail = given.len() - after.len();
-    bindings = repeat(&given[before.len()..tail], repeated, bindings, order)?;
+    bindings = repeat(given[before.len()..tail].iter(), repeated, bindings, order)?;
     given[..before.len()]
         .iter()
         .zip(before)
@@ -157,7 +208,7 @@ fn run(
 
 /// The key and the value of `repeated` where it is an entry, a map of
 /// one key and its value, `{?key ?value}`: what `... {?key ?value}` in a
-/// run repeats. `None` where the fuel ran out looking ([`burn`]).
+/// run repeats. `None` where the budget ran out looking ([`burn`]).
 fn entry(repeated: &Syntax) -> Option<Option<(&Syntax, &Syntax)>> {
     Some(match repeated {
         Syntax::Map(entries) if !is_set(repeated)? => match entries.as_slice() {
@@ -177,14 +228,14 @@ fn entry(repeated: &Syntax) -> Option<Option<(&Syntax, &Syntax)>> {
 /// left. This is how a pattern tells an attribute written after a head
 /// from a premise: an attribute is a keyword and its value, and a
 /// premise is no keyword.
-fn entries(
-    given: &[Syntax],
+fn entries<'t>(
+    given: &'t [Syntax],
     before: &[Syntax],
     (key, value): (&Syntax, &Syntax),
     after: &[Syntax],
-    mut bindings: Bindings,
+    mut bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
+) -> Option<Bindings<'t>> {
     if given.len() < before.len() {
         return None;
     }
@@ -202,58 +253,118 @@ fn entries(
         if !burn(1) {
             return None;
         }
-        match dots(&after[at]) {
-            true => at += 2,
-            false => {
-                needed += 1;
-                at += 1;
-            }
+        if rest_of(&after[at]).is_none() {
+            needed += 1;
         }
+        at += 1;
     }
-    // The keyed parts are copied into pairs, and the pattern's pair too.
+    // The pattern's pair is copied; the keyed parts are read two at a
+    // time where they stand.
     if !(burn_copy(key) && burn_copy(value)) {
         return None;
     }
-    let mut at = before.len();
-    let mut pairs = Vec::new();
+    let from = before.len();
+    let mut at = from;
     while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
     {
-        if !(burn_copy(&given[at]) && burn_copy(&given[at + 1])) {
+        if !burn(1) {
             return None;
         }
-        pairs.push(Syntax::Tuple(vec![
-            given[at].clone(),
-            given[at + 1].clone(),
-        ]));
         at += 2;
     }
-    let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
-    bindings = repeat(&pairs, &pair, bindings, order)?;
+    let pair = [key.clone(), value.clone()];
+    bindings = gather(
+        given[from..at].as_chunks::<2>().0.iter(),
+        PairOf(&pair),
+        bindings,
+        // A pair matches as the list of its two parts.
+        |parts| match burn(1) {
+            true => run(parts, &pair, Bindings::new(), order),
+            false => None,
+        },
+    )?;
     run(&given[at..], after, bindings, order)
+}
+
+/// What a repeat's variables are read from: the pattern repeated, or the
+/// key and the value of a run of entries, read as the list of the two.
+trait Repeated {
+    /// Burn what walking it takes ([`burn_bulk`]).
+    fn walked(&self) -> bool;
+    /// Its variables ([`Syntax::variables`]).
+    fn names(&self) -> Vec<String>;
+}
+
+impl Repeated for &Syntax {
+    fn walked(&self) -> bool {
+        burn_bulk(self)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        self.variables(&mut names);
+        names
+    }
+}
+
+/// The key and the value of a run of entries, as the list of the two.
+struct PairOf<'a>(&'a [Syntax; 2]);
+
+impl Repeated for PairOf<'_> {
+    fn walked(&self) -> bool {
+        // The list is a part, and holds the two.
+        burn_with(|left| {
+            1usize
+                .saturating_add(bulk_upto(&self.0[0], left))
+                .saturating_add(bulk_upto(&self.0[1], left))
+        })
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        self.0.iter().for_each(|part| part.variables(&mut names));
+        names
+    }
 }
 
 /// What `... repeated` binds against `items`: each item matches
 /// `repeated` on its own, and every variable in it takes, in order, what
 /// it took of each. None of them is a repeat with no items.
-fn repeat(
-    items: &[Syntax],
+fn repeat<'t>(
+    items: impl Iterator<Item = &'t Syntax>,
     repeated: &Syntax,
-    mut bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
+) -> Option<Bindings<'t>> {
+    gather(items, repeated, bindings, |item| {
+        matches_in(item, repeated, Bindings::new(), order)
+    })
+}
+
+/// [`repeat`] of items that `each` matches: every variable of `repeated`
+/// takes, in order, what `each` bound it to of each item.
+fn gather<'t, I>(
+    items: impl Iterator<Item = I>,
+    repeated: impl Repeated,
+    mut bindings: Bindings<'t>,
+    each: impl Fn(I) -> Option<Bindings<'t>>,
+) -> Option<Bindings<'t>> {
     // Its variables are read from the whole pattern.
-    if !burn_bulk(repeated) {
+    if !repeated.walked() {
         return None;
     }
-    let mut names = Vec::new();
-    repeated.variables(&mut names);
-    let mut columns: BTreeMap<&str, Vec<Syntax>> = names
+    // A variable written twice in the pattern is one variable, and
+    // takes what it took of each item once.
+    let mut names = repeated.names();
+    names.sort();
+    names.dedup();
+    let mut columns: BTreeMap<&str, Vec<Cow<'t, Syntax>>> = names
         .iter()
         .map(|name| (name.as_str(), Vec::new()))
         .collect();
     for item in items {
-        let one = matches_in(item, repeated, Bindings::new(), order)?;
-        // What each item bound is copied into the columns.
+        let one = each(item)?;
+        // What each item bound is put into the columns.
         for name in &names {
             if !burn(1 + name.len()) {
                 return None;
@@ -261,7 +372,7 @@ fn repeat(
             let Some(Binding::One(taken)) = one.get(name) else {
                 return None;
             };
-            if !burn_copy(taken) {
+            if !burn_held(taken) {
                 return None;
             }
             columns.get_mut(name.as_str())?.push(taken.clone());
@@ -276,21 +387,31 @@ fn repeat(
 /// The members of `tree`, where it is a set, `#{…}`: none for the empty
 /// set, `#{}`. A set is read as a map whose every key is the empty name
 /// ([`is_set`](crate::select::is_set)), and that is how it is kept.
-/// Looking and copying burn fuel ([`burn`]): `None` where it ran out.
+/// Looking and copying burn budget ([`burn`]): `None` where it ran out.
 pub(crate) fn members(tree: &Syntax) -> Option<Vec<Syntax>> {
+    let read = members_of(tree)?;
+    let mut members = Vec::with_capacity(read.len());
+    for member in read {
+        if !burn_copy(member) {
+            return None;
+        }
+        members.push(member.clone());
+    }
+    Some(members)
+}
+
+/// The members of `tree` as [`members`] gives them, read where they
+/// are: none is copied, and each burns one.
+pub(crate) fn members_of(tree: &Syntax) -> Option<Vec<&Syntax>> {
     if crate::select::is_empty_set(tree) {
         return Some(Vec::new());
     }
     match tree {
         Syntax::Map(entries) if is_set(tree)? => {
-            let mut members = Vec::with_capacity(entries.len());
-            for (_, member) in entries {
-                if !burn_copy(member) {
-                    return None;
-                }
-                members.push(member.clone());
+            if !burn(entries.len()) {
+                return None;
             }
-            Some(members)
+            Some(entries.iter().map(|(_, member)| member).collect())
         }
         _ => None,
     }
@@ -309,7 +430,7 @@ fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
 
 /// Burn what ranking `trees` and sorting them by their ranks walks: each
 /// tree twice, to rank it and to compare it, once for each halving of
-/// how many there are. `false` where the fuel ran out ([`burn`]).
+/// how many there are. `false` where the budget ran out ([`burn`]).
 fn burn_ranking<'a>(trees: impl Iterator<Item = &'a Syntax> + Clone) -> bool {
     let halvings = (usize::BITS - trees.clone().count().leading_zeros()) as usize;
     trees
@@ -320,7 +441,7 @@ fn burn_ranking<'a>(trees: impl Iterator<Item = &'a Syntax> + Clone) -> bool {
 /// The set of `members`, each once, in their order ([`rank`]): a set
 /// says the same in any order, so two sets of one membership are one
 /// tree. With no member it is the empty set, `#{}`. `None` where the
-/// fuel ran out ([`burn`]).
+/// budget ran out ([`burn`]).
 pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
     if !burn_ranking(members.iter()) {
         return None;
@@ -351,45 +472,95 @@ pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
     ))
 }
 
-/// What a set of patterns binds against a set of trees. Each pattern
-/// before or after `...` takes a member of its own, and `... p` takes
-/// every member left, each matching `p`. A set has no order, so the
-/// members are tried in their order ([`rank`]) and the first way every
-/// pattern takes a member of its own is the one taken: `#{?p ?q}` binds
-/// two members, never one twice.
-fn among(
-    given: &[Syntax],
-    wanted: &[Syntax],
-    bindings: Bindings,
+/// What a set of patterns binds against a set of trees: the set is
+/// parted. A pattern written alone holds exactly one member, `... p`
+/// every member that fits `p`, and a member is in one part only, the
+/// most specific it fits ([`parts::parts`]). A member that fits no part
+/// means no match, so `#{?m}` is a set of one and `#{}` the empty set;
+/// `... ?others` and `... _` let every other member through.
+///
+/// Whether a member fits a part is asked of the two alone: a variable
+/// of the part takes any tree there, one written twice the same tree
+/// both times. What is bound already is compared once the set is
+/// parted, and never moves a member to another part. Neither the order
+/// the parts are written in nor the order of the members changes which
+/// part a member is in, and neither changes what a run holds: its
+/// members are listed in the set's own order ([`rank`]) whatever
+/// `order` is.
+///
+/// A set pattern two of whose parts can hold one member, with neither
+/// the more specific, matches nothing: it is refused where a rule is
+/// defined ([`parts::check`]).
+fn among<'t>(
+    mut given: Vec<&'t Syntax>,
+    wanted: &[&Syntax],
+    mut bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
-    let Run {
-        before,
-        rest,
-        after,
-    } = split(wanted)?;
-    // The patterns and the members are gathered, and ranked where the
-    // order is theirs.
+) -> Option<Bindings<'t>> {
+    // The patterns are read for their parts, each beside every other.
     if !burn(wanted.len() + given.len()) {
         return None;
     }
-    let own: Vec<&Syntax> = before.iter().chain(after).collect();
-    let mut given: Vec<&Syntax> = given.iter().collect();
+    if wanted.len() > 1
+        && !wanted
+            .iter()
+            .all(|part| burn_with(|left| bulk_upto(part, left).saturating_mul(wanted.len())))
+    {
+        return None;
+    }
+    let parts = parts::parts(wanted).ok()?;
     if order == Order::Ranked {
         if !burn_ranking(given.iter().copied()) {
             return None;
         }
         given.sort_by_cached_key(|member| rank(member));
     }
-    let mut taken = vec![false; given.len()];
-    take(&given, &mut taken, &own, rest, bindings, order)
+    let mut held: Vec<Vec<&'t Syntax>> = parts.iter().map(|_| Vec::new()).collect();
+    'members: for member in given {
+        for (part, held) in parts.iter().zip(held.iter_mut()) {
+            if !burn(1) {
+                return None;
+            }
+            if matches_in(member, part.pattern, Bindings::new(), order).is_some() {
+                held.push(member);
+                continue 'members;
+            }
+            if exhausted() {
+                return None;
+            }
+        }
+        // A member no part holds.
+        return None;
+    }
+    for (part, mut held) in parts.iter().zip(held) {
+        // What a run holds is listed in the set's own order, by the
+        // bytes each member is kept as, in whatever order the set was
+        // written: a set written two ways is one set, and what is made
+        // of it is the same.
+        if part.run && order == Order::Written && held.len() > 1 {
+            if !burn_ranking(held.iter().copied()) {
+                return None;
+            }
+            held.sort_by_cached_key(|member| rank(member));
+        }
+        bindings = match part.run {
+            true => repeat(held.into_iter(), part.pattern, bindings, order)?,
+            false => {
+                let [member] = held.as_slice() else {
+                    return None;
+                };
+                matches_in(member, part.pattern, bindings, order)?
+            }
+        };
+    }
+    Some(bindings)
 }
 
 thread_local! {
-    /// The fuel the bounded run under way has left ([`bounded`]); `None`
+    /// The budget the bounded run under way has left ([`bounded`]); `None`
     /// where no run is bounded.
-    static FUEL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Whether the bounded run under way ran out of fuel.
+    static BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded run under way ran out of budget.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the bounded run under way was given less than its own
     /// limit, what an outer bound had left: running out is then the outer
@@ -404,31 +575,31 @@ pub(crate) fn cut() -> bool {
     CUT.with(std::cell::Cell::get)
 }
 
-/// Burn `cost` fuel, at least one, from the bounded run under way:
+/// Burn `cost` budget, at least one, from the bounded run under way:
 /// `false` where it has less left. The run has then run out
 /// ([`exhausted`]), and every burn after fails, so every loop and every
 /// recursion that burns gives up at once, `None` all the way out. Outside
 /// a bounded run it burns nothing and holds.
 pub(crate) fn burn(cost: usize) -> bool {
-    FUEL.with(|fuel| match fuel.get() {
+    BUDGET.with(|budget| match budget.get() {
         None => true,
         Some(left) if left >= cost.max(1) => {
-            fuel.set(Some(left - cost.max(1)));
+            budget.set(Some(left - cost.max(1)));
             true
         }
         Some(_) => {
-            fuel.set(Some(0));
+            budget.set(Some(0));
             SPENT.with(|spent| spent.set(true));
             false
         }
     })
 }
 
-/// Burn what `cost` says, given the fuel left: it may stop counting
+/// Burn what `cost` says, given the budget left: it may stop counting
 /// past that, since more than is left fails all the same. Outside a
 /// bounded run it is not asked, and the burn holds.
 pub(crate) fn burn_with(cost: impl FnOnce(usize) -> usize) -> bool {
-    match FUEL.with(std::cell::Cell::get) {
+    match BUDGET.with(std::cell::Cell::get) {
         None => true,
         Some(left) => burn(cost(left)),
     }
@@ -455,32 +626,23 @@ pub(crate) fn copy_upto(tree: &Syntax, most: usize) -> usize {
     weigh(tree, COPY, most)
 }
 
-/// Burn what copying `bindings` takes: each name and what it holds,
-/// copied ([`burn_copy`]).
-pub(crate) fn burn_bindings(bindings: &Bindings) -> bool {
-    burn_with(|most| {
-        let mut size = 0;
-        for (name, binding) in bindings {
-            size += COPY + name.len();
-            size += match binding {
-                Binding::One(tree) => weigh(tree, COPY, most),
-                Binding::Many(trees) => {
-                    COPY + trees
-                        .iter()
-                        .map(|tree| weigh(tree, COPY, most))
-                        .sum::<usize>()
-                }
-                Binding::Row(row) => row
-                    .iter()
-                    .map(|(label, tree)| COPY + label.len() + weigh(tree, COPY, most))
-                    .sum(),
-            };
-            if size > most {
-                break;
-            }
-        }
-        size
-    })
+/// What copying what a binding holds of `tree` takes, counted no
+/// further than past `most`: one part where the tree is borrowed from
+/// the tree matched, since only where it stands is copied, and the
+/// whole tree where the binding owns it ([`burn_copy`]).
+// Whether the tree is borrowed is what is asked, so the `Cow` is taken.
+#[allow(clippy::ptr_arg)]
+fn held(tree: &Cow<'_, Syntax>, most: usize) -> usize {
+    match tree {
+        Cow::Borrowed(_) => COPY,
+        Cow::Owned(tree) => weigh(tree, COPY, most),
+    }
+}
+
+/// Burn what copying what a binding holds of `tree` takes ([`held`]).
+#[allow(clippy::ptr_arg)]
+pub(crate) fn burn_held(tree: &Cow<'_, Syntax>) -> bool {
+    burn_with(|left| held(tree, left))
 }
 
 /// What copying or comparing `tree` walks, its bulk: one for each of its
@@ -587,9 +749,9 @@ fn leaf(tree: &Syntax) -> usize {
 
 /// Whether `a` and `b` are one tree, as `==` says, burning one for each
 /// pair of parts compared and one for each byte of the lesser leaf of
-/// each pair: `None` where the fuel ran out ([`burn`]).
+/// each pair: `None` where the budget ran out ([`burn`]).
 pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
-    if FUEL.with(std::cell::Cell::get).is_none() {
+    if BUDGET.with(std::cell::Cell::get).is_none() {
         return Some(a == b);
     }
     let mut open = vec![(a, b)];
@@ -679,7 +841,7 @@ fn same_binding(a: &Binding, b: &Binding) -> Option<bool> {
 }
 
 /// Whether `tree` is a set ([`crate::select::is_set`]), burning one for
-/// each key it looks at: `None` where the fuel ran out ([`burn`]).
+/// each key it looks at: `None` where the budget ran out ([`burn`]).
 fn is_set(tree: &Syntax) -> Option<bool> {
     let Syntax::Map(entries) = tree else {
         return Some(false);
@@ -698,30 +860,30 @@ fn is_set(tree: &Syntax) -> Option<bool> {
     Some(true)
 }
 
-/// Whether the bounded run under way ran out of fuel: the match or the
+/// Whether the bounded run under way ran out of budget: the match or the
 /// fill that just gave `None` or an error gave up, and did not find that
 /// its pattern does not apply.
 pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives with no fuel burnt: the prelude's own rules, whose
+/// What `run` gives with no budget burnt: the prelude's own rules, whose
 /// patterns and templates are fixed and whose work is the expander's,
 /// never a document's or a peer's.
 pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
     struct Restore(Option<usize>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            FUEL.with(|fuel| fuel.set(self.0));
+            BUDGET.with(|budget| budget.set(self.0));
             SPENT.with(|spent| spent.set(self.1));
         }
     }
-    let _restore = Restore(FUEL.with(|fuel| fuel.replace(None)), exhausted());
+    let _restore = Restore(BUDGET.with(|budget| budget.replace(None)), exhausted());
     SPENT.with(|spent| spent.set(false));
     run()
 }
 
-/// The fuel of the forms of a document judged apart ([`apart`]): what each
+/// The budget of the forms of a document judged apart ([`apart`]): what each
 /// form's own base is, what each has left of it, the burst pool they
 /// share, and the texts the check knows its forms and rules by, each
 /// kept once and known by a small number ([`intern`]).
@@ -743,7 +905,7 @@ struct Accounts {
 static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 thread_local! {
-    /// The fuel of the forms judged apart ([`apart`]); `None` where the
+    /// The budget of the forms judged apart ([`apart`]); `None` where the
     /// forms of a document share the document's.
     static ACCOUNTS: std::cell::RefCell<Option<Accounts>> =
         const { std::cell::RefCell::new(None) };
@@ -756,7 +918,7 @@ thread_local! {
 /// to; with all spent, the form is refused. So
 /// a form within its base is never starved by the others, wherever it
 /// stands, a lone form has its base and the whole pool, and forms
-/// refused for their fuel cost their bases and the pool once. Each
+/// refused for their budget cost their bases and the pool once. Each
 /// form's base and the pool last the whole of `run`, however many times
 /// it walks the forms again, and a walk taken again by the same rules is
 /// given again, burning nothing. The texts forms and rules are known by
@@ -786,7 +948,7 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
 
 /// Whether the forms of the document under way are judged apart
 /// ([`apart`]): a form that runs out has then spent its base and the
-/// pool, not the document's fuel.
+/// pool, not the document's budget.
 pub(crate) fn judged_apart() -> bool {
     ACCOUNTS.with(|accounts| accounts.borrow().is_some())
 }
@@ -888,24 +1050,24 @@ fn pass() -> u64 {
     ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map_or(0, |a| a.pass))
 }
 
-/// Give the shared pool of the forms judged apart `fuel` more.
-fn credit(fuel: usize) {
+/// Give the shared pool of the forms judged apart `budget` more.
+fn credit(budget: usize) {
     ACCOUNTS.with(|accounts| {
         if let Some(accounts) = accounts.borrow_mut().as_mut() {
-            accounts.pool = accounts.pool.saturating_add(fuel);
+            accounts.pool = accounts.pool.saturating_add(budget);
         }
     });
 }
 
 /// What a walk gave, kept to be given again in a check form by form, with
 /// what it left of its grant ([`walk_kept`]). A walk checked whole is
-/// granted fuel each time it is taken, and leaves what it does not burn
+/// granted budget each time it is taken, and leaves what it does not burn
 /// to the document; one given again here does no work, and leaves its
 /// surplus to the shared pool as that walk would have: each time it is
 /// given again in the pass it was taken in, and once in each pass after.
 /// So in the first pass, while the two make the same walks, the pool a
 /// check form by form has drawn on is at every point no more than the
-/// fuel a check of the document whole has burnt, and each form's base
+/// budget a check of the document whole has burnt, and each form's base
 /// only adds to it: where the check whole never runs out, the first pass
 /// form by form never does. A later pass gives again the walks whose
 /// rules in force are the same, and takes again, charged as any walk is,
@@ -948,7 +1110,7 @@ impl<T> Kept<T> {
 /// ([`bounded_with`]). Where the forms are judged apart ([`apart`]), the
 /// walk burns its grant, then the form's base, then the shared pool,
 /// gives the pool what it leaves of its grant, and leaves the document's
-/// fuel as it was; elsewhere it burns the document's.
+/// budget as it was; elsewhere it burns the document's.
 pub(crate) fn walk<T>(
     key: impl FnOnce() -> u32,
     limit: usize,
@@ -996,7 +1158,7 @@ fn walk_apart<T>(
         pool: usize,
         grant: usize,
         surplus: &'a mut usize,
-        fuel: Option<usize>,
+        budget: Option<usize>,
         spent: bool,
         cut: bool,
     }
@@ -1006,7 +1168,7 @@ fn walk_apart<T>(
             // form's base, and only past them out of the pool; what it
             // leaves of its grant goes to the pool, as a walk checked
             // whole leaves it to the document.
-            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
+            let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
             let given = self
                 .own
                 .saturating_add(self.pool)
@@ -1027,7 +1189,7 @@ fn walk_apart<T>(
                     accounts.pool = pool;
                 }
             });
-            FUEL.with(|fuel| fuel.set(self.fuel));
+            BUDGET.with(|budget| budget.set(self.budget));
             SPENT.with(|spent| spent.set(self.spent));
             CUT.with(|cut| cut.set(self.cut));
         }
@@ -1040,7 +1202,7 @@ fn walk_apart<T>(
             pool,
             grant,
             surplus: &mut surplus,
-            fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
+            budget: BUDGET.with(|budget| budget.replace(Some(own.saturating_add(pool)))),
             spent: SPENT.with(|spent| spent.replace(false)),
             cut: cut(),
         };
@@ -1049,10 +1211,10 @@ fn walk_apart<T>(
     (made, surplus)
 }
 
-/// What `run` gives, with at most `limit` fuel burnt by the patterns it
+/// What `run` gives, with at most `limit` budget burnt by the patterns it
 /// matches and the templates it fills, and whether it ran out.
 ///
-/// Fuel is one count of the steps the matcher and the filler take, as
+/// Budget is one count of the steps the matcher and the filler take, as
 /// a virtual machine meters the instructions it runs. Every step burns
 /// it: each call of a match or a fill on a part of a pattern or a
 /// template, each turn of every loop over parts, members, entries,
@@ -1065,11 +1227,11 @@ fn walk_apart<T>(
 /// may try every way to take `k` of them, `n!/(n-k)!`, and each try burns
 /// what it walks and copies; a map pattern burns each key it compares; a
 /// part a match never reaches, past a head that does not fit, burns
-/// nothing. So the time a run takes is its fuel times a small constant,
+/// nothing. So the time a run takes is its budget times a small constant,
 /// whatever the rule and the form: measured 2026-12-20 in the dev
 /// profile, each attack the reviews of #1108 found that is refused is
 /// refused in 0.02 to 0.87 seconds more than its document takes to check
-/// without the rule (`phase::expand::WALK_GRANT`). Out of fuel, every burn
+/// without the rule (`phase::expand::WALK_GRANT`). Out of budget, every burn
 /// fails ([`burn`]), the run gives up as a match that does not apply or
 /// a fill that fails, and [`exhausted`] says so, so the caller refuses
 /// the form rather than take it as unmatched. The prelude's own rules
@@ -1081,14 +1243,14 @@ fn walk_apart<T>(
 /// outer run too. A check bounds the whole document, and each walk of a
 /// form within it, so no walk may burn more than its own limit, and the
 /// walks together no more than the document's base and a grant for each
-/// walk the check makes. Matching is synchronous, so the fuel is kept
+/// walk the check makes. Matching is synchronous, so the budget is kept
 /// per thread, and the outer bound is put back when `run` ends, a panic
 /// included.
 pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
     bounded_with(limit, grant, 0, run)
 }
 
-/// [`bounded`], with `local` more fuel the run may burn that is its own:
+/// [`bounded`], with `local` more budget the run may burn that is its own:
 /// it is burnt first, and what is left of it goes back to no outer run.
 /// What a walk of a form is given for the bytes of its leaves, so a long
 /// string can be matched and copied by its own form's walk and funds no
@@ -1108,20 +1270,20 @@ pub(crate) fn bounded_with<T>(
     }
     impl Drop for Restore {
         fn drop(&mut self) {
-            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
-            // The run's own fuel is burnt first; only past it is the
+            let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
+            // The run's own budget is burnt first; only past it is the
             // outer run's taken.
             let used = self.start.saturating_sub(left).saturating_sub(self.local);
-            FUEL.with(|fuel| fuel.set(self.outer.map(|outer| outer.saturating_sub(used))));
+            BUDGET.with(|budget| budget.set(self.outer.map(|outer| outer.saturating_sub(used))));
             SPENT.with(|spent| spent.set(self.outer_spent));
             CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    // An inner run brings its grant to the outer run's fuel first: each
-    // walk of a form grants the document a little more, so the fuel the
+    // An inner run brings its grant to the outer run's budget first: each
+    // walk of a form grants the document a little more, so the budget the
     // document may burn grows with the walks the check itself makes.
-    let outer = FUEL
-        .with(|fuel| fuel.get())
+    let outer = BUDGET
+        .with(|budget| budget.get())
         .map(|left| left.saturating_add(grant));
     let start = outer.map_or(limit, |left| limit.min(left.saturating_add(local)));
     let _restore = Restore {
@@ -1131,7 +1293,7 @@ pub(crate) fn bounded_with<T>(
         start,
         local,
     };
-    FUEL.with(|fuel| fuel.set(Some(start)));
+    BUDGET.with(|budget| budget.set(Some(start)));
     SPENT.with(|spent| spent.set(false));
     CUT.with(|cut| cut.set(start < limit));
     let made = run();
@@ -1139,64 +1301,12 @@ pub(crate) fn bounded_with<T>(
     (made, ran_out)
 }
 
-fn take(
-    given: &[&Syntax],
-    taken: &mut Vec<bool>,
-    own: &[&Syntax],
-    rest: Option<&Syntax>,
-    bindings: Bindings,
-    order: Order,
-) -> Option<Bindings> {
-    let Some((pattern, others)) = own.split_first() else {
-        // The members are looked over for those left.
-        if !burn(given.len()) {
-            return None;
-        }
-        let Some(repeated) = rest else {
-            // No rest: every member is taken, or the match fails.
-            return taken.iter().all(|taken| *taken).then_some(bindings);
-        };
-        // The members left are copied and each matched by the rest.
-        let mut left = Vec::new();
-        for (member, taken) in given.iter().zip(taken.iter()) {
-            if *taken {
-                continue;
-            }
-            if !burn_copy(member) {
-                return None;
-            }
-            left.push((*member).clone());
-        }
-        return repeat(&left, repeated, bindings, order);
-    };
-    for at in 0..given.len() {
-        if !burn(1) {
-            return None;
-        }
-        if taken[at] {
-            continue;
-        }
-        // A try copies what is bound so far.
-        if !burn_bindings(&bindings) {
-            return None;
-        }
-        let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
-            continue;
-        };
-        taken[at] = true;
-        if let Some(done) = take(given, taken, others, rest, bound, order) {
-            return Some(done);
-        }
-        taken[at] = false;
-    }
-    None
-}
-
 /// What a part of a pattern binds where the tree leaves it out: a
-/// part of variables binds nothing, as before; a set or a list that is a
-/// rest and nothing else, `#{... ?w}` or `[... ?w]`, takes no member,
-/// as it would of the empty one. Anything else has to be there.
-fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings> {
+/// part of variables binds nothing, as before; a list that is a rest
+/// and nothing else, `[... ?w]`, or a set that is one run and nothing
+/// else, `#{... ?w}`, takes no member, as it would of the empty one.
+/// Anything else has to be there.
+fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
     // The pattern is walked to see whether it says anything.
     if !burn_bulk(pattern) {
         return None;
@@ -1204,21 +1314,22 @@ fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings
     if unsaid(pattern) {
         return Some(bindings);
     }
-    let set;
-    let parts = match pattern {
-        Syntax::Tuple(items) => items.as_slice(),
-        _ => {
-            set = members(pattern)?;
-            set.as_slice()
-        }
-    };
-    match split(parts)? {
-        Run {
-            before: [],
-            rest: Some(repeated),
-            after: [],
-        } => repeat(&[], repeated, bindings, order),
-        _ => None,
+    if !parts::may_be_absent(pattern) {
+        return None;
+    }
+    match pattern {
+        Syntax::Tuple(items) => items
+            .iter()
+            .filter_map(rest_of)
+            .try_fold(bindings, |bindings, repeated| {
+                repeat(std::iter::empty(), repeated, bindings, order)
+            }),
+        _ => members_of(pattern)?
+            .into_iter()
+            .filter_map(rest_of)
+            .try_fold(bindings, |bindings, repeated| {
+                repeat(std::iter::empty(), repeated, bindings, order)
+            }),
     }
 }
 
@@ -1270,7 +1381,7 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
         return None;
     };
     // Each key is looked at, and its name among the type words, to say
-    // whether it is a struct of field names; out of fuel it is none, and
+    // whether it is a struct of field names; out of budget it is none, and
     // the match gives up at its next burn.
     if !burn(COPY.saturating_mul(entries.len())) {
         return None;
@@ -1364,20 +1475,32 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///
 /// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
 /// the order.
+///
+/// What it binds owns its trees, so that a test may match a tree it
+/// does not keep.
 #[cfg(test)]
-pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
-    matches_in(tree, pattern, bindings, Order::Ranked)
+pub fn matches(
+    tree: &Syntax,
+    pattern: &Syntax,
+    bindings: Bindings<'static>,
+) -> Option<Bindings<'static>> {
+    Some(
+        matches_in(tree, pattern, bindings, Order::Ranked)?
+            .into_iter()
+            .map(|(name, binding)| (name, binding.into_owned()))
+            .collect(),
+    )
 }
 
 /// What `pattern` binds against `tree`, as [`matches`] says, a set's
 /// members tried in `order`. A run of parts may hold a run of entries,
 /// `... {?key ?value}`, which takes keyword–value pairs ([`entries`]).
-pub fn matches_in(
-    tree: &Syntax,
+pub fn matches_in<'t>(
+    tree: &'t Syntax,
     pattern: &Syntax,
-    bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
+) -> Option<Bindings<'t>> {
     // Each part of the pattern a match reaches burns one, and its name or
     // constant what comparing it walks ([`bounded`]). A part it never
     // reaches, past a head that does not fit, burns nothing.
@@ -1422,20 +1545,17 @@ pub fn matches_in(
         return keyed(&entries, patterns, bindings, order);
     }
     match pattern {
-        // What a variable takes is copied into the bindings.
-        Syntax::Variable(name) => {
-            if !burn_copy(tree) {
-                return None;
-            }
-            bind(bindings, name, Binding::One(tree.clone()))
-        }
+        // What a variable takes is bound where it stands: nothing of it
+        // is copied.
+        Syntax::Variable(name) => bind(bindings, name, Binding::One(Cow::Borrowed(tree))),
         Syntax::Blank => Some(bindings),
         Syntax::Tuple(patterns) => match tree {
             Syntax::Tuple(items) => run(items, patterns, bindings, order),
             _ => None,
         },
         Syntax::Map(_) if is_set(pattern)? => {
-            among(&members(tree)?, &members(pattern)?, bindings, order)
+            let given = members_of(tree)?;
+            among(given, &members_of(pattern)?, bindings, order)
         }
         // A map is taken apart by key: the pattern's keys are what they
         // are, and each has to be a key of the tree, or match its
@@ -1483,23 +1603,19 @@ pub fn matches_in(
             }
             // The first rest that is a variable or `_` takes the named
             // parts: a run of entries, `... {?key ?value}`, takes none.
-            // `...` with nothing after it is `... _`.
             let mut taker = None;
-            for (at, part) in named.items.iter().enumerate() {
+            for part in &named.items {
                 if !burn(1) {
                     return None;
                 }
-                if dots(part) {
-                    let rest = named.items.get(at + 1).unwrap_or(&Syntax::Blank);
-                    if matches!(rest, Syntax::Variable(_) | Syntax::Blank) {
-                        taker = Some(rest);
-                        break;
-                    }
+                if let Some(rest @ (Syntax::Variable(_) | Syntax::Blank)) = rest_of(part) {
+                    taker = Some(rest);
+                    break;
                 }
             }
             // The parts the pattern does not name are looked for, and
-            // copied out where a rest takes them.
-            let mut extra: BTreeMap<String, Syntax> = BTreeMap::new();
+            // bound where a rest takes them.
+            let mut extra: BTreeMap<String, Cow<'t, Syntax>> = BTreeMap::new();
             for (label, item) in &operand.terms {
                 if !burn(1 + label.len()) {
                     return None;
@@ -1509,10 +1625,10 @@ pub fn matches_in(
                 }
                 match taker {
                     Some(Syntax::Variable(_)) => {
-                        if !burn_copy(item) {
+                        if !burn(COPY + label.len()) {
                             return None;
                         }
-                        extra.insert(label.clone(), item.clone());
+                        extra.insert(label.clone(), Cow::Borrowed(item));
                     }
                     Some(_) => {}
                     None => return None,
@@ -1527,15 +1643,32 @@ pub fn matches_in(
     }
 }
 
+/// What `pattern` binds against `made` on top of `bindings`, as
+/// [`matches_in`] says, where `made` does not outlive the match: a tree
+/// made for it, what a formula gave. Each variable it binds anew owns a
+/// copy of what it took; one bound before holds what it held.
+pub fn matches_made<'t>(
+    made: &Syntax,
+    pattern: &Syntax,
+    mut bindings: Bindings<'t>,
+    order: Order,
+) -> Option<Bindings<'t>> {
+    let matched = matches_in(made, pattern, bindings.clone(), order)?;
+    for (name, binding) in matched {
+        bindings.entry(name).or_insert_with(|| binding.into_owned());
+    }
+    Some(bindings)
+}
+
 /// What a map pattern's entries, `patterns`, bind against a map's,
 /// `entries`: each key the pattern names is looked for among them, and
 /// `... ?rest` takes the entries it does not name ([`matches_in`]).
-fn keyed(
-    entries: &[(&Syntax, &Syntax)],
+fn keyed<'t>(
+    entries: &[(&Syntax, &'t Syntax)],
     patterns: &[(Syntax, Syntax)],
-    bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-) -> Option<Bindings> {
+) -> Option<Bindings<'t>> {
     let mut rest = None;
     let mut named: Vec<&(Syntax, Syntax)> = Vec::new();
     for pair in patterns {
@@ -1567,7 +1700,7 @@ fn keyed(
     if rest.is_some_and(|rest| !matches!(rest, Syntax::Variable(_))) {
         return Some(bindings);
     }
-    let mut extra: Vec<(&Syntax, &Syntax)> = Vec::new();
+    let mut extra: Vec<(&Syntax, &'t Syntax)> = Vec::new();
     for entry in entries.iter().copied() {
         if !burn(1) {
             return None;
@@ -1587,10 +1720,10 @@ fn keyed(
         Some(Syntax::Variable(name)) => {
             let mut taken = BTreeMap::new();
             for (key, value) in extra {
-                if !(burn_copy(key) && burn_copy(value)) {
+                if !burn_copy(key) {
                     return None;
                 }
-                taken.insert(key_label(key)?, value.clone());
+                taken.insert(key_label(key)?, Cow::Borrowed(value));
             }
             bindings = bind(bindings, &row_key(name), Binding::Row(taken))?;
             Some(bindings)
@@ -1617,19 +1750,19 @@ fn unsaid(pattern: &Syntax) -> bool {
 /// filled. A repeat's turn names its variables here, so no turn copies
 /// the bindings.
 struct Scope<'a> {
-    bindings: &'a Bindings,
+    bindings: &'a Bindings<'a>,
     each: BTreeMap<&'a str, &'a Syntax>,
 }
 
 /// What a variable of a template is filled with ([`Scope`]).
 enum Took<'a> {
     One(&'a Syntax),
-    Many(&'a [Syntax]),
+    Many(&'a [Cow<'a, Syntax>]),
     Row,
 }
 
 impl<'a> Scope<'a> {
-    fn of(bindings: &'a Bindings) -> Self {
+    fn of(bindings: &'a Bindings<'a>) -> Self {
         Scope {
             bindings,
             each: BTreeMap::new(),
@@ -1648,13 +1781,13 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// What a fill gives up with when the fuel runs out ([`burn`]): its
+/// What a fill gives up with when the budget runs out ([`burn`]): its
 /// caller, seeing [`exhausted`], says what ran out and where.
 fn spent() -> Error {
-    Error::Refused("the fuel of the rules about syntax ran out".to_string())
+    Error::Refused("the budget of the rules about syntax ran out".to_string())
 }
 
-/// Burn `cost` within a fill: [`spent`] where the fuel ran out.
+/// Burn `cost` within a fill: [`spent`] where the budget ran out.
 fn burn_or_spent(burnt: bool) -> Result<(), Error> {
     match burnt {
         true => Ok(()),
@@ -1676,26 +1809,21 @@ fn fill_run(
     fresh: &str,
     order: Order,
 ) -> Result<Vec<Syntax>, Error> {
-    const BLANK: &Syntax = &Syntax::Blank;
     let mut filled = Vec::new();
-    let mut at = 0;
-    while let Some(template) = templates.get(at) {
+    for template in templates {
         burn_or_spent(burn(1))?;
-        if dots(template) {
-            let repeated = templates.get(at + 1).unwrap_or(BLANK);
-            match entry(repeated).ok_or_else(spent)? {
-                Some(entry) => {
-                    for (key, value) in fill_entries(entry, scope, fresh, order)? {
-                        filled.push(key);
-                        filled.push(value);
-                    }
-                }
-                None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
-            }
-            at += 2;
-        } else {
+        let Some(repeated) = rest_of(template) else {
             filled.push(fill_scoped(template, scope, fresh, order)?);
-            at += 1;
+            continue;
+        };
+        match entry(repeated).ok_or_else(spent)? {
+            Some(entry) => {
+                for (key, value) in fill_entries(entry, scope, fresh, order)? {
+                    filled.push(key);
+                    filled.push(value);
+                }
+            }
+            None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
         }
     }
     Ok(filled)
@@ -1739,7 +1867,7 @@ fn fill_repeat(
     burn_or_spent(burn_bulk(repeated))?;
     let mut names = Vec::new();
     repeated.variables(&mut names);
-    let mut many: Vec<(&str, &[Syntax])> = Vec::new();
+    let mut many: Vec<(&str, &[Cow<'_, Syntax>])> = Vec::new();
     for name in &names {
         burn_or_spent(burn(1 + name.len()))?;
         if scope.each.contains_key(name.as_str()) {
@@ -1783,7 +1911,10 @@ fn fill_repeat(
 /// The entries a template's `... ?rest` stands for, where `?rest` took
 /// the named parts of a call or the entries of a map: each under its
 /// label.
-fn taken_row<'a>(rest: &Syntax, bindings: &'a Bindings) -> Option<&'a BTreeMap<String, Syntax>> {
+fn taken_row<'a>(
+    rest: &Syntax,
+    bindings: &'a Bindings<'a>,
+) -> Option<&'a BTreeMap<String, Cow<'a, Syntax>>> {
     match rest {
         Syntax::Variable(name) => match bindings.get(&row_key(name)) {
             Some(Binding::Row(taken)) => Some(taken),
@@ -1817,11 +1948,7 @@ pub(crate) fn named_part(label: &str, item: &Syntax) -> Error {
 
 /// Every `... p` of a run: each `p`.
 fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
-    parts
-        .iter()
-        .enumerate()
-        .filter(|(_, part)| dots(part))
-        .filter_map(|(at, _)| parts.get(at + 1))
+    parts.iter().filter_map(rest_of)
 }
 
 /// `template` with every variable the bindings hold replaced by what it
@@ -1858,7 +1985,7 @@ struct Seen {
 impl Seen {
     /// Whether `tree` is among the trees seen, each the tree `kept` gives
     /// for the index it was noted at, noting it at `at` where it is not:
-    /// `None` where the fuel ran out ([`burn`]).
+    /// `None` where the budget ran out ([`burn`]).
     fn note<'k>(
         &mut self,
         tree: &Syntax,
@@ -1881,7 +2008,7 @@ impl Seen {
 }
 
 /// The set of `members` as written, each once where it is first filled:
-/// [`Order::Written`]'s counterpart of [`set`]. `None` where the fuel
+/// [`Order::Written`]'s counterpart of [`set`]. `None` where the budget
 /// ran out ([`burn`]).
 fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
     let mut kept: Vec<Syntax> = Vec::new();
@@ -1905,9 +2032,9 @@ fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
 /// run of entries, `... {?key ?value}` as one of its entries, is filled
 /// with each key and its value: what a pattern's run of entries took.
 ///
-/// Filling burns fuel as matching does ([`bounded`]): each part of the
+/// Filling burns budget as matching does ([`bounded`]): each part of the
 /// template it fills, each turn of a repeat, and what each tree it
-/// copies in holds. Out of fuel it gives up with an error, and
+/// copies in holds. Out of budget it gives up with an error, and
 /// [`exhausted`] says so.
 pub fn fill_in(
     template: &Syntax,
@@ -1935,8 +2062,8 @@ fn fill_scoped(
                 tree.clone()
             }
             Some(Took::Many(trees)) => {
-                burn_or_spent(trees.iter().all(burn_copy))?;
-                Syntax::Tuple(trees.to_vec())
+                burn_or_spent(trees.iter().all(|tree| burn_copy(tree)))?;
+                Syntax::Tuple(trees.iter().map(|tree| Syntax::clone(tree)).collect())
             }
             Some(Took::Row) | None => {
                 burn_or_spent(burn(fresh.len()))?;
@@ -1986,7 +2113,7 @@ fn fill_scoped(
                     (true, Some(taken), _) => {
                         for (label, item) in taken {
                             burn_or_spent(burn(label.len()) && burn_copy(item))?;
-                            put(crate::phase::member_key(label), item.clone())?;
+                            put(crate::phase::member_key(label), Syntax::clone(item))?;
                         }
                     }
                     (true, None, Some(entry)) => {
@@ -2013,18 +2140,16 @@ fn fill_scoped(
                     .terms
                     .insert(label.clone(), fill_scoped(item, scope, fresh, order)?);
             }
-            for (at, part) in operand.items.iter().enumerate() {
+            for part in &operand.items {
                 burn_or_spent(burn(1))?;
-                let taken = match dots(part) {
-                    true => operand
-                        .items
-                        .get(at + 1)
-                        .and_then(|rest| taken_row(rest, scope.bindings)),
-                    false => None,
-                };
+                let taken = rest_of(part).and_then(|rest| taken_row(rest, scope.bindings));
                 for (label, item) in taken.into_iter().flatten() {
                     burn_or_spent(burn(1 + label.len()) && burn_copy(item))?;
-                    if filled.terms.insert(label.clone(), item.clone()).is_some() {
+                    if filled
+                        .terms
+                        .insert(label.clone(), Syntax::clone(item))
+                        .is_some()
+                    {
                         return Err(Error::Refused(format!(
                             "{template} says `{label}:`, and so does what it is given"
                         )));
@@ -2044,7 +2169,7 @@ fn fill_scoped(
     })
 }
 
-/// [`set`], failing as a fill does where the fuel ran out.
+/// [`set`], failing as a fill does where the budget ran out.
 fn set_of(members: Vec<Syntax>) -> Result<Syntax, Error> {
     set(members).ok_or_else(spent)
 }
@@ -2086,8 +2211,12 @@ mod tests {
     use super::*;
     use crate::parse;
 
+    /// The tree `text` reads as after a backtick, as a pattern and a
+    /// template of a rule about syntax are read: `...` and the form
+    /// after it one node.
     fn one(text: &str) -> Syntax {
-        parse(text).unwrap().remove(0)
+        let held = parse(&format!("`{text}")).unwrap().remove(0);
+        held.operand().unwrap().items[0].clone()
     }
 
     fn rewrite(tree: &str, pattern: &str, template: &str) -> Option<String> {
@@ -2319,32 +2448,139 @@ mod tests {
         assert_eq!(rewrite("(f {:a b})", "(f #{... ?r})", "x"), None);
     }
 
-    /// Two patterns of a set take two members: `#{?p ?q}` binds two
-    /// different members, never the first twice, and a set of one
-    /// member does not match it.
+    /// A set pattern parts a set: a part written alone holds exactly
+    /// one member, `... PATTERN` every member that fits it, and a member
+    /// is in one part only, the most specific it fits, wherever the
+    /// parts are written.
     #[test]
-    fn it_takes_a_member_of_its_own_for_each_pattern_of_a_set() {
-        assert_eq!(
-            rewrite("(f #{b a})", "(f #{?p ?q})", "(g ?p ?q)").as_deref(),
-            Some("(g a b)")
-        );
-        assert_eq!(rewrite("(f #{a})", "(f #{?p ?q})", "x"), None);
-        assert_eq!(rewrite("(f #{a b c})", "(f #{?p ?q})", "x"), None);
-        // A pattern that says what a member is takes that one, wherever
-        // it is written.
+    fn it_parts_a_set_by_the_most_specific_part_a_member_fits() {
+        // A pattern that says what a member is takes that one, and the
+        // variable beside it the one other.
+        for pattern in ["(f #{(assert ?a) ?other})", "(f #{?other (assert ?a)})"] {
+            assert_eq!(
+                rewrite("(f #{(retract y) (assert x)})", pattern, "(g ?a ?other)").as_deref(),
+                Some("(g x (retract y))")
+            );
+            // Exactly one member each: two that fit `(assert ?a)` do
+            // not, and neither does a third member.
+            assert_eq!(rewrite("(f #{(assert x) (assert y)})", pattern, "x"), None);
+            assert_eq!(
+                rewrite("(f #{(assert x) (retract y) (retract z)})", pattern, "x"),
+                None
+            );
+        }
+        // `assert` is taken by the part that names it, so the part that
+        // takes any operator holds every other member.
+        for pattern in [
+            "(f #{... (assert ?a) ... (?op ?x)})",
+            "(f #{... (?op ?x) ... (assert ?a)})",
+        ] {
+            assert_eq!(
+                rewrite(
+                    "(f #{(assert 1) (retract 2) (assert 3)})",
+                    pattern,
+                    "(g [... ?a] [... ?op] [... ?x])"
+                )
+                .as_deref(),
+                Some("(g [1 3] [retract] [2])")
+            );
+            // A member that fits no part: the pattern is closed.
+            assert_eq!(rewrite("(f #{(assert 1) :other})", pattern, "x"), None);
+            // A run holds none as well as several.
+            assert_eq!(
+                rewrite("(f #{})", pattern, "(g [... ?a] [... ?op])").as_deref(),
+                Some("(g [] [])")
+            );
+        }
+        // `...` alone, and `... ?others`, let every other member through.
         assert_eq!(
             rewrite(
-                "(f #{(retract y) (assert x)})",
-                "(f #{(assert ?a) ?other})",
-                "(g ?a ?other)"
+                "(f #{(assert 1) :other})",
+                "(f #{... (assert ?a) ...})",
+                "(g ... ?a)"
             )
             .as_deref(),
-            Some("(g x (retract y))")
+            Some("(g 1)")
+        );
+        assert_eq!(
+            rewrite(
+                "(f #{(assert 1) :other})",
+                "(f #{... ?others ... (assert ?a)})",
+                "(g [... ?a] [... ?others])"
+            )
+            .as_deref(),
+            Some("(g [1] [:other])")
         );
         assert_eq!(
             rewrite("(f #{2 1})", "(f #{1 2})", "ok").as_deref(),
             Some("ok")
         );
+    }
+
+    /// `#{?m}` is a set of one member and `#{}` the empty set: neither
+    /// takes the other, nor a set of more.
+    #[test]
+    fn it_takes_a_set_of_one_and_the_empty_set_for_what_they_are() {
+        assert_eq!(
+            rewrite("(f #{a})", "(f #{?m})", "(g ?m)").as_deref(),
+            Some("(g a)")
+        );
+        assert_eq!(rewrite("(f #{})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{a b})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{})", "(f #{})", "ok").as_deref(), Some("ok"));
+        assert_eq!(rewrite("(f #{a})", "(f #{})", "x"), None);
+    }
+
+    /// A set pattern whose parts do not say which of them holds a
+    /// member matches nothing: it is refused where a rule is defined
+    /// ([`parts::check`]), each with the reason the engine gives.
+    #[test]
+    fn it_matches_nothing_by_a_set_pattern_that_is_refused() {
+        use dialog_query::SetPatternError;
+        let check = |pattern: &str| parts::check(&one(pattern));
+        // Two parts that take any member.
+        assert_eq!(rewrite("(f #{b a})", "(f #{?p ?q})", "x"), None);
+        assert!(matches!(
+            check("(f #{?p ?q})"),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
+        // A first member and the rest: a set has no first member.
+        for pattern in ["(f #{?first ... ?rest})", "(f #{... ?rest ?first})"] {
+            assert_eq!(rewrite("(f #{b a})", pattern, "x"), None);
+            let refused = check(pattern);
+            assert!(
+                matches!(&refused, Err(SetPatternError::PartAndRun { .. })),
+                "{pattern}: {refused:?}"
+            );
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains("a set has no first member"), "{said}");
+        }
+        // Two open maps that one member can fit, neither holding the
+        // other.
+        for pattern in [
+            "(f #{... {:a 1 ... _} ... {:b 2 ... _}})",
+            "(f #{... {:b 2 ... _} ... {:a 1 ... _}})",
+        ] {
+            assert_eq!(rewrite("(f #{{:a 1}})", pattern, "x"), None);
+            assert!(
+                matches!(
+                    check(pattern),
+                    Err(SetPatternError::EqualSpecificity { .. })
+                ),
+                "{pattern}"
+            );
+        }
+        // Two patterns no member fits both of are accepted.
+        assert_eq!(check("(f #{(assert ?a) (retract ?a)})"), Ok(()));
+        assert_eq!(
+            check("(f #{... (assert ?a) ... (?op ?x) ... ?others})"),
+            Ok(())
+        );
+        // A set nested in a pattern is checked too.
+        assert!(matches!(
+            check("(f [(g {:k #{?p ?q}})])"),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
     }
 
     /// A key a map leaves out, or a named part a call leaves out,
@@ -2537,15 +2773,18 @@ mod tests {
         );
     }
 
-    /// In [`Order::Written`] a set's members are tried in the order
-    /// they stand, and a template's set holds its members in the order
-    /// it is filled, each once; [`Order::Ranked`] puts both in the
-    /// order a stored set is kept in.
+    /// In [`Order::Written`] a template's set holds its members in the
+    /// order it is filled, each once, where [`Order::Ranked`] puts them
+    /// in the order a stored set is kept in. What a run took of a set
+    /// is in the set's own order either way: a set has no order of
+    /// writing to keep, so the same set written another way fills the
+    /// same.
     #[test]
     fn it_keeps_a_set_as_written_in_written_order() {
         let written = |tree: &str, pattern: &str, template: &str| {
+            let tree = one(tree);
             let bindings =
-                matches_in(&one(tree), &one(pattern), Bindings::new(), Order::Written).unwrap();
+                matches_in(&tree, &one(pattern), Bindings::new(), Order::Written).unwrap();
             fill_in(&one(template), &bindings, "s", Order::Written)
                 .unwrap()
                 .to_string()
@@ -2564,7 +2803,15 @@ mod tests {
                 "(f #{(unless ... ?u) ... ?w})",
                 "(g #{... ?w} #{... ?u})"
             ),
-            "(g #{(p 2) (p 1)} #{(q 1)})"
+            "(g #{(p 1) (p 2)} #{(q 1)})"
+        );
+        assert_eq!(
+            written(
+                "(f #{(p 1) (p 2) (unless (q 1))})",
+                "(f #{(unless ... ?u) ... ?w})",
+                "(g #{... ?w} #{... ?u})"
+            ),
+            "(g #{(p 1) (p 2)} #{(q 1)})"
         );
     }
 
@@ -2588,6 +2835,73 @@ mod tests {
             )
             .as_deref(),
             Some("[0 a 1 2]")
+        );
+    }
+
+    /// A pattern kept as a value keeps its meaning: `... ?others` is one
+    /// node, so the order a set's members are kept in cannot part `...`
+    /// from the form it applies to. The pattern read back from its value
+    /// binds what the pattern as written binds, a set's members tried in
+    /// either order.
+    #[dialog_common::test]
+    fn it_keeps_what_a_pattern_means_when_the_pattern_is_kept_as_a_value() {
+        let held = |text: &str| parse(text).unwrap().remove(0);
+        let forms = [
+            "(app/do {:effect #{(assert 1) (retract 2) (assert 3)} :when #{(a) (b)}})",
+            "(app/do {:effect #{(retract 2)} :when #{(a)}})",
+            "(app/do {:effect #{(assert 7)}})",
+            "(app/do {:effect #{} :when #{(a)}})",
+            "(app/other 1)",
+        ];
+        for pattern in [
+            "`(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})",
+            "`(app/do {:effect #{... ?others (assert ?fact)} ... ?keys})",
+            "`(app/do {:effect #{... (assert ?fact)} :when #{... ?premise}})",
+            "`(app/do {:effect #{(retract ?one) ...} ... ?keys})",
+            "`(app/do {:effect #{... ?all}})",
+        ] {
+            let written = held(pattern);
+            let value = written.value().expect("a pattern is kept as a value");
+            let read = Syntax::try_from(&value).expect("its value reads back");
+            // Read back it is the pattern a backtick holds, `...` and
+            // its form one member of the set.
+            let pattern_of = |quoted: &Syntax| quoted.operand().unwrap().items[0].clone();
+            let (written, read) = (pattern_of(&written), pattern_of(&read));
+            let mut matched = 0;
+            for form in forms {
+                let form = one(form);
+                for order in [Order::Ranked, Order::Written] {
+                    let before = matches_in(&form, &written, Bindings::new(), order);
+                    let after = matches_in(&form, &read, Bindings::new(), order);
+                    assert_eq!(after, before, "{pattern} of {form} in {order:?}");
+                    let every_before = every::every(&form, &written, order).unwrap();
+                    let every_after = every::every(&form, &read, order).unwrap();
+                    assert_eq!(
+                        every_after, every_before,
+                        "{pattern} of {form} in {order:?}"
+                    );
+                    matched += usize::from(after.is_some());
+                }
+            }
+            assert!(matched > 0, "{pattern} matches a form");
+        }
+        // The two parts the reader gave before are parted by the order a
+        // value keeps a set in: what the one node is for.
+        let parted = Syntax::Map(vec![
+            (Syntax::Reference(String::new()), one("(assert ?fact)")),
+            (
+                Syntax::Reference(String::new()),
+                Syntax::Reference(REST.into()),
+            ),
+            (
+                Syntax::Reference(String::new()),
+                Syntax::Variable("others".into()),
+            ),
+        ]);
+        let read = Syntax::try_from(&parted.value().unwrap()).unwrap();
+        assert_ne!(
+            read, parted,
+            "a set is kept in the order of its members' bytes"
         );
     }
 }

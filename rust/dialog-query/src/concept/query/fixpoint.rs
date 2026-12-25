@@ -81,7 +81,8 @@ use futures_util::TryStreamExt;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -91,6 +92,68 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// ([`reading_declared`]) and at the exit ([`read_out`]), so a number
 /// written out is met by what was stored and not by what some type reads.
 pub type Row = BTreeMap<String, Value>;
+
+/// The rows the reducing rules of a relation fold to, and where each
+/// entity's rows are among them. A premise read once a row asks for the
+/// rows of the one entity that row binds, and a fold of every entity
+/// holds a row for each: the rows are sorted by entity the first time
+/// one is asked for, so each such read costs what it finds and not the
+/// whole fold.
+#[derive(Debug, Default)]
+pub struct Folded {
+    rows: Vec<Answer>,
+    by_entity: OnceLock<HashMap<Value, Vec<usize>>>,
+}
+
+impl Folded {
+    /// No folded rows, shared: a read that no reducing rule answers,
+    /// which is nearly every read, holds this and allocates nothing for
+    /// it.
+    pub fn none() -> Arc<Self> {
+        static NONE: LazyLock<Arc<Folded>> = LazyLock::new(Arc::default);
+        Arc::clone(&NONE)
+    }
+
+    /// The folded `rows`, in the order the fold made them.
+    pub fn new(rows: Vec<Answer>) -> Self {
+        Self {
+            rows,
+            by_entity: OnceLock::new(),
+        }
+    }
+
+    /// The rows concluding about `entity`, in the order the fold made
+    /// them: every row for a read that binds no entity. A row that
+    /// names no entity is in no entity's rows.
+    pub fn about<'a>(&'a self, entity: Option<&Value>) -> impl Iterator<Item = &'a Answer> {
+        let (all, found) = match entity {
+            None => (Some(self.rows.iter()), None),
+            Some(entity) => {
+                let places = self.by_entity.get_or_init(|| {
+                    let mut places: HashMap<Value, Vec<usize>> = HashMap::new();
+                    for (place, answer) in self.rows.iter().enumerate() {
+                        if let Some(this) = answer.row.get("this") {
+                            places.entry(this.clone()).or_default().push(place);
+                        }
+                    }
+                    places
+                });
+                (None, places.get(entity))
+            }
+        };
+        all.into_iter()
+            .flatten()
+            .chain(found.into_iter().flatten().map(|place| &self.rows[*place]))
+    }
+}
+
+impl Deref for Folded {
+    type Target = [Answer];
+
+    fn deref(&self) -> &[Answer] {
+        &self.rows
+    }
+}
 
 /// A derived row and the standing it holds: the newest fact any of its
 /// derivations consumed, as a row a rule derives outside a cycle stands

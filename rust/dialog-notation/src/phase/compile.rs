@@ -906,6 +906,39 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
+            // `({:of ?effects :by [:assert _]} collection/partition {:match
+            // ?asserts :rest ?others})`: the engine's partition, its
+            // cells the members of the two records.
+            crate::compile::PARTITION => {
+                let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
+                         PATTERN}} collection/partition {{:match ?fitting :rest ?others}})`"
+                    )));
+                };
+                let mut terms = BTreeMap::new();
+                for (entries, cells) in [(given, ["of", "by"]), (made, ["match", "rest"])] {
+                    for (key, part) in entries {
+                        match member(key) {
+                            Some(cell) if cells.contains(&cell) => {
+                                terms.insert(cell.to_string(), part.clone());
+                            }
+                            _ => {
+                                return Err(Error::Refused(format!(
+                                    "{tree}: a partition takes `:{}` and `:{}` there, and {key} \
+                                     is neither",
+                                    cells[0], cells[1]
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(application(
+                    label(crate::compile::PARTITION)?,
+                    Vec::new(),
+                    terms,
+                ))
+            }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
             ))),

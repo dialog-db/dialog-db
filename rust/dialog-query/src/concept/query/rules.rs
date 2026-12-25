@@ -11,6 +11,7 @@
 use std::iter;
 
 use super::adornment::Adornment;
+use super::dispatch::Guards;
 use super::fixpoint::Continuation;
 use super::plan_cache::PlanCache;
 use crate::DeductiveRule;
@@ -32,7 +33,7 @@ use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_ref;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
 /// rules aside: the newest rule of a cycle goes first, since the rules
@@ -62,10 +63,13 @@ pub struct ConceptRules {
     /// through its attribute concept, rather than the descriptor's own
     /// implicit scan whose plans the descriptor memoizes.
     selecting: bool,
-    installed: Vec<DeductiveRule>,
+    /// Shared by every clone: a rule set assembled once is handed to
+    /// each query that reads it, and copied only where one installs into
+    /// its own.
+    installed: Arc<Vec<DeductiveRule>>,
     /// When each installed rule was installed, beside it: the newest
     /// install of the rule wherever it was found.
-    installs: Vec<Installed>,
+    installs: Arc<Vec<Installed>>,
     /// Beside each installed rule, the rules it was split or rewritten
     /// from, as they are held; empty where it is the one held, and
     /// shorter than `installed` where that is so of every rule after.
@@ -75,8 +79,14 @@ pub struct ConceptRules {
     /// Beside each of [`planned`](Self::planned), whether its deductions
     /// hold within every layer: said of the rules of a bundle rewritten
     /// for a read binding each layer, empty for any other.
-    unbound: Vec<bool>,
-    plans: Arc<RwLock<HashMap<Adornment, Arc<Disjunction>>>>,
+    unbound: Arc<Vec<bool>>,
+    plans: Plans,
+    /// The index of the planned rules by guard, made on first ask and
+    /// shared by every clone (see [`Guards`]).
+    guards: Arc<OnceLock<Option<Arc<Guards>>>>,
+    /// The rules as each layer read so far evaluates them, shared by
+    /// every clone (see [`within_layer`](Self::within_layer)).
+    layered: Arc<Mutex<Vec<(Within, Layered)>>>,
     /// Cross-query cache of planned per-rule [`Conjunction`]s, keyed by
     /// content-addressed `(rule, adornment)`. Shared from the owning
     /// branch so a re-assembled `ConceptRules` (the layered case) reuses
@@ -104,6 +114,24 @@ pub struct ConceptRules {
     /// derives: that rule re-headed onto the concept, the exact
     /// evaluation while nothing is stored under those attributes.
     exact: Option<Arc<Exact>>,
+}
+
+/// The plans of a rule set, by adornment.
+type Plans = Arc<RwLock<HashMap<Adornment, Arc<Disjunction>>>>;
+
+/// How many layers a rule set keeps its rules rewritten within. A read
+/// names the memory, the session or a line, and the oldest is dropped
+/// past this.
+const LAYERS_KEPT: usize = 8;
+
+/// A rule set's installed rules rewritten within one layer, with what
+/// is made of them on first ask.
+#[derive(Debug, Clone)]
+struct Layered {
+    installed: Arc<Vec<DeductiveRule>>,
+    unbound: Arc<Vec<bool>>,
+    plans: Plans,
+    guards: Arc<OnceLock<Option<Arc<Guards>>>>,
 }
 
 /// The one rule that derives every derived attribute of a selecting
@@ -162,11 +190,13 @@ impl ConceptRules {
         Self {
             implicit,
             selecting,
-            installed: Vec::new(),
-            installs: Vec::new(),
+            installed: Arc::default(),
+            installs: Arc::default(),
             held: None,
-            unbound: Vec::new(),
-            plans: Arc::new(RwLock::new(HashMap::new())),
+            unbound: Arc::default(),
+            plans: Plans::default(),
+            guards: Arc::default(),
+            layered: Arc::default(),
             plan_cache,
             recursion: None,
             program: None,
@@ -185,6 +215,26 @@ impl ConceptRules {
     /// The covering rule, if one was attached.
     pub fn exact(&self) -> Option<&Exact> {
         self.exact.as_deref()
+    }
+
+    /// The plan of the body of `rule`, a reducing rule of this set, with
+    /// the variables of `scope` bound: the grouping fields a query names
+    /// a constant for. Through the shared plan cache, so a fold asked
+    /// again plans nothing.
+    ///
+    /// The plan is kept as a plain rule's is, by the rule and by which
+    /// operands of its conclusion `scope` binds: for that key a plan is
+    /// always the rule's premises planned with exactly those operands
+    /// bound. A scope binding a name that is no operand is no such key,
+    /// and is planned as it is asked.
+    pub(crate) fn plan_fold(&self, rule: &DeductiveRule, scope: &Environment) -> Conjunction {
+        let operands = rule.conclusion().sorted_operands();
+        let adornment = Adornment::binding(&operands, scope);
+        if adornment.into_environment(&operands) != *scope {
+            return rule.plan(scope);
+        }
+        self.plan_cache
+            .get_or_plan(rule, adornment, || rule.plan(scope))
     }
 
     /// The covering rule's plan for the given binding pattern, through
@@ -275,7 +325,7 @@ impl ConceptRules {
         };
         if let Some(position) = self.installed.iter().position(|known| known.same(&rule)) {
             if self.installs[position] < installed {
-                self.installs[position] = installed;
+                Arc::make_mut(&mut self.installs)[position] = installed;
             }
             // Two rules held may have one head: both are remembered, the
             // one that is its own head among them.
@@ -293,12 +343,12 @@ impl ConceptRules {
                 }
             }
         } else {
-            self.installed.push(rule);
-            self.installs.push(installed);
+            Arc::make_mut(&mut self.installed).push(rule);
+            Arc::make_mut(&mut self.installs).push(installed);
             if !held.is_empty() {
                 *Self::held_at(&mut self.held, self.installed.len() - 1) = held.to_vec();
             }
-            self.plans.write().unwrap().clear();
+            self.forget();
         }
     }
 
@@ -318,21 +368,47 @@ impl ConceptRules {
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
+        if kept.iter().all(|kept| *kept) {
+            return self;
+        }
         let mut keep = kept.iter();
-        self.installed
-            .retain(|_| *keep.next().expect("one verdict per rule"));
+        Arc::make_mut(&mut self.installed).retain(|_| *keep.next().expect("one verdict per rule"));
         let mut keep = kept.iter();
-        self.installs
-            .retain(|_| *keep.next().expect("one verdict per rule"));
+        Arc::make_mut(&mut self.installs).retain(|_| *keep.next().expect("one verdict per rule"));
         if let Some(held) = &mut self.held {
             let mut keep = kept.iter();
             Arc::make_mut(held).retain(|_| *keep.next().expect("one verdict per rule"));
         }
         if self.installed.len() != before {
-            self.plans = Arc::new(RwLock::new(HashMap::new()));
+            self.forget();
             self.exact = None;
         }
         self
+    }
+
+    /// Drop what was made of the installed rules, which changed: the
+    /// plans, the index by guard and the rules rewritten within a layer.
+    /// Each is replaced, not emptied, so a clone holding the rules as
+    /// they were keeps what was made of those.
+    fn forget(&mut self) {
+        self.plans = Plans::default();
+        self.guards = Arc::default();
+        self.layered = Arc::default();
+    }
+
+    /// The index of the planned rules by guard, or `None` where no guard
+    /// is shared by enough of them (see [`Guards`]).
+    pub(crate) fn guards(&self) -> Option<Arc<Guards>> {
+        self.guards
+            .get_or_init(|| {
+                let planned = self
+                    .installed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rule)| rule.reduce().is_empty());
+                Guards::of(planned).map(Arc::new)
+            })
+            .clone()
     }
 
     /// The concept's own rule, which reads its fields from stored facts and
@@ -441,10 +517,75 @@ impl ConceptRules {
     ///
     /// Fails where a rule cannot be rewritten, rather than answer the
     /// read with the rule as it is, which elects across every layer.
+    ///
+    /// The rules rewritten are kept on this rule set, for each of the
+    /// last few layers read, with their plans and their index by guard:
+    /// a rule is rewritten by its body, the layer and the program's
+    /// cycles, none of which changes while the rule set stands, so the
+    /// next read `:in` that layer rewrites and plans nothing. A rewriting
+    /// that fails is not kept.
     pub(crate) fn within_layer(&self, within: &Within) -> Result<Self, EvaluationError> {
+        let kept = self
+            .layered
+            .lock()
+            .expect("layered lock")
+            .iter()
+            .find(|(layer, _)| layer == within)
+            .map(|(_, layered)| layered.clone());
+        let layered = match kept {
+            Some(layered) => layered,
+            None => {
+                let (installed, unbound) = self.all_rewritten(within)?;
+                let layered = Layered {
+                    installed: Arc::new(installed),
+                    unbound: Arc::new(unbound),
+                    plans: Plans::default(),
+                    guards: Arc::default(),
+                };
+                let mut kept = self.layered.lock().expect("layered lock");
+                // Another reader may have rewritten them meanwhile: its
+                // rules are these, and its plans are kept.
+                match kept.iter().find(|(layer, _)| layer == within) {
+                    Some((_, layered)) => layered.clone(),
+                    None => {
+                        if kept.len() == LAYERS_KEPT {
+                            kept.remove(0);
+                        }
+                        kept.push((within.clone(), layered.clone()));
+                        layered
+                    }
+                }
+            }
+        };
+        Ok(Self {
+            implicit: self.implicit.clone(),
+            selecting: self.selecting,
+            installed: layered.installed,
+            installs: self.installs.clone(),
+            held: self.held.clone(),
+            unbound: layered.unbound,
+            plans: layered.plans,
+            guards: layered.guards,
+            layered: Arc::default(),
+            plan_cache: self.plan_cache.clone(),
+            recursion: self.recursion.clone(),
+            program: self.program.clone(),
+            continuation: self.continuation.clone(),
+            exact: None,
+        })
+    }
+
+    /// The installed rules, each rewritten within the layer `within`
+    /// says or kept where it reads the same there, and, beside each of
+    /// [`planned`](Self::planned), whether its deductions hold within
+    /// every layer.
+    fn all_rewritten(
+        &self,
+        within: &Within,
+    ) -> Result<(Vec<DeductiveRule>, Vec<bool>), EvaluationError> {
         let mut installed = Vec::with_capacity(self.installed.len());
         let mut unbound = Vec::new();
-        for rule in &self.installed {
+        for rule in self.installed.iter() {
             let (rewritten, holds) = match rule.origin() {
                 Some(origin) => {
                     let (source, holds) = self.rewritten(&origin.rule, within)?;
@@ -463,20 +604,7 @@ impl ConceptRules {
             }
             installed.push(rewritten.unwrap_or_else(|| rule.clone()));
         }
-        Ok(Self {
-            implicit: self.implicit.clone(),
-            selecting: self.selecting,
-            installed,
-            installs: self.installs.clone(),
-            held: self.held.clone(),
-            unbound,
-            plans: Arc::new(RwLock::new(HashMap::new())),
-            plan_cache: self.plan_cache.clone(),
-            recursion: self.recursion.clone(),
-            program: self.program.clone(),
-            continuation: self.continuation.clone(),
-            exact: None,
-        })
+        Ok((installed, unbound))
     }
 
     /// `rule` as a read evaluates it within the layer `within` says, `None`
@@ -538,7 +666,7 @@ impl ConceptRules {
     ) -> Result<(Vec<DeductiveRule>, bool), EvaluationError> {
         let mut bodies = vec![self.implicit.clone()];
         let mut any_unbound = false;
-        for rule in &self.installed {
+        for rule in self.installed.iter() {
             let (rewritten, unbound) = self.rewritten(rule, within)?;
             any_unbound |= unbound;
             bodies.push(rewritten.unwrap_or_else(|| rule.clone()));
@@ -553,7 +681,12 @@ impl ConceptRules {
     /// rule is the same in both (it is derived from the concept descriptor)
     /// so only the `installed` set is merged.
     pub fn extend(&mut self, other: &ConceptRules) {
-        for (at, (rule, installed)) in other.installed.iter().zip(&other.installs).enumerate() {
+        for (at, (rule, installed)) in other
+            .installed
+            .iter()
+            .zip(other.installs.iter())
+            .enumerate()
+        {
             let held = other.held().get(at).map_or(&[][..], Vec::as_slice);
             self.install_held(rule.clone(), installed.clone(), held);
         }
@@ -647,6 +780,50 @@ impl ConceptRules {
         let fork = Arc::new(plan);
         self.plans.write().unwrap().insert(adornment, fork.clone());
         fork
+    }
+
+    /// The [plan](Self::plan) of the implicit rule and of the planned
+    /// rules at `admitted` alone, ascending places among
+    /// [`planned`](Self::planned) that `guards`, this rule set's index,
+    /// gave: what a read evaluates for an entity whose guard attributes
+    /// admit only those rules (see [`Guards`]). Each conjunction is the
+    /// one the whole plan holds for its rule, so the read evaluates the
+    /// admitted rules as the whole plan would. With each, its
+    /// rule's place, `None` for the implicit rule's.
+    ///
+    /// Made for each entity and not kept: it costs a lookup of each
+    /// admitted rule's plan, and the entities of one read seldom admit
+    /// the same rules.
+    pub(crate) fn plan_admitted(
+        &self,
+        terms: &Parameters,
+        matched: &Match,
+        guards: &Guards,
+        admitted: &[usize],
+    ) -> Vec<(Option<usize>, Conjunction)> {
+        let operands = self.implicit.conclusion().sorted_operands();
+        let adornment = Adornment::derive(&operands, terms, matched);
+        let scope = adornment.into_environment(&operands);
+        let implicit = self.implicit.reduce().is_empty().then(|| {
+            let plan = || self.implicit.plan(&scope);
+            let planned = if self.selecting {
+                plan()
+            } else {
+                self.implicit.conclusion().implicit_plan(adornment, plan)
+            };
+            (None, planned)
+        });
+        let rules = admitted.iter().filter_map(|place| {
+            let rule = self.installed.get(guards.installed_at(*place)?)?;
+            let plan = match rule.origin() {
+                Some(origin) => self.recall(rule, origin, &scope),
+                None => self
+                    .plan_cache
+                    .get_or_plan(rule, adornment, || rule.plan(&scope)),
+            };
+            Some((Some(*place), plan))
+        });
+        implicit.into_iter().chain(rules).collect()
     }
 }
 

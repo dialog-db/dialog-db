@@ -12,6 +12,7 @@
 use anyhow::Result;
 use dialog_notation::Error;
 use dialog_notation::view::shape::ShapeError;
+use dialog_query::SetPatternError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -106,10 +107,13 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
 
 /// A set of constants is stored as a set, and is found and answered as
 /// one whatever order it is written in. A set with a variable among its
-/// members is refused where it would be matched or written: a set has
-/// no order to match its members in one by one.
+/// members is a pattern where it is matched, which parts the members of
+/// the set it meets, whichever part is written first; one whose parts
+/// do not say which of them holds a member is refused. Where a rule
+/// concludes a set with a variable among its members, it concludes the
+/// set of what they are.
 #[dialog_common::test]
-async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
+async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -122,24 +126,53 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
         report(&mut notebook, "(select (?e :s/v #{1 5}))").await?,
         vec!["(s:1 :s/v #{1 5})"]
     );
-    for text in [
-        "(select (?e :s/v #{?a 5}))",
-        "(select (?e :s/v #{5 ?a}))",
-        "(induce {:when   #{(?e :s/v #{?a 5})}
-                  :assert #{(?e :s/w ?a)}})",
-        "(induce {:when   #{(?e :s/v [?a 5])}
-                  :assert #{(?e :s/w #{?a 5})}})",
-        "(deduce (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
-    ] {
-        assert!(
-            matches!(refused(&mut notebook, text).await, Error::Unsupported(why) if why.contains("not a constant")),
+    for text in ["(select (?e :s/v #{?a 5}))", "(select (?e :s/v #{5 ?a}))"] {
+        assert_eq!(
+            report(&mut notebook, text).await?,
+            vec!["(s:1 :s/v #{1 5})"],
             "{text}"
         );
     }
-    // Nothing was written by the refusals.
+    // No member of the set is 6, and the pattern says no other.
+    for text in ["(select (?e :s/v #{?a 6}))", "(select (?e :s/v #{?a}))"] {
+        assert_eq!(
+            report(&mut notebook, text).await?,
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
+    for text in [
+        "(select (?e :s/v #{?a ?b}))",
+        "(select (?e :s/v #{?a ... ?b}))",
+    ] {
+        assert!(
+            matches!(
+                refused(&mut notebook, text).await,
+                Error::SetPattern(
+                    _,
+                    SetPatternError::EqualSpecificity { .. } | SetPatternError::PartAndRun { .. }
+                )
+            ),
+            "{text}"
+        );
+    }
+    // Nothing was written by the refusals, and nothing concludes
+    // `:s/w` yet.
     assert_eq!(
         report(&mut notebook, "(select (?e :s/w ?w))").await?,
         Vec::<String>::new()
+    );
+    // Where a set is written, one with a variable among its members is
+    // the set of what they are: of the list `[7 5]`, the set of 7 and 5.
+    notebook
+        .submit(
+            "(assert (s:2 :s/v [7 5]))
+             (deduce (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?e :s/w ?w))").await?,
+        vec!["(s:2 :s/w #{5 7})"]
     );
     Ok(())
 }

@@ -268,7 +268,7 @@ async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
     supply(&operator, &Analyzer::new()?);
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document = r#"(deduce {:when   #{(expand (app/greet ?who)) (:keyword ?who)}
+    let document = r#"(deduce {:when   #{(?form :syntax/form `(app/greet ?who)) (keyword ?who)}
                                :assert #{(refusal ?who "is a keyword" :app/keyword-greeted)}
                                :name   :app/greet})
                       (app/greet :someone)"#;

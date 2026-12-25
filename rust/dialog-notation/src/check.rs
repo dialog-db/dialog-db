@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::syntax_rules::Origin;
 use crate::written::{Segment, Written};
 use dialog_corpus::{Entity, Value};
 
@@ -55,6 +56,10 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// syntax concluded what of each form. Nothing where no rule about
+    /// syntax was evaluated.
+    pub(crate) origin: Vec<Origin>,
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
@@ -67,6 +72,14 @@ pub struct Checked {
 type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
 
 impl Checked {
+    /// Which rule about syntax concluded what of each form of the
+    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// for this compile alone and held in no layer. Nothing where the
+    /// text was checked with no rule about syntax evaluated.
+    pub fn origin(&self) -> &[Origin] {
+        &self.origin
+    }
+
     /// The analyzed trees the document came to, each with what the
     /// comments about the form it came of say as its `description:`.
     /// Nothing when any part of the document is refused.
@@ -148,6 +161,7 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
+                origin: Vec::new(),
                 landing: Landing::default(),
                 edition: analyzer.edition(),
             },
@@ -476,10 +490,13 @@ fn checked_without(
         .map(|(tree, origin)| described(tree, &checked.written, *origin))
         .collect();
     let prior = foresee(described_trees.iter(), &mut trial);
+    // The relations read as one value a subject, gathered once for the
+    // document: compiling a form keeps shapes and changes no claim.
+    let functional = trial.functional();
     // The rules kept on the branch, which read what is stored.
     let mut stored = Vec::new();
     for (tree, origin) in described_trees.into_iter().zip(&analysis.origin) {
-        let compiled = compiled_under(&tree, &mut trial, &prior);
+        let compiled = compiled_under(&tree, &mut trial, &prior, &functional);
         let shown = tree.to_string();
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
@@ -977,14 +994,17 @@ fn foresee<'t>(
     analyzer: &mut Analyzer,
 ) -> std::collections::BTreeMap<String, crate::view::shape::Shaped> {
     let prior = analyzer.shapes().clone();
+    // The relations read as one value a subject, gathered once: keeping
+    // a shape changes none of them, and gathering them again for every
+    // form costs the claims times the forms.
+    let functional = analyzer.functional();
     // A shape that calls another is laid out once that one is kept, so
     // the forms are passed over until no pass keeps another.
     let mut defined: BTreeSet<String> = BTreeSet::new();
     loop {
         let before = defined.len();
         for tree in trees.clone() {
-            let Ok(steps) =
-                crate::compile::compiled_with(tree, analyzer.shapes(), &analyzer.functional())
+            let Ok(steps) = crate::compile::compiled_with(tree, analyzer.shapes(), &functional)
             else {
                 continue;
             };
@@ -1015,11 +1035,12 @@ fn compiled_under(
     tree: &Syntax,
     analyzer: &mut Analyzer,
     prior: &std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    functional: &BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
-    let mut steps = crate::compile::compiled_with(tree, analyzer.shapes(), &analyzer.functional())?;
+    let mut steps = crate::compile::compiled_with(tree, analyzer.shapes(), functional)?;
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
@@ -1184,7 +1205,8 @@ fn read_forms(
         }
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match compiled_under(&tree, analyzer, &prior) {
+        let functional = analyzer.functional();
+        match compiled_under(&tree, analyzer, &prior, &functional) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
                 checked
@@ -1563,8 +1585,8 @@ mod tests {
                 "syntax.meta",
             ),
             (
-                "(deduce {:when #{(expand (app/mine ?x))}
-                          :assert #{(syntax (claim (:r/x text) :dialog.n.query.row/x))}
+                "(deduce {:when #{(?f :syntax/form `(app/mine ?x))}
+                          :assert #{(?f :syntax/expansion* `(claim (:r/x text) :dialog.n.query.row/x))}
                           :name :app/mine})",
                 "dialog.n.query.row/x",
             ),
@@ -1756,6 +1778,7 @@ mod tests {
             Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
             Error::Refused(_) => "refused",
+            Error::SetPattern(..) => "set-pattern",
             Error::Coded(..) => "coded",
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",
@@ -1855,8 +1878,8 @@ mod tests {
             // A claim a macro's expansion declares, read by a rule and
             // a select of the same document: whatever the order.
             vec![
-                "(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
-                          :assert #{(syntax (claim (?rel text) ?the))}
+                "(deduce {:when #{(?f :syntax/form `(app/memo-claim ?rel ?the))}
+                          :assert #{(?f :syntax/expansion* `(claim (?rel text) ?the))}
                           :name :app/memo-claim})",
                 "(app/memo-claim :memo/note :xyz.memo/text)",
                 "(claim (:out/v text) :xyz.out/v)",

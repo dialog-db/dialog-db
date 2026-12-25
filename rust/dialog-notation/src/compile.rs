@@ -35,12 +35,12 @@ use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
     MapPattern, Negation, Parameters as Cells, Pattern, Premise as DialogPremise, Proposition,
-    Term as Variable,
+    SetPart, Term as Variable,
 };
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::{REST, rest_of};
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
 };
@@ -1934,7 +1934,7 @@ pub(crate) fn rule_of(
                 // A record the write holds is built of what the premises
                 // bind, the pattern in the write's value.
                 Term::Struct(form) if has_variable(form) => {
-                    let pattern = shape(form, false, &mut |name| match name {
+                    let pattern = concluded(form, &mut |name| match name {
                         Some(name) => Variable::var(scope.name(name)),
                         None => Variable::blank(),
                     })?;
@@ -2148,6 +2148,41 @@ fn shape(
     open: bool,
     name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
 ) -> Result<Pattern, Error> {
+    let meant = match open {
+        true => Meant::Open,
+        false => Meant::Closed,
+    };
+    shape_as(form, meant, name)
+}
+
+/// [`shape`] of what a rule concludes or writes: closed, and a set in
+/// it, `#{"pinned" ?tag}`, is the set of what its members are
+/// ([`Pattern::set_of`]) where a set that is read parts a set. Nothing
+/// is parted where a value is built, so no member is checked against
+/// another, and two that come to one value are one member.
+fn concluded(
+    form: &Syntax,
+    name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+) -> Result<Pattern, Error> {
+    shape_as(form, Meant::Built, name)
+}
+
+/// How the pattern [`shape_as`] makes is meant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meant {
+    /// Read: a struct takes the entries it does not name.
+    Open,
+    /// The record of what it says and no more.
+    Closed,
+    /// [`Meant::Closed`], built and never taken apart ([`concluded`]).
+    Built,
+}
+
+fn shape_as(
+    form: &Syntax,
+    open: Meant,
+    name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+) -> Result<Pattern, Error> {
     fn key(node: &Syntax) -> Result<String, Error> {
         match node {
             Syntax::Constant(Value::String(text)) => Ok(text.clone()),
@@ -2175,30 +2210,37 @@ fn shape(
             ))),
         }
     }
-    /// The tuple `items` are, and `... ?run` after them for the ones after
-    /// them, as a tuple.
+    /// The tuple `items` are: `... ?run` after the first of them takes
+    /// the ones after them, as a tuple, and the items written after that
+    /// are the last of the tuple, `[?first ... ?between ?last]`.
+    /// `... PATTERN` is a pattern each of those items matches, and each
+    /// of its variables takes a tuple, `[?head ... [?id ?quantity]]`.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        open: bool,
+        open: Meant,
     ) -> Result<Pattern, Error> {
-        let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
-        let run = match items.iter().position(|item| dots(item)) {
-            Some(at) if at + 2 == items.len() => {
-                let taken = rest(items[at + 1], name)?;
+        let mut last = Vec::new();
+        let mut each = None;
+        let run = match items.iter().position(|item| rest_of(item).is_some()) {
+            Some(at) => {
+                let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
+                    taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
+                    pattern => {
+                        each = Some(walk(pattern, name, open)?);
+                        None
+                    }
+                };
+                last = items.split_off(at + 1);
+                if let Some(again) = last.iter().find(|item| rest_of(item).is_some()) {
+                    return Err(Error::Refused(format!(
+                        "{node}: `{again}` stands twice in a list: one run takes the items \
+                         between its first and its last"
+                    )));
+                }
                 items.truncate(at);
-                Some(taken)
-            }
-            Some(at) if at + 1 == items.len() => {
-                items.truncate(at);
-                Some(name(None))
-            }
-            Some(_) => {
-                return Err(Error::Refused(format!(
-                    "{node}: `...` stands after the items of a list, with what takes \
-                     the ones after them"
-                )));
+                taken
             }
             None => None,
         };
@@ -2208,16 +2250,25 @@ fn shape(
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
-        Ok(match run {
-            Some(run) => tuple.with_run(run),
-            None => tuple,
+        let tuple = match (run, each) {
+            (Some(run), _) => tuple.with_run(run),
+            (None, Some(each)) => tuple.with_each(each),
+            (None, None) => tuple,
+        };
+        Ok(match last.is_empty() {
+            true => tuple,
+            false => tuple.with_after(
+                last.into_iter()
+                    .map(|item| walk(item, name, open))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
         }
         .into())
     }
     fn walk(
         node: &Syntax,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        open: bool,
+        open: Meant,
     ) -> Result<Pattern, Error> {
         let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
         Ok(match node {
@@ -2226,9 +2277,12 @@ fn shape(
             Syntax::Constant(value) => value.clone().into(),
             // A set, a map with no names, is a value Dialog-DB keeps as a
             // set: its members each once, in an order of its own. A set
-            // has no order to match its members in one by one, so a set
-            // of anything but constants is refused, and a set of
-            // constants is the value it is.
+            // of constants is the value it is. A set that holds a
+            // pattern parts a set: a member written alone holds exactly
+            // one member, `... PATTERN` every member that fits it, and a
+            // member is in one part only, the most specific it fits.
+            // Two parts that can hold one member with neither the more
+            // specific are refused here, where the rule is written.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 // The empty set, `#{}`, has no member.
                 let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
@@ -2236,21 +2290,32 @@ fn shape(
                 } else {
                     entries.iter().map(|(_, member)| member).collect()
                 };
-                let mut values = Vec::with_capacity(members.len());
-                for member in members {
-                    let Syntax::Constant(value) = member else {
-                        return Err(Error::Unsupported(format!(
-                            "{node}: a set whose member {member} is not a constant: a set has \
-                             no order to match its members in one by one"
-                        )));
-                    };
-                    values.push(value.clone());
+                if members
+                    .iter()
+                    .all(|member| matches!(member, Syntax::Constant(_)))
+                {
+                    let values = members.iter().filter_map(|member| match member {
+                        Syntax::Constant(value) => Some(value.clone()),
+                        _ => None,
+                    });
+                    return Ok(Value::Composite(
+                        dialog_corpus::Composite::set(values)
+                            .map_err(|error| refused("the set", error))?,
+                    )
+                    .into());
                 }
-                Value::Composite(
-                    dialog_corpus::Composite::set(values)
-                        .map_err(|error| refused("the set", error))?,
-                )
-                .into()
+                let mut parts = Vec::with_capacity(members.len());
+                for member in members {
+                    parts.push(match rest_of(member) {
+                        Some(repeated) => SetPart::run(walk(repeated, name, open)?),
+                        None => SetPart::one(walk(member, name, open)?),
+                    });
+                }
+                match open {
+                    Meant::Built => Pattern::set_of(parts),
+                    Meant::Open | Meant::Closed => Pattern::set(parts)
+                        .map_err(|error| Error::SetPattern(node.to_string(), error))?,
+                }
             }
             // The entry under `...` is the entries not named, as a
             // struct.
@@ -2265,7 +2330,7 @@ fn shape(
                 .map_err(|error| refused("the struct", error))?;
                 match entries.iter().find(|(at, _)| dots(at)) {
                     Some((_, taken)) => named.with_rest(rest(taken, name)?),
-                    None if open => named.with_rest(name(None)),
+                    None if open == Meant::Open => named.with_rest(name(None)),
                     None => named,
                 }
                 .into()
@@ -2565,7 +2630,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 20] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("math/sum", &["of", "with"]),
     ("math/difference", &["of", "subtract"]),
     ("math/product", &["of", "times"]),
@@ -2586,7 +2651,13 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 20] = [
     ("float/parse", &["text"]),
     ("layer/memory", &["name"]),
     ("dialog/position", &["member", "after", "before"]),
+    ("collection/member", &["of"]),
 ];
+
+/// The engine's partition of a list or a set by a pattern, as a rule
+/// names it: `({:of ?effects :by [:assert _]} collection/partition
+/// {:match ?asserts :rest ?others})`.
+pub(crate) const PARTITION: &str = "collection/partition";
 
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
@@ -3598,6 +3669,48 @@ impl Scope {
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
+            // `(:collection/partition of: ?effects by: [:assert _] match:
+            // ?asserts rest: ?others)`: the engine's partition of a list
+            // or a set. `by:` is a pattern, written here and never a
+            // value read as one, and its variables are its own: none of
+            // them is a variable of the rule.
+            PARTITION if result.is_none() => {
+                let by = match formula.at("by").ok_or_else(|| missing("`by:` part"))? {
+                    Term::Struct(form) => {
+                        // A record of the pattern is read as a record is
+                        // where the rule stands: open, but in a rule of
+                        // the primitive forms, which says `...` where it
+                        // is.
+                        spelled(&shape(form, !self.facts, &mut |name| match name {
+                            Some(name) => Variable::var(name.to_string()),
+                            None => Variable::blank(),
+                        })?)?
+                    }
+                    Term::Formula(_) | Term::Fold { .. } => {
+                        return Err(Error::Refused(format!(
+                            "({name} …): `by:` is a pattern, the one every member that fits \
+                             it is told by, and not a value computed"
+                        )));
+                    }
+                    Term::Variable(_) | Term::Blank => json!({ "?": {} }),
+                    other => self.term(other, None)?,
+                };
+                let of = match (formula.at("of"), &formula.subject) {
+                    (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
+                    (None, None) => return Err(missing("`of:` part")),
+                };
+                let mut cells = Map::new();
+                cells.insert("of".into(), of);
+                cells.insert("by".into(), by);
+                for cell in ["match", "rest"] {
+                    let term = match formula.at(cell) {
+                        Some(term) => self.term(term, None)?,
+                        None => json!({ "?": {} }),
+                    };
+                    cells.insert(cell.into(), term);
+                }
+                Ok(json!({ "assert": PARTITION, "where": cells }))
+            }
             "value" | "==" if result.is_none() => {
                 let this = self.term(subject()?, None)?;
                 let is = self.term(formula.at("is").ok_or_else(|| missing("`is:` part"))?, None)?;
@@ -3849,7 +3962,7 @@ impl Scope {
                 // builds one in a rule that derives too (main's #957), so
                 // a concept's record is one value.
                 Term::Struct(form) if read.domain.starts_with(REPORTED) || has_variable(form) => {
-                    let pattern = shape(form, false, &mut |name| match name {
+                    let pattern = concluded(form, &mut |name| match name {
                         Some(name) => Variable::var(self.name(name)),
                         None => Variable::blank(),
                     })?;
@@ -4298,8 +4411,16 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         .find(|(_, written, _)| written == form)
                         .map(|(_, _, pattern)| pattern.clone());
                     match read {
+                        // A direct select says an answer as the value
+                        // the pattern builds, and one that holds a
+                        // pattern for each item that names no variable
+                        // builds none: the relation derived below says
+                        // the value as it was read.
+                        Some(pattern) if pattern.has_blank() => Err(Error::Unsupported(
+                            "a report of a pattern no row builds from one read".into(),
+                        )),
                         Some(pattern) => Ok(Slot::Built(pattern)),
-                        None => Ok(Slot::Built(shape(form, false, &mut |name| match name {
+                        None => Ok(Slot::Built(concluded(form, &mut |name| match name {
                             Some(name) => Variable::var(scope.name(name)),
                             None => Variable::blank(),
                         })?)),

@@ -40,6 +40,8 @@ mod chat_scale;
 mod check_state;
 #[path = "closure.rs"]
 mod closure;
+#[path = "collection_member.rs"]
+mod collection_member;
 #[path = "collections.rs"]
 mod collections;
 #[path = "commands.rs"]
@@ -116,6 +118,8 @@ mod head_fold_names;
 mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
+#[path = "inner_forms.rs"]
+mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "keyed.rs"]
@@ -276,12 +280,16 @@ mod revision_relations;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "rule_relations.rs"]
+mod rule_relations;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
 #[path = "send.rs"]
 mod send;
+#[path = "set_pattern.rs"]
+mod set_pattern;
 #[path = "shaped.rs"]
 mod shaped;
 #[path = "shared_reads.rs"]
@@ -290,6 +298,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "spike_engine.rs"]
+mod spike_engine;
 #[path = "star.rs"]
 mod star;
 #[path = "store.rs"]
@@ -298,6 +308,22 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_differential.rs"]
+mod syntax_differential;
+#[path = "syntax_identity.rs"]
+mod syntax_identity;
+#[path = "syntax_keyed.rs"]
+mod syntax_keyed;
+#[path = "syntax_origin.rs"]
+mod syntax_origin;
+#[path = "syntax_rule_told.rs"]
+mod syntax_rule_told;
+#[path = "syntax_rules_engine.rs"]
+mod syntax_rules_engine;
+#[path = "syntax_rules_synced.rs"]
+mod syntax_rules_synced;
+#[path = "syntax_value_cost.rs"]
+mod syntax_value_cost;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]

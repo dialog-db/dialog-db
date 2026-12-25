@@ -1,0 +1,565 @@
+//! A rule about syntax as a branch stores it, and back.
+//!
+//! What is stored is the rule in its primitive form, a
+//! [`Definition`] with every relation resolved, whose value names the
+//! entity it stands under. [`stored`] makes that of a rule as its author
+//! writes it, with the claims that say which attribute each relation is.
+//! [`told`] gives the forms [`Rules::of`](super::Rules::of) takes for
+//! rules that were read from a branch: each rule, and a claim for each
+//! relation of an author's that one of them names, called by its attribute.
+//!
+//! ```clj
+//! (claim (:app.do/part* any) :app.do.form/part)
+//! (deduce {:when   #{(?f :syntax/form `(app/do ?part))}
+//!          :assert #{(?f :app.do/part* ?part)}})
+//! ; is stored as
+//! (deduce {:version "1"
+//!          :when   #{(_ claim/one {:the :dialog.syntax/form :of ?0
+//!                                  :is `(app/do ?1)})}
+//!          :assert #{(_ claim/many {:the :app.do.form/part :of ?0 :is ?1})}})
+//! ```
+//!
+//! A pattern and a template are stored as they are written: a name in one
+//! is what the form that uses the rule means by it. The parts of a call
+//! written with names, `(app/do name: ?n)`, are the call of a map, which is
+//! how the reader gives `(app/do {:name ?n})` too.
+//!
+//! What the stored form has no words for is refused by name, before
+//! anything is stored: a claim of a type other than `any`, a variable key
+//! in a map's pattern, a premise in a named layer, and what is said of a
+//! rule beside its body.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dialog_corpus::{Composite, Entity, Relation, Value};
+use dialog_query::definition::syntax::SyntaxRule;
+use dialog_query::definition::{Definition, Member, Pick, Premise, The};
+
+use dialog_repository::SyntaxRules;
+
+use super::engine::{Expanded, Rules};
+use super::lower;
+use crate::form::{Form, Part};
+use crate::live::Reader;
+use crate::pattern::REST;
+use crate::phase::{self, core::Core};
+use crate::primitive::QUASIQUOTE;
+use crate::syntax::{Syntax, number};
+use crate::{Error, read};
+
+/// The domain the relations of syntax are kept under, and the one they are
+/// written under.
+const KEPT: &str = "dialog.syntax/";
+const WRITTEN: &str = "syntax/";
+
+/// The rule `rule` is, as it is stored, the relations it names by what
+/// `claims` say of them.
+///
+/// The value reads back as the rule: one that would not is refused here,
+/// and so is one the driver refuses.
+pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let kept = attributes(claims)?;
+    let read = lower::read(rule, &phase::Rules::prelude())?;
+    let core: &Core = &read.core;
+    if let Some((key, _)) = core.keys.iter().find(|(key, _)| key != "name") {
+        return Err(unsupported(rule, &format!("the key `:{key}`")));
+    }
+    let mut when = Vec::new();
+    for member in &core.when {
+        when.push(premise(&member.form, &kept)?);
+    }
+    for member in &core.unless {
+        when.push(list(vec![
+            symbol("unless")?,
+            premise(&member.form, &kept)?,
+        ])?);
+    }
+    let mut concluded = Vec::new();
+    for member in &core.assert {
+        concluded.push(premise(&member.form, &kept)?);
+    }
+    let body = map(vec![("when", set(when)?), ("assert", set(concluded)?)])?;
+    let value = list(vec![symbol("deduce")?, body])?;
+    let refused = |error: &dyn std::fmt::Display| Error::Refused(format!("{rule}: {error}"));
+    let definition = Definition::read(&value).map_err(|error| refused(&error))?;
+    let stored = SyntaxRule::new(&definition).map_err(|error| refused(&error))?;
+    let forms = told([&stored])?;
+    Rules::of(&forms)?;
+    Ok(stored)
+}
+
+/// The forms [`Rules::of`](super::Rules::of) takes for `rules`: the claims
+/// of the relations of authors' that they name, then the rules, in order.
+pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<Syntax>, Error> {
+    let mut claims = BTreeSet::new();
+    let mut told = Vec::new();
+    for rule in rules {
+        for (the, many) in named(rule.definition()) {
+            if !the.starts_with(KEPT) {
+                let star = if many { "*" } else { "" };
+                claims.insert(format!("(claim (:{the}{star} any) :{the})"));
+            }
+        }
+        told.push(form(rule)?);
+    }
+    claims
+        .iter()
+        .map(|claim| one(claim))
+        .chain(told.into_iter().map(Ok))
+        .collect()
+}
+
+/// What forms come to by the rules a branch stores.
+#[derive(Clone, Debug)]
+pub struct Compiled {
+    /// What each form comes to, or why it is refused, in the order given.
+    pub forms: Vec<Result<Expanded, Error>>,
+    /// The rules an operator of theirs leads to that took no part, each with
+    /// why: a form may lack what they say, which its author is to be told.
+    pub unread: BTreeMap<Entity, String>,
+}
+
+/// What `forms` come to by the rules `rules` finds: those of each word applied
+/// in them, then those of each word applied in what they come to, until no
+/// word is new.
+///
+/// A rule the driver refuses takes no part, as one that cannot be read does
+/// not, and the others do. An error is a read that failed, or rules that
+/// cannot be evaluated beside each other.
+pub async fn expand_stored<E: Reader>(
+    forms: &[Syntax],
+    rules: &mut SyntaxRules,
+    env: &E,
+) -> Result<Compiled, Error> {
+    let mut words = BTreeSet::new();
+    forms.iter().for_each(|form| applied(form, &mut words));
+    loop {
+        rules
+            .take(words.iter().map(String::as_str), env)
+            .await
+            .map_err(|error| Error::Read(error.to_string()))?;
+        let mut unread: BTreeMap<Entity, String> = words
+            .iter()
+            .flat_map(|word| rules.unread(word))
+            .map(|(entity, error)| (entity.clone(), error.to_string()))
+            .collect();
+        let mut taken = Vec::new();
+        for rule in rules.rules() {
+            match told([rule]).and_then(|forms| Rules::of(&forms)) {
+                Ok(_) => taken.push(rule),
+                Err(error) => {
+                    unread.insert(rule.entity().clone(), error.to_string());
+                }
+            }
+        }
+        let given = Rules::of(&told(taken)?)?.expand(forms, env).await?;
+        let known = words.len();
+        given
+            .iter()
+            .flatten()
+            .flat_map(|expanded| &expanded.forms)
+            .for_each(|form| applied(form, &mut words));
+        if words.len() == known {
+            return Ok(Compiled {
+                forms: given,
+                unread,
+            });
+        }
+    }
+}
+
+/// Every word with a domain that `form` applies, at any depth: one a rule may
+/// take.
+fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
+    match form {
+        Syntax::Application(operator, operand) => {
+            match &**operator {
+                Syntax::Reference(word) if word.contains('/') => {
+                    words.insert(word.clone());
+                }
+                operator => applied(operator, words),
+            }
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                applied(part, words);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                applied(key, words);
+                applied(value, words);
+            }
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|item| applied(item, words)),
+        Syntax::Said(form, _) => applied(form, words),
+        _ => {}
+    }
+}
+
+/// The rule as the driver reads it, which is refused where it does not say
+/// the same rule: a value may hold what no text says.
+fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
+    let Definition::Deduce(body) = rule.definition() else {
+        return Err(Error::Refused(format!(
+            "{} concludes nothing",
+            rule.entity()
+        )));
+    };
+    let unread = || Error::Unsupported(format!("{} has no written form", rule.entity()));
+    let written = Definition::Deduce(body.clone())
+        .write()
+        .map_err(|_| unread())?;
+    let parts = items(&written).ok_or_else(unread)?;
+    let [_, Value::Composite(body)] = parts.as_slice() else {
+        return Err(unread());
+    };
+    let mut text = String::from("(deduce {");
+    for key in ["when", "assert"] {
+        let Some(Value::Composite(members)) = body.first(&Value::String(key.into())) else {
+            return Err(unread());
+        };
+        let members: Option<Vec<String>> = members.items().map(|part| fact(&part)).collect();
+        let members = members.ok_or_else(unread)?.join("\n    ");
+        text.push_str(&format!(":{key} #{{{members}}}\n  "));
+    }
+    text.push_str("})");
+    one(&text)
+}
+
+/// The one form `text` says.
+fn one(text: &str) -> Result<Syntax, Error> {
+    match read(text)?.as_slice() {
+        [form] => Syntax::try_from(form),
+        _ => Err(Error::Refused(format!("{text} is not one form"))),
+    }
+}
+
+fn unsupported(form: &Syntax, what: &str) -> Error {
+    Error::Unsupported(format!(
+        "{form}: {what} of a rule about syntax is not stored yet"
+    ))
+}
+
+/// Each relation `rule` names, with whether it is read or concluded as one
+/// of several values.
+fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
+    let Definition::Deduce(rule) = rule else {
+        return BTreeSet::new();
+    };
+    let read = rule.when.iter().filter_map(|member| match member {
+        Member::Holds(Premise::Fact(fact)) | Member::Unless(Premise::Fact(fact)) => {
+            Some((&fact.the, fact.pick))
+        }
+        _ => None,
+    });
+    let concluded = rule.assert.iter().map(|write| (&write.the, write.pick));
+    read.chain(concluded)
+        .filter_map(|(the, pick)| match the {
+            The::Relation(relation) => Some((relation.to_string(), pick == Pick::Many)),
+            The::Entry { .. } => None,
+        })
+        .collect()
+}
+
+/// The attribute each relation `claims` declare is kept under, by its name
+/// as it is written, with its star.
+fn attributes(claims: &[Syntax]) -> Result<BTreeMap<String, String>, Error> {
+    let mut kept = BTreeMap::new();
+    for claim in claims {
+        let parts = claim.operand().filter(|_| claim.applies() == Some("claim"));
+        let (Some([Syntax::Application(relation, kind), attribute]), true) = (
+            parts.map(|parts| parts.items.as_slice()),
+            parts.is_some_and(|parts| parts.terms.is_empty()),
+        ) else {
+            return Err(unsupported(claim, "a claim that is not of one relation"));
+        };
+        let any = matches!(
+            kind.items.as_slice(),
+            [Syntax::Reference(word)] if word == "any"
+        );
+        let (Some(name), Some(attribute), true) = (
+            relation.as_label(),
+            attribute.as_label(),
+            any && kind.terms.is_empty(),
+        ) else {
+            return Err(unsupported(claim, "a claim of a type other than `any`"));
+        };
+        kept.insert(name.to_string(), attribute.to_string());
+    }
+    Ok(kept)
+}
+
+/// A premise or a conclusion as it is stored.
+fn premise(written: &Syntax, kept: &BTreeMap<String, String>) -> Result<Value, Error> {
+    let Some((subject, relation, value)) = phase::fact_parts(written) else {
+        // A formula or a constraint stands as it is written.
+        return match phase::formula_parts(written) {
+            Some(_) => data(&written.form()),
+            None => Err(unsupported(written, "this premise")),
+        };
+    };
+    if phase::applied_layer(written).is_some() {
+        return Err(unsupported(written, "the layer"));
+    }
+    let (Some(subject), Some(name)) = (subject, relation.as_label()) else {
+        return Err(unsupported(
+            written,
+            "a fact with no subject or no named relation",
+        ));
+    };
+    let (bare, many) = match name.strip_suffix('*') {
+        Some(bare) => (bare, true),
+        None => (name, false),
+    };
+    let attribute = match (kept.get(name), bare.strip_prefix(WRITTEN)) {
+        (Some(attribute), _) => attribute.clone(),
+        (None, Some(of)) => format!("{KEPT}{of}"),
+        (None, None) => {
+            return Err(Error::Refused(format!(
+                "{written}: no claim says what `:{name}` is kept under"
+            )));
+        }
+    };
+    let pick = if many { "claim/many" } else { "claim/one" };
+    list(vec![
+        symbol("_")?,
+        symbol(pick)?,
+        map(vec![
+            ("the", data(&Form::Label(attribute))?),
+            ("of", data(&subject.form())?),
+            ("is", data(&value.form())?),
+        ])?,
+    ])
+}
+
+/// The value a form is where it stands in a stored rule: a call a list, a
+/// vector a tuple, a map a map and a set a set, a name a symbol. `... form`
+/// is two items of a list or a tuple, and one member of a set.
+fn data(form: &Form) -> Result<Value, Error> {
+    let run = |held: &mut Vec<Value>, form: &Form| -> Result<(), Error> {
+        match form.as_rest() {
+            Some(taken) => held.extend([symbol(REST)?, data(taken)?]),
+            None => held.push(data(form)?),
+        }
+        Ok(())
+    };
+    Ok(match form {
+        Form::Text(text) => Value::String(text.clone()),
+        Form::Number(text) => number(text)?,
+        Form::Variable(name) => symbol(&format!("?{name}"))?,
+        Form::Blank => symbol("_")?,
+        Form::Vector(parts) => {
+            let mut held = Vec::new();
+            for part in parts {
+                run(&mut held, part)?;
+            }
+            composite(Composite::tuple(held))?
+        }
+        Form::Application(head, parts) => {
+            let mut held = Vec::new();
+            run(&mut held, head)?;
+            let mut named = Vec::new();
+            for part in parts {
+                match part {
+                    Part::Bare(form) => run(&mut held, form)?,
+                    Part::Named(name, form) => {
+                        named.push((Value::String(name.clone()), data(form)?));
+                    }
+                    Part::Said(key, _) => {
+                        return Err(Error::Unsupported(format!(
+                            "{form}: `@{key}` in a rule about syntax is not stored yet"
+                        )));
+                    }
+                }
+            }
+            if !named.is_empty() {
+                held.push(composite(Composite::map(named))?);
+            }
+            list(held)?
+        }
+        Form::Map(entries) if is_set(entries) => {
+            let member = |form: &Form| match form.as_rest() {
+                Some(taken) => list(vec![symbol(REST)?, data(taken)?]),
+                None => data(form),
+            };
+            set(entries
+                .iter()
+                .map(|(_, form)| member(form))
+                .collect::<Result<_, _>>()?)?
+        }
+        Form::Map(entries) => {
+            let mut held = Vec::new();
+            for (key, value) in entries {
+                let key = match (key, key.field_name()) {
+                    (Form::Symbol(word), _) if word == REST => symbol(REST)?,
+                    (_, Some(name)) => Value::String(name.to_string()),
+                    (Form::Text(text), _) => Value::String(text.clone()),
+                    _ => {
+                        return Err(Error::Unsupported(format!(
+                            "{form}: the key {key} in a rule about syntax is not stored yet"
+                        )));
+                    }
+                };
+                held.push((key, data(value)?));
+            }
+            composite(Composite::map(held))?
+        }
+        atom => match Syntax::try_from(atom)? {
+            Syntax::Constant(value) => value,
+            Syntax::Reference(name) => symbol(&name)?,
+            other => return Err(unsupported(&other, "this part")),
+        },
+    })
+}
+
+/// Whether the entries are a set's members, each under the empty name.
+fn is_set(entries: &[(Form, Form)]) -> bool {
+    let empty = |key: &Form| matches!(key, Form::Symbol(name) if name.is_empty());
+    !entries.is_empty() && entries.iter().all(|(key, _)| empty(key))
+}
+
+fn composite(made: Result<Composite, dialog_corpus::CompositeError>) -> Result<Value, Error> {
+    made.map(Value::Composite)
+        .map_err(|error| Error::Refused(error.to_string()))
+}
+
+fn list(items: Vec<Value>) -> Result<Value, Error> {
+    composite(Composite::list(items))
+}
+
+fn set(members: Vec<Value>) -> Result<Value, Error> {
+    composite(Composite::set(members))
+}
+
+fn map(entries: Vec<(&str, Value)>) -> Result<Value, Error> {
+    let entries = entries.into_iter();
+    composite(Composite::map(
+        entries.map(|(key, value)| (Value::String(key.into()), value)),
+    ))
+}
+
+/// The symbol `name` is: one with a domain as it is, any other of none.
+fn symbol(name: &str) -> Result<Value, Error> {
+    let relation = match name.split_once('/') {
+        Some((domain, _)) if !domain.is_empty() => Relation::try_from(name.to_string()),
+        _ => Relation::try_from(format!("/{name}")),
+    };
+    relation
+        .map(Value::Symbol)
+        .map_err(|error| Error::Refused(format!("{name}: {error}")))
+}
+
+fn items(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Composite(held) if held.is_list() => Some(held.items().collect()),
+        _ => None,
+    }
+}
+
+fn word(value: &Value) -> Option<&str> {
+    match value {
+        Value::Symbol(symbol) => Some(symbol.as_str().trim_start_matches('/')),
+        _ => None,
+    }
+}
+
+/// A member of a stored rule as the driver reads one: a fact in short form,
+/// its relation called by its attribute. `None` for what has no such form.
+fn fact(value: &Value) -> Option<String> {
+    let parts = items(value)?;
+    if let [opens, held] = parts.as_slice()
+        && word(opens) == Some("unless")
+    {
+        return Some(format!("(unless {})", fact(held)?));
+    }
+    let [_, pick, Value::Composite(body)] = parts.as_slice() else {
+        return text(value);
+    };
+    let star = match word(pick) {
+        Some("claim/many") => "*",
+        Some("claim/one") => "",
+        // A formula or a constraint.
+        _ => return text(value),
+    };
+    let part = |key: &str| body.first(&Value::String(key.into()));
+    let (Some(Value::Entity(the)), Some(of), Some(is), 3) =
+        (part("the"), part("of"), part("is"), body.len())
+    else {
+        return None;
+    };
+    if word(&parts[0]) != Some("_") {
+        return None;
+    }
+    let the = keyword(&the)?;
+    let name = match the.strip_prefix(KEPT) {
+        Some(name) => format!("{WRITTEN}{name}"),
+        None => the.to_string(),
+    };
+    Some(format!("({} :{name}{star} {})", text(&of)?, text(&is)?))
+}
+
+fn keyword(entity: &Entity) -> Option<&str> {
+    entity.as_str().strip_suffix(':')
+}
+
+/// The text a value of a stored rule is written as. `None` for one that has
+/// none, or whose text would be read as something else.
+fn text(value: &Value) -> Option<String> {
+    let run = |held: &Composite| -> Option<String> {
+        let parts: Option<Vec<String>> = held.items().map(|part| text(&part)).collect();
+        Some(parts?.join(" "))
+    };
+    let written = match value {
+        Value::Composite(held) if held.is_map() => {
+            let mut parts = Vec::new();
+            let mut rest = None;
+            for (key, value) in held.entries() {
+                match &key {
+                    Value::String(name) => {
+                        let quoted = Syntax::Constant(key.clone()).printed().ok()?;
+                        let plain = Form::Label(name.clone());
+                        let key = match plain.field_name() {
+                            Some(name) => format!(":{name}"),
+                            None => quoted,
+                        };
+                        parts.push(format!("{key} {}", text(&value)?));
+                    }
+                    key if word(key) == Some(REST) => {
+                        rest = Some(format!("{REST} {}", text(&value)?));
+                    }
+                    _ => return None,
+                }
+            }
+            parts.extend(rest);
+            return Some(format!("{{{}}}", parts.join(" ")));
+        }
+        Value::Composite(held) if held.is_set() => {
+            let member = |value: &Value| match items(value)?.as_slice() {
+                [opens, taken] if word(opens) == Some(REST) => {
+                    Some(format!("{REST} {}", text(taken)?))
+                }
+                _ => None,
+            };
+            let parts: Option<Vec<String>> = held
+                .items()
+                .map(|value| member(&value).or_else(|| text(&value)))
+                .collect();
+            return Some(format!("#{{{}}}", parts?.join(" ")));
+        }
+        Value::Composite(held) if held.is_tuple() => return Some(format!("[{}]", run(held)?)),
+        Value::Composite(held) => {
+            let items = items(value)?;
+            return match items.as_slice() {
+                [] => None,
+                [opens, taken] if word(opens) == Some(QUASIQUOTE) => {
+                    Some(format!("`{}", text(taken)?))
+                }
+                _ => Some(format!("({})", run(held)?)),
+            };
+        }
+        Value::Symbol(symbol) => symbol.as_str().trim_start_matches('/').to_string(),
+        value => Syntax::Constant(value.clone()).printed().ok()?,
+    };
+    let same = word(value) == Some(REST)
+        || matches!(read(&written).as_deref(), Ok([form]) if data(form).as_ref() == Ok(value));
+    same.then_some(written)
+}

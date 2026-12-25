@@ -222,6 +222,8 @@ mod select;
 pub mod store;
 pub mod supplied;
 mod syntax;
+#[doc(hidden)]
+pub mod syntax_rules;
 pub mod view;
 mod written;
 
@@ -325,6 +327,7 @@ impl Error {
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            Error::SetPattern(a, why) => Error::SetPattern(say(&a), why),
             // The code is the author's, as written.
             Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -930,6 +933,14 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A set pattern, as written, whose parts do not say which of them
+    /// holds a member: two that can hold one member with neither the
+    /// more specific, a part written alone beside a run of the same, or
+    /// two the check cannot tell apart. It is refused where the rule
+    /// that holds it is written, by the engine's own check
+    /// ([`dialog_query::SetPatternError`]).
+    #[error("{0}: {1}")]
+    SetPattern(String, dialog_query::SetPatternError),
     /// A rule about syntax refused a form with the code its author chose,
     /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
     /// colon, `svg/unknown-element`, and what was said. A caller matches
@@ -1274,7 +1285,7 @@ pub enum Error {
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(expand (toggle …))`: the word, and why. A word without a
+    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
     /// namespace is the core's, the prelude's written forms among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]

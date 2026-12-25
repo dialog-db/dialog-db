@@ -14,6 +14,561 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax is stored on a branch, syncs, and is found by its operator
+
+For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.
+
+A rule about syntax was a part of the text that used it. It can be a stored
+value now: the rule in its primitive form, with every relation resolved, under
+an entity named by that value, `deduce:1:…`. A replica that pulls it finds it
+by the operator its pattern names, a partial replica by fetching those rules
+and no others.
+
+What this changes for you:
+
+- `dialog_notation::syntax_rules::stored` makes the stored rule of a written
+  one, a `SyntaxRule`, which is asserted in a transaction as any statement is.
+  `expand_stored` expands forms by the rules a branch stores.
+- `Branch::syntax_rules` reads the rules of the operators it is given, and
+  says which it set aside and why.
+- A commit refuses a rule that no replica could use, with
+  `CommitError::InvalidRule`: one that is not the value its entity names, whose
+  index facts say otherwise, that names no operator with a namespace, that
+  closes a cycle through an `unless` or a fold, or that lies in a layer.
+- A rule of a peer's that is any of these is set aside. Every other rule and
+  form works as before, and `dialog.rule/invalid` lists the rule with the
+  reason.
+- `RuleError` has new variants, so a match on it that names each needs them.
+- `Definition` reads and writes sets and runs under a quasiquote.
+- A claim of a type other than `any`, a variable key in a map's pattern and a
+  layer in a premise have no stored form yet, and `stored` refuses them.
+
+Why: a macro an author writes has to reach the replicas that use its forms, and
+one a peer writes must not stop them.
+
+#### Compatibility and migration
+
+- Nothing is rewritten: no rule about syntax was stored before. A release
+  before this one keeps and syncs the facts of a stored one and expands nothing
+  by it.
+
+### Which rule about syntax concluded is a relation of the form, `:syntax/origin*`
+
+Design: `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`,
+"Which rule concluded it is a separate relation" (the maintainer,
+2026-12-25).
+
+When rules about syntax are evaluated (`dialog_notation::syntax_rules`),
+the driver gives beside each conclusion a row on the form that was
+compiled: what was concluded, the entity of the rule that concluded it, and
+by which relation,
+``(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind ?kind})``.
+A fact has no slot for the rule it came through.
+
+What is built, and no more: the rows decide the compile's own refusal of two
+rules that disagree; a rule about syntax reads them with no `:in` while the
+forms are compiled; `syntax_rules::check`, the one path that compiles a text
+which defines rules and uses them, hands them on (`Checked::origin`); and a
+host can hold them for a query to read (`Origin::held`). `syntax_rules::check`
+is not yet what `check` or a session calls, so no document compiled through
+those has rows, and a `select` written in a document cannot name
+`:syntax/origin*`.
+
+What this changes for you:
+
+- Removed before any release shipped it: the slot `by` of an attribute read
+  (`AttributeQuery::with_by` and `by`, `OptionalAttributeQuery::with_by`,
+  `where.by` in a stored attribute premise, `DeductiveRule::source`, the
+  field `by` of `proposition::shaped::Read`, `source` of
+  `rule::analyzer::AnalyzedRule`, and in `dialog-notation` the field `by` of
+  `phase::primitive::Fact` and `primitive::Field`), and `:by` among the keys
+  of a primitive fact. A fact says `:the`, `:of`, `:is` and, where it is
+  asked, `:deduced`; one that says `:by` is refused where it is read
+  (`Error::Refused` in a rule, `Error::Unknown` in a `select`).
+- New: `syntax_rules::Origin`, a row of the relation, with
+  `Rules::origin` (the rows of one round) and `Rules::expand_with_origin`
+  (the rows of every conclusion reached while forms are expanded: about each
+  written form, each form it was expanded to, and each form inside one).
+  `Checked::origin` gives the rows of a text checked by
+  `syntax_rules::check`, those of a form the rules refused among them; it is
+  empty for every other check.
+  `Origin::held` holds rows as facts under `dialog.syntax/origin`
+  (`syntax_rules::ORIGIN_ATTRIBUTE`) of each form's entity, for a query to
+  read by that attribute. The relation is under the notation's own
+  namespace, so an assertion, a retraction, a deduction or an induction into
+  it by an app is refused (`Error::DialogOwned`); a read of it is accepted.
+- A rule about syntax reads the relation as it reads `:syntax/form`, with no
+  `:in`: ``(?f :syntax/origin* {:concluded ?made :kind :expansion :rule
+  ?rule})``. It reads what the rules that do not read the relation concluded
+  about the forms of the same round, so what another rule that reads it
+  concludes is no row it sees, and neither is a row of an earlier or a later
+  expansion of the form. Under `unless` it is read whole,
+  `(unless (?f :syntax/origin* _))`; taken apart by its fields there it is
+  refused where the rules are read. A rule that reads it through a relation of its
+  author's own, concluded by a rule that reads it, is asked the same way. A
+  rule about syntax that concludes `:syntax/origin*` is refused where the
+  rules are read (`Error::DialogOwned`).
+- `:concluded` holds the value as it was concluded: the text of an error or
+  a warning is a text, and a form is the value a form is kept as
+  (`Origin::value`, `Origin::record`).
+- No rule and no claim an author writes names a relation the driver keeps
+  for itself, under `syntax-rule/`, `syntax-match/` or `syntax-form/`
+  (written with a dot too, as the attribute): `Rules::read` and `Rules::of`
+  refuse the text with `Error::Reserved` naming what was written, and
+  `syntax_rules::check` refuses the form where it is written, whichever way
+  the rules are evaluated. Before, a rule could conclude the relation the
+  rows are read from and name another rule as the one that concluded.
+- One relation holds the origin of every kind of conclusion
+  (`:syntax/expansion`, `:syntax/claim*`, `:syntax/deduction*`,
+  `:syntax/induction*`, `:syntax/error*`, `:syntax/warning*`), so each row
+  says its kind under `:kind`, a keyword: `:expansion`, `:claim`,
+  `:deduction`, `:induction`, `:error` or `:warning`.
+- `:rule` is the entity that tells a rule about syntax from another
+  (`Rules::told`), the same whichever way the rules are evaluated. One rule
+  written twice, or in two spellings, gives one row. A rule that only one
+  way of evaluating can run yet is told by an entity of the rule as it was
+  written, the same whatever its variables are called and whatever order
+  its premises are in.
+- Two rules that give one form two different expansions are refused as
+  before, naming both rules. The refusal is now told by the rows of the
+  form's origin and by nothing else.
+- A query that runs a rule about syntax outside the driver does not have
+  the relation: the driver gives it.
+- Removed: `Rules::compiled`. It gave the copies the driver asks and not the
+  rules, and nothing called it; what tells a rule from another is
+  `Rules::told`.
+- A rule about syntax whose set pattern takes a run (`#{... (assert ?a)}`)
+  and reads each member of it by `collection/member` costs the inversion
+  what it did before set patterns: a run read only that way is kept as one
+  fact a member, and a form whose run took no member keeps nothing for that
+  rule. What a rule concludes is unchanged.
+
+Why: which rule concluded a fact is not something the fact says. It is
+said of the form, and not of what was concluded, since one expansion can
+come of two forms in one compile, and an error about one form would
+otherwise name a rule that fired for the other. A rule cannot conclude its
+own entity (the entity is the hash of its own form), so the compiler
+supplies it.
+
+### A set pattern parts a set
+
+A pattern may be a set of patterns (`dialog-query`, `Pattern::Set`,
+`SetPattern`, `SetPart`). It parts the members of a set: a part written
+alone holds exactly one member, a run, `... PATTERN`, holds every member
+that fits its pattern, and a member is in one part only. `#{... (assert ?a)
+... (?op ?x)}` over `#{(assert 1) (retract 2) (assert 3)}` binds `?a` to
+`[1 3]`, `?op` to `[retract]` and `?x` to `[2]`: `assert` is taken by the
+part that names it, so the part that takes any operator holds the others.
+The order the parts are written in, and the order a set's members are
+written in, are no part of what it means.
+
+What this changes for you:
+
+- A member that fits two parts is in the more specific one, decided from
+  the left: a part written out says more than a variable, a variable
+  written twice more than one written once, a closed list or map more than
+  an open one. `(assert ?a)` is more specific than `(?op :b)`.
+- A pattern is closed: a member that fits no part means no match. `...`
+  alone, or `... ?others`, lets the others through; a variable is the least
+  specific run. `#{?m}` is a set of one member and `#{}` the empty set.
+- A set pattern is refused where it is made (`Pattern::set`,
+  `SetPatternError`), which is where the rule that holds it is written or
+  decoded: `EqualSpecificity` where two parts can hold one member and
+  neither is the more specific (`#{?p ?q}`, two open maps of different
+  keys), `PartAndRun` where a part written alone and a run are alike
+  (`#{?first ... ?rest}`: a set has no first member, so say that a run is
+  not empty by a premise over what it takes, `(?rest collection/member _)`,
+  and use a list where a first item is meant), and `CannotTell` where the
+  check cannot decide. Two parts no member can fit both of are accepted,
+  `#{(assert ?a) (retract ?b)}`. Two open maps written alike, `#{...
+  {:a ?x ...} ... {:a ?y ...}}`, are `EqualSpecificity` in either order.
+  The refusal says to write the map of the entries of both as a part of
+  its own only where that tells the two apart (its `maps`), and that part
+  is found inside lists written alike, which is how a rule about syntax
+  writes a part.
+- `SharedVariable` where a part written alone and a run name one variable,
+  `#{["assert" ?a] ... ["retract" ?a]}`: the part binds it to a value and
+  the run to a list, so it matched nothing, or one set by accident. It is
+  refused, and not read as "the same value in each", because a set pattern
+  parts by how its parts are written and joins nothing; say how the two
+  compare by a premise over two names.
+- A run of a variable binds the set of its members. A run of a pattern
+  binds each of its variables to a list, of what it took of each member in
+  the order the set keeps its members in, which is by their content and
+  the same however the set was written; the notation's matcher, which
+  listed them as written, now gives that order too, and takes a variable
+  written twice in a run once for each member. Whether a member fits a part is asked of the two
+  alone; what is bound already is compared after the set is parted and
+  moves no member to another part.
+- The parts are kept in one order whatever order they are written in, and
+  whatever their variables are called, so a rule whose set pattern is
+  written in another order is the same rule under the same entity.
+  `SetPattern::order` gives that order for parts held elsewhere. Parts
+  that have no order between them are ordered by bytes that are part of
+  the format and pinned by a test (a constant by its reference), where
+  they were ordered by how a value prints for debugging.
+- In the notation a set that holds a pattern is a set pattern, in a read, a
+  constraint and a rule about syntax; a set of constants is the value it
+  was. A set of anything but constants was refused before ("a set has no
+  order to match its members in one by one"). A refused set pattern is
+  `Error::SetPattern`, with the engine's reason.
+- Where a rule concludes or writes a set with a variable among its
+  members, `(?e :s/w #{?a 5})`, it concludes the set of what they are
+  (`SetPattern::of`, `Pattern::set_of`, `SetPattern::is_built`), which is
+  no pattern: nothing is parted, so no member is checked against another,
+  `#{?a ?b}` is accepted, and `#{"pinned" ?t}` with `?t` the text `pinned`
+  is `#{"pinned"}`, where the row was dropped without a word. A run in it
+  holds the members of a set or the items of a list. Matched against a
+  value it is the value it builds and binds nothing
+  (`Pattern::builds_only`), so an equality waits for its variables.
+- A rule about syntax read a set pattern as every way of choosing members
+  for its parts, so `#{(assert ?fact) ... ?others}` matched once for each
+  `assert`. It now means exactly one `assert` and the others. Every member
+  of a kind is a run and a premise over it: `#{... (assert ?facts) ...}`
+  with `(?facts collection/member ?fact)`. A pattern matches a form in one
+  way, so the refusal of a form matched in more than 1024 ways is gone.
+- A rule about syntax of today's expander may say that what a variable took
+  holds a member, `(?assert collection/member _)`, among its premises.
+- `collection/apart`, which this section's earlier work added and no
+  release had, is removed: a pattern, or `collection/partition`, says what
+  it was for.
+
+Why: a set has no order, so a pattern that named "the first member and the
+rest" meant whichever member the matcher tried first, and a rule about
+syntax meant every choice at once, which cost a form of forty effects two
+million tries. Parting says what each kind of member is once, costs one
+pass, and is the same on every replica.
+
+### A premise parts a list or a set by a pattern
+
+`collection/partition` (`dialog-query`, `constraint::Partition`) takes a
+list or a set under `of` and a pattern under `by`, and gives the members
+that fit the pattern under `match` and the others under `rest`, each a
+collection of the kind it was given, a list in the order it had:
+``({:of #{:a '(assert :b) :c} :by ['assert _]} collection/partition {:match
+?asserts :rest ?others})``.
+
+What this changes for you:
+
+- New: `Constraint::Partition`, `Partition::new`, and the wire form
+  `{"assert": "collection/partition", "where": {"of", "by": {"match": …},
+  "match", "rest"}}`. `of` has to be bound; `match` and `rest` are bound by
+  it, or compared where they are bound already.
+- `by` is a pattern the rule holds, never a value read as a pattern when
+  the rule runs. Its variables are its own: one written twice says two
+  parts of a member are alike, and none binds or reads a variable of the
+  rule, so two rules that differ in what they call them are one rule.
+- The notation writes it as a premise of two records, `({:of ?effects :by
+  [:assert _]} collection/partition {:match ?asserts :rest ?others})`,
+  in any rule and in a rule of the primitive forms.
+- It is named beside `collection/member`, not `set/partition`, since it
+  parts a list as well.
+
+Why: it is what a set pattern is made of, said as a premise for a rule that
+wants one part and what is left, and for a collection a rule has bound some
+other way than by a pattern.
+
+### A list pattern says what each item of a list is
+
+A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
+item its run takes, in place of a variable for the run:
+`[?first, ...each {sku: ?skus, count: ?counts}]` matches a list every item of
+which, after the first, is such a record, and binds `?skus` and `?counts`
+each to a list, of what it took of each item in order, the empty list where
+there are none. Built, it is the pattern once for each place of the lists its
+variables hold. Before, a rule could read the items of a list only one place
+at a time.
+
+What this changes for you:
+
+- New: `ListPattern::with_each` and `ListPattern::each`. A variable written
+  twice in the pattern takes one value of an item; a run inside it takes a
+  list of lists. Last items may follow it (`with_after`).
+- A list whose variables hold lists of different lengths, or no list, builds
+  no value, and the row is dropped, as with a rest that is no map. A pattern
+  for each item that names no variable matches and is never built: like a
+  blank, it makes the pattern no constant (`Pattern::has_blank`,
+  `is_constant`, `is_bound`).
+- A variable inside such a pattern is typed as the list it holds; what it
+  takes of one item is matched untyped.
+- The notation writes it `[... PATTERN]`, in a read, a constraint and a
+  head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... {:sku
+  ?skus}]))`, and `[?head ... [?id ?quantity]]`.
+- A rule that holds one stores it under `each` in place of `...` in the
+  pattern's wire form, and the rule's identity covers it.
+
+Why: reading or building every item of a list (the lines of an order, the
+parts of a call) had no form short of a rule for each length. The syntax
+rules need it for a pattern or a template written once for each part, and
+any rule over a list of records needs it as much.
+
+### A list pattern says the last items of a list
+
+A list pattern (`dialog-query`, `ListPattern`) may name items after its run:
+`[?first ... ?between ?last]` matches a list that starts with its first items
+and ends with its last ones, and binds the ones between to the run, as a
+list, the empty list where there are none. Built, it is the list of the
+first, the run's and the last, in that order. Before, a run stood last and a
+pattern could not say how a list ends.
+
+What this changes for you:
+
+- New: `ListPattern::with_after` and `ListPattern::after`. A pattern with
+  last items and no run named takes the items between with a blank run.
+- The notation reads items after `... ?run` in a list pattern, where it
+  refused them ("`...` stands after the items of a list"). A second `...` in
+  one list is refused.
+- A `select` that names several relations of one entity read a list pattern
+  only as far as its `... ?run` and matched whatever followed, without
+  saying so. It now reads the items after the run as the last of the list.
+- A rule whose pattern names last items stores them under `after` beside
+  `...` in the pattern's wire form, and the rule's identity covers them. A
+  pattern with none is stored, and named, as before.
+
+Why: a rule over a path, a call or any list whose end matters had no way to
+read it short of a formula for each length.
+
+#### Compatibility and migration
+
+- `:syntax/origin*` is never stored or synced: its rows last for the compile
+  that gave them. The slot `by` of an attribute read was in no release, so
+  no stored rule spells `where.by`; a build of this branch's predecessor
+  that stored one now sets that rule aside, as any rule it cannot read. An
+  embedder has nothing to run.
+- Nothing stored is rewritten, and every rule stored before reads and is
+  named as it was. A rule that names last items, or a pattern for each item
+  of a run, is new on the wire: a release before this one does not decode
+  its pattern, and sets the rule aside as it does any rule it cannot read.
+- A set pattern is stored under `set` (the parts written alone) and `runs`
+  in a pattern's wire form, the set a rule concludes under `members` in
+  place of `set`, and `collection/partition` is a premise no
+  release before this one knows. Such a release does not decode a rule that
+  holds either, and sets it aside and reports it as it does any rule it
+  cannot read, while everything else answers as before (not run against an
+  older release; it follows from the strict reading of a stored body). A
+  stored set pattern that this release refuses, one a peer wrote with two
+  parts that are not told apart, does not decode either and is set aside
+  the same way. The format of a rule's body is not raised: no rule stored
+  before holds either, every one reads as it did and keeps its bytes and
+  its entity, nothing stored is rewritten, and an embedder has nothing to
+  run.
+
+### A query layer keeps the store its queries read its changes from
+
+A `QueryLayer` (`dialog-repository`) with changes of its own (`with`, `join`)
+keeps the store built of them and of the read's metadata, and it and its
+clones read that store in every query for as long as the metadata is the
+same. Before, every query copied the changes, built the store and hashed its
+rule facts again. A layer with no changes of its own that `join`s one built
+with `with` shares that layer's changes and store.
+
+What this changes for you:
+
+- To ask many queries by the same rules, build the layer of them once
+  (`QueryLayer::new().with(rule)`) and join a clone to each read
+  (`QueryLayer::from(&memory).join(rules.clone())`). A layer built for each
+  query answers as it did and costs what it did.
+- `QueryLayer::overlay` of a layer with changes hands out the store the layer
+  keeps, where it built a new one each call. A store written to is not read
+  again: the next query builds its own.
+- Folding more into a layer (`with`, `join`) makes a layer with no store
+  kept, so a query never reads what another layer's changes held.
+- New: `QueryLayer` implements `Debug`.
+
+Why: building the store and naming its rule facts cost more than answering a
+query over a few facts, and neither depends on the facts read.
+### Breaking: `...` and the form after it are one node wherever they are read
+
+The reader gives `...` and the form it applies to as one node, the
+application of `...` to that form, the way it gives `'x` as `(quote x)`:
+`... ?rest`, `... {?key ?value}` and `... (assert ?fact)` are each one part
+of their list, set or call. It does so wherever the two are written: in a
+premise, a claim, a view's markup, a list a value is matched by, and the
+syntax a rule about syntax holds after a backtick. Whitespace between the
+two is allowed and not needed (`...?rest`), and `...` with nothing after it
+in its collection is `... _`. Nothing written has to be respelled. It is
+printed `... form`, and `...` alone `... _`.
+
+Before, `...` was a part of its own and meant something by the part after
+it. A value keeps a set in the order of its members' bytes, so a pattern
+with a set, `#{(assert ?fact) ... ?others}`, kept as a value and read back,
+had `...` and `?others` apart and matched other forms.
+
+What this changes for you:
+
+- `Form` and `Syntax`: a list, set or call holds `(... form)` as one part
+  where it held `...` and `form` as two. `Form::rest` makes the node and
+  `Form::as_rest` reads it. Code that walked the parts looking for the
+  symbol `...` finds none.
+- A form that holds `...` among the parts of a list, set or call has another
+  identity (`Syntax::reference`) than it had, and is another value
+  (`Syntax::value`).
+- `(... form)` written out is the same node as `... form`.
+- A form printed from its tree writes the blank a `...` alone applies to:
+  `(todo ?t ...)` is printed `(todo ?t ... _)`, as `{:author ?who ...}` was
+  already printed `{:author ?who ... _}`. A document formatted from its text
+  keeps what was written.
+- A comment after `... ?rest` is kept on that one part, where it was kept on
+  `?rest`.
+- Among a map's entries `...` is a key and what follows it its value, one
+  entry, as before.
+
+Why: a pattern is to be held as a quasi-quoted form, a value, not as text,
+and a value has to mean what the text meant. One reading everywhere leaves
+one place that knows what `...` is.
+
+### A read with no line can keep its rule sets between queries
+
+`KeptRules` (`dialog-repository`) holds the rule sets and plans a read with
+no line assembles, and `QueryLayer::keeping` has a read use one. A read of
+memory alone (`QueryLayer::from(&memory)`) keeps its rule sets for one query
+and assembles them again for the next; with `keeping`, a caller that asks the
+same rules of new facts many times assembles them once.
+
+What this changes for you:
+
+- New: `KeptRules` and `QueryLayer::keeping`. Nothing else moves, and a read
+  that does not call `keeping` does what it did.
+- A read on a line ignores `keeping`: a branch keeps its own rule sets.
+- The rule sets are found by the rules the read holds, so a read with
+  different rules assembles its own and answers as it did.
+
+Why: assembling a rule set (decoding, typing and planning each rule) costs
+many times what answering one query with it does. The driver of rules about
+syntax asks the same rules once for every document it reads.
+
+### A rule about syntax says a shape its form does not have
+
+A rule about syntax can keep apart from another rule of its word. With
+``(unless (?f :syntax/form `pattern))`` among its premises it takes no form
+that the pattern matches, and leaves that form to the rule that is for it. A
+variable of that pattern binds nothing in the rule.
+
+```clj
+(deduce (?f :syntax/expansion* `(?t :todo/tag ?k))
+  (?f :syntax/form `(app/tagged ?t ?k))
+  (unless (?f :syntax/form `(app/tagged ?any :urgent))))
+```
+
+A rule that refuses can say that it refuses only a form no rule expands, with
+`(unless (?f :syntax/expansion* _))`. It is asked after the rules that expand,
+in whatever order they were written. Dialog's own rules for `concept` and
+`effect` are written so, and no two of them take one form: a form compiles
+alike in whichever order they are asked.
+
+### Breaking: a rule about syntax is written as relations of a form
+
+The milestone "Macros as data", task
+[#1234](https://github.com/dialog-db/dialog-db/issues/1234). Specification 001,
+`design/specification/001-rules-about-syntax.md`, "Rules about syntax".
+
+A rule about syntax was a `deduce` with `(expand pattern)` among its premises
+and `(syntax template)` as its conclusion. It is now a `deduce` that reads a
+form by `:syntax/form` and concludes what it expands to by
+`:syntax/expansion*`. A backtick before a form holds syntax: the pattern, and
+the expansion.
+
+```clj
+; before
+(deduce {:when #{(expand (app/overdue ?t)) (:keyword ?r)}
+         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+
+; now
+(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
+  (?f :syntax/form `(app/overdue ?t)))
+```
+
+What changed:
+
+- The rule may be written with its head first, as any `deduce` is, or as the
+  core form it is short for, `(deduce {:when #{…} :assert #{…}})`. The
+  prelude's rules are written as core forms, since `deduce` with its head
+  first is a rule of the prelude.
+- A test is a premise without a colon: `(keyword ?k)`, `(text ?t)`,
+  `(variable ?x)`, `(application ?a)`, `(map ?m)`, `(set ?s)`, `(list ?l)`
+  and `(fact ?f)`. `(:vector ?v)` is `(list ?v)`. `(:send ?x)` is gone; no
+  rule used it.
+- A variable that only the expansion names is the expansion's own. Each use of
+  the rule gets a variable of its own, as before, and nothing declares it.
+- A rule whose expansions name such a variable only once is refused when it is
+  defined, with an error at that variable. It joins nothing, so it is a
+  variable of the pattern misspelt, or a part that `_` says. Before, such a
+  variable was made the use's own without a word:
+
+  ```clj
+  ; refused: `?titel` is named once, and the pattern binds `?title`
+  (deduce (?f :syntax/expansion* `(?t :todo/title ?titel))
+    (?f :syntax/form `(app/titled ?t ?title)))
+
+  ; where any value will do
+  (deduce (?f :syntax/expansion* `(?t :todo/due _))
+    (?f :syntax/form `(app/has-due ?t)))
+  ```
+
+  A rule that concludes several expansions counts a variable across all of
+  them. A variable in `(refusal ?part "why")` is a part of the pattern.
+- The reader reads `` `form `` as `(quasiquote form)`, the way it reads `'x`
+  as `(quote x)`, and prints it back with the backtick. `quasiquote` is a
+  word the notation keeps, as `expand` was. No form after a backtick is
+  expanded where it stands.
+- A rule in the spelling before is no rule about syntax, and a document that
+  holds one is refused.
+
+What did not change: `(refusal ?part "why")` as a conclusion, the formulas
+over syntax, `(input syntax/name output)`, the first rule that matches a form
+being the one that expands it, and the names of the variables a use of a rule
+makes its own. A document that compiled before compiles to the same rules
+once its rules about syntax are rewritten.
+
+### A rule about syntax takes a form wherever it is written, the form around it first
+
+The milestone "Macros as data", task
+[#1233](https://github.com/dialog-db/dialog-db/issues/1233). Specification 001,
+`design/specification/001-rules-about-syntax.md`, "Operators and who may
+define them" and "Forms inside a form".
+
+A form with a rule about syntax was expanded only as a form of its own, at
+the top level. It is now expanded wherever it is written in a core form:
+among the premises of a rule, under `(unless …)`, in a head and in markup.
+
+```clj
+(deduce {:when #{(expand (app/overdue ?t))}
+         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+
+(concept (?t :todo/on-time {:title ?title})
+  (?t :todo/title ?title)
+  (unless (app/overdue ?t)))
+```
+
+What holds:
+
+- The form around is expanded first, so a rule reads the parts of its form
+  as they were written. An `effect` still takes its `(assert …)` as what it
+  writes.
+- Each form inside is then expanded where it stands, and what a step made
+  is looked at again in its place. The form around a form inside is not
+  tried again: a rule whose pattern is `(app/total (app/cost ?a ?b))` does
+  not match `(app/total (app/price ?x))`, whatever `app/price` expands to.
+- A rule that concludes several `(syntax …)` gives each form in that place
+  where several can stand, as two premises for one. As the value of a
+  record's field the form is refused.
+- A fact that a rule made of a premise is reported at the premise as
+  written.
+
+What this changes for you:
+
+- **Check** an application of a word that has a rule about syntax, written
+  as data inside a core form. It was left as written, and is now expanded.
+  No form of the prelude is written so in the fixtures of this repository.
+- **Know** that a step inside a form keeps a copy of the form, and burns
+  budget for it, so the steps inside one form cost as the square of their
+  number. Measured: a rule with 302 such forms among its premises, each
+  giving one fact, is taken in 0.3 seconds, and one with 303 runs out of
+  budget and is refused as one that does not end. 200 take 0.13 seconds.
+- `Rules::expand_once` still takes one step of the form as a whole. The
+  steps inside a form are among `Rules::steps`, each with the way to the
+  place it applied at.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
@@ -696,7 +1251,7 @@ What this changes for you:
   rules with no word (a send on its own, the sends among a core form's
   heads, `unless`) where its word's clauses take none; those were
   tried before a document's clauses, and are now tried after them. A
-  form no longer burns fuel trying other words' clauses; a starred
+  form no longer burns budget trying other words' clauses; a starred
   word's form tries every clause of its word.
 - A later document that defines a word again replaced only the earlier
   clauses of the same `:name`, and stood beside the others, tried after
@@ -4568,7 +5123,7 @@ elements made where a page draws them.
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
 
-### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
+### Breaking: a rule about syntax that would burn past a bound of budget is refused at the check
 
 [#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
 "Macros as data", delivery (a): a peer's looping macro is refused at each
@@ -4579,14 +5134,14 @@ long past any time it is given: a set pattern, `#{?a ?b … (:wanted ?x)}`,
 tries every way to take a set's members, a pattern or a member can be
 made as large as its author likes, and a template can copy what a repeat
 binds again and again. Now matching a rule's pattern and filling its
-template burn fuel: one count of the steps they take, as a virtual
+template burn budget: one count of the steps they take, as a virtual
 machine meters the instructions it runs. Each part of a pattern or a
 template reached burns one; each turn of every loop over parts, members,
 entries, names or rules burns one; a comparison of two trees burns one
 for each pair of parts it compares and one for each byte of the lesser
 leaf; and a copy burns eight for each part it allocates and one for each
 byte of a name or a constant. So the time a check spends on rules about
-syntax is its fuel times a small constant, whatever the rule. Each walk
+syntax is its budget times a small constant, whatever the rule. Each walk
 of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
 and 48 more for each part of the form, a leaf one part however long its
@@ -4610,7 +5165,7 @@ and a heavy form that needs the pool can be starved by forms that drain
 it, as it would be checked whole. The prelude's own rules burn none.
 A form that runs out is refused as `Error::Endless`, naming the rule,
 with the advice to name a set's wanted members first; a form refused
-because the document's fuel ran out says so.
+because the document's budget ran out says so.
 
 Measured 2026-12-20 in the dev profile: a walk in this crate's `phases`
 tests burns at most 49,384, and the documents of its `deep_chain` and
@@ -4634,7 +5189,7 @@ What this changes for you:
   check as `Endless`, where the check used to run on: a set pattern's
   tries, a member pattern of many parts tried against each member, a map
   pattern tried against a large set, a template that copies more than
-  its fuel. Once the document's fuel runs out, every use of a rule that
+  its budget. Once the document's budget runs out, every use of a rule that
   burns more than its grant a walk is refused, the first use included,
   since each form is walked again after the others.
 - Whether a set pattern finds its match within the bound can depend on
@@ -4646,17 +5201,17 @@ What this changes for you:
   walk: a document that uses it fifteen times is taken, and of one that
   uses it twenty times three uses are refused. Checked form by form,
   each use is walked once a check and fits its base, so all twenty are
-  taken, and five such uses beside twenty forms refused for their fuel
+  taken, and five such uses beside twenty forms refused for their budget
   are taken too, where checked whole all twenty-five are refused. A walk
   draws on its grant first, then on its form's base, then on the pool,
   and leaves what it does not burn of its grant to the pool, as checked
   whole it leaves it to the document: a check form by form has at least
-  the fuel of the check whole, and its bases besides. So a document taken
+  the budget of the check whole, and its bases besides. So a document taken
   whole has every form taken form by form, and where checked whole no
-  form is refused for its fuel, every form refused whole is refused form
-  by form. Where checked whole a form runs out of fuel, a refusal that
+  form is refused for its budget, every form refused whole is refused form
+  by form. Where checked whole a form runs out of budget, a refusal that
   follows from that form may be lifted form by form. And in a document refused
-  whole for fuel, which forms run out follows the order of the walks, so
+  whole for budget, which forms run out follows the order of the walks, so
   form by form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
@@ -4664,15 +5219,15 @@ What this changes for you:
   the pass loop itself is quadratic in such a chain
   ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
 - A rule whose work grows with the form it walks is taken however often
-  a document uses it, within 48 fuel for each part of the form a walk:
+  a document uses it, within 48 budget for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
   thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
   against 7.8 for the document with no rule. A long string or name earns
   the document no more than a short one, and its own walk an allowance
   for its bytes: twenty uses of a macro each carrying a string of two
   hundred thousand bytes are taken, checked whole or form by form.
-- A document's `syntax/bound` burns fuel for every list it puts, so one
-  whose output would be quadratic in its input is refused for its fuel
+- A document's `syntax/bound` burns budget for every list it puts, so one
+  whose output would be quadratic in its input is refused for its budget
   before it is made. The prelude's own `:bound` rule burns none, and a
   `concept` written that way is still quadratic
   ([#1132](https://github.com/dialog-db/dialog-db/issues/1132)).
@@ -14515,6 +15070,21 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A form that holds `...` among the parts of a list, a set or a call, with
+  or without a backtick before it, has another value, and so another
+  entity, when this release reads its text. No release before this one
+  ships `dialog-notation` (0.5.0 holds no such crate), so no replica
+  written by a release holds such a form; a replica written from `main`
+  between releases may. Nothing stored is rewritten. Such a replica reads
+  the form back with `...` a part of its own, which this release no longer
+  reads as a rest: the document has to be evaluated again from its text. No
+  migration is written; one would re-read each document from its text,
+  write its forms under their new entities and retract the facts about the
+  old ones. From the stored value alone a list and a call can be converted,
+  their order being kept, but a set cannot where it holds more than `...`
+  and one member, since which member followed `...` is what the value
+  lost. The engine's own patterns of values, a rule's stored body among
+  them, write `...` as a key of a JSON object and are not changed.
 - A stored fold is named by its own rule
   ([#1608](https://github.com/dialog-db/dialog-db/pull/1608)). v0.5.0
   stores no fold, so a replica written by a release has nothing to run. One

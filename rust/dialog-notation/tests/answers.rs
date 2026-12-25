@@ -142,6 +142,12 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
             "(select (?x :t/num ?n :t/tags [\"a\" ?second ... ?rest]))",
             vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
         ),
+        // Items written after the run are the last of the list.
+        (
+            "(select (?x :t/num 7 :t/tags [\"a\" ... ?between \"c\"]))",
+            vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
+        ),
+        ("(select (?x :t/num 7 :t/tags [... _ \"a\"]))", vec![]),
         (
             "(select (?x :t/rec {:name ?n :c (option ?c)} :t/rec _))",
             vec![
@@ -158,6 +164,54 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
         ),
     ] {
         let (rows, _) = notebook.submit(select).await?;
+        assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// A pattern after `...` in a list is a pattern each item the run
+/// takes matches: a list one item of which does not match is not
+/// read, and a rule that names a variable in it concludes the list of
+/// what the variable took of each item.
+#[dialog_common::test]
+async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:t/lines any) :xyz.t/lines)
+               (claim (:t/skus any) :xyz.t/skus)
+               (assert (x:1 :t/lines [{:sku "nut" :n 4} {:sku "bolt" :n 2}]))
+               (assert (x:2 :t/lines [{:sku "nut" :n 4} "a note"]))
+               (deduce (?x :t/skus ?skus) (?x :t/lines [... {:sku ?skus}]))"#,
+        )
+        .await?;
+    for (select, expected) in [
+        (
+            "(select (?x :t/lines [... {:sku ?skus :n ?ns}]))",
+            vec![r#"(x:1 :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
+        ),
+        // Read beside another relation the value is said as it was
+        // read, so a pattern that names no variable can stand for each.
+        (
+            r#"(select (?x :t/skus _ :t/lines [{:sku "nut"} ... {:n 2}]))"#,
+            vec![r#"(x:1 :t/skus ["nut" "bolt"] :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
+        ),
+        // A pattern that names no variable stands for each item, and
+        // one item it does not match leaves the list unread.
+        (
+            r#"(select (?x :t/lines [?first ... "a note"]))"#,
+            vec![r#"(x:2 :t/lines [{:n 4 :sku "nut"} "a note"])"#],
+        ),
+        ("(select (?x :t/lines [... {:sku ?s :n 4}]))", vec![]),
+        (
+            "(select (?x :t/skus ?skus))",
+            vec![r#"(x:1 :t/skus ["nut" "bolt"])"#],
+        ),
+    ] {
+        let (rows, _) = notebook
+            .submit(select)
+            .await
+            .map_err(|error| anyhow::anyhow!("{select}: {error}"))?;
         assert_eq!(rows, expected, "{select}");
     }
     Ok(())

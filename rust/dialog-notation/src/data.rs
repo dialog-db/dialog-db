@@ -30,7 +30,7 @@ use std::str::FromStr;
 
 use std::cmp::Ordering;
 
-use dialog_corpus::{Composite, CompositeError, Entity, Relation, Value};
+use dialog_corpus::{Composite, CompositeError, Relation, Value};
 
 use crate::Error;
 
@@ -72,7 +72,7 @@ pub fn spelled(value: &Value) -> Option<String> {
 
 /// The entity a URI is.
 pub fn entity(uri: &str) -> Result<Value, Error> {
-    Entity::from_str(uri)
+    dialog_corpus::Entity::from_str(uri)
         .map(Value::Entity)
         .map_err(|error| refused("not an entity", error))
 }

@@ -369,8 +369,47 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
                 false => "composite-list:",
             };
             let mut shape = vec![(text(kind), parts(list.items())?)];
-            if let Some(run) = list.run() {
-                shape.push((text("run"), term_reference(run)?));
+            // A run that is a pattern is named by the pattern, in
+            // place of the blank that stands for what it takes.
+            match list.each() {
+                Some(each) => shape.push((text("each"), pattern_reference(each)?)),
+                None => {
+                    if let Some(run) = list.run() {
+                        shape.push((text("run"), term_reference(run)?));
+                    }
+                }
+            }
+            // The last items, written only where there are some, so
+            // that a pattern with none is named as it was before.
+            if !list.after().is_empty() {
+                shape.push((text("after"), parts(list.after())?));
+            }
+            Type::MAP.map(shape)
+        }
+        // The parts in the pattern's own order, which neither the order
+        // they were written in nor a variable's name has a say in: the
+        // parts written alone, then the runs where there are some.
+        Pattern::Set(set) => {
+            let named = |patterns: Vec<&Pattern>| -> Option<Reference> {
+                Some(
+                    Type::LIST.list(
+                        patterns
+                            .into_iter()
+                            .map(pattern_reference)
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                )
+            };
+            // The set of what its parts are is named apart from the
+            // pattern that parts a set by the same parts.
+            let ones = match set.is_built() {
+                true => "members:",
+                false => "set:",
+            };
+            let mut shape = vec![(text(ones), named(set.ones().collect())?)];
+            let runs: Vec<&Pattern> = set.runs().collect();
+            if !runs.is_empty() {
+                shape.push((text("runs"), named(runs)?));
             }
             Type::MAP.map(shape)
         }
