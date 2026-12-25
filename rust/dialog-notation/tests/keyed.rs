@@ -280,21 +280,17 @@ async fn it_threads_a_key_through_a_concept() -> Result<()> {
     Ok(())
 }
 
-/// A label given for a key by an ask is refused as a label written
-/// there is: `:N1` is an entity value, and a key is a name.
+/// A label given for a key by an ask of a concept no claim declares
+/// answers nothing: `:N1` is an entity value and the keys are names, but
+/// another definition may bind entities there (#1295).
 #[dialog_common::test]
-async fn it_refuses_a_keyword_an_ask_gives_for_a_key() -> Result<()> {
+async fn it_answers_nothing_for_a_keyword_an_ask_gives_for_a_key() -> Result<()> {
     let mut notebook = blocks().await?;
     notebook.submit(CARDS).await?;
-    let error = refused(
-        &mut notebook,
-        "(select (nb:1 :nb/card* {:key :N1 :block ?b}))",
-    )
-    .await;
-    assert!(
-        matches!(&error, Error::Refused(why) if why.contains(":key :N1") && why.contains("no text")),
-        "{error:?}"
-    );
+    for (key, found) in [(":N1", 0), (r#""N1""#, 1)] {
+        let select = format!("(select (nb:1 :nb/card* {{:key {key} :block ?b}}))");
+        assert_eq!(report(&mut notebook, &select).await?.len(), found, "{key}");
+    }
     Ok(())
 }
 

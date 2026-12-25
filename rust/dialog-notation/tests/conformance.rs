@@ -30,6 +30,13 @@ use dialog_repository::Stack;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+    let checked = accepted(analyzer, text)?;
+    analyzer.applied(&checked);
+    Ok(checked)
+}
+
+/// `text` checked, with nothing of it refused, and not yet landed.
+fn accepted(analyzer: &Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {} {:?}", refused.message, refused.path);
@@ -1152,9 +1159,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         env: &'a E,
     ) -> Result<Self> {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let installed = checked(&mut analyzer, notebook)?;
-        let (transaction, _) = stage(stack.transaction(), &installed, env).await?;
+        let installed = accepted(&analyzer, notebook)?;
+        let (transaction, _) = stage(stack.transaction(), &analyzer, &installed, env).await?;
         transaction.commit().publish().perform(env).await?;
+        analyzer.applied(&installed);
         let subscription = checked(&mut analyzer.clone(), select)?
             .steps()
             .iter()
@@ -1165,9 +1173,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
             .with_context(|| format!("{select} is kept by a subscription"))?;
         let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
         let oracle = Oracle::of(&subscription, levels)?;
-        let rules = checked(&mut analyzer, &oracle.rules()).with_context(|| oracle.rules())?;
-        let (transaction, _) = stage(stack.transaction(), &rules, env).await?;
+        let rules = accepted(&analyzer, &oracle.rules()).with_context(|| oracle.rules())?;
+        let (transaction, _) = stage(stack.transaction(), &analyzer, &rules, env).await?;
         transaction.commit().publish().perform(env).await?;
+        analyzer.applied(&rules);
         Ok(Self {
             stack,
             oracle,
@@ -1333,9 +1342,11 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
 
     /// Send `text`, and fold the edits of what it changed.
     async fn change(&mut self, text: &str) -> Result<Vec<Edit>> {
-        let checked = checked(&mut self.analyzer, text)?;
-        let (transaction, _) = stage(self.stack.transaction(), &checked, self.env).await?;
+        let checked = accepted(&self.analyzer, text)?;
+        let (transaction, _) =
+            stage(self.stack.transaction(), &self.analyzer, &checked, self.env).await?;
         transaction.commit().publish().perform(self.env).await?;
+        self.analyzer.applied(&checked);
         self.poll().await
     }
 }

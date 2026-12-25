@@ -107,10 +107,8 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
 
 /// `:in _` elects one value across every layer, the newest write: a
 /// select of it answers the session's title, and so does an unstarred
-/// concept of it read `:in _`. A member written `:in _` is stored as one
-/// naming no layer (§6 of `design/notation-integration.md`), so the
-/// concept read naming no layer, which reads the primary since decision
-/// A' (taken by agents 2026-12-20, to confirm), answers the primary's.
+/// concept of it, read `:in _` or naming no layer: a member written `:in
+/// _` reads every layer wherever the concept is read (#1139).
 #[dialog_common::test]
 async fn it_elects_one_value_across_every_layer() -> Result<()> {
     assert_eq!(
@@ -130,7 +128,7 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
             "{any} (select (?t :todo/any-title {{:title ?x}}))"
         ))
         .await?,
-        [r#"(todo:1 :todo/any-title {:title "memory"})"#]
+        [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     Ok(())
 }
@@ -148,7 +146,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
             r#"(claim (:todo/title text) :app.todo/title) {write} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         assert!(
@@ -238,7 +236,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
 fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
     let text = "(select (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &dialog_notation::Analyzer::new()?,
         &format!("(claim (:todo/title text) :app.todo/title) {text}"),
     );
     assert!(
@@ -282,11 +280,13 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
 
 /// `:in ?layer` used nowhere else and `:in _` are two rules of two
 /// identities: one binds each layer's value, the other elects across them.
+/// One naming no layer, which the layer the concept is read in fills, is a
+/// third (#1139).
 #[dialog_common::test]
 fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &dialog_notation::Analyzer::new()?,
             &format!("(claim (:todo/title text) :app.todo/title) {text}"),
         );
         checked
@@ -300,6 +300,10 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     };
     assert_ne!(
         identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+    );
+    assert_ne!(
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x))")?,
         identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
     );
     Ok(())
@@ -331,7 +335,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             r#"(claim (:todo/title text) :app.todo/title) {text} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -369,7 +373,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 #[dialog_common::test]
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &dialog_notation::Analyzer::new()?,
         "(claim (:todo/title text) :app.todo/title)
          (concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
     );
@@ -402,7 +406,7 @@ fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
     let text = "(claim (:todo/title text) :app.todo/title)
          (claim (:todo/seen text) :app.todo/seen)
          (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
-    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+    let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
     let errors: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())

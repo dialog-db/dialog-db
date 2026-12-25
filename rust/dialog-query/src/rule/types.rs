@@ -25,12 +25,14 @@
 use crate::FormulaQuery;
 use crate::Premise;
 use crate::Proposition;
+use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::pattern::Pattern;
+use crate::planner::fit::{self, Typed};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
@@ -99,6 +101,13 @@ pub struct TypeEnv {
     by_name: HashMap<String, Kind>,
     narrowings: Vec<Narrowing>,
     dead_optionality: Vec<DeadOptionality>,
+    /// The variables a positive equality ties to a constant, directly or
+    /// through others, each with what a value equal to it may be of
+    /// ([`Self::tied`]).
+    tied: HashMap<String, Kind>,
+    /// The slots that hold values of their type whatever the body binds,
+    /// where the body is one that is known of.
+    typed_slots: Typed,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -186,6 +195,10 @@ impl TypeEnv {
         // every premise has contributed so premise order never decides
         // which side narrows the other.
         let mut equalities: Vec<(VarId, VarId)> = Vec::new();
+        // Variables a positive equality ties to a constant, with the kind
+        // the constant is of, settled once every premise has contributed
+        // (see [`Self::settle_constants`]).
+        let mut constants: Vec<(VarId, Primitive)> = Vec::new();
         // The variables a pattern makes hold composites: what an equality
         // sets equal to a map or a list, a rest and a run.
         // Checked once every premise has contributed (see
@@ -196,6 +209,10 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        // The variables that have a value apart from the records built into
+        // them (see [`Self::given`]), worked out where a pattern stands in an
+        // equality and a premise declares a variable optional.
+        let mut given: Option<HashSet<String>> = None;
         // The variables a read whose whole value may be missing binds: each
         // read of them meets the others in one number type only, whichever
         // comes first. Dialog-DB reads such a read through the type of the
@@ -237,6 +254,14 @@ impl TypeEnv {
                 if let Some(pattern) = shape {
                     let optional =
                         optional.get_or_insert_with(|| Self::declared_optional(premises));
+                    // Only a record that is built is without a member that
+                    // is absent. One that is read holds the member, or the
+                    // premise does not hold.
+                    let built = !optional.is_empty()
+                        && Self::builds(proposition, slot_name, || {
+                            given.get_or_insert_with(|| Self::given(premises))
+                        });
+                    let optional = if built { &*optional } else { &HashSet::new() };
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
@@ -301,6 +326,17 @@ impl TypeEnv {
                     let va = ctx.var_for_name(a);
                     let vb = ctx.var_for_name(b);
                     equalities.push((va, vb));
+                }
+                for (side, other) in [
+                    (&equality.this, &equality.is),
+                    (&equality.is, &equality.this),
+                ] {
+                    if let (Pattern::Term(side), Pattern::Term(Term::Constant(value))) =
+                        (side, other)
+                        && let Some(name) = side.name()
+                    {
+                        constants.push((ctx.var_for_name(name), Self::kin(value)));
+                    }
                 }
             }
 
@@ -379,7 +415,15 @@ impl TypeEnv {
         }
         Self::settle_signed(&mut ctx, &signed)?;
         Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        // Last, so a type the head gives has reached every variable tied to
+        // its own: a constant narrows what the types leave open, and
+        // conflicts with none.
+        if !constants.is_empty() {
+            Self::settle_constants(&mut ctx, &constants);
+            Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        }
 
+        let tied = Self::tied_to_constants(&ctx, &constants, &equalities);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
@@ -408,6 +452,8 @@ impl TypeEnv {
         }
 
         Ok(Self {
+            tied,
+            typed_slots: fit::typed(premises, &by_name),
             by_name,
             narrowings,
             dead_optionality,
@@ -427,6 +473,94 @@ impl TypeEnv {
             Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
         }
         .normalized()
+    }
+
+    /// The types a value equal to `value` may be of: its own, or for a
+    /// number those of every number, as an equality compares two numbers by
+    /// their value whatever types they are of.
+    fn kin(value: &Value) -> Primitive {
+        let own = Primitive::singleton(value.data_type());
+        match own.intersect(Primitive::NUMBERS) {
+            Some(_) => Primitive::NUMBERS,
+            None => own,
+        }
+    }
+
+    /// Each variable `constants` ties to a constant, or `equalities` tie to
+    /// one so tied, with the types a value equal to the constant may be of
+    /// ([`Self::kin`]). One tied to constants of different kinds is of
+    /// neither: no row holds it.
+    fn tied_to_constants(
+        ctx: &Context,
+        constants: &[(VarId, Primitive)],
+        equalities: &[(VarId, VarId)],
+    ) -> HashMap<String, Kind> {
+        if constants.is_empty() {
+            return HashMap::new();
+        }
+        let mut kin: HashMap<VarId, Option<Primitive>> = HashMap::new();
+        let meet = |held: Option<Option<Primitive>>, with: Option<Primitive>| match held {
+            Some(held) => held.zip(with).and_then(|(held, with)| held.intersect(with)),
+            None => with,
+        };
+        for (var, own) in constants {
+            let met = meet(kin.get(var).copied(), Some(*own));
+            kin.insert(*var, met);
+        }
+        loop {
+            let mut changed = false;
+            for &(a, b) in equalities {
+                for (from, to) in [(a, b), (b, a)] {
+                    let Some(own) = kin.get(&from).copied() else {
+                        continue;
+                    };
+                    let held = kin.get(&to).copied();
+                    let met = meet(held, own);
+                    if held != Some(met) {
+                        kin.insert(to, met);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        ctx.named_vars()
+            .filter_map(|(name, var)| {
+                let own = (*kin.get(var)?)?;
+                Some((name.clone(), Kind::from(own)))
+            })
+            .collect()
+    }
+
+    /// Narrow each variable tied to a constant to what a value equal to it
+    /// may be ([`Self::kin`]), so a read of the variable elects among those,
+    /// as a read with the constant written in it does. A variable whose
+    /// type holds some of them keeps only those, and may be missing where
+    /// it might have been. One whose type holds none is left as it is: the
+    /// equality holds of no row, and refuses none.
+    fn settle_constants(ctx: &mut Context, constants: &[(VarId, Primitive)]) {
+        for (var, kin) in constants {
+            let open = match ctx.resolve(&Inferred::Variable(*var)) {
+                Inferred::Static(kind) => kind,
+                Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
+            };
+            let membership = open.primitive_part();
+            let Some(narrowed) = membership
+                .intersect(*kin)
+                .filter(|kept| *kept != membership)
+            else {
+                continue;
+            };
+            let target = match open.is_optional() {
+                true => Kind::from(narrowed).optional(),
+                false => Kind::from(narrowed),
+            };
+            // The target is of the types the variable holds, so the two
+            // meet.
+            let _ = ctx.unify(&Inferred::Variable(*var), &Inferred::Static(target));
+        }
     }
 
     /// Type each signed formula output from what its scheme has
@@ -586,6 +720,75 @@ impl TypeEnv {
         optional
     }
 
+    /// Whether the pattern in the slot `slot` of `proposition` builds a
+    /// record rather than reads one: a side of an equality whose other side
+    /// has no value but the record, or is a pattern itself. A pattern in any
+    /// other premise reads what the premise finds.
+    fn builds<'a>(
+        proposition: &Proposition,
+        slot: &str,
+        given: impl FnOnce() -> &'a mut HashSet<String>,
+    ) -> bool {
+        let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+            return false;
+        };
+        let other = if slot == "this" {
+            &equality.is
+        } else {
+            &equality.this
+        };
+        match other {
+            Pattern::Term(Term::Constant(_)) => false,
+            Pattern::Term(term) => term.name().is_none_or(|name| !given().contains(name)),
+            _ => true,
+        }
+    }
+
+    /// The variables of `premises` that have a value other than a record an
+    /// equality builds: each a premise finds or computes, each equal to one of
+    /// those or to a constant, and each inside a record that one of those
+    /// holds. The premises may stand in any order.
+    fn given(premises: &[Premise]) -> HashSet<String> {
+        let mut given: HashSet<String> = HashSet::new();
+        let mut equalities = Vec::new();
+        for premise in premises {
+            let Premise::Assert(proposition) = premise else {
+                continue;
+            };
+            if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
+                equalities.push((&equality.this, &equality.is));
+                equalities.push((&equality.is, &equality.this));
+                continue;
+            }
+            let params = premise.parameters();
+            for (slot, field) in premise.schema().iter() {
+                if field.requirement == Requirement::Required(None) {
+                    continue;
+                }
+                match params.slot(slot) {
+                    Some((_, Some(pattern))) => {
+                        given.extend(pattern.variables().into_iter().map(String::from));
+                    }
+                    Some((param, None)) => given.extend(param.name().map(String::from)),
+                    None => {}
+                }
+            }
+        }
+        loop {
+            let before = given.len();
+            for (from, into) in &equalities {
+                if let Pattern::Term(term) = from
+                    && (term.is_constant() || term.name().is_some_and(|name| given.contains(name)))
+                {
+                    given.extend(into.variables().into_iter().map(String::from));
+                }
+            }
+            if given.len() == before {
+                return given;
+            }
+        }
+    }
+
     /// Contribute a map or a list of terms standing in a slot
     /// of kind `slot`. The pattern's type follows from its shape and
     /// its leaves:
@@ -595,8 +798,8 @@ impl TypeEnv {
     /// - a leaf keeps the descriptor a term has: a variable written as
     ///   text is text wherever else the rule mentions it, and one
     ///   written with no type is any present value, or, as a member of
-    ///   a map whose variable a premise declares `optional`, any value
-    ///   or none;
+    ///   a map that is built, whose variable a premise declares
+    ///   `optional`, any value or none;
     /// - a rest is a map and a run is a list, so each is checked against
     ///   its corresponding composite shape.
     fn infer_shape(
@@ -868,6 +1071,15 @@ impl TypeEnv {
         self.by_name.get(name)
     }
 
+    /// The types a value of `name` may be of where a positive equality ties
+    /// it to a constant, directly or through other variables: the
+    /// constant's own, or every number's for a number. Unlike what a sibling
+    /// premise types the variable as ([`Self::get`]), this is said of the
+    /// value itself, so it holds within `unless` as outside it.
+    pub fn tied(&self, name: &str) -> Option<&Kind> {
+        self.tied.get(name)
+    }
+
     /// Record a variable's type directly, bypassing inference. Used
     /// by the analyzer for variables the *rule itself* defines
     /// rather than any premise — a reduce entry's output field — so
@@ -875,6 +1087,12 @@ impl TypeEnv {
     /// particular) see them through the same environment.
     pub fn insert(&mut self, name: impl Into<String>, kind: Kind) {
         self.by_name.insert(name.into(), kind);
+    }
+
+    /// The slots of the body that hold values of their type whatever it
+    /// binds ([`fit`]).
+    pub(crate) fn typed_slots(&self) -> &Typed {
+        &self.typed_slots
     }
 
     /// The narrowing steps recorded during inference, in premise

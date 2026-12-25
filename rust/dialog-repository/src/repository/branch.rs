@@ -16,8 +16,8 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::Origin;
 use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
@@ -129,9 +129,19 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod cycle_pick_tests;
+#[cfg(test)]
 mod derived_optional_tests;
+#[cfg(test)]
+mod derived_standing_tests;
+#[cfg(test)]
+mod derives_lookup_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
@@ -139,11 +149,21 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod equality_sides_tests;
+#[cfg(test)]
+mod first_fact_tests;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod kept_plan_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
@@ -155,13 +175,21 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod long_recursion_tests;
+#[cfg(test)]
+mod long_rule_tests;
+#[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
 #[cfg(test)]
+mod named_layer_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -177,6 +205,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod repeated_term_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
@@ -198,6 +228,8 @@ mod review_port_a_7_tests;
 #[cfg(test)]
 mod review_port_a_tests;
 #[cfg(test)]
+pub(crate) mod rewritten_fact_tests;
+#[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
 mod rule_field_identity_tests;
@@ -212,6 +244,8 @@ mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
@@ -219,6 +253,8 @@ mod session_retraction_tests;
 mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
+#[cfg(test)]
+mod stored_pick_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
@@ -232,11 +268,19 @@ mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
+mod typed_recursion_tests;
+#[cfg(test)]
+mod typed_rules_tests;
+#[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
-mod unlike_tests;
+mod unfit_value_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod untriggered_effect_tests;
+#[cfg(test)]
+mod variable_relation_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
@@ -366,6 +410,45 @@ pub struct Branch {
 /// Which address answered last, per peer: the record each of the host's
 /// connections keeps, collected as a branch connects.
 pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
+
+/// Refuses a head held in `cell` that this release cannot read
+/// ([`Revision::readable`]): a newer release wrote it, and its tree is not
+/// read here. Nothing is read or written for a refused head.
+pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
+    cell.inspect(readable_head).unwrap_or(Ok(()))
+}
+
+/// Refuses `head` when this release cannot read it.
+pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
+    head.readable().map_err(unreadable)
+}
+
+/// Resolve the head `cell` holds, refusing one this release cannot read
+/// ([`Revision::readable`]) without taking it: the head is checked before
+/// it enters the cell, so no handle ever holds a refused head, and a read
+/// or commit through one later is refused again rather than reading the
+/// newer tree. Every resolve into a branch handle's head cell goes through
+/// here.
+pub(crate) async fn resolve_readable<Env>(
+    cell: &Cell<Revision>,
+    env: &Env,
+) -> Result<(), ResolveError>
+where
+    Env: Provider<memory::Resolve>,
+{
+    cell.resolve().perform_checked(env, readable_head).await
+}
+
+/// The error a head this release does not read is refused with.
+pub(crate) fn unreadable(error: HistoryError) -> ResolveError {
+    match error {
+        HistoryError::NewerFormat { level, reads_up_to } => {
+            ResolveError::NewerFormat { level, reads_up_to }
+        }
+        HistoryError::UnknownField { code } => ResolveError::UnknownField { code },
+        other => ResolveError::MalformedHead(other.to_string()),
+    }
+}
 
 /// Every place content a branch tracking `tracked` holds by reference may
 /// live, in the order to try them: the routes at a peer among its pulls and
@@ -768,7 +851,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        self.revision.resolve().perform(env).await?;
+        resolve_readable(&self.revision, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         Ok(())

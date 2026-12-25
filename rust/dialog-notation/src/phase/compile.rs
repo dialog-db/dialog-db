@@ -230,14 +230,7 @@ pub(crate) fn compiled_with(
 /// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
-    let derivation = |premise: &Premise| {
-        matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
-            if name == "entity/from")
-    };
-    if definition.when.is_empty()
-        || !definition.unless.is_empty()
-        || !definition.when.iter().all(derivation)
-    {
+    if definition.when.is_empty() || !definition.writes_once() {
         return Ok(definition.clone());
     }
     let mut sent = definition.clone();
@@ -635,7 +628,7 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
 /// name. A keyword holding `/` or `.` is no name half of an attribute,
 /// which is a symbol with neither (`dialog-corpus/src/model/symbol.rs`),
 /// and is refused, not rewritten into one.
-fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
+pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
     let name = match key {
         Syntax::Constant(Value::String(text)) => return Ok(Some(text.clone())),
         // A keyword written as a map's key reads as a name.
@@ -735,6 +728,21 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     if let Some(kind) = kind {
         held = wrap(&kind, held)?;
     }
+    if let Some((cases, _)) = super::listing(option(&fact.is).unwrap_or(&fact.is)) {
+        held = Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::ONLY
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([(
+                    "cases".into(),
+                    Syntax::Tuple(cases.into_iter().map(keyword).collect()),
+                )]),
+            },
+        );
+    }
     let (cardinality, elector) = match fact.selector {
         Selector::One => ("one", None),
         Selector::Many => ("many", None),
@@ -765,16 +773,22 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     held = match &fact.layer {
         Syntax::Blank => held,
         layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
-        layer => Syntax::Application(
-            Box::new(Syntax::Constant(syntax::entity(&format!(
-                "{}:",
-                primitive::IN
-            ))?)),
-            Parameters {
-                items: vec![held],
-                terms: BTreeMap::from([("at".into(), layer.clone())]),
-            },
-        ),
+        layer => {
+            let at = match *layer == super::primitive::every() {
+                true => Syntax::Blank,
+                false => layer.clone(),
+            };
+            Syntax::Application(
+                Box::new(Syntax::Constant(syntax::entity(&format!(
+                    "{}:",
+                    primitive::IN
+                ))?)),
+                Parameters {
+                    items: vec![held],
+                    terms: BTreeMap::from([("at".into(), at)]),
+                },
+            )
+        }
     };
     if let Some((key, by)) = key {
         let by = match by {
@@ -827,7 +841,9 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     let inner = || operand.items.first().and_then(reported);
     match word {
         Some("one" | "many" | "max" | "min") => inner(),
-        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
+        Some(word) if [primitive::IN, primitive::DEDUCED, primitive::ONLY].contains(&word) => {
+            inner()
+        }
         Some(word) if word == primitive::CHANNEL => inner(),
         Some(word) if word == primitive::OPTIONAL => {
             let inner = inner()?;

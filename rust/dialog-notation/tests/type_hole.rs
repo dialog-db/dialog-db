@@ -39,8 +39,10 @@ const CLAIMS: &str = r#"
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new().expect("an analyzer");
-    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
-    check(&mut analyzer, document)
+    let landed = check(&analyzer, CLAIMS);
+    assert!(landed.refusals().next().is_none());
+    analyzer.applied(&landed);
+    check(&analyzer, document)
         .refusals()
         .filter_map(|said| said.refusal.clone())
         .collect()
@@ -272,8 +274,8 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     ] {
         answered(&mut notebook, concept).await?;
         for read in [
-            format!("(select (?p {name} {{:x 0.1}}))"),
-            format!("(select (?p {name} {{:x ?x}}) (?x = 0.1))"),
+            format!("(select (?p {name} {{:x (float32 ?x)}}) (?x = 0.1))"),
+            format!("(select (?p {name} {{:x (float32 0.1)}}))"),
         ] {
             let document = format!("{concept} {read}");
             assert!(
@@ -846,39 +848,26 @@ async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Re
 }
 
 /// A hole behind a concept's field is not narrowed, as Dialog-DB does not
-/// narrow it: a number written into such a field through `integer`,
-/// `natural` or an unsized `float`, and arithmetic of it, are refused as
-/// before, `Unsupported`; through `float32` a number written into the
-/// field is read through the float and accepted.
+/// narrow it: arithmetic of it is refused, `Unsupported`. A number written
+/// into such a field is accepted, whatever number type the concept's body
+/// reads the field as beside `any`.
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
-    let mut wrong = Vec::new();
-    for (concept, read) in [
-        (
-            "(concept (?p :c/ki {:x ?x}) (?p :a/any ?x) (?p :a/i ?x))",
-            "(select (?p :c/ki {:x 1}))",
-        ),
-        (
-            "(concept (?p :c/kf {:x ?x}) (?p :a/any ?x) (?p :a/f ?x))",
-            "(select (?p :c/kf {:x 1.0}))",
-        ),
-        (
-            "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))",
-            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math/sum ?r))",
-        ),
-    ] {
-        let document = format!("{concept} {read}");
+    let sum = "(concept (?p :c/u {:x ?x}) (?p :a/any ?x)) \
+               (select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math/sum ?r))";
+    let refused = refusals(sum);
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(_)]),
+        "{sum}: {refused:?}"
+    );
+    for (relation, number) in [("a/i", "1"), ("a/f", "1.0"), ("a/f32", "0.1")] {
+        let document = format!(
+            "(concept (?p :c/k {{:x ?x}}) (?p :a/any ?x) (?p :{relation} ?x))
+             (select (?p :c/k {{:x {number}}}))"
+        );
         let refused = refusals(&document);
-        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
-            wrong.push(format!("{document}: {refused:?}"));
-        }
+        assert!(refused.is_empty(), "{document}: {refused:?}");
     }
-    let accepted = "(concept (?p :c/kf32 {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x)) \
-                    (select (?p :c/kf32 {:x 0.1}))";
-    if !refusals(accepted).is_empty() {
-        wrong.push(format!("{accepted}: {:?}", refusals(accepted)));
-    }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
 /// Entities x:1 to x:4 holding, in a relation of no declared type and in

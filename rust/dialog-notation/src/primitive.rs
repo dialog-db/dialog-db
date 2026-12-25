@@ -83,6 +83,10 @@ pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 /// `(:among ?x cases: [:open :done])`.
 pub const AMONG: &str = "among";
 
+/// The wrapper that lists the cases a read's value is one of, whatever
+/// its attribute lists: `(:only ?x cases: [:open :done])`.
+pub const ONLY: &str = "only";
+
 /// The layer a command's claims are on: `(:channel ?x)`. A claim on it
 /// holds for the tick it is asserted in and is gone after it, which is a
 /// command's lifetime.
@@ -210,9 +214,13 @@ pub struct Field {
     /// name of the entity it is: empty unless the term was written under
     /// `(:among …)`.
     pub listed: Vec<String>,
+    /// The cases a read's value is one of, each the name of the entity it
+    /// is: empty unless the term was written under `(:only …)`.
+    pub only: Vec<String>,
     /// The layer, when the term was written on one: the entity of a
-    /// layer, `channel:` or `session:`, or a variable, which a read binds
-    /// to the layer each row is in and a write must have bound.
+    /// layer, `channel:` or `session:`, a variable, which a read binds
+    /// to the layer each row is in and a write must have bound, or a
+    /// blank, for a read of every layer.
     pub layer: Option<Term>,
     /// Where the field is every entry of a collection: the term its key
     /// stands under, and what a key is. Its attribute is then the
@@ -419,6 +427,8 @@ pub(crate) struct Wrapped<'a> {
     /// The cases of a variant, by name, and as written.
     pub listed: Vec<String>,
     pub cases: Option<Syntax>,
+    /// The cases a read's value is one of, by name.
+    pub only: Vec<String>,
     pub layer: Option<Term>,
     /// The key's term and what a key is, by name and as read.
     pub key: Option<(&'a Syntax, String, Keyed)>,
@@ -441,6 +451,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         cardinality: None,
         listed: Vec::new(),
         cases: None,
+        only: Vec::new(),
         layer: None,
         key: None,
         optional: false,
@@ -486,6 +497,19 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
                 })
                 .collect::<Result<_, Error>>()?;
             wrapped.cases = Some(cases.clone());
+            node = inner;
+            continue;
+        }
+        if let (Some(ONLY), [inner], Some(Syntax::Tuple(cases)), 1) = (
+            operator.as_label(),
+            operand.items.as_slice(),
+            operand.terms.get("cases"),
+            operand.terms.len(),
+        ) {
+            wrapped.only = cases
+                .iter()
+                .filter_map(|case| case.as_label().map(str::to_string))
+                .collect();
             node = inner;
             continue;
         }
@@ -559,13 +583,13 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
 }
 
 /// The layer `at` names: a label, the entity of a layer a stack
-/// declares, or a variable.
+/// declares, a variable, or `_` for every layer.
 pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
     match term(at)? {
-        layer @ (Term::Entity(_) | Term::Variable(_)) => Ok(layer),
+        layer @ (Term::Entity(_) | Term::Variable(_) | Term::Blank) => Ok(layer),
         _ => Err(Error::Refused(format!(
             "{at} is not a layer: a layer is named by a label, `in: :session`, or a \
-             variable, `in: ?layer`"
+             variable, `in: ?layer`, and `_` is every layer"
         ))),
     }
 }
@@ -574,6 +598,7 @@ pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
 pub(crate) fn written_layer(layer: &Term) -> String {
     match layer {
         Term::Variable(name) => format!("?{name}"),
+        Term::Blank => "_".to_string(),
         Term::Entity(entity) => match entity.strip_suffix(':') {
             Some(word) if !word.contains(':') => format!(":{word}"),
             _ => entity.clone(),
@@ -608,6 +633,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         pick: wrapped.pick,
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
+        only: wrapped.only,
         deduced: wrapped.deduced.map(term).transpose()?,
         layer: wrapped.layer,
         key: wrapped

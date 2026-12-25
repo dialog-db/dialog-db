@@ -1,3 +1,6 @@
+use super::fit::Check;
+use crate::attribute::Cardinality;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -311,16 +314,53 @@ impl Plan {
         }
     }
 
-    /// The variables of this step that stand in a slot taking values of
-    /// one type, with that type (see [`slots`](crate::proposition::slots)).
-    fn typed_variables(&self) -> Vec<(String, ValueType)> {
+    /// The checks of every variable of this step that stands in a slot
+    /// taking values of one type (see [`slots`](crate::proposition::slots)).
+    fn slot_checks(&self) -> Vec<Check> {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
             self.as_premise();
-        proposition
-            .slots()
-            .into_iter()
-            .filter_map(|slot| Some((slot.variable?.to_string(), slot.needs)))
-            .collect()
+        proposition.slots().iter().filter_map(Check::of).collect()
+    }
+
+    /// Whether this step answers what it keeps once for each place it lies
+    /// in ([`by_place`]).
+    pub(crate) fn by_place(&self) -> bool {
+        match self {
+            Plan::Scan(_, query) => by_place(query.layer()),
+            Plan::OptionalScan(_, query) => by_place(query.query().layer()),
+            Plan::Concept(_, query) => query
+                .predicate
+                .with()
+                .iter()
+                .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
+            _ => false,
+        }
+    }
+
+    /// Whether this step can answer one binding with several rows: once for
+    /// each place it lies in ([`by_place`](Self::by_place)), or once for
+    /// each value, entity or key a blank of its meets. Each such step
+    /// multiplies the rows of the others.
+    pub(crate) fn repeats(&self) -> bool {
+        // Several entities and several keys can hold one value, however many
+        // values each of them holds.
+        let blank = |query: &DynamicAttributeQuery| {
+            query.of().is_blank()
+                || query.the().is_blank()
+                || (query.cardinality() == Cardinality::Many && query.is().is_blank())
+        };
+        self.by_place()
+            || match self {
+                Plan::Scan(_, query) => blank(query),
+                Plan::OptionalScan(_, query) => blank(query.query()),
+                // A rule can conclude several rows of one entity, whatever
+                // the concept's fields say of themselves.
+                Plan::Concept(_, query) => {
+                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                }
+                _ => false,
+            }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
@@ -472,7 +512,7 @@ where
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
         // nothing, so it reads by no candidate's value.)
-        let typed = inner.typed_variables();
+        let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -482,9 +522,7 @@ where
         let seeds: Pin<Box<dyn Selection + 'a>> =
             Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let readable = typed.iter().all(|(name, needs)| {
-                    !matches!(candidate.view(name), Some(Some(held)) if held.data_type() != *needs)
-                });
+                let readable = checks.iter().all(|check| check.admits(&candidate));
                 let seed = readable.then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());
@@ -545,9 +583,19 @@ where
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
-    let Ok(plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    let Ok(mut plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
         return Ok(None);
     };
+    // Planned alone, a concept read no longer sees the constant that the
+    // rule ties a variable of it to, so the values it chooses among come
+    // from the plan it stands for.
+    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
+        for step in &mut plan.steps {
+            if let Plan::Concept(header, _) = step {
+                header.narrowing = narrowing.clone();
+            }
+        }
+    }
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
@@ -609,6 +657,11 @@ where
 /// float takes that float's nearest value ([`read_literals`]), under
 /// `unless` as outside it, so `(?v = 0.1)` and `unless (?v = 0.1)` ask
 /// one question.
+///
+/// So does the value of a variable an equality ties to a constant
+/// ([`TypeEnv::tied`]): `(?v = :a)` says which value `?v` is, so a read of
+/// it under `unless` elects among values of that kind, as it does with `:a`
+/// written in the variable's place.
 pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
     if types.is_empty() {
         return premise;
@@ -629,8 +682,43 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
         Premise::Unless(Negation(Proposition::Constraint(constraint))) => Premise::Unless(
             Negation(Proposition::Constraint(read_literals(constraint, types))),
         ),
+        Premise::Unless(Negation(Proposition::Attribute(query))) => {
+            let kind = query.is().name().and_then(|name| types.tied(name));
+            let kind = kind.and_then(|kind| tied_kind(query.is(), kind));
+            Premise::Unless(Negation(Proposition::Attribute(match kind {
+                Some(kind) => Box::new((*query).with_type(kind)),
+                None => query,
+            })))
+        }
+        Premise::Unless(Negation(Proposition::Concept(query))) => {
+            let terms = query.terms.map_terms(|term| {
+                term.name()
+                    .and_then(|name| Some((name, tied_kind(term, types.tied(name)?)?)))
+                    .map_or_else(
+                        || term.clone(),
+                        |(name, kind)| Term::typed_var(name.to_string(), kind),
+                    )
+            });
+            Premise::Unless(Negation(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: query.predicate,
+            })))
+        }
         unless @ Premise::Unless(_) => unless,
     }
+}
+
+/// What `term`, a variable tied to a constant whose value is of `tied`, reads
+/// under `unless`: the values of its own type that are of `tied`. `None`
+/// where it has none of them, or no fewer than it had, so it is left as it
+/// is written.
+fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
+    let Some(own) = term.kind() else {
+        return Some(tied.clone());
+    };
+    let membership = own.primitive_part();
+    let kept = membership.intersect(tied.primitive_part())?;
+    (kept != membership).then(|| Kind::from(kept))
 }
 
 /// `constraint` with each number written out on one side of a comparison
