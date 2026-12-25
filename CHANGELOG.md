@@ -3987,7 +3987,9 @@ What this changes for you:
   kept before it answers however many have no end.
 - Finding them takes 1 to 2 seconds natively and 2 to 4 in a browser for each
   rule that has no end, at the limits. One that concludes a concept of several
-  fields whole from itself takes longer, 14 to 25 seconds natively. It pauses
+  fields whole from itself takes longer, 14 to 25 seconds natively, and so may
+  one whose value holds the one before several times, or several such rules at
+  once: up to 19 seconds were seen. It pauses
   every 8 milliseconds, so other reads on the thread go on, and dropping the
   read or the poll stops it. What a read found is kept in memory for the other
   queries and subscriptions over the branch, until a rule changes or a fact of

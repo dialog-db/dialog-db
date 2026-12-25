@@ -1870,8 +1870,12 @@ where
         };
         if !held.contains_key(&entity) {
             let mut about = Match::eager();
-            about.bind(of, Value::Entity(entity.clone()))?;
-            let rows = evaluate_stage(plan, vec![about], env, descent).await?;
+            // Where the premise reads values of another type, no fact it reads
+            // names an entity.
+            let rows = match about.bind(of, Value::Entity(entity.clone())) {
+                Ok(()) => evaluate_stage(plan, vec![about], env, descent).await?,
+                Err(_) => Vec::new(),
+            };
             held.insert(entity.clone(), rows);
         }
         next.extend(
