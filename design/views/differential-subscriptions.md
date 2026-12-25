@@ -231,7 +231,9 @@ of the premises nor how far one thing is from another plays a part.
    from what the row above shows than from what a repeat inside does (so the
    chat page keeps its channel `?c` at the root). It makes no difference to
    which rows there are, only to whether the outer row is drawn where the
-   value is missing. A condition on what it reads for them is
+   value is missing. (Not so yet for a condition on what lies between the row
+   and that value: the row asks it, and can be gone for a second repeat that
+   one alone leaves standing, #1769.) A condition on what it reads for them is
    asked by each repeat that goes through it, and by the row itself where
    none does or where its own ways go through it. What a repeat inside shows is that repeat's also where
    the rows above determine it, so the row stands with an empty repeat where
