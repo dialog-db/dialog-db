@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A live query over a recursion takes in a change by what the change moves
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
+[#1335](https://github.com/dialog-db/dialog-db/issues/1335),
+[#1337](https://github.com/dialog-db/dialog-db/issues/1337) and
+[#1338](https://github.com/dialog-db/dialog-db/issues/1338).
+
+A subscription to a relation that derives itself kept its rows between
+changes, and still walked all of them at each one: every changed fact was
+paired with every row held, and the whole answer was built and compared to
+find the few rows that differ. It now finds its rows by the entities they
+hold, and compares the rows of the things a change moved.
+
+What this changes for you:
+
+- One more fact, or one fewer, under a recursion of 10,000 rows is taken in
+  within about 1.5 ms where it took between 20 ms and 2.2 s. The time follows
+  what the change moves and not what is held. The first poll takes as long as
+  before.
+- Such a subscription keeps more in memory for as long as it lives: at 10,000
+  rows between 15.5 and 25 MB, where it kept between 15 and 22.
+- Its other answers and what each poll reports are the same. In what
+  `Subscription::results` gives, the rows of a thing that a change moved
+  stand after the others.
+- Two answers that were wrong are right. A recursion over numbers stored in
+  two types, `2` and `2.0`, could keep a row after the last fact it rested on
+  was taken away. One read as a single value could keep another value than a
+  query asked anew elects.
+- A poll that fails, or that is dropped before it ends, makes the next one
+  evaluate the recursion again from the start, as a first poll does.
+- A live query of a rule that only reads a recursion is not helped: it still
+  evaluates the whole of it at each change it depends on.
+- Nothing stored or synced changes.
+
+Why: a page that draws at 60 frames a second has 16 ms for each. A tree of
+folders or an org chart passed that at about 1,000 rows.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).

@@ -13,6 +13,7 @@ use dialog_query::concept::descriptor::{ConceptConclusion, ConceptDescriptor};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
+use dialog_query::types::Any;
 use dialog_query::{Parameters, Term};
 use serde_json::{Value as Json, json};
 
@@ -53,8 +54,8 @@ fn asking(
     the: &str,
     declared: Option<&str>,
     cardinality: &str,
-    this: Term<dialog_query::types::Any>,
-    x: Term<dialog_query::types::Any>,
+    this: Term<Any>,
+    x: Term<Any>,
 ) -> Result<ConceptQuery> {
     let mut field = json!({ "the": the, "cardinality": cardinality });
     if let Some(declared) = declared {
