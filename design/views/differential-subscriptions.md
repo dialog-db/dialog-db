@@ -221,6 +221,11 @@ of the premises nor how far one thing is from another plays a part.
    the messages `?m` inside has pinned something, and may have written
    nothing; with a second repeat of `?k` beside it, the author did both. What
    a row asks for holds for the repeats inside it as well.
+   Of two repeats one inside the other, the outer one comes first: what the
+   inner one needs is given up only where the row holds without that and
+   without what it gave up already. So a repeat put inside another, whose
+   way is the other of two, takes no row away: where the outer one is empty,
+   the row stands and the inner one is not there.
 5. A variable that the rows above determine (§3.1) and that several repeats
    inside go through is read once, above them; so is one that is no further
    from what the row above shows than from what a repeat inside does (so the

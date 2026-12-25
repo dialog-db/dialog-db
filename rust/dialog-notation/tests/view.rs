@@ -3030,12 +3030,50 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
     .await
 }
 
+/// The premises between two rows form a ring, so a row can be held from
+/// either side. What the variables are called does not choose the side.
+#[dialog_common::test]
+async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> {
+    let namings = [
+        ["r", "m", "a", "t", "n", "u", "b", "c", "x"],
+        ["a", "x", "m", "n", "r", "b", "c", "t", "u"],
+        ["x", "u", "t", "r", "c", "a", "m", "b", "n"],
+        ["v6", "v12", "v1", "v3", "v5", "v10", "v11", "v8", "v7"],
+        ["v2", "v5", "v6", "v7", "v8", "v10", "v9", "v11", "v12"],
+    ];
+    for [r, m, a, t, n, u, b, c, x] in namings {
+        let premises = [
+            "(?p :s/title _)".to_string(),
+            format!("(?{m} :s/has* ?{r})"),
+            format!("(?{m} :s/tag* ?{t})"),
+            format!("(?{a} :s/tag* ?{t})"),
+            format!("(?{a} :s/name ?{n})"),
+            format!("(?{a} :s/tag* ?{u})"),
+            format!("(?{b} :s/tag* ?{u})"),
+            format!("(?{c} :s/by ?{b})"),
+            format!("(?{c} :s/tag* ?{x})"),
+            format!("(?{r} :s/by ?{c})"),
+            format!(
+                "(?view = [:main [:div ... #{{[:p [:b ?{r}] [:div ... #{{[:p ?{n} [:div ... #{{[:p ?{x}]}}]]}}]]}}]])"
+            ),
+        ];
+        let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
+        finds_in(
+            r#"(assert (page:1 :s/title "Home")) (assert (e:2 :s/by e:4)) (assert (e:3 :s/by e:2))"#,
+            &premises,
+            "<main><div><p><b>e:3</b><div></div></p></div></main>",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Rows whose variables hang together through what a list inside or beside
 /// uses: each program is the smallest that once drew a row too many, or one
 /// too few, or was refused.
 #[dialog_common::test]
 async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result<()> {
-    let cases: [(&str, &[&str], &str); 20] = [
+    let cases: [(&str, &[&str], &str); 22] = [
         // What a row shows is tied together by a message alone, and by
         // nothing to the page.
         (
@@ -3364,7 +3402,8 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
             ],
             "<main><div><p><b>e:1</b><div><p>a</p></div><div><p>e:5</p></div></p></div></main>",
         ),
-        // The row asks for the entry, and the list inside for its key.
+        // The list inside is of the entry's key and the row stands without it.
+        // What the list inside that needs changes nothing of the row.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/by e:9))
@@ -3381,7 +3420,41 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:div ... #{[:p [:b ?m] [:div ... {?k [:i ?k [:div ... #{[:p ?t]}]]}]]}]])",
             ],
-            "<main><div><p><b>e:1</b><div><i>a<div><p>r</p></div></i></div></p></div></main>",
+            "<main><div><p><b>e:1</b><div><i>a<div><p>r</p></div></i></div></p><p><b>e:3</b><div></div></p><p><b>page:1</b><div></div></p></div></main>",
+        ),
+        // A row stands though its list is empty,
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (e:0 :s/has* e:1))
+               (assert (e:1 :s/has* e:2)) (assert (e:1 :s/has* e:4)) (assert (e:3 :s/has* e:2))
+               (assert (e:0 :s/by e:3))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?m)",
+                "(?m :s/has* ?x)",
+                "(?w :s/has* ?x)",
+                "(?r :s/by ?w)",
+                "(?view = [:main [:div ... #{[:p [:b ?x] [:div ... #{[:p ?w]}]]}]])",
+            ],
+            "<main><div><p><b>e:2</b><div><p>e:3</p></div></p><p><b>e:4</b><div></div></p></div></main>",
+        ),
+        // and with a list inside that one, which needs the other way to the
+        // row.
+        (
+            r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:0)) (assert (e:0 :s/has* e:1))
+               (assert (e:1 :s/has* e:2)) (assert (e:1 :s/has* e:4)) (assert (e:3 :s/has* e:2))
+               (assert (e:0 :s/by e:3))"#,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?m)",
+                "(?m :s/has* ?x)",
+                "(?w :s/has* ?x)",
+                "(?r :s/by ?w)",
+                "(?m :s/has* ?y)",
+                "(?view = [:main [:div ... #{[:p [:b ?x] [:div ... #{[:p [:b ?w] [:div ... #{[:p ?y]}]]}]]}]])",
+            ],
+            "<main><div><p><b>e:2</b><div><p><b>e:3</b><div><p>e:2</p><p>e:4</p></div></p></div></p><p><b>e:4</b><div></div></p></div></main>",
         ),
     ];
     let mut wrong = Vec::new();
