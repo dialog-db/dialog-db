@@ -105,10 +105,99 @@ pub const CLAIMS: &str = r#"
 (claim (:syntax-rule/origin* any) :syntax.rule/origin)
 "#;
 
+/// The namespaces of the relations the driver keeps for itself, as a
+/// relation is written and as the attribute it is kept under: what the
+/// lowered rules conclude about a form and the copies say
+/// (`syntax-rule/…`), what is kept of a form that fits a pattern
+/// (`syntax-match/…`), and the form as the engine reads it whole
+/// (`syntax-form/…`). The driver writes them and reads them, and trusts
+/// what it reads: no rule and no claim an author writes names one
+/// ([`owned`]).
+pub const OWNED: [&str; 6] = [
+    "syntax-rule/",
+    "syntax.rule/",
+    "syntax-match/",
+    "syntax.match/",
+    "syntax-form/",
+    "syntax.form/",
+];
+
+/// The first name in `tree` that is under a namespace the driver keeps
+/// for itself ([`OWNED`]), as it is written: a relation, a word, a key or
+/// a text, wherever it stands, inside a quote or a backtick too. A rule
+/// that could conclude such a relation could say what the driver alone
+/// says, which rule concluded among it, and one that could read it would
+/// read what the driver keeps of a form and not what the form is.
+pub(super) fn owned(tree: &Syntax) -> Option<String> {
+    let is = |name: &str| {
+        let name = name.trim_start_matches(':');
+        OWNED.iter().any(|namespace| name.starts_with(namespace))
+    };
+    let mut open = vec![tree];
+    while let Some(node) = open.pop() {
+        match node {
+            Syntax::Reference(name) if is(name) => return Some(name.clone()),
+            Syntax::Constant(Value::Entity(entity)) => {
+                let name = entity.as_str();
+                let name = name.strip_suffix(':').unwrap_or(name);
+                if is(name) {
+                    return Some(format!(":{name}"));
+                }
+            }
+            Syntax::Constant(Value::String(text)) if is(text) => return Some(text.clone()),
+            Syntax::Constant(Value::Symbol(symbol)) => {
+                let name = symbol.to_string();
+                if is(&name) {
+                    return Some(name);
+                }
+            }
+            Syntax::Application(operator, operand) => {
+                if let Some(name) = operand.terms.keys().find(|name| is(name)) {
+                    return Some(name.clone());
+                }
+                open.push(operator);
+                open.extend(&operand.items);
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    open.push(key);
+                    open.push(value);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The relation the copy of a lowered rule compiled in its place concludes
 /// ([`origin`]): about a form, what the rule concluded, by which
 /// relation, and which rule it is.
 pub const ORIGIN: &str = "syntax-rule/origin*";
+
+/// The relation the copy of a rule that reads `:syntax/origin*` concludes
+/// in the place of [`ORIGIN`]: such a rule is asked after the others,
+/// with what they concluded given beside the forms ([`READ`]), so its
+/// copy answers a query of its own.
+pub const LATER: &str = "syntax-rule/later*";
+
+/// The claim of [`LATER`], beside [`CLAIMS`] where a rule reads the
+/// origin.
+pub const LATER_CLAIMS: &str = "(claim (:syntax-rule/later* any) :syntax.rule/later)\n";
+
+/// The relation a rule about syntax reads which rule concluded what of
+/// a form by, as its author writes it:
+/// `(?f :syntax/origin* {:concluded ?what :kind ?kind :rule ?rule})`.
+pub const READ: &str = "syntax/origin*";
+
+/// The attribute the rows of [`READ`] are given under: the notation's
+/// own, which no document writes and no rule concludes.
+pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
+
+/// The claim of [`READ`], beside [`CLAIMS`] where a rule reads it.
+pub const READ_CLAIMS: &str = "(claim (:syntax/origin* any) :dialog.syntax/origin)\n";
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
 pub const ORIGIN_CONCLUDED: &str = "concluded";
@@ -129,7 +218,7 @@ pub const ORIGIN_RULE: &str = "rule";
 /// form, so the driver compiles this copy in its place and asks the
 /// copy: one query answers every relation the rules conclude, each row
 /// with its rule. The copy is no part of what tells a rule from another.
-pub(super) fn origin(rule: &Syntax, marker: &str, eval: super::Eval) -> Option<Syntax> {
+pub(super) fn origin(rule: &Syntax, marker: &str, eval: super::Eval, by: &str) -> Option<Syntax> {
     let operand = rule
         .operand()
         .filter(|_| rule.applies() == Some(Kind::Deduce.word()))?;
@@ -164,7 +253,7 @@ pub(super) fn origin(rule: &Syntax, marker: &str, eval: super::Eval) -> Option<S
             None,
         ),
     };
-    let mut items = vec![fact(subject?, ORIGIN, said)];
+    let mut items = vec![fact(subject?, by, said)];
     items.extend(premises.iter().cloned());
     Some(Syntax::Application(
         Box::new(Syntax::Reference(Kind::Deduce.word().to_string())),
@@ -173,6 +262,202 @@ pub(super) fn origin(rule: &Syntax, marker: &str, eval: super::Eval) -> Option<S
             terms: operand.terms.clone(),
         },
     ))
+}
+
+/// Whether the lowered rule `rule` concludes something about a form by
+/// one of the relations the driver reads back ([`Conclusion::concluded`]),
+/// read as loosely as it can be: its first part names one. Every such
+/// rule has a copy ([`origin`]), and one without would conclude a
+/// relation nothing asks, its conclusions gone with nothing said.
+pub(super) fn concludes(rule: &Syntax) -> bool {
+    let Some(head) = rule.operand().and_then(|operand| operand.items.first()) else {
+        return false;
+    };
+    let mut open = vec![head];
+    while let Some(node) = open.pop() {
+        match node {
+            Syntax::Application(operator, operand) => {
+                open.push(operator);
+                open.extend(&operand.items);
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    open.push(key);
+                    open.push(value);
+                }
+            }
+            other => {
+                if let Some(label) = other.as_label()
+                    && Conclusion::ALL
+                        .into_iter()
+                        .any(|conclusion| conclusion.concluded() == label)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `node` with each variable named by `name`.
+pub(super) fn respelled(node: &Syntax, name: &mut dyn FnMut(&str) -> String) -> Syntax {
+    match node {
+        Syntax::Variable(written) => Syntax::Variable(name(written)),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(respelled(operator, name)),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| respelled(item, name))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(key, term)| (key.clone(), respelled(term, name)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (respelled(key, name), respelled(value, name)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| respelled(item, name)).collect())
+        }
+        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => node.clone(),
+    }
+}
+
+/// `node` with its variables named by the order they are first met in,
+/// `names` those met so far.
+pub(super) fn numbered(node: &Syntax, names: &mut Vec<String>) -> Syntax {
+    respelled(node, &mut |name| {
+        let at = names
+            .iter()
+            .position(|known| known == name)
+            .unwrap_or_else(|| {
+                names.push(name.to_string());
+                names.len() - 1
+            });
+        at.to_string()
+    })
+}
+
+/// The most orders of members that read alike which [`Read::canonical`]
+/// tries.
+const ORDERS: usize = 720;
+
+impl Read {
+    /// The relations its premises read, those under `unless` among them.
+    pub(super) fn reads(&self) -> impl Iterator<Item = &str> {
+        self.core
+            .when
+            .iter()
+            .chain(&self.core.unless)
+            .filter_map(|member| {
+                phase::fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label())
+            })
+    }
+
+    /// The rule as its author wrote it, in one spelling for every way of
+    /// writing it that differs by what its variables are called or by
+    /// the order of its premises, of what must not hold or of its
+    /// conclusions. Its name is no part of it.
+    ///
+    /// The members of each part are put in the order of their text with
+    /// every variable written alike, and the variables are then named by
+    /// the order they are first met in. Members that read alike but for
+    /// their variables are tried in each order, up to [`ORDERS`] orders,
+    /// and the least spelling is taken; past that they stand as written.
+    pub(super) fn canonical(&self) -> String {
+        let core = &self.core;
+        let mut members: Vec<(usize, String, &Syntax)> = Vec::new();
+        for (part, of) in [&core.when, &core.unless, &core.assert]
+            .into_iter()
+            .enumerate()
+        {
+            for member in of {
+                let alike = respelled(&member.form, &mut |_| String::new()).to_string();
+                members.push((part, alike, &member.form));
+            }
+        }
+        members.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let spelled = |order: &[usize]| -> String {
+            let mut names = Vec::new();
+            let mut text = String::new();
+            for at in order {
+                let (part, _, form) = &members[*at];
+                text.push_str(&format!("{part} {}\n", numbered(form, &mut names)));
+            }
+            text
+        };
+        // The runs of members that read alike.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut from = 0;
+        while from < members.len() {
+            let mut to = from + 1;
+            while to < members.len()
+                && (members[to].0, &members[to].1) == (members[from].0, &members[from].1)
+            {
+                to += 1;
+            }
+            if to - from > 1 {
+                runs.push((from, to));
+            }
+            from = to;
+        }
+        let written: Vec<usize> = (0..members.len()).collect();
+        let orders = runs.iter().try_fold(1usize, |orders, (from, to)| {
+            (2..=to - from)
+                .try_fold(orders, |orders, count| orders.checked_mul(count))
+                .filter(|orders| *orders <= ORDERS)
+        });
+        if runs.is_empty() || orders.is_none() {
+            return spelled(&written);
+        }
+        // Every order of each run, the runs together.
+        fn orders_of(
+            runs: &[(usize, usize)],
+            order: &mut Vec<usize>,
+            spelled: &dyn Fn(&[usize]) -> String,
+            least: &mut Option<String>,
+        ) {
+            let Some(((from, to), rest)) = runs.split_first() else {
+                let text = spelled(order);
+                if least.as_ref().is_none_or(|least| text < *least) {
+                    *least = Some(text);
+                }
+                return;
+            };
+            fn each(
+                at: usize,
+                (from, to): (usize, usize),
+                rest: &[(usize, usize)],
+                order: &mut Vec<usize>,
+                spelled: &dyn Fn(&[usize]) -> String,
+                least: &mut Option<String>,
+            ) {
+                if at == to {
+                    return orders_of(rest, order, spelled, least);
+                }
+                for other in at..to {
+                    order.swap(at, other);
+                    each(at + 1, (from, to), rest, order, spelled, least);
+                    order.swap(at, other);
+                }
+            }
+            each(*from, (*from, *to), rest, order, spelled, least);
+        }
+        let mut order = written.clone();
+        let mut least = None;
+        orders_of(&runs, &mut order, &spelled, &mut least);
+        least.unwrap_or_else(|| spelled(&written))
+    }
 }
 
 /// What a rule about syntax may conclude about a form by a relation of
@@ -576,6 +861,11 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
                 member.form
             )));
         };
+        // Which rule concluded is the driver's to say: no rule concludes
+        // it.
+        if label == READ {
+            return Err(Error::DialogOwned(READ_ATTRIBUTE.to_string()));
+        }
         concludes.push(label.to_string());
     }
     // A premise that gathers, and a conclusion that does.
@@ -2111,4 +2401,173 @@ fn placed(premise: &Syntax, layer: Syntax) -> Syntax {
         operand.items.push(layer);
     }
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax_rules::Eval;
+
+    /// Rules that conclude by each relation of the notation's own, with
+    /// a premise under `unless`, a relation of the author's own and a run
+    /// read member by member.
+    const RULES: [&str; 6] = [
+        "(deduce (?f :syntax/expansion `(?t :todo/overdue true))
+           (?f :syntax/form `(app/overdue ?t))
+           (unless (?f :syntax/form `(app/overdue :never))))",
+        "(deduce (?f :syntax/claim* `(claim (?name text) ?the))
+           (?f :syntax/form `(app/text ?name ?the)))",
+        "(deduce {:when #{(?f :syntax/form `(app/when ?when ?then))}
+                  :assert #{(?f :syntax/induction* `(induce {:when #{?when} :assert #{?then}}))
+                            (?f :syntax/deduction* `(deduce {:when #{?when} :assert #{?then}}))}})",
+        r#"(deduce (?f :syntax/error* "app/no is refused")
+           (?f :syntax/form `(app/no ?x)))"#,
+        r#"(deduce (?f :syntax/warning* "app/old is old")
+           (?f :syntax/form `(app/old ?x)))"#,
+        "(deduce (?f :app.do/assert* ?fact)
+           (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))",
+    ];
+
+    /// The copy the driver compiles in a rule's place has the premises
+    /// of the rule, in their order and with its keys, and differs by what
+    /// it concludes alone. Every lowered rule that concludes something
+    /// about a form by a relation the driver reads back has a copy, and
+    /// a rule that concludes anything else has none.
+    #[test]
+    fn a_copy_has_the_premises_of_its_rule() -> Result<(), Error> {
+        let mut copies = 0;
+        for eval in [Eval::Inverted, Eval::Engine] {
+            for text in RULES {
+                let form = crate::parse(text)?.remove(0);
+                let lowered = lower_by(&form, eval)?;
+                for rule in &lowered.rules {
+                    for relation in [ORIGIN, LATER] {
+                        let copy = origin(rule, "marker", eval, relation);
+                        assert_eq!(
+                            copy.is_some(),
+                            concludes(rule),
+                            "{eval:?}: {rule}: a copy where it concludes something about a form"
+                        );
+                        let Some(copy) = copy else {
+                            continue;
+                        };
+                        copies += 1;
+                        let (Some(written), Some(copied)) = (rule.operand(), copy.operand()) else {
+                            panic!("{eval:?}: {rule} and {copy} are rules");
+                        };
+                        assert_eq!(copy.applies(), rule.applies(), "{eval:?}: {copy}");
+                        assert_eq!(copied.terms, written.terms, "{eval:?}: {copy}");
+                        assert_eq!(
+                            copied.items.get(1..),
+                            written.items.get(1..),
+                            "{eval:?}: {copy} has the premises of {rule}"
+                        );
+                        let head = copied.items.first().map(ToString::to_string);
+                        assert!(
+                            head.as_ref()
+                                .is_some_and(|head| head.contains(&format!(":{relation}"))),
+                            "{eval:?}: {copy} concludes :{relation}"
+                        );
+                    }
+                }
+            }
+        }
+        // Five of the rules conclude by a relation the driver reads back,
+        // one of them by two.
+        assert!(copies >= 2 * 2 * 6, "{copies} copies");
+        Ok(())
+    }
+
+    /// A name under a namespace the driver keeps for itself is found
+    /// wherever it stands in a form, and no other name is.
+    #[test]
+    fn a_name_of_the_drivers_own_is_found_wherever_it_stands() -> Result<(), Error> {
+        for (text, name) in [
+            (
+                "(deduce (?f :syntax-rule/origin* ?x) (?f :a/b ?x))",
+                Some(":syntax-rule/origin*"),
+            ),
+            (
+                "(deduce (?f :a/b ?x) (?f :syntax-match/p1-fits* ?x))",
+                Some(":syntax-match/p1-fits*"),
+            ),
+            (
+                "(claim (:a/b any) :syntax.rule/origin)",
+                Some(":syntax.rule/origin"),
+            ),
+            (
+                "(claim (:a/b any) {:the :syntax.form/value :cardinality :many})",
+                Some(":syntax.form/value"),
+            ),
+            (
+                "(deduce (?f :a/b `(app/x :syntax-form/value)) (?f :a/c ?x))",
+                Some(":syntax-form/value"),
+            ),
+            (
+                r#"(deduce (?f :a/b "syntax-rule/origin*") (?f :a/c ?x))"#,
+                Some("syntax-rule/origin*"),
+            ),
+            (
+                "(deduce (?f :syntax/expansion `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
+                None,
+            ),
+            (
+                r#"(deduce (?f :syntax/error* "no syntax-rule/ here") (?f :syntax/form `(a/c ?x)))"#,
+                None,
+            ),
+        ] {
+            let form = crate::parse(text)?.remove(0);
+            assert_eq!(owned(&form).as_deref(), name, "{text}");
+        }
+        Ok(())
+    }
+
+    /// A rule is spelled one way whatever its variables are called and
+    /// whatever order its premises and its conclusions are written in,
+    /// members that read alike but for their variables among them, and
+    /// another rule is spelled another way.
+    #[test]
+    fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
+        let prelude = phase::Rules::prelude();
+        let spelled = |text: &str| -> Result<String, Error> {
+            Ok(read(&crate::parse(text)?.remove(0), &prelude)?.canonical())
+        };
+        let first = spelled(
+            "(deduce (?f :syntax/expansion `(a/made ?x ?y)) :name :a/one
+               (?f :syntax/form `(a/b ?x ?y))
+               (?x :a/next ?z)
+               (?z :a/next ?y)
+               (unless (?f :syntax/form `(a/b :never :never))))",
+        )?;
+        for text in [
+            "(deduce (?g :syntax/expansion `(a/made ?a ?b)) :name :a/two
+               (unless (?g :syntax/form `(a/b :never :never)))
+               (?c :a/next ?b)
+               (?a :a/next ?c)
+               (?g :syntax/form `(a/b ?a ?b)))",
+            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+               (?z :a/next ?y)
+               (?f :syntax/form `(a/b ?x ?y))
+               (?x :a/next ?z)
+               (unless (?f :syntax/form `(a/b :never :never))))",
+        ] {
+            assert_eq!(spelled(text)?, first, "{text}");
+        }
+        for text in [
+            // The chain the other way round.
+            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+               (?f :syntax/form `(a/b ?x ?y))
+               (?y :a/next ?z)
+               (?z :a/next ?x)
+               (unless (?f :syntax/form `(a/b :never :never))))",
+            // Nothing left out.
+            "(deduce (?f :syntax/expansion `(a/made ?x ?y))
+               (?f :syntax/form `(a/b ?x ?y))
+               (?x :a/next ?z)
+               (?z :a/next ?y))",
+        ] {
+            assert_ne!(spelled(text)?, first, "{text}");
+        }
+        Ok(())
+    }
 }

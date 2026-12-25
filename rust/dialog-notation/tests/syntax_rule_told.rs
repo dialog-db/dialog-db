@@ -459,3 +459,70 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
     }
     Ok(())
 }
+
+/// A rule the engine alone cannot say yet: a set pattern with a part of
+/// named parts beside a run (`design/macros/engine-gaps.md`).
+const PARTED: &str = "(deduce (?f :syntax/expansion `(app/parted ?t [... ?x])) :name :app/parted
+  (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)})))";
+
+/// The same rule with other names for its variables and another name.
+const PARTED_RENAMED: &str =
+    "(deduce (?g :syntax/expansion `(app/parted ?u [... ?y])) :name :app/other
+  (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
+
+/// The same with a shape left out: another rule.
+const PARTED_NARROWED: &str =
+    "(deduce (?f :syntax/expansion `(app/parted ?t [... ?x])) :name :app/parted
+  (?f :syntax/form `(app/part #{(assert {:the ?t}) ... (assert ?x)}))
+  (unless (?f :syntax/form `(app/part :never))))";
+
+/// That one with its premises in the other order, other names for its
+/// variables and no name.
+const PARTED_NARROWED_RESPELLED: &str = "(deduce (?g :syntax/expansion `(app/parted ?u [... ?y]))
+  (unless (?g :syntax/form `(app/part :never)))
+  (?g :syntax/form `(app/part #{(assert {:the ?u}) ... (assert ?y)})))";
+
+/// A rule only one way of evaluating can run is told by one entity all
+/// the same, whatever its variables are called and whatever order its
+/// premises are written in, and the rows of a form's origin name it by
+/// that entity (the review of the origin relation, F4). The entity is
+/// of the rule as it was written, so neither lowering is in it. When the
+/// engine alone comes to say these rules, they are told by the rule it
+/// compiles, as every other rule is, and the first assertion here goes.
+#[dialog_common::test]
+async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> Result<()> {
+    for text in [PARTED, PARTED_NARROWED] {
+        assert!(
+            Rules::read_by(text, Eval::Engine).is_err(),
+            "the engine alone says {text}: it is told by the rule compiled there"
+        );
+    }
+    let parted = told(PARTED, Eval::Inverted)?;
+    assert!(parted.to_string().starts_with("rule:"), "{parted}");
+    assert_eq!(told(PARTED_RENAMED, Eval::Inverted)?, parted);
+    let narrowed = told(PARTED_NARROWED, Eval::Inverted)?;
+    assert_ne!(narrowed, parted);
+    assert_eq!(told(PARTED_NARROWED_RESPELLED, Eval::Inverted)?, narrowed);
+
+    // The rows of a form name the rule by that entity, in either
+    // spelling, and the two spellings written together give one row.
+    let (operator, _profile) = test_session_with_peer().await;
+    let form = tree("(app/part #{(assert {:the 1}) (assert 2)})")?;
+    let mut rows = Vec::new();
+    for text in [
+        PARTED.to_string(),
+        PARTED_RENAMED.to_string(),
+        format!("{PARTED}\n{PARTED_RENAMED}"),
+    ] {
+        let rules = Rules::read_by(&text, Eval::Inverted)?;
+        let origin = rules.origin(&[&form], &operator).await?;
+        let [row] = origin.as_slice() else {
+            bail!("one row: {origin:?}");
+        };
+        assert_eq!(row.rule, parted, "{text}");
+        rows.push((row.form.to_string(), row.concluded.to_string()));
+    }
+    assert_eq!(rows[0], rows[1]);
+    assert_eq!(rows[0], rows[2]);
+    Ok(())
+}

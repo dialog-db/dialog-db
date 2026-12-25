@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::syntax_rules::Origin;
 use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
@@ -53,9 +54,21 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// syntax concluded what of each form. Nothing where no rule about
+    /// syntax was evaluated.
+    pub(crate) origin: Vec<Origin>,
 }
 
 impl Checked {
+    /// Which rule about syntax concluded what of each form of the
+    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// for this compile alone and held in no layer. Nothing where the
+    /// text was checked with no rule about syntax evaluated.
+    pub fn origin(&self) -> &[Origin] {
+        &self.origin
+    }
+
     /// The analyzed trees the document came to, each with what the
     /// comments about the form it came of say as its `description:`.
     /// Nothing when any part of the document is refused.
@@ -126,6 +139,7 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
+                origin: Vec::new(),
             },
             parsed.trees,
         )

@@ -18,9 +18,10 @@ use super::lower::whole::{
     VALUE_ATTRIBUTE, keyed,
 };
 use super::lower::{
-    self, CLAIMS, Conclusion, FRESH, Head, Lowered, ORIGIN, ORIGIN_CONCLUDED, ORIGIN_KIND,
-    ORIGIN_RULE, Pattern, Reads, Survey, Takes,
+    self, CLAIMS, Conclusion, FRESH, Head, LATER, LATER_CLAIMS, Lowered, ORIGIN, ORIGIN_CONCLUDED,
+    ORIGIN_KIND, ORIGIN_RULE, Pattern, READ, READ_CLAIMS, Reads, Survey, Takes,
 };
+use super::origin::{self as row, ORIGIN_ATTRIBUTE, Origin};
 use super::{Eval, fit, record};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
@@ -79,6 +80,12 @@ pub struct Rules {
     /// relation at once and each row with its rule ([`origin`]); `None`
     /// where no rule concludes anything about a form.
     ask: Option<PremiseQuery>,
+    /// The query of what the rules that read `:syntax/origin*` conclude
+    /// about a form, asked once the others have answered and their rows
+    /// are given beside the forms; `None` where no rule reads it.
+    later: Option<PremiseQuery>,
+    /// The attribute the rows are given under to those rules.
+    given: AttributeDescriptor,
     /// What is asked of a round, by the words its forms apply that some
     /// pattern applies: see [`Asked`]. The rules do not change between
     /// two rounds, so what the forms of one word are asked is built
@@ -103,13 +110,14 @@ struct Compiled {
     /// ([`Lowered::needs`]); `None` for a rule laid over every round,
     /// whatever its forms apply.
     needs: Option<Vec<String>>,
-    /// The rule about syntax it is compiled of, as [`Rules::same`] names
-    /// it; `None` for a rule that is of none.
-    of: Option<usize>,
     /// Whether it is the copy of a rule that says which rule concluded
     /// ([`lower::origin`]): the driver asks these, and no rule is told
     /// from another by one.
     origin: bool,
+    /// Whether it is the copy of a rule that reads `:syntax/origin*`, in
+    /// a premise of its own or through a relation such a rule concludes:
+    /// it answers the later query.
+    later: bool,
 }
 
 /// What the rules about syntax of a text were read from.
@@ -119,6 +127,8 @@ struct Written {
     survey: Survey,
     /// The claims the text writes, each as its text.
     claims: Vec<String>,
+    /// Whether a rule reads `:syntax/origin*`.
+    reads: bool,
 }
 
 /// What is known of each text submitted to the check, by its place among
@@ -135,6 +145,8 @@ struct Laid {
     /// The lowered rules submitted as the copy that says which rule
     /// concluded ([`lower::origin`]).
     copies: BTreeSet<usize>,
+    /// Those of the copies that answer the later query.
+    later: BTreeSet<usize>,
 }
 
 impl Laid {
@@ -145,15 +157,21 @@ impl Laid {
     /// also says which rule concluded it ([`lower::origin`]), and not as
     /// itself: the driver asks the copies alone (a premise that reads
     /// what the rules conclude is refused), and a rule nothing asks is
-    /// not checked and compiled.
+    /// not checked and compiled. The copy of a rule that reads
+    /// `:syntax/origin*` (`later`) concludes the relation the later
+    /// query asks.
+    ///
+    /// The error is the driver's own: a lowered rule that concludes
+    /// something about a form and has no copy would conclude a relation
+    /// nothing asks.
     fn submit<'a>(
         &mut self,
         index: usize,
         rule: &Lowered,
         prelude: &phase::Rules,
-        copies: Option<(Eval, &str)>,
+        copies: Option<(Eval, &str, bool)>,
         submitted: &mut Vec<(String, Cow<'a, str>)>,
-    ) {
+    ) -> Result<(), Error> {
         for (form, needs) in rule.rules.iter().zip(&rule.needs) {
             let text = form.to_string();
             let what = match &rule.name {
@@ -163,12 +181,27 @@ impl Laid {
                     rule.relations.first().map_or("nothing", String::as_str)
                 ),
             };
-            let copy = copies.and_then(|(eval, said)| lower::origin(form, said, eval));
+            let copy = copies.and_then(|(eval, said, later)| {
+                let relation = match later {
+                    true => LATER,
+                    false => ORIGIN,
+                };
+                lower::origin(form, said, eval, relation)
+            });
+            if copies.is_some() && copy.is_none() && lower::concludes(form) {
+                return Err(Error::Read(format!(
+                    "{what} concludes something about a form and was given no copy that says \
+                     which rule concluded it: its conclusions would be lost"
+                )));
+            }
             let at = submitted.len();
             self.needed.insert(at, needs.clone());
             self.owners.insert(at, index);
             if copy.is_some() {
                 self.copies.insert(at);
+                if copies.is_some_and(|(_, _, later)| later) {
+                    self.later.insert(at);
+                }
             }
             let (form, text) = match &copy {
                 Some(copy) => (copy, copy.to_string()),
@@ -181,6 +214,7 @@ impl Laid {
             }
             submitted.push((text, what.into()));
         }
+        Ok(())
     }
 }
 
@@ -320,51 +354,30 @@ fn beside(rule: &DeductiveRule) -> bool {
 /// ordinary rule it is lowered to, its variables named by the order
 /// they are first met in.
 fn spelled(rule: &Lowered) -> String {
-    fn renamed(node: &Syntax, names: &mut Vec<String>) -> Syntax {
-        match node {
-            Syntax::Variable(name) => {
-                let at = names
-                    .iter()
-                    .position(|known| known == name)
-                    .unwrap_or_else(|| {
-                        names.push(name.clone());
-                        names.len() - 1
-                    });
-                Syntax::Variable(at.to_string())
-            }
-            Syntax::Application(operator, operand) => Syntax::Application(
-                Box::new(renamed(operator, names)),
-                Parameters {
-                    items: operand
-                        .items
-                        .iter()
-                        .map(|item| renamed(item, names))
-                        .collect(),
-                    terms: operand
-                        .terms
-                        .iter()
-                        .map(|(name, term)| (name.clone(), renamed(term, names)))
-                        .collect(),
-                },
-            ),
-            Syntax::Map(entries) => Syntax::Map(
-                entries
-                    .iter()
-                    .map(|(key, value)| (renamed(key, names), renamed(value, names)))
-                    .collect(),
-            ),
-            Syntax::Tuple(items) => {
-                Syntax::Tuple(items.iter().map(|item| renamed(item, names)).collect())
-            }
-            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => node.clone(),
-        }
-    }
     let mut text = String::new();
     for form in &rule.rules {
-        text.push_str(&renamed(form, &mut Vec::new()).to_string());
+        text.push_str(&lower::numbered(form, &mut Vec::new()).to_string());
         text.push('\n');
     }
     text
+}
+
+/// The entity that tells from another a rule about syntax the engine
+/// alone cannot say yet: a `rule:` of the reference of the rule as its
+/// author wrote it, in the one spelling every way of writing it has
+/// ([`lower::Read::canonical`]). It is made of what was written and of
+/// nothing either way of evaluating makes of it, so it is the same
+/// whichever way the rules are evaluated.
+fn told_as_written(rule: &lower::Read) -> Entity {
+    format!(
+        "rule:{}",
+        Value::String(format!("as written\n{}", rule.canonical()))
+            .reference()
+            .as_bytes()
+            .to_base58()
+    )
+    .parse()
+    .expect("a scheme and base58 digits make a valid entity URI")
 }
 
 /// The entity that tells a rule about syntax from another, of the
@@ -460,6 +473,9 @@ struct Asked {
     /// The query of what the rules laid here conclude about a form;
     /// `None` where none of them concludes anything about one.
     ask: Option<PremiseQuery>,
+    /// The query of what the rules laid here that read
+    /// `:syntax/origin*` conclude about a form; `None` where none does.
+    later: Option<PremiseQuery>,
     /// The rules laid here, as the layer every query reads them
     /// through: built once, it keeps the store its first query builds
     /// of them.
@@ -551,52 +567,21 @@ impl Answers {
     }
 }
 
-/// The relation the origin of a conclusion is held under where a query
-/// reads it ([`Origin::held`]), written `:syntax/origin*`. It is under
-/// the notation's own namespace, so no claim and no write of an app can
-/// name it.
-pub const ORIGIN_ATTRIBUTE: &str = "dialog.syntax/origin";
-
-/// A row of `:syntax/origin*`: about a form that was compiled, what a
-/// rule about syntax concluded and which rule it was,
-/// `(?form :syntax/origin* {:concluded ?expansion :rule ?rule :kind
-/// ?kind})`.
-///
-/// A rule cannot conclude it, its entity being of its own form, so the
-/// driver gives it beside each conclusion as it evaluates the rules.
-/// The same rows are given whichever way the rules are evaluated
-/// ([`Eval`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Origin {
-    /// The form the conclusion is about, as it was asked about.
-    pub form: Syntax,
-    /// The relation the rule concluded by. One relation holds the
-    /// origin of every kind of conclusion, so each row says its kind.
-    pub kind: Conclusion,
-    /// What was concluded: a form, or the text of an error or a warning.
-    pub concluded: Syntax,
-    /// The entity that tells the rule from another ([`Rules::told`]).
-    pub rule: Entity,
-}
-
 impl Origin {
     /// `rows` as facts in a store in memory, for a query to read:
     /// each under [`ORIGIN_ATTRIBUTE`] of the entity of its form, the
-    /// reference of the form's value, holding a record of `concluded`,
-    /// `rule` and `kind`, the kind a keyword. Nothing is committed, and
-    /// no branch holds it.
+    /// reference of the form's value, holding the record of the row
+    /// ([`Origin::record`]): `concluded` the value as it was concluded,
+    /// a text where an error or a warning says one and a form otherwise,
+    /// `rule` the rule's entity, and `kind` a keyword. Nothing is
+    /// committed, and no branch holds it.
     pub fn held(rows: &[Origin]) -> Result<Ephemeral, Error> {
         let attribute: AttributeDescriptor =
             serde_json::from_value(json!({ "the": ORIGIN_ATTRIBUTE, "cardinality": "many" }))
                 .map_err(|error| refused("the attribute an origin is held under", error))?;
         let memory = Ephemeral::new();
         for row in rows {
-            let kind = crate::syntax::entity(&format!("{}:", row.kind.kind()))?;
-            let said = data::record([
-                (ORIGIN_CONCLUDED, row.concluded.value()?),
-                (ORIGIN_RULE, Value::Entity(row.rule.clone())),
-                (ORIGIN_KIND, kind),
-            ])?;
+            let said = row.record()?;
             let fact = ConceptStatement {
                 this: Syntax::entity_of(&row.form.value()?)?,
                 with: vec![
@@ -727,6 +712,12 @@ impl Rules {
         let mut claims = Vec::new();
         let mut read = Vec::new();
         for tree in forms {
+            // The driver's own relations are the driver's to write and
+            // to read: what it reads of them it trusts, the rule a copy
+            // says among it.
+            if let Some(name) = lower::owned(tree) {
+                return Err(Error::Reserved(name));
+            }
             match tree.applies() {
                 Some("claim") => claims.push(tree.to_string()),
                 Some(word) if word == Kind::Deduce.word() => {
@@ -741,6 +732,32 @@ impl Rules {
             }
         }
         let survey = Survey::of(&read);
+        // The rules that read `:syntax/origin*`, in a premise of their
+        // own or through a relation such a rule concludes: they are
+        // asked after the others, with what those concluded given.
+        let mut later: Vec<bool> = read
+            .iter()
+            .map(|rule| rule.reads().any(|relation| relation == READ))
+            .collect();
+        let reads = later.contains(&true);
+        while reads {
+            let concluded: BTreeSet<&str> = read
+                .iter()
+                .zip(&later)
+                .filter(|(_, later)| **later)
+                .flat_map(|(rule, _)| rule.concludes.iter().map(String::as_str))
+                .collect();
+            let mut more = false;
+            for (rule, later) in read.iter().zip(later.iter_mut()) {
+                if !*later && rule.reads().any(|relation| concluded.contains(relation)) {
+                    *later = true;
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
         let mut lowered = Vec::new();
         for rule in &read {
             lowered.push(match eval {
@@ -762,10 +779,17 @@ impl Rules {
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
         const CLAIM: &str = "a claim of the rules about syntax";
+        // The relation the rows of the origin are read by and the one
+        // the later copies conclude are claimed only where a rule reads
+        // the origin: a text with no such rule pays for neither.
+        let read_claims = match reads {
+            true => format!("{READ_CLAIMS}{LATER_CLAIMS}"),
+            false => String::new(),
+        };
         let mut submitted: Vec<(String, std::borrow::Cow<'_, str>)> = vec![(
             match eval {
-                Eval::Inverted => CLAIMS.to_string(),
-                Eval::Engine => format!("{CLAIMS}{FORM_CLAIMS}"),
+                Eval::Inverted => format!("{CLAIMS}{read_claims}"),
+                Eval::Engine => format!("{CLAIMS}{read_claims}{FORM_CLAIMS}"),
             },
             CLAIM.into(),
         )];
@@ -828,7 +852,13 @@ impl Rules {
                 .reference()
                 .as_bytes()
                 .to_base58();
-            laid.submit(index, rule, &prelude, Some((eval, &name)), &mut submitted);
+            laid.submit(
+                index,
+                rule,
+                &prelude,
+                Some((eval, &name, later[index])),
+                &mut submitted,
+            )?;
             said.entry(name).or_insert(index);
         }
 
@@ -851,31 +881,49 @@ impl Rules {
         // compiled when it is first asked.
         let told = OnceLock::new();
 
+        // Only a copy the driver made concludes a relation the driver
+        // reads back, whatever a rule was written as: a rule that reached
+        // one by a name the scan of the text does not know is refused
+        // here, before anything is asked.
+        for (at, rule) in &rules {
+            // A rule the notation made beside one, of a fold it reads,
+            // concludes a relation of the notation's own.
+            if beside(rule) {
+                continue;
+            }
+            let copy = laid.copies.contains(at);
+            for field in rule.concluded() {
+                let the = field.descriptor().the().to_string();
+                let origin = the == "syntax.rule/origin" || the == "syntax.rule/later";
+                let fits = the == "syntax.rule/fits";
+                let owned = lower::OWNED
+                    .iter()
+                    .any(|namespace| the.starts_with(namespace));
+                if (copy && !origin) || (!copy && owned && !fits) {
+                    return Err(Error::Reserved(the));
+                }
+            }
+        }
+
         // A rule a lowered rule compiles to is laid over a round whose
         // forms apply the words it needs. A rule the notation makes
         // beside it, of a fold it reads, concludes a relation of the
         // notation's own, and two lowered rules that read one fold
-        // share it: it is laid over every round. So is every rule where
-        // a rule of the text names a relation the forms are kept under,
-        // which only the driver is taken to write.
-        let written = forms.iter().any(|tree| {
-            let text = tree.to_string();
-            text.contains("syntax-match") || text.contains("syntax.match")
-        });
+        // share it: it is laid over every round.
         let mut kept: BTreeSet<Entity> = BTreeSet::new();
         let compiled: Vec<Compiled> = rules
             .into_iter()
             .filter(|(_, rule)| kept.insert(rule.this()))
             .map(|(at, rule)| {
-                let needs = match written || beside(&rule) {
+                let needs = match beside(&rule) {
                     true => None,
                     false => laid.needed.get(&at).cloned(),
                 };
                 Compiled {
                     rule,
                     needs,
-                    of: laid.owners.get(&at).map(|owner| same[*owner]),
                     origin: laid.copies.contains(&at),
+                    later: laid.later.contains(&at),
                 }
             })
             .collect();
@@ -885,9 +933,8 @@ impl Rules {
         // variable: a rule that gathers answers in no layer of its own
         // and one that does not answers in the layer the forms are held
         // in, and a read that binds its layer is answered by both.
-        let mut ask = None;
-        if lowered.iter().any(|rule| !rule.concludes.is_empty()) {
-            let select = format!("(select (?form :{ORIGIN} ?concluded :in ?layer))");
+        let mut asking = |relation: &str| -> Result<Option<PremiseQuery>, Error> {
+            let select = format!("(select (?form :{relation} ?concluded :in ?layer))");
             let checked = check(&mut analyzer, &select);
             if let Some(refusal) = checked.refusals().next() {
                 return Err(Error::Refused(format!(
@@ -895,12 +942,22 @@ impl Rules {
                     refusal.message
                 )));
             }
+            let mut ask = None;
             for step in checked.steps() {
                 if let Step::Query(query) = step {
                     ask = Some(origin(&query.select)?);
                 }
             }
-        }
+            Ok(ask)
+        };
+        let ask = match lowered.iter().any(|rule| !rule.concludes.is_empty()) {
+            true => asking(ORIGIN)?,
+            false => None,
+        };
+        let later = match reads {
+            true => asking(LATER)?,
+            false => None,
+        };
 
         let words = lowered
             .iter()
@@ -931,8 +988,11 @@ impl Rules {
                 read,
                 survey,
                 claims,
+                reads,
             },
             ask,
+            later,
+            given: kept(ORIGIN_ATTRIBUTE, "many")?,
             asked: Mutex::default(),
             patterns,
             by_word,
@@ -944,15 +1004,6 @@ impl Rules {
     /// Each rule as it was lowered.
     pub fn lowered(&self) -> &[Lowered] {
         &self.lowered
-    }
-
-    /// Each ordinary rule the rules about syntax were compiled to, in
-    /// the order compiled. A rule that concludes something about a form
-    /// is compiled as the copy the driver asks, which also concludes
-    /// which rule it is ([`lower::origin`]), and not as the rule alone:
-    /// what tells a rule from another is [`told`](Self::told).
-    pub fn compiled(&self) -> impl Iterator<Item = &DeductiveRule> {
-        self.compiled.iter().map(|compiled| &compiled.rule)
     }
 
     /// What tells each rule about syntax from another, in the order the
@@ -976,8 +1027,11 @@ impl Rules {
     /// time this is asked: to say the origin of a conclusion, to name a
     /// rule that has no name, or the rules of a conflict. A rule the
     /// engine alone cannot say yet (see `design/macros/engine-gaps.md`)
-    /// is told by the rules the inversion compiled it to, which are not
-    /// the same for every spelling of it.
+    /// has no such rule to be told by: it is told by a `rule:` of the
+    /// reference of the rule as its author wrote it, in the one spelling
+    /// every naming of its variables and every order of its premises
+    /// has ([`told_as_written`]). That entity too is the same whichever
+    /// way the rules are evaluated, since neither lowering is in it.
     pub fn told(&self) -> &[Entity] {
         self.told.get_or_init(|| self.told_whole())
     }
@@ -985,18 +1039,6 @@ impl Rules {
     /// [`told`](Self::told), worked out.
     fn told_whole(&self) -> Vec<Entity> {
         let count = self.lowered.len();
-        // What the inversion compiled a rule to.
-        let inverted = |rule: usize| {
-            let mut entities: Vec<Entity> = self
-                .compiled
-                .iter()
-                .filter(|compiled| compiled.of == Some(self.same[rule]) && !beside(&compiled.rule))
-                .map(|compiled| compiled.rule.this())
-                .collect();
-            entities.sort();
-            entities.dedup();
-            told_by(&entities)
-        };
         let written = &self.written;
         let lowered: Vec<Option<Lowered>> = written
             .read
@@ -1004,15 +1046,20 @@ impl Rules {
             .map(|rule| lower::whole::lowered(rule, &written.survey).ok())
             .collect();
         const CLAIM: &str = "a claim of the rules about syntax";
+        let read_claims = match written.reads {
+            true => READ_CLAIMS,
+            false => "",
+        };
         let mut submitted: Vec<(String, Cow<'_, str>)> =
-            vec![(format!("{CLAIMS}{FORM_CLAIMS}"), CLAIM.into())];
+            vec![(format!("{CLAIMS}{read_claims}{FORM_CLAIMS}"), CLAIM.into())];
         for claim in &written.claims {
             submitted.push((claim.clone(), CLAIM.into()));
         }
         let mut laid = Laid::default();
         for (index, rule) in lowered.iter().enumerate() {
+            // With no copy asked for, nothing of it is refused.
             if let Some(rule) = rule {
-                laid.submit(index, rule, &self.prelude, None, &mut submitted);
+                let _ = laid.submit(index, rule, &self.prelude, None, &mut submitted);
             }
         }
         let mut refused = Vec::new();
@@ -1029,7 +1076,7 @@ impl Rules {
         (0..count)
             .map(
                 |rule| match whole[rule].is_empty() || refused.contains(&rule) {
-                    true => inverted(rule),
+                    true => told_as_written(&written.read[rule]),
                     false => told_by(&whole[rule]),
                 },
             )
@@ -1325,10 +1372,13 @@ impl Rules {
         let laid = |rule: &Compiled| rule.needs.as_deref().is_none_or(applied);
         // One query where some rule laid here concludes something about
         // a form: its copy says what, and which rule.
-        let ask = self
-            .ask
-            .clone()
-            .filter(|_| self.compiled.iter().any(|rule| rule.origin && laid(rule)));
+        let copy = |later: bool| {
+            self.compiled
+                .iter()
+                .any(|rule| rule.origin && rule.later == later && laid(rule))
+        };
+        let ask = self.ask.clone().filter(|_| copy(false));
+        let later = self.later.clone().filter(|_| copy(true));
         let mut layer = QueryLayer::new();
         for rule in &self.compiled {
             if laid(rule) {
@@ -1337,6 +1387,7 @@ impl Rules {
         }
         let asked = Arc::new(Asked {
             ask,
+            later,
             laid: layer,
             kept: KeptRules::new(),
         });
@@ -1358,9 +1409,97 @@ impl Rules {
         forms: &Forms<'_>,
         env: &E,
     ) -> Result<Answers, Error> {
-        let mut rows = Vec::new();
         let asking = self.asking(&forms.words);
-        if let Some(select) = &asking.ask {
+        let rows = match &asking.ask {
+            Some(select) => self.answered(select, &asking, memory, env).await?,
+            None => Vec::new(),
+        };
+        Ok(Answers { rows })
+    }
+
+    /// What the rules that read `:syntax/origin*` conclude about the
+    /// forms `memory` holds, `answers` what the other rules concluded
+    /// about them ([`asked`](Self::asked)): the rows of `answers` are
+    /// given under [`ORIGIN_ATTRIBUTE`] of each form, in `memory` and so
+    /// in no layer of a branch, and those rules are asked. What they
+    /// conclude is added to `answers`.
+    ///
+    /// A rule that reads the origin reads what the rules that do not
+    /// read it concluded, about the forms of this round: what another
+    /// such rule concludes is no row it reads.
+    async fn asked_later<E: Reader>(
+        &self,
+        forms: &[&Syntax],
+        memory: &Ephemeral,
+        held: &Forms<'_>,
+        answers: &mut Answers,
+        env: &E,
+    ) -> Result<(), Error> {
+        let asking = self.asking(&held.words);
+        let Some(select) = &asking.later else {
+            return Ok(());
+        };
+        let told = self.told();
+        let mut by_form: HashMap<&Entity, Vec<(Conclusion, &Value, usize)>> = HashMap::new();
+        for (conclusion, entity, value, rule) in &answers.rows {
+            by_form
+                .entry(entity)
+                .or_default()
+                .push((*conclusion, value, *rule));
+        }
+        for (at, ((form, entity), first)) in forms
+            .iter()
+            .zip(&held.entities)
+            .zip(&held.first)
+            .enumerate()
+        {
+            let Some(said) = by_form.get(entity).filter(|_| at == *first) else {
+                continue;
+            };
+            let mut with = Vec::with_capacity(said.len());
+            for (kind, value, rule) in said {
+                // A conclusion that cannot be read back is no row.
+                let concluded = match self.said_of(form, (*first, held), *kind, value) {
+                    Ok(Said::Text(text)) => Value::String(text),
+                    Ok(Said::Form(made)) => match made.value() {
+                        Ok(value) => value,
+                        Err(_) => continue,
+                    },
+                    Err(_) => continue,
+                };
+                let record = row::record(*kind, concluded, &told[*rule])?;
+                with.push(
+                    self.given
+                        .resolve(record)
+                        .map_err(|error| refused("a fact of an origin", error))?,
+                );
+            }
+            if !with.is_empty() {
+                memory
+                    .assert(ConceptStatement {
+                        this: entity.clone(),
+                        with,
+                    })
+                    .map_err(|error| refused("holding an origin in memory", error))?;
+            }
+        }
+        let mut later = self.answered(select, &asking, memory, env).await?;
+        answers.rows.append(&mut later);
+        Ok(())
+    }
+
+    /// The rows `select` answers over `memory` and the rules `asking`
+    /// lays: each conclusion of a copy about a form, as the engine gave
+    /// it, with the rule the copy says.
+    async fn answered<E: Reader>(
+        &self,
+        select: &PremiseQuery,
+        asking: &Asked,
+        memory: &Ephemeral,
+        env: &E,
+    ) -> Result<Vec<(Conclusion, Entity, Value, usize)>, Error> {
+        let mut rows = Vec::new();
+        {
             let (answered, report) = QueryLayer::from(memory)
                 .join(asking.laid.clone())
                 .keeping(&asking.kept)
@@ -1417,7 +1556,7 @@ impl Rules {
                 rows.push((conclusion, form.clone(), concluded, rule));
             }
         }
-        Ok(Answers { rows })
+        Ok(rows)
     }
 
     /// What `answers` say about each of `forms`, held as `held`: each
@@ -1583,7 +1722,11 @@ impl Rules {
         gathered: Option<&mut Gathered>,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
         let (memory, held) = self.stored(self.held(forms)?)?;
-        let answers = self.asked(&memory, &held, env).await?;
+        let mut answers = self.asked(&memory, &held, env).await?;
+        if self.later.is_some() {
+            self.asked_later(forms, &memory, &held, &mut answers, env)
+                .await?;
+        }
         Ok(self.concluded_into(forms, &held, answers, gathered))
     }
 
@@ -2787,5 +2930,58 @@ fn as_read_back(template: &Syntax) -> Syntax {
         ),
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_read_back).collect()),
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lowered rule that concludes something about a form and that no
+    /// copy can be made of is refused where it is submitted, with what it
+    /// is: compiled as it stands it would conclude a relation nothing
+    /// asks, and its conclusions would be gone with nothing said. Where
+    /// no copy is asked for, as when the rules are compiled to be told
+    /// apart, it is submitted as it is.
+    #[test]
+    fn a_rule_that_concludes_and_has_no_copy_is_refused() -> Result<(), Error> {
+        // What it concludes is not written as a fact of a form.
+        let form = crate::parse("(deduce [?f :syntax-rule/expansion* 1] (?f :app/x 1))")?.remove(0);
+        assert!(lower::concludes(&form), "{form}");
+        assert!(
+            lower::origin(&form, "marker", Eval::Engine, ORIGIN).is_none(),
+            "{form}"
+        );
+        let rule = Lowered {
+            name: Some("app/odd".into()),
+            relations: vec!["syntax/expansion".into()],
+            words: Vec::new(),
+            concludes: vec![Conclusion::Expansion],
+            rules: vec![form],
+            needs: vec![Vec::new()],
+            patterns: Vec::new(),
+            heads: Vec::new(),
+        };
+        let prelude = phase::Rules::prelude();
+        for eval in [Eval::Inverted, Eval::Engine] {
+            let mut submitted = Vec::new();
+            let refused = Laid::default().submit(
+                0,
+                &rule,
+                &prelude,
+                Some((eval, "marker", false)),
+                &mut submitted,
+            );
+            assert!(
+                matches!(&refused, Err(Error::Read(why))
+                    if why.contains("app/odd") && why.contains("was given no copy")),
+                "{eval:?}: {refused:?}"
+            );
+            assert!(submitted.is_empty(), "{eval:?}: nothing is submitted");
+        }
+        let mut submitted = Vec::new();
+        Laid::default().submit(0, &rule, &prelude, None, &mut submitted)?;
+        assert_eq!(submitted.len(), 1);
+        Ok(())
     }
 }

@@ -87,6 +87,27 @@
 //! the pattern. The pattern is lowered to a rule of its own, which
 //! concludes that a form fits it, and the rule negates that one fact.
 //!
+//! # Which rule concluded
+//!
+//! Beside each conclusion the driver gives a row of `:syntax/origin*`
+//! on the form the conclusion is about ([`Origin`]): what was concluded,
+//! by which relation, and the entity of the rule ([`Rules::told`]). The
+//! rows are of one compile, held in no layer, and nothing concludes
+//! them: a rule that concludes the relation is refused. A refusal of two
+//! rules that disagree is decided from them.
+//!
+//! A rule reads them as it reads the form, with no `:in`:
+//! ``(?f :syntax/origin* {:concluded ?made :kind :expansion :rule ?rule})``.
+//! Such a rule, and one that reads a relation such a rule concludes, is
+//! asked after the others in a round, with what the others concluded
+//! about the forms of that round given. It reads no row another such
+//! rule concludes and no row of another round.
+//!
+//! The relations the driver keeps for itself, under `syntax-rule/`,
+//! `syntax-match/` and `syntax-form/`, are named by no rule and no claim
+//! an author writes ([`lower::OWNED`]): the driver trusts what it reads
+//! of them, the rule a row names among it.
+//!
 //! # A text that defines rules and uses them
 //!
 //! `check` here takes a text that both defines rules about syntax and
@@ -101,6 +122,7 @@
 //! form a document writes.
 
 pub mod lower;
+mod origin;
 
 /// How the rules about syntax of a text are evaluated.
 ///
@@ -143,6 +165,7 @@ impl Eval {
 
 pub use crate::select::empty_set;
 pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
+pub use origin::{ORIGIN_ATTRIBUTE, Origin};
 
 #[cfg(feature = "repository")]
 mod checked;
@@ -158,4 +181,4 @@ mod record;
 pub use checked::check;
 
 #[cfg(feature = "repository")]
-pub use engine::{Answers, Expanded, Held, ORIGIN_ATTRIBUTE, Origin, Outcome, Rules};
+pub use engine::{Answers, Expanded, Held, Outcome, Rules};

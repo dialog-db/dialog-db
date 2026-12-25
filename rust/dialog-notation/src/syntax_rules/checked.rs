@@ -46,6 +46,16 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// warns of a form is a warning said at the form. What the compiler says
 /// of a form the rules made is said at the form it was made of.
 ///
+/// Beside what the text compiles to, the rows of `:syntax/origin*` of
+/// the compile are given ([`Checked::origin`]): for each conclusion a
+/// rule reached about a form of the text, about a form it was expanded
+/// to or about a form inside one, what was concluded and the entity of
+/// the rule. They are of this compile alone and are held nowhere else.
+///
+/// A form that names a relation the driver keeps for itself
+/// ([`lower::OWNED`]) is refused where it is written, a rule or any
+/// other form, with [`Error::Reserved`].
+///
 /// The error is of the rules themselves, one of them refused, or of the
 /// engine, a query that failed. A text that does not parse, and one
 /// that defines no rule about syntax, is given to [`crate::check`] as
@@ -84,6 +94,25 @@ pub async fn check<E: Reader>(
         .collect();
     if about.is_empty() {
         return Ok(crate::check(analyzer, text));
+    }
+    // A text that defines rules about syntax names none of the relations
+    // the driver keeps for itself, in a rule or anywhere else: each form
+    // that does is refused where it is written, and the text with it.
+    let mut owned = Vec::new();
+    for (at, tree) in trees.iter().enumerate() {
+        if let Some(name) = lower::owned(tree) {
+            owned.push(Diagnostic::refused(
+                Some(tree.clone()),
+                vec![Segment::Item(at)],
+                Error::Reserved(name),
+            ));
+        }
+    }
+    if !owned.is_empty() {
+        let mut checked = check_trees(&mut analyzer.clone(), Vec::new());
+        checked.diagnostics = owned;
+        placed(&mut checked, written);
+        return Ok(checked);
     }
     loop {
         let read: BTreeSet<&String> = about
@@ -140,7 +169,7 @@ pub async fn check<E: Reader>(
     }
     let rules = Rules::of(&theirs)?;
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let expanded = rules.expand(&forms, env).await?;
+    let (expanded, rows) = rules.expand_with_origin(&forms, env).await?;
 
     // What each form came to, with the form it came of and whether it
     // stands as written.
@@ -209,6 +238,9 @@ pub async fn check<E: Reader>(
     }
     said.append(&mut checked.diagnostics);
     checked.diagnostics = said;
+    // Which rule concluded what of each form, a form the rules refused
+    // among them: the rows of this compile, handed on with what it made.
+    checked.origin = rows;
     placed(&mut checked, written);
     Ok(checked)
 }

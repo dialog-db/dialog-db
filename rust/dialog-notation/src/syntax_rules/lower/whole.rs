@@ -25,8 +25,9 @@
 //! relation of its author's own. Nothing of the rule is in it, its name
 //! least of all, so the rules it is lowered to are the same rules under
 //! any name, under none, and however its variables are called and its
-//! premises ordered. Which rule a conclusion came through is the
-//! engine's to say.
+//! premises ordered. Which rule a conclusion came through is said by
+//! the copy the driver compiles in the rule's place
+//! ([`origin`](super::origin)), and is no part of the rule.
 //!
 //! This is what a rule about syntax means: the engine's evaluation of
 //! the rule its author wrote. What the engine cannot say yet is refused
