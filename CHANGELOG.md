@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: what an equality takes out of a record is held to the claim it is written into
 
-Pull request pending, for [#1641](https://github.com/dialog-db/dialog-db/issues/1641).
+[#1654](https://github.com/dialog-db/dialog-db/pull/1654), for [#1641](https://github.com/dialog-db/dialog-db/issues/1641).
 
 `(deduce (?x :out/n* {:v ?a}) (?x :ty/t* ?w) (?w = {:a ?a}))`, with `:ty/t*`
 claimed as `{:a text}` and `:out/n*` as `{:v natural}`, is refused, as it is
