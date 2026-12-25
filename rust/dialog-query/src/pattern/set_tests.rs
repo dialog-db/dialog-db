@@ -11,6 +11,7 @@ use super::tests::{Operator, entity, optional, read, store, text, unify, var};
 use super::*;
 use crate::corpus::{Composite, Entity};
 use crate::query::Application as _;
+use crate::rule::reference;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::the;
@@ -684,8 +685,8 @@ fn it_builds_the_set_of_what_its_members_are() {
         Pattern::set(effects()).expect("a pattern")
     );
     assert_ne!(
-        crate::rule::reference::pattern(&parting),
-        crate::rule::reference::pattern(&Pattern::set_of([
+        reference::pattern(&parting),
+        reference::pattern(&Pattern::set_of([
             SetPart::one(constant(text("pinned"))),
             SetPart::one(var("t")),
         ]))
