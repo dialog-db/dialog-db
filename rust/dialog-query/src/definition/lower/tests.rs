@@ -1,0 +1,476 @@
+use super::*;
+use crate::attribute::AttributeStatement;
+use crate::corpus::CorpusRelation;
+use crate::definition::tests::{collect, replaced, value};
+use crate::query::{Application as _, Output as _};
+use crate::session::RuleRegistry;
+use crate::source::test::TestEnv;
+use crate::{ConceptQuery, Match};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use serde_json::{Value as Json, json};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+fn definition(text: &str) -> Definition {
+    Definition::read(&value(text)).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+fn deduced(text: &str) -> DeductiveRule {
+    match definition(text).lower() {
+        Ok(Lowered::Deduce(rule)) => *rule,
+        other => panic!("{text}: {other:?}"),
+    }
+}
+
+fn refused(text: &str) -> LowerError {
+    match definition(text).lower() {
+        Err(error) => error,
+        Ok(rule) => panic!("{text}: {rule:?}"),
+    }
+}
+
+/// A deduction of `:c/d` of `?0` from `when`.
+fn concluding(when: &str, is: &str) -> String {
+    format!(
+        "(deduce {{:when #{{{when}}} :assert #{{(_ claim/one {{:the :c/d :of ?0 :is {is}}})}}}})"
+    )
+}
+
+fn var(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+fn read(the: &str, cardinality: &str, of: Json, is: Json) -> Json {
+    json!({ "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
+            "where": { "of": of, "is": is } })
+}
+
+/// The deduction of `:c/d` of `?0`, `?1`, as the engine's own spelling says it.
+fn spelled(when: Json, unless: Json) -> DeductiveRule {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{ "attribute": { "the": "c/d" }, "of": var("?0"), "is": var("?1") }],
+        "when": when,
+        "unless": unless,
+    }))
+    .expect("a rule");
+    descriptor.compile().expect("a rule that plans")
+}
+
+/// The guide's effect is the rule the engine's own spelling of it is.
+#[dialog_common::test]
+fn it_lowers_the_effect_of_the_guide() {
+    let form = definition(
+        "(induce
+           {:when   #{(:channel claim/one
+                        {:the :demo.grocery/toggle :of _ :is {:item (entity ?0)}})
+                      (:memory claim/one
+                        {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
+                      (?1 boolean/not ?2)}
+            :assert #{(:memory claim/one {:the :demo.grocery/done :of ?0 :is ?2})}
+            :on     :demo.grocery/toggle})",
+    );
+    let Ok(Lowered::Induce(rule)) = form.lower() else {
+        panic!("an induction: {:?}", form.lower());
+    };
+    let of = |name: &str, kind: ValueType| {
+        serde_json::to_value(EngineTerm::<Any>::typed_var(name, Kind::from(kind))).expect("a term")
+    };
+    let within = |mut read: Json, layer: &str| {
+        read["where"]["in"] = json!({ "entity:": layer });
+        read
+    };
+    let mut descriptor: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": [{ "attribute": { "the": "demo.grocery/done", "in": "memory:" },
+                                 "of": var("a"), "is": var("c") }] },
+        "when": [
+            within(read("demo.grocery/toggle", "one", json!({ "?": {} }), json!({ "match": {
+                "map": [[{ "text:": "item" }, of("a", ValueType::Entity)]], "...": { "?": {} } } })),
+                "channel:"),
+            within(read("demo.grocery/done", "one", var("a"), of("b", ValueType::Boolean)), "memory:"),
+            { "assert": "boolean/not", "where": { "value": var("b"), "is": var("c") } },
+        ],
+    }))
+    .expect("a rule");
+    descriptor.induce.label.trigger = Some("demo.grocery/toggle".into());
+    assert_eq!(rule.this(), descriptor.compile().expect("a rule").this());
+}
+
+/// Each kind of premise is the engine's own.
+#[dialog_common::test]
+fn it_lowers_each_premise_to_the_engine_s() {
+    let the = |is: Json| read("a/b", "one", var("?0"), is);
+    let with = |mut read: Json, key: &str, held: Json| {
+        read["where"][key] = held;
+        read
+    };
+    let picked = |pick: &str| {
+        let mut read = the(var("?1"));
+        read["assert"]["pick"] = json!({ "aggregate": pick, "listed": [] });
+        read
+    };
+    let entry = |keyed: &str, key: Json| {
+        json!({ "assert": { "the": { "domain": "a.list", "keyed": keyed }, "cardinality": "one" },
+                "where": { "of": var("?0"), "is": var("?1"), "key": key } })
+    };
+    let constraint =
+        |name: &str| json!({ "assert": name, "where": { "of": var("?1"), "with": 3 } });
+    let one = "(_ claim/one {:the :a/b :of ?0 :is ?1})";
+    let cases: Vec<(String, Json)> = vec![
+        (one.into(), json!([the(var("?1"))])),
+        (
+            "(_ claim/many {:the :a/b :of ?0 :is ?1})".into(),
+            json!([read("a/b", "many", var("?0"), var("?1"))]),
+        ),
+        (
+            "(_ claim/max {:the :a/b :of ?0 :is ?1})".into(),
+            json!([picked("max")]),
+        ),
+        (
+            "(_ claim/min {:the :a/b :of ?0 :is ?1})".into(),
+            json!([picked("min")]),
+        ),
+        (
+            "(:memory claim/one {:the :a/b :of ?0 :is ?1})".into(),
+            json!([with(the(var("?1")), "in", json!({ "entity:": "memory:" }))]),
+        ),
+        (
+            "(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced true})".into(),
+            json!([with(the(var("?1")), "deduced", json!(true))]),
+        ),
+        (
+            "(_ claim/one {:the {:domain :a.list :name \"k\"} :of ?0 :is ?1})".into(),
+            json!([entry("dictionary", json!({ "text:": "k" }))]),
+        ),
+        (
+            "(_ claim/one {:the {:domain :a.list :name _ :by :position} :of ?0 :is ?1})".into(),
+            json!([entry("sequence", var("any"))]),
+        ),
+        (
+            format!("{one} (?1 < 3)"),
+            json!([the(var("?1")), constraint("<")]),
+        ),
+        (
+            format!("{one} (?1 <= 3)"),
+            json!([the(var("?1")), constraint("<=")]),
+        ),
+        (
+            format!("{one} (?1 > 3)"),
+            json!([the(var("?1")), constraint(">")]),
+        ),
+        (
+            format!("{one} (?1 >= 3)"),
+            json!([the(var("?1")), constraint(">=")]),
+        ),
+        (
+            format!("{one} (?1 starts-with \"a\")"),
+            json!([the(var("?1")), { "assert": "starts-with",
+                "where": { "of": var("?1"), "prefix": { "text:": "a" } } }]),
+        ),
+        (
+            "(_ claim/one {:the :a/b :of ?0 :is (option ?2)}) \
+             (_ claim/one {:the :a/f :of ?0 :is _}) ({:source ?2 :fallback \"-\"} coalesce ?1)"
+                .into(),
+            json!([
+                { "assert": { "the": { "symbol:": "a/b" }, "cardinality": "one", "optional": true },
+                  "where": { "of": var("?0"), "is": var("?2") } },
+                read("a/f", "one", var("?0"), json!({ "?": {} })),
+                { "assert": "coalesce", "where": {
+                    "source": var("?2"), "fallback": { "text:": "-" }, "is": var("?1") } },
+            ]),
+        ),
+        (
+            format!("{one} (natural ?1)"),
+            json!([the(var("?1")), { "assert": "type", "where": {
+                "of": var("?1"), "is": Kind::from(ValueType::UnsignedInt) } }]),
+        ),
+    ];
+    for (when, engine) in cases {
+        let rule = deduced(&concluding(&when, "?1"));
+        assert_eq!(rule.this(), spelled(engine, json!([])).this(), "{when}");
+    }
+    assert_eq!(
+        deduced(&concluding(
+            &format!("{one} (unless (_ claim/one {{:the :a/e :of ?1 :is _}}))"),
+            "?1"
+        ))
+        .this(),
+        spelled(
+            json!([the(var("?1"))]),
+            json!([read("a/e", "one", var("?1"), json!({ "?": {} }))])
+        )
+        .this()
+    );
+}
+
+/// What a definition can say and no rule can run is refused, with the reason
+/// of its own.
+#[dialog_common::test]
+fn it_refuses_what_the_engine_does_not_run() {
+    let one = "(_ claim/one {:the :a/b :of ?0 :is ?1})";
+    let when = |held: &str| refused(&concluding(&format!("{one} {held}"), "?1"));
+    let is = |held: &str| refused(&concluding(one, held));
+    let induce = |body: &str| refused(&format!("(induce {{:when #{{{one}}} {body}}})"));
+
+    assert_eq!(refused(&concluding("", "1")), LowerError::NoPremise);
+    assert_eq!(
+        refused(&concluding(
+            "(unless (_ claim/one {:the :a/b :of a:1 :is _}))",
+            "1"
+        )),
+        LowerError::NoPremise
+    );
+    assert_eq!(
+        when("(unless (_ claim/one {:the :a/c :of ?0 :is ?9}))"),
+        LowerError::UnboundInUnless("9".into())
+    );
+    assert_eq!(is("?9"), LowerError::UnboundInWrite("9".into()));
+    assert_eq!(
+        when("(unless ((text ?1) = \"a\"))"),
+        LowerError::TypedInUnless { kind: "text" }
+    );
+    assert_eq!(
+        when("(unless ({:of 1 :by ?1} math/quotient ?1))"),
+        LowerError::QuotientInUnless
+    );
+    for open in [
+        "({:of 1 :by ?1} math/quotient ?2)",
+        "({:of ?1 :by 2} math/quotient ?2)",
+        "(?9 = ?1) ({:of ?9 :by 2} math/quotient ?2)",
+        "(unless ({:of ?1 :by 2} math/quotient _))",
+    ] {
+        assert!(
+            matches!(when(open), LowerError::OpenQuotient(name) if name == "1" || name == "9"),
+            "{open}"
+        );
+    }
+    assert_eq!(
+        induce(":retract #{(:channel claim/one {:the :a/go :of ?0 :is ?1})}"),
+        LowerError::RetractsCommand
+    );
+    assert_eq!(
+        induce(":assert #{(:memory claim/one {:the :a/n :of ?0 :is (count ?1)})}"),
+        LowerError::FoldInInduction
+    );
+    assert_eq!(
+        when("(?1 math/nothing ?2)"),
+        LowerError::UnknownFormula("math/nothing".into())
+    );
+    assert_eq!(
+        when("(?1 syntax/read ?2)"),
+        LowerError::UnknownFormula("syntax/read".into())
+    );
+    assert!(matches!(
+        when("({:of ?1 :plus 1} math/sum ?2)"),
+        LowerError::UnknownCell { cell, .. } if cell == "plus"
+    ));
+    assert!(matches!(
+        when("({:of ?1} math/sum ?2)"),
+        LowerError::MissingCell { cell, .. } if cell == "with"
+    ));
+    assert!(matches!(
+        when("(?1 math/sum ?2)"),
+        LowerError::MissingCell { cell, .. } if cell == "with"
+    ));
+    assert!(matches!(
+        when("({:source ?1} coalesce ?2)"),
+        LowerError::MissingCell { cell, .. } if cell == "fallback"
+    ));
+    assert!(matches!(
+        when("(_ claim/one {:the :a/B :of ?0 :is ?1})"),
+        LowerError::Relation { relation, .. } if relation == "a/B"
+    ));
+    assert!(matches!(
+        induce(":assert #{(:memory claim/one {:the :a/n :of ?0 :is ?1})} :on :a/other"),
+        LowerError::Rule(TypeError::TypeInference { .. })
+    ));
+    assert!(matches!(
+        when("(_ claim/one {:the :a/c :of ?0 :is (text ?2)}) (natural ?2)"),
+        LowerError::Rule(_)
+    ));
+
+    let place = |error: LowerError| match error {
+        LowerError::Misplaced { place, .. } => place,
+        other => panic!("{other:?}"),
+    };
+    for (error, expected) in [
+        (
+            when("(_ claim/one {:the :a/c :of (text ?0) :is _})"),
+            Place::Entity,
+        ),
+        (
+            when("(_ claim/one {:the :a/c :of ?0 :is _ :deduced 1})"),
+            Place::Deduced,
+        ),
+        (
+            when("(_ claim/one {:the {:domain :a.list :name 1} :of ?0 :is _})"),
+            Place::Key,
+        ),
+        (
+            when(
+                "(_ claim/one {:the {:domain :a.list :name \"no position\" :by :position} :of ?0 :is _})",
+            ),
+            Place::Key,
+        ),
+        (
+            when("(_ claim/one {:the :a/c :of ?0 :is {:k _ ... (text ?2)}})"),
+            Place::Rest,
+        ),
+        (
+            when("(_ claim/one {:the :a/c :of ?0 :is (option [?2])})"),
+            Place::Optional,
+        ),
+        (when("({:k ?1} < 3)"), Place::Compared),
+        (when("(?1 starts-with 3)"), Place::Prefix),
+        (when("({:of [?1] :with 1} math/sum ?2)"), Place::Number),
+        (
+            when("({:source [?1] :fallback 1} coalesce ?2)"),
+            Place::Coalesced,
+        ),
+        (when("(text _)"), Place::Typed),
+        (is("_"), Place::Written),
+        (is("{:k _}"), Place::Written),
+    ] {
+        assert_eq!(place(error), expected);
+    }
+}
+
+/// A definition a peer wrote, whatever part of it stands in the place of
+/// another, is lowered or refused, and a rule it lowers to is one its stored
+/// form reads back as.
+#[dialog_common::test]
+fn it_lowers_or_refuses_whatever_is_read() {
+    let whole = value(
+        "(induce {:when #{(?5 claim/one {:the {:domain :a.b :name ?0} :of ?1
+                                         :is {:a [(text ?2) ... _] ... ?3}})
+                          (unless (?2 = \"a\"))
+                          (_ claim/one {:the :a/n :of ?1 :is (option (natural ?6))})
+                          ({:of ?6 :by 2} math/quotient ?4)}
+                  :assert #{(:memory claim/many {:the :c/d :of ?1 :is [?2 ?0]})}
+                  :retract #{(?5 claim/one {:the :c/e :of ?1 :is (option ?6)})}})",
+    );
+    let first = Definition::read(&whole).expect("a definition").lower();
+    assert!(first.is_ok(), "{first:?}");
+    let mut parts = Vec::new();
+    collect(&whole, &mut parts);
+    let (mut lowered, mut refused) = (0, 0);
+    for at in 0..parts.len() {
+        for part in &parts {
+            let mut left = at;
+            let Some(Ok(definition)) =
+                replaced(&whole, part, &mut left).map(|changed| Definition::read(&changed))
+            else {
+                continue;
+            };
+            match definition.lower() {
+                Ok(Lowered::Induce(rule)) => {
+                    let bytes = rule.encode();
+                    let back = InductiveRule::decode(&bytes).expect("it reads back");
+                    assert_eq!(back.this(), rule.this(), "{definition:?}");
+                    lowered += 1;
+                }
+                Ok(other) => panic!("an induction: {other:?}"),
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(
+        lowered > 50 && refused > 50,
+        "{lowered} lowered, {refused} refused"
+    );
+}
+
+/// What the rule `form` concludes under `:c/d`, over an entity with each of
+/// `facts` under `:a/n`.
+async fn answers(form: &str, facts: &[Value]) -> anyhow::Result<Vec<Value>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    for is in facts {
+        transaction = transaction.assert(AttributeStatement {
+            the: attribute::Relation::from("a/n".parse::<CorpusRelation>()?),
+            of: Entity::new()?,
+            is: is.clone(),
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(deduced(form))?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), EngineTerm::var("this"));
+    terms.insert("d".into(), EngineTerm::var("d"));
+    let rows = ConceptQuery {
+        terms,
+        predicate: serde_json::from_value(json!({ "with": { "d": { "the": "c/d" } } }))?,
+    }
+    .evaluate(Match::new().seed(), &source)
+    .try_vec()
+    .await?;
+    let mut found = rows
+        .iter()
+        .map(|row| Ok(row.lookup(&EngineTerm::<Any>::var("d"))?.content()?))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    found.sort_by_key(|value| format!("{value:?}"));
+    Ok(found)
+}
+
+/// A quotient divides floats, whatever numbers it is given, and a whole zero
+/// divides nothing.
+#[dialog_common::test]
+async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
+    let by = concluding(
+        "(_ claim/one {:the :a/n :of ?0 :is (natural ?1)}) ({:of 3 :by ?1} math/quotient ?2)",
+        "?2",
+    );
+    let facts = [Value::UnsignedInt(2), Value::UnsignedInt(0)];
+    assert_eq!(answers(&by, &facts).await?, vec![Value::Float(1.5)]);
+    let zero = concluding(
+        "(_ claim/one {:the :a/n :of ?0 :is (natural ?1)}) ({:of ?1 :by 0} math/quotient ?2)",
+        "?2",
+    );
+    assert_eq!(answers(&zero, &facts).await?, vec![]);
+    // One equal to a number written out is that number.
+    for (by, found) in [("2", vec![Value::Float(1.5)]), ("0", vec![])] {
+        let tied = concluding(
+            &format!(
+                "(_ claim/one {{:the :a/n :of ?0 :is 2}}) (?1 = {by}) \
+                 ({{:of 3 :by ?1}} math/quotient ?2)"
+            ),
+            "?2",
+        );
+        assert_eq!(answers(&tied, &facts).await?, found, "{by}");
+    }
+    Ok(())
+}
+
+/// A record read takes one that holds more, and a quoted one is the value.
+#[dialog_common::test]
+async fn it_reads_a_record_that_holds_more() -> anyhow::Result<()> {
+    let facts = [value("{:k 1}"), value("{:k 1 :m 2}")];
+    let reading = |is: &str| {
+        concluding(
+            &format!("(_ claim/one {{:the :a/n :of ?0 :is {is}}})"),
+            "true",
+        )
+    };
+    assert_eq!(answers(&reading("{:k 1}"), &facts).await?.len(), 2);
+    assert_eq!(answers(&reading("'{:k 1}"), &facts).await?.len(), 1);
+    Ok(())
+}
+
+#[dialog_common::test]
+fn scratch() {
+    let mut one = definition(
+        "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is (natural ?1)})} :assert #{(_ claim/one {:the :c/d :of ?0 :is 5})}})",
+    );
+    if let Definition::Deduce(rule) = &mut one {
+        rule.assert[0].is = Written::Each(Shape::Term(Term::Constant(Value::Float(5.0))));
+    }
+    let back = Definition::read(&one.write().unwrap());
+    println!("{:?}", back.as_ref().map(|b| b == &one));
+    println!("{:?}", back.as_ref().map(|b| format!("{b:?}").chars().rev().take(200).collect::<String>().chars().rev().collect::<String>()));
+    println!("{:?} {:?}", one.lower(), back.unwrap().lower());
+}

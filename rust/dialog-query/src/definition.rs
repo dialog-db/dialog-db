@@ -63,6 +63,7 @@ use crate::corpus::{Entity, Type as ValueType, Value};
 use dialog_corpus::{Relation, Symbol};
 
 mod error;
+mod lower;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -70,6 +71,7 @@ mod word;
 mod write;
 
 pub use error::{Part, ReadError, WriteError};
+pub use lower::{LowerError, Lowered, Place};
 
 /// A rule in its primitive form. See the [module](self).
 #[derive(Clone, Debug, PartialEq)]

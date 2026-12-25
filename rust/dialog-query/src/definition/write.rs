@@ -227,7 +227,7 @@ fn term(term: &Term) -> Result<Value, WriteError> {
     }
 }
 
-fn shape(held: &Shape) -> Result<Value, WriteError> {
+pub(super) fn shape(held: &Shape) -> Result<Value, WriteError> {
     match held {
         Shape::Term(held) => term(held),
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), shape),

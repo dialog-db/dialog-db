@@ -1,0 +1,1245 @@
+//! A [`Definition`] to the rule the engine plans and runs.
+//!
+//! [`Definition::lower`] gives each member of `:when` its premise and each
+//! fact written its write, and compiles the rule of them. What the engine
+//! needs and an author does not write is added here and is no part of the
+//! form:
+//!
+//! - A quotient reads its operands as floats and stands beside the engine's
+//!   own quotient of `1` by its divisor, which answers of every divisor but a
+//!   whole zero.
+//! - What arithmetic gives a variable is compared with it as a number, `=`,
+//!   and not as the value it is stored as.
+//! - `(text ?0)` where only a term can stand is that term and a premise of its
+//!   type.
+//! - A record a fact is read through takes a record that holds more.
+//!
+//! A definition is lowered where it is checked. One that lowers is a rule that
+//! plans, and one that does not is refused here, with the reason.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use thiserror::Error;
+
+use super::error::shown;
+use super::{
+    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Layer, Member,
+    Pick, Premise, Shape, Term, The, Write, Written, word,
+};
+use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
+use crate::constraint::{self, Coalesce, Equality};
+use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::error::TypeError;
+use crate::formula::query::FormulaQuery;
+use crate::notation::fold::is_fold;
+use crate::parameters::Parameters;
+use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
+use crate::proposition::Proposition;
+use crate::proposition::shaped::{Read, Selected, Shaped};
+use crate::rule::canonical::Label;
+use crate::rule::write;
+use crate::rule::{DeduceDescriptor, DeductiveRule, InduceDescriptor, InductiveRule, TypeEnv};
+use crate::selective::{Ranking, Selective};
+use crate::term::Term as EngineTerm;
+use crate::type_system::{Primitive, Type as Kind};
+use crate::types::Any;
+use crate::{Aggregator, Cardinality};
+use dialog_corpus::Relation;
+use dialog_corpus::position::Position;
+
+const QUOTIENT: &str = "math/quotient";
+
+/// The arithmetic whose result is compared with a variable as a number.
+const ARITHMETIC: [&str; 8] = [
+    "math/sum",
+    "math/difference",
+    "math/product",
+    QUOTIENT,
+    "math/modulo",
+    "math/floor",
+    "math/round",
+    "math/truncate",
+];
+
+/// The formula that names an entity by a record.
+const ENTITY_FROM: &str = "entity/from";
+
+/// The cell a formula gives its value in, where it gives one.
+const OUTPUT: &str = "is";
+
+/// The layer commands are written to, and the family of the named ones.
+const CHANNEL: &str = "channel:";
+
+/// The rule a [`Definition`] is to the engine.
+#[derive(Clone, Debug)]
+pub enum Lowered {
+    /// Of a [`Definition::Deduce`].
+    Deduce(Box<DeductiveRule>),
+    /// Of a [`Definition::Induce`].
+    Induce(Box<InductiveRule>),
+}
+
+/// A place in a definition, as an error names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// `:of`, the entity of a fact.
+    Entity,
+    /// The layer of a fact.
+    Layer,
+    /// The key of an entry.
+    Key,
+    /// `:deduced`.
+    Deduced,
+    /// What stands after `...`.
+    Rest,
+    /// The value of a fact written.
+    Written,
+    /// The variable an aggregate folds, or the position it is in the order of.
+    Folded,
+    /// A side of a comparison that is not `=`.
+    Compared,
+    /// The text of a `starts-with`.
+    Prefix,
+    /// What a formula of numbers is given or gives.
+    Number,
+    /// A cell of `coalesce`.
+    Coalesced,
+    /// `(option …)`.
+    Optional,
+    /// `(type term)` as a premise.
+    Typed,
+    /// How a fact is written.
+    Pick,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Place::Entity => "the entity of a fact is a variable, `_` or an entity",
+            Place::Layer => {
+                "a premise reads the layer its definition says; a deduction writes to none, and \
+                 an induction to one it names"
+            }
+            Place::Key => {
+                "the key of an entry is a variable or a text, and of one by position a position"
+            }
+            Place::Deduced => "`:deduced` is `true`, `false`, a variable or `_`",
+            Place::Rest => "what takes the rest is a variable or `_`, of no type",
+            Place::Written => {
+                "a fact written has a value its premises give: no `_`, but for a retraction of \
+                 whatever its relation holds"
+            }
+            Place::Folded => "an aggregate folds a variable",
+            Place::Compared => "only `=` compares a record, a tuple or a list",
+            Place::Prefix => "`starts-with` takes a text or a variable after it",
+            Place::Number => "a formula of numbers takes and gives terms",
+            Place::Coalesced => "`coalesce` takes and gives terms",
+            Place::Optional => {
+                "a value that may be absent is a variable: the value of a fact, or a member of a \
+                 record, a tuple or a list"
+            }
+            Place::Typed => "a premise of a type is of a variable",
+            Place::Pick => "a fact is written `claim/one` or `claim/many`",
+        })
+    }
+}
+
+/// Why a definition is no rule the engine runs.
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum LowerError {
+    /// A rule with no premise that must hold is never run.
+    #[error("a rule reads at least one fact, and this one has no premise that must hold")]
+    NoPremise,
+    /// A rule that writes nothing.
+    #[error("a rule writes at least one fact")]
+    NoWrite,
+    /// A variable of an `(unless …)` that no premise binds.
+    #[error("?{0} is in an `unless` and no premise binds it: `_` is anything at all")]
+    UnboundInUnless(String),
+    /// A variable of a fact written that no premise binds.
+    #[error("?{0} is written and no premise binds it")]
+    UnboundInWrite(String),
+    /// Something the engine cannot take where it stands.
+    #[error("{found} stands where it cannot: {place}")]
+    Misplaced {
+        /// The place, which says what it takes.
+        place: Place,
+        /// What stands there.
+        found: String,
+    },
+    /// `(text ?0)` in an `(unless …)`, where only a term can stand: that no
+    /// such value exists and that the value is of the type are two premises,
+    /// and an `unless` negates one.
+    #[error("({kind} …) in an `unless` is a premise of its own, and an `unless` is of one")]
+    TypedInUnless {
+        /// The type's word.
+        kind: &'static str,
+    },
+    /// A quotient in an `(unless …)` whose divisor is not known and whose
+    /// result could be an infinity.
+    #[error(
+        "a quotient in an `unless` by a divisor that a premise binds is asked only of a result \
+         that is written out: bind the quotient outside, and compare it in the `unless`"
+    )]
+    QuotientInUnless,
+    /// A quotient of a variable that is read as a number of any type.
+    #[error(
+        "?{0} is divided, or divides, and is read as no one type of number, such as `(float ?{0})`: \
+         a quotient would make a float of it wherever it stands"
+    )]
+    OpenQuotient(String),
+    /// A command taken back.
+    #[error("a command holds for one commit and nothing keeps it, so it is not retracted")]
+    RetractsCommand,
+    /// An aggregate in a rule that writes.
+    #[error("an induction writes one fact for each match, and folds none: a deduction folds")]
+    FoldInInduction,
+    /// No formula has the name.
+    #[error("there is no formula `{0}`")]
+    UnknownFormula(String),
+    /// A formula is given or gives what it has no cell for.
+    #[error("`{formula}` has no `:{cell}`: it has {cells}")]
+    UnknownCell {
+        /// The formula.
+        formula: String,
+        /// The key.
+        cell: String,
+        /// The cells it has.
+        cells: String,
+    },
+    /// A formula lacks a cell it needs.
+    #[error("`{formula}` is given no `:{cell}`")]
+    MissingCell {
+        /// The formula.
+        formula: String,
+        /// The cell.
+        cell: String,
+    },
+    /// The name of a relation the engine does not take.
+    #[error("{relation} names no relation: {reason}")]
+    Relation {
+        /// The name.
+        relation: String,
+        /// Why.
+        reason: String,
+    },
+    /// A record that is none.
+    #[error("{0}")]
+    Record(#[from] MapPatternError),
+    /// The rule the premises and writes make is refused.
+    #[error("{0}")]
+    Rule(#[from] TypeError),
+}
+
+/// What an error says stands somewhere, as the grammar writes it.
+struct Found(String);
+
+impl From<&Value> for Found {
+    fn from(value: &Value) -> Self {
+        Found(shown(value))
+    }
+}
+
+impl From<&Shape> for Found {
+    fn from(shape: &Shape) -> Self {
+        Found(match super::write::shape(shape) {
+            Ok(value) => shown(&value),
+            Err(error) => error.to_string(),
+        })
+    }
+}
+
+impl From<&Term> for Found {
+    fn from(term: &Term) -> Self {
+        Found::from(&Shape::Term(term.clone()))
+    }
+}
+
+impl From<&Layer> for Found {
+    fn from(layer: &Layer) -> Self {
+        match layer {
+            Layer::Named(layer) => Found::from(&Value::Entity(layer.clone())),
+            Layer::Unsaid => Found(word::BLANK.into()),
+            Layer::Variable(name) => Found(named(name)),
+        }
+    }
+}
+
+impl From<Pick> for Found {
+    fn from(pick: Pick) -> Self {
+        Found(word::pick_name(pick).into())
+    }
+}
+
+fn misplaced<T>(place: Place, found: impl Into<Found>) -> Result<T, LowerError> {
+    let Found(found) = found.into();
+    Err(LowerError::Misplaced { place, found })
+}
+
+impl Definition {
+    /// The rule this is to the engine, planned, or why it is none.
+    pub fn lower(&self) -> Result<Lowered, LowerError> {
+        match self {
+            Definition::Deduce(rule) => rule.lower().map(|rule| Lowered::Deduce(Box::new(rule))),
+            Definition::Induce(rule) => rule.lower().map(|rule| Lowered::Induce(Box::new(rule))),
+        }
+    }
+}
+
+impl Deduce {
+    fn lower(&self) -> Result<DeductiveRule, LowerError> {
+        let mut body = Body::of(&self.when)?;
+        let assert = self
+            .assert
+            .iter()
+            .map(|write| body.write(write, Verb::Conclude))
+            .collect::<Result<Vec<_>, _>>()?;
+        if assert.is_empty() {
+            return Err(LowerError::NoWrite);
+        }
+        let needs = needs(&self.when);
+        Ok(DeduceDescriptor {
+            deduce: write::Deduce {
+                when: body.when,
+                unless: body.unless,
+                assert,
+                needs,
+            },
+        }
+        .compile()?)
+    }
+}
+
+impl Induce {
+    fn lower(&self) -> Result<InductiveRule, LowerError> {
+        let mut body = Body::of(&self.when)?;
+        let mut writes = |writes: &[Write], verb| {
+            writes
+                .iter()
+                .map(|write| body.write(write, verb))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let assert = writes(&self.assert, Verb::Assert)?;
+        let retract = writes(&self.retract, Verb::Retract)?;
+        if assert.is_empty() && retract.is_empty() {
+            return Err(LowerError::NoWrite);
+        }
+        let needs = needs(&self.when);
+        Ok(InduceDescriptor {
+            induce: write::Induce {
+                when: body.when,
+                unless: body.unless,
+                assert,
+                retract,
+                needs,
+                label: Label {
+                    name: None,
+                    trigger: self.on.as_ref().map(ToString::to_string),
+                },
+            },
+        }
+        .compile()?)
+    }
+}
+
+/// The relations `members` read that a rule of the notation's own derives, a
+/// fold's: the rule answers nothing while none does.
+fn needs(members: &[Member]) -> Vec<String> {
+    let mut needs = Vec::new();
+    for member in members {
+        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        if let Premise::Fact(Fact {
+            the: The::Relation(relation),
+            ..
+        }) = premise
+            && is_fold(relation.as_str())
+            && !needs.iter().any(|need| need == relation.as_str())
+        {
+            needs.push(relation.to_string());
+        }
+    }
+    needs
+}
+
+/// What a rule does with a fact it writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verb {
+    Conclude,
+    Assert,
+    Retract,
+}
+
+/// The body of a rule as it is put together.
+struct Body {
+    when: Vec<Proposition>,
+    unless: Vec<Proposition>,
+    /// The names of the variables what must hold names.
+    bound: BTreeSet<String>,
+    /// The names of all the definition's variables, which none made here has.
+    taken: BTreeSet<String>,
+    made: usize,
+    /// What stands beside the quotients.
+    quotients: Vec<Proposition>,
+    /// The names of the variables a quotient takes, and of those a formula
+    /// gives.
+    divided: BTreeSet<String>,
+    given: BTreeSet<String>,
+    /// Whether what is being lowered must not hold.
+    negated: bool,
+}
+
+impl Body {
+    fn of(members: &[Member]) -> Result<Self, LowerError> {
+        let mut bound = BTreeSet::new();
+        let mut absent = BTreeSet::new();
+        for member in members {
+            match member {
+                Member::Holds(premise) => premise.name(&mut bound),
+                Member::Unless(premise) => premise.name(&mut absent),
+            }
+        }
+        if let Some(name) = absent.difference(&bound).next() {
+            return Err(LowerError::UnboundInUnless(name.clone()));
+        }
+        if !members
+            .iter()
+            .any(|member| matches!(member, Member::Holds(_)))
+        {
+            return Err(LowerError::NoPremise);
+        }
+        let mut body = Body {
+            when: Vec::new(),
+            unless: Vec::new(),
+            taken: bound.clone(),
+            bound,
+            made: 0,
+            quotients: Vec::new(),
+            divided: BTreeSet::new(),
+            given: BTreeSet::new(),
+            negated: false,
+        };
+        for member in members {
+            match member {
+                Member::Holds(premise) => {
+                    let lowered = body.premise(premise)?;
+                    body.when.push(lowered);
+                }
+                Member::Unless(premise) => {
+                    body.negated = true;
+                    let lowered = body.premise(premise)?;
+                    body.negated = false;
+                    body.unless.push(lowered);
+                }
+            }
+        }
+        body.divides()?;
+        body.when.append(&mut body.quotients);
+        Ok(body)
+    }
+
+    /// Whether each variable a quotient takes is a number of one type. One read
+    /// as a value of any type would be narrowed to a float by the quotient, for
+    /// the rest of the rule as well, and a whole zero among them would divide.
+    /// So it is asked of what the rest of the rule reads it as.
+    /// What a formula gives is a number already.
+    fn divides(&self) -> Result<(), LowerError> {
+        if self.divided.is_subset(&self.given) {
+            return Ok(());
+        }
+        let premises = write::premises(self.when.clone(), self.unless.clone());
+        // What does not type is refused with its reason when it is compiled.
+        let Ok(types) = TypeEnv::infer(&premises) else {
+            return Ok(());
+        };
+        let open = |name: &&String| {
+            let name = named(name);
+            // One equal to a number written out is that number.
+            types.tied(&name).is_none()
+                && types.get(&name).is_none_or(|kind| {
+                    kind.sized_view().is_none()
+                        && kind.primitive_part().required().as_singleton().is_none()
+                })
+        };
+        match self.divided.difference(&self.given).find(open) {
+            Some(name) => Err(LowerError::OpenQuotient(name.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// The name of a variable the definition does not have.
+    fn fresh(&mut self) -> String {
+        loop {
+            self.made += 1;
+            let name = format!("[{}]", self.made);
+            if !self.taken.contains(&name) {
+                return named(&name);
+            }
+        }
+    }
+
+    fn premise(&mut self, premise: &Premise) -> Result<Proposition, LowerError> {
+        match premise {
+            Premise::Fact(fact) => self.fact(fact),
+            Premise::Formula(formula) => self.formula(formula),
+            Premise::Constraint(constraint) => self.constraint(constraint),
+            Premise::Typed(Term::Variable {
+                name,
+                kind: Some(kind),
+            }) => Ok(typed(EngineTerm::var(named(name)), *kind)),
+            Premise::Typed(term) => misplaced(Place::Typed, term),
+        }
+    }
+
+    fn fact(&mut self, fact: &Fact) -> Result<Proposition, LowerError> {
+        let (the, key) = match &fact.the {
+            The::Relation(relation) => (Selected::Relation(related(relation)?.into()), None),
+            The::Entry {
+                domain,
+                name,
+                position,
+            } => {
+                let the = Attribute::collection(domain.clone(), keyed(*position));
+                // An entry of any key is one entry a row, so its key is a
+                // variable, one that nothing else reads.
+                let key = match name {
+                    Term::Blank { kind: None } => EngineTerm::var(self.fresh()),
+                    name => entry_key(name, *position)?,
+                };
+                (Selected::Collection(the), Some(key))
+            }
+        };
+        let (optional, is) = match &fact.is {
+            Shape::Optional(inner) => match &**inner {
+                Shape::Term(_) => (true, &**inner),
+                other => return misplaced(Place::Optional, other),
+            },
+            is => (false, is),
+        };
+        let (cardinality, pick) = match fact.pick {
+            Pick::One => (Cardinality::One, None),
+            Pick::Many => (Cardinality::Many, None),
+            Pick::Max => (Cardinality::One, Some(Selective::Max)),
+            Pick::Min => (Cardinality::One, Some(Selective::Min)),
+        };
+        let layer = match &fact.layer {
+            Layer::Named(layer) => layer.clone().into(),
+            Layer::Unsaid => EngineTerm::blank(),
+            Layer::Variable(name) => EngineTerm::var(named(name)),
+        };
+        let deduced = match &fact.deduced {
+            None
+            | Some(Term::Blank {
+                kind: None | Some(ValueType::Boolean),
+            }) => EngineTerm::blank(),
+            Some(Term::Constant(Value::Boolean(deduced))) => EngineTerm::from(*deduced),
+            Some(Term::Variable {
+                name,
+                kind: None | Some(ValueType::Boolean),
+            }) => EngineTerm::var(named(name)),
+            Some(other) => return misplaced(Place::Deduced, other),
+        };
+        Ok(Shaped::read(Read {
+            the,
+            cardinality,
+            pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
+            optional,
+            of: entity(&fact.of)?,
+            is: pattern(is, true)?,
+            key,
+            cause: EngineTerm::blank(),
+            layer,
+            deduced,
+        })?)
+    }
+
+    fn constraint(&mut self, constraint: &Constraint) -> Result<Proposition, LowerError> {
+        let Constraint { left, is, right } = constraint;
+        if *is == Comparison::Equal {
+            let this = self.side(left)?;
+            let is = self.side(right)?;
+            return Ok(constraint::Constraint::Equality(Equality::between(this, is)).into());
+        }
+        let of = self.operand(left, Place::Compared)?;
+        let with = self.operand(right, Place::Compared)?;
+        use constraint::{AtLeast, AtMost, GreaterThan, LessThan, StartsWith};
+        Ok(match is {
+            Comparison::Equal | Comparison::Less => {
+                constraint::Constraint::LessThan(LessThan::new(of, with))
+            }
+            Comparison::LessOrEqual => constraint::Constraint::AtMost(AtMost::new(of, with)),
+            Comparison::Greater => constraint::Constraint::GreaterThan(GreaterThan::new(of, with)),
+            Comparison::GreaterOrEqual => constraint::Constraint::AtLeast(AtLeast::new(of, with)),
+            Comparison::StartsWith => match with.narrow::<String>() {
+                Ok(prefix) if !prefix.is_blank() => {
+                    constraint::Constraint::StartsWith(StartsWith::new(of, prefix))
+                }
+                _ => return misplaced(Place::Prefix, right),
+            },
+        }
+        .into())
+    }
+
+    fn formula(&mut self, formula: &Formula) -> Result<Proposition, LowerError> {
+        if formula.name == "coalesce" {
+            return self.coalesce(formula);
+        }
+        let name = formula.name.as_str();
+        let Some((_, schema)) = FormulaQuery::registered()
+            .into_iter()
+            .find(|(known, _)| *known == name)
+        else {
+            return Err(LowerError::UnknownFormula(name.into()));
+        };
+        let known = || schema.iter().map(|(cell, _)| cell.as_str());
+        let inputs: Vec<&str> = schema
+            .iter()
+            .filter(|(cell, field)| *cell != OUTPUT && field.requirement().is_required())
+            .map(|(cell, _)| cell.as_str())
+            .collect();
+        let gives = |cell: &str| schema.contains(cell);
+        let mut cells: Vec<(String, &Shape)> = Vec::new();
+        // One input stands bare or under its cell. What `entity/from` is given
+        // is a record itself.
+        let named = |input: &Shape, one: &str| match input {
+            Shape::Record {
+                entries,
+                rest: None,
+            } => {
+                name != ENTITY_FROM
+                    && matches!(entries.as_slice(), [(Value::String(cell), _)] if cell == one)
+            }
+            _ => false,
+        };
+        match (&formula.input, inputs.as_slice()) {
+            (input, [one]) if !named(input, one) => cells.push((one.to_string(), input)),
+            (
+                Shape::Record {
+                    entries,
+                    rest: None,
+                },
+                _,
+            ) => {
+                for (key, held) in entries {
+                    cells.push((cell(key)?, held));
+                }
+            }
+            (input, several) => {
+                return Err(LowerError::MissingCell {
+                    formula: name.into(),
+                    cell: match input {
+                        Shape::Term(_) => several.iter().find(|cell| **cell != "of"),
+                        _ => several.first(),
+                    }
+                    .copied()
+                    .unwrap_or_default()
+                    .into(),
+                });
+            }
+        }
+        // A formula that gives several values gives them by their cells.
+        match &formula.output {
+            output if gives(OUTPUT) => cells.push((OUTPUT.into(), output)),
+            Shape::Record {
+                entries,
+                rest: None,
+            } => {
+                for (key, held) in entries {
+                    cells.push((cell(key)?, held));
+                }
+            }
+            _ => {
+                return Err(LowerError::MissingCell {
+                    formula: name.into(),
+                    cell: OUTPUT.into(),
+                });
+            }
+        }
+        if let Some((cell, _)) = cells.iter().find(|(cell, _)| !gives(cell)) {
+            return Err(LowerError::UnknownCell {
+                formula: name.into(),
+                cell: cell.clone(),
+                cells: known().collect::<Vec<_>>().join(", "),
+            });
+        }
+        if let Some(missing) = inputs
+            .iter()
+            .find(|input| !cells.iter().any(|(cell, _)| cell == *input))
+        {
+            return Err(LowerError::MissingCell {
+                formula: name.into(),
+                cell: missing.to_string(),
+            });
+        }
+        if ARITHMETIC.contains(&name) {
+            return self.arithmetic(name, cells);
+        }
+        let mut parameters = Parameters::new();
+        for (cell, held) in cells {
+            parameters.set(cell, self.side(held)?);
+        }
+        apply(name, parameters)
+    }
+
+    /// `cells` of the arithmetic `name`, each operand a term.
+    fn arithmetic(
+        &mut self,
+        name: &str,
+        cells: Vec<(String, &Shape)>,
+    ) -> Result<Proposition, LowerError> {
+        let mut parameters = Parameters::new();
+        for (cell, held) in cells {
+            let term = self.operand(held, Place::Number)?;
+            if let Shape::Term(Term::Variable { name: variable, .. }) = held {
+                if cell == OUTPUT {
+                    self.given.insert(variable.clone());
+                } else if name == QUOTIENT {
+                    self.divided.insert(variable.clone());
+                }
+            }
+            parameters.insert(cell, term);
+        }
+        if name == QUOTIENT {
+            parameters = self.quotient(parameters)?;
+        }
+        if !self.negated
+            && let Some(is) = parameters.get(OUTPUT).cloned()
+            && is.name().is_some()
+        {
+            let made = EngineTerm::<Any>::var(self.fresh());
+            self.holds(Equality::new(is, made.clone()));
+            parameters.insert(OUTPUT.into(), made);
+        }
+        apply(name, parameters)
+    }
+
+    /// The operands of a quotient, each read as a float, where the division is
+    /// one at all. A whole zero divides nothing, however it is written, and a
+    /// float zero gives an infinity.
+    ///
+    /// Where the quotient must hold, the engine's quotient of `1` by the
+    /// divisor stands beside it, which answers of every divisor but a whole
+    /// zero. In an `unless` nothing can stand beside it, so the quotient is
+    /// asked only where a zero could not matter: by a divisor that is written
+    /// out, or of a result that is, an infinity being none.
+    fn quotient(&mut self, mut parameters: Parameters) -> Result<Parameters, LowerError> {
+        let cell = |name: &str| {
+            parameters
+                .get(name)
+                .cloned()
+                .unwrap_or_else(EngineTerm::blank)
+        };
+        let (of, by, is) = (cell("of"), cell("by"), cell(OUTPUT));
+        let whole = |number: u128| EngineTerm::<Any>::Constant(Value::UnsignedInt(number));
+        let zero = by
+            .as_constant()
+            .is_some_and(|by| by.same_number(&Value::UnsignedInt(0)));
+        if self.negated {
+            if zero {
+                parameters.insert("of".into(), whole(1));
+                parameters.insert("by".into(), whole(0));
+                parameters.insert(OUTPUT.into(), EngineTerm::blank());
+                return Ok(parameters);
+            }
+            let finite = match is.as_constant() {
+                Some(Value::UnsignedInt(_) | Value::SignedInt(_)) => true,
+                Some(Value::Float(is)) => is.is_finite(),
+                _ => false,
+            };
+            if !by.is_constant() && !finite {
+                return Err(LowerError::QuotientInUnless);
+            }
+        } else {
+            let mut beside = Parameters::new();
+            beside.insert("of".into(), whole(1));
+            beside.insert("by".into(), if zero { whole(0) } else { by.clone() });
+            beside.insert(OUTPUT.into(), EngineTerm::var(self.fresh()));
+            let beside = apply(QUOTIENT, beside)?;
+            self.quotients.push(beside);
+        }
+        let of = self.as_float(of);
+        let by = self.as_float(by);
+        parameters.insert("of".into(), of);
+        parameters.insert("by".into(), by);
+        Ok(parameters)
+    }
+
+    /// `operand` through a variable of every type but the whole numbers, which
+    /// reads a number as a float and any other value as it is. It stands with
+    /// what must hold for a quotient that must not as well: it leaves out no
+    /// row.
+    fn as_float(&mut self, operand: EngineTerm<Any>) -> EngineTerm<Any> {
+        if operand.is_blank() {
+            return operand;
+        }
+        let whole = Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt));
+        let name = self.fresh();
+        let equal = Equality::new(
+            EngineTerm::typed_var(name.clone(), Kind::Primitive(Primitive::ANY.without(whole))),
+            operand,
+        );
+        self.quotients
+            .push(constraint::Constraint::Equality(equal).into());
+        EngineTerm::var(name)
+    }
+
+    /// `({:source ?0 :fallback ?1} coalesce ?2)`.
+    fn coalesce(&mut self, formula: &Formula) -> Result<Proposition, LowerError> {
+        let name = || formula.name.clone();
+        let Shape::Record {
+            entries,
+            rest: None,
+        } = &formula.input
+        else {
+            return Err(LowerError::MissingCell {
+                formula: name(),
+                cell: "source".into(),
+            });
+        };
+        let (mut source, mut fallback) = (None, None);
+        for (key, held) in entries {
+            let cell = cell(key)?;
+            let place = match cell.as_str() {
+                "source" => &mut source,
+                "fallback" => &mut fallback,
+                _ => {
+                    return Err(LowerError::UnknownCell {
+                        formula: name(),
+                        cell,
+                        cells: "source, fallback".into(),
+                    });
+                }
+            };
+            *place = Some(self.operand(held, Place::Coalesced)?);
+        }
+        let given = |cell: &str, held: Option<EngineTerm<Any>>| {
+            held.ok_or_else(|| LowerError::MissingCell {
+                formula: name(),
+                cell: cell.into(),
+            })
+        };
+        let source = given("source", source)?;
+        let fallback = given("fallback", fallback)?;
+        let is = self.operand(&formula.output, Place::Coalesced)?;
+        Ok(constraint::Constraint::Coalesce(Coalesce::new(source, fallback, is)).into())
+    }
+
+    /// `equality`, among what must hold.
+    fn holds(&mut self, equality: Equality) {
+        self.when
+            .push(constraint::Constraint::Equality(equality).into());
+    }
+
+    /// `shape` where the engine takes one: a term, or a record, a tuple or a
+    /// list. In an `unless` a record takes one that holds more, as a read does.
+    fn side(&mut self, shape: &Shape) -> Result<Pattern, LowerError> {
+        match shape {
+            Shape::Term(term) => self.term(term).map(Pattern::from),
+            Shape::Optional(_) => misplaced(Place::Optional, shape),
+            shape => pattern(shape, self.negated).map(settled),
+        }
+    }
+
+    /// `shape` where the engine takes a term alone.
+    fn operand(&mut self, shape: &Shape, place: Place) -> Result<EngineTerm<Any>, LowerError> {
+        match shape {
+            Shape::Term(term) => self.term(term),
+            other => misplaced(place, other),
+        }
+    }
+
+    /// `term` where the engine reads no type of it: a type it says is a premise
+    /// beside it.
+    fn term(&mut self, term: &Term) -> Result<EngineTerm<Any>, LowerError> {
+        let (term, kind) = match term {
+            Term::Constant(value) => return Ok(EngineTerm::Constant(value.clone())),
+            Term::Blank { kind: None } => return Ok(EngineTerm::blank()),
+            Term::Variable { name, kind } => (EngineTerm::<Any>::var(named(name)), kind),
+            Term::Blank { kind } => (EngineTerm::var(self.fresh()), kind),
+        };
+        if let Some(kind) = kind {
+            if self.negated {
+                return Err(LowerError::TypedInUnless {
+                    kind: word::kind_name(*kind).unwrap_or("type"),
+                });
+            }
+            self.when.push(typed(term.clone(), *kind));
+        }
+        Ok(term)
+    }
+
+    fn write(&mut self, write: &Write, verb: Verb) -> Result<write::Write, LowerError> {
+        let mut names = BTreeSet::new();
+        write.name(&mut names);
+        if let Some(name) = names.difference(&self.bound).next() {
+            return Err(LowerError::UnboundInWrite(name.clone()));
+        }
+        let of = match entity(&write.of)? {
+            // Of no type, as the engine spells the entity of a write.
+            EngineTerm::Variable {
+                name: Some(name), ..
+            } => EngineTerm::<Any>::var(name),
+            EngineTerm::Variable { name: None, .. } => {
+                return misplaced(Place::Written, &write.of);
+            }
+            constant => EngineTerm::from(constant),
+        };
+        let layer = match (&write.layer, verb) {
+            (Layer::Unsaid, Verb::Conclude) => None,
+            (Layer::Named(layer), Verb::Assert | Verb::Retract) => {
+                if verb == Verb::Retract && layer.as_str().starts_with(CHANNEL) {
+                    return Err(LowerError::RetractsCommand);
+                }
+                Some(EngineTerm::<Entity>::from(layer.clone()))
+            }
+            (Layer::Variable(name), Verb::Assert | Verb::Retract) => {
+                Some(EngineTerm::var(named(name)))
+            }
+            (layer, _) => return misplaced(Place::Layer, layer),
+        };
+        let cardinality = match write.pick {
+            Pick::One => Cardinality::One,
+            Pick::Many => Cardinality::Many,
+            pick => return misplaced(Place::Pick, pick),
+        };
+        let (the, key) = match &write.the {
+            The::Relation(relation) => (Attribute::Relation(related(relation)?), None),
+            The::Entry {
+                domain,
+                name,
+                position,
+            } => (
+                Attribute::collection(domain.clone(), keyed(*position)),
+                Some(entry_key(name, *position)?),
+            ),
+        };
+        let (value, optional) = match &write.is {
+            Written::Each(Shape::Optional(inner)) => match &**inner {
+                Shape::Term(Term::Variable { .. } | Term::Constant(_)) => (&**inner, true),
+                other => return misplaced(Place::Optional, other),
+            },
+            Written::Each(shape) => (shape, false),
+            Written::Fold(_) if verb != Verb::Conclude => {
+                return Err(LowerError::FoldInInduction);
+            }
+            Written::Fold(fold) => {
+                return self.folded(fold, the, key, cardinality, of);
+            }
+        };
+        let (is, kind) = match value {
+            Shape::Term(Term::Blank { kind: None }) if verb == Verb::Retract => {
+                (EngineTerm::<Any>::blank().into(), None)
+            }
+            Shape::Term(term) => match term {
+                Term::Variable { name, kind } => {
+                    (Pattern::from(EngineTerm::<Any>::var(named(name))), *kind)
+                }
+                Term::Constant(value) => (value.clone().into(), carried(value)),
+                blank => return misplaced(Place::Written, blank),
+            },
+            shape => {
+                let pattern = pattern(shape, false)?;
+                if pattern.has_blank() {
+                    return misplaced(Place::Written, shape);
+                }
+                (pattern, None)
+            }
+        };
+        let mut attribute = AttributeDescriptor::over(the, "", cardinality, kind);
+        if let Some(layer) = layer {
+            attribute = attribute.in_layer(layer);
+        }
+        let mut lowered = write::Write::new(attribute, of, is);
+        lowered.key = key;
+        lowered.optional = optional;
+        Ok(lowered)
+    }
+
+    /// A write of `fold`. What `distinct` gathers is every value of the
+    /// relation, so that write stands beside others however it is picked.
+    fn folded(
+        &mut self,
+        fold: &Fold,
+        the: Attribute,
+        key: Option<EngineTerm<Any>>,
+        cardinality: Cardinality,
+        of: EngineTerm<Any>,
+    ) -> Result<write::Write, LowerError> {
+        let Term::Variable { .. } = &fold.of else {
+            return misplaced(Place::Folded, &fold.of);
+        };
+        let is = self.term(&fold.of)?;
+        let by = match &fold.by {
+            None => None,
+            Some(by @ Term::Variable { .. }) => Some(self.term(by)?),
+            Some(other) => return misplaced(Place::Folded, other),
+        };
+        let cardinality = match fold.with {
+            Aggregator::Distinct => Cardinality::Many,
+            _ => cardinality,
+        };
+        let attribute = AttributeDescriptor::over(the, "", cardinality, None);
+        let mut lowered = write::Write::new(attribute, of, is).folded(write::Fold {
+            apply: fold.with,
+            by,
+        });
+        lowered.key = key;
+        Ok(lowered)
+    }
+}
+
+/// The name the engine knows the definition's variable `name` by: none the
+/// engine makes itself starts so.
+fn named(name: &str) -> String {
+    format!("?{name}")
+}
+
+fn typed(of: EngineTerm<Any>, kind: ValueType) -> Proposition {
+    constraint::Constraint::TypeOf(constraint::TypeOf::new(of, Kind::from(kind))).into()
+}
+
+fn apply(name: &str, parameters: Parameters) -> Result<Proposition, LowerError> {
+    let shapes: Vec<(String, Pattern)> = parameters
+        .shapes()
+        .map(|(cell, pattern)| (cell.clone(), pattern.clone()))
+        .collect();
+    let formula = FormulaQuery::named(name, parameters.plain())
+        .ok_or_else(|| LowerError::UnknownFormula(name.into()))??;
+    Ok(Shaped::formula(formula, shapes)?)
+}
+
+/// The cell `key` names.
+fn cell(key: &Value) -> Result<String, LowerError> {
+    match key {
+        Value::String(name) => Ok(name.clone()),
+        other => misplaced(Place::Key, other),
+    }
+}
+
+/// `relation` as the engine reads and writes it.
+fn related(relation: &Relation) -> Result<attribute::Relation, LowerError> {
+    attribute::Relation::validate(relation.as_str()).map_err(|error| LowerError::Relation {
+        relation: relation.to_string(),
+        reason: error.to_string(),
+    })?;
+    Ok(relation.clone().into())
+}
+
+fn keyed(position: bool) -> Keyed {
+    match position {
+        true => Keyed::Sequence,
+        false => Keyed::Dictionary,
+    }
+}
+
+/// The key of one entry.
+fn entry_key(name: &Term, position: bool) -> Result<EngineTerm<Any>, LowerError> {
+    match name {
+        Term::Variable { name, kind: None } => Ok(EngineTerm::var(named(name))),
+        Term::Constant(key @ Value::String(text))
+            if !position || Position::try_from(text.as_str()).is_ok() =>
+        {
+            Ok(EngineTerm::Constant(key.clone()))
+        }
+        other => misplaced(Place::Key, other),
+    }
+}
+
+/// The entity of a fact, which is of the type an entity is said to be.
+fn entity(term: &Term) -> Result<EngineTerm<Entity>, LowerError> {
+    match term {
+        Term::Variable {
+            name,
+            kind: None | Some(ValueType::Entity),
+        } => Ok(EngineTerm::var(named(name))),
+        Term::Blank {
+            kind: None | Some(ValueType::Entity),
+        } => Ok(EngineTerm::blank()),
+        Term::Constant(Value::Entity(entity)) => Ok(entity.clone().into()),
+        other => misplaced(Place::Entity, other),
+    }
+}
+
+/// The type a constant written says its relation is of.
+fn carried(value: &Value) -> Option<ValueType> {
+    match value {
+        Value::String(_)
+        | Value::Boolean(_)
+        | Value::Entity(_)
+        | Value::UnsignedInt(_)
+        | Value::SignedInt(_)
+        | Value::Float(_) => Some(ValueType::from(value)),
+        _ => None,
+    }
+}
+
+/// `pattern`, a value where it holds no variable.
+fn settled(pattern: Pattern) -> Pattern {
+    match pattern {
+        Pattern::Term(_) => pattern,
+        pattern => match pattern.as_value() {
+            Some(value) => value.into(),
+            None => pattern,
+        },
+    }
+}
+
+/// `shape` as the engine takes a value apart by it or makes one of it. Where
+/// `open`, a record that says no rest takes one that holds more.
+fn pattern(shape: &Shape, open: bool) -> Result<Pattern, LowerError> {
+    let sequence = |items: &Items, make: fn(Vec<Pattern>) -> ListPattern| {
+        let first = items
+            .first
+            .iter()
+            .map(|item| pattern(item, open))
+            .collect::<Result<Vec<_>, _>>()?;
+        let list = make(first);
+        Ok::<Pattern, LowerError>(
+            match &items.rest {
+                Some(run) => list.with_run(rest(run)?),
+                None => list,
+            }
+            .into(),
+        )
+    };
+    Ok(match shape {
+        Shape::Term(term) => leaf(term).into(),
+        Shape::Record { entries, rest: run } => {
+            let map = MapPattern::new(
+                entries
+                    .iter()
+                    .map(|(key, held)| Ok((key.clone(), pattern(held, open)?)))
+                    .collect::<Result<Vec<_>, LowerError>>()?,
+            )?;
+            match run {
+                Some(run) => map.with_rest(rest(run)?),
+                None if open => map.with_rest(EngineTerm::blank()),
+                None => map,
+            }
+            .into()
+        }
+        Shape::Tuple(items) => sequence(items, ListPattern::tuple)?,
+        Shape::List(items) => sequence(items, ListPattern::new)?,
+        Shape::Optional(inner) => match &**inner {
+            Shape::Term(Term::Variable { name, kind }) => EngineTerm::typed_var(
+                named(name),
+                match kind {
+                    Some(kind) => Kind::from(*kind).optional(),
+                    None => Kind::Primitive(Primitive::ANY),
+                },
+            )
+            .into(),
+            other => return misplaced(Place::Optional, other),
+        },
+    })
+}
+
+/// `term` where the engine reads the type it says.
+fn leaf(term: &Term) -> EngineTerm<Any> {
+    match term {
+        Term::Constant(value) => EngineTerm::Constant(value.clone()),
+        Term::Variable { name, kind: None } => EngineTerm::var(named(name)),
+        Term::Variable {
+            name,
+            kind: Some(kind),
+        } => EngineTerm::typed_var(named(name), Kind::from(*kind)),
+        Term::Blank { kind: None } => EngineTerm::blank(),
+        Term::Blank { kind: Some(kind) } => EngineTerm::blank().with_kind(Kind::from(*kind)),
+    }
+}
+
+/// What takes the parts not named.
+fn rest(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
+    match term {
+        Term::Variable { kind: None, .. } | Term::Blank { kind: None } => Ok(leaf(term)),
+        other => misplaced(Place::Rest, other),
+    }
+}
+
+impl Premise {
+    /// Adds the names of its variables to `into`.
+    fn name(&self, into: &mut BTreeSet<String>) {
+        match self {
+            Premise::Fact(fact) => {
+                fact.layer.name(into);
+                fact.the.name(into);
+                fact.of.name(into);
+                fact.is.name(into);
+                if let Some(deduced) = &fact.deduced {
+                    deduced.name(into);
+                }
+            }
+            Premise::Formula(formula) => {
+                formula.input.name(into);
+                formula.output.name(into);
+            }
+            Premise::Constraint(constraint) => {
+                constraint.left.name(into);
+                constraint.right.name(into);
+            }
+            Premise::Typed(term) => term.name(into),
+        }
+    }
+}
+
+impl Write {
+    fn name(&self, into: &mut BTreeSet<String>) {
+        self.layer.name(into);
+        self.the.name(into);
+        self.of.name(into);
+        match &self.is {
+            Written::Each(shape) => shape.name(into),
+            Written::Fold(fold) => {
+                fold.of.name(into);
+                if let Some(by) = &fold.by {
+                    by.name(into);
+                }
+            }
+        }
+    }
+}
+
+impl Layer {
+    fn name(&self, into: &mut BTreeSet<String>) {
+        if let Layer::Variable(name) = self {
+            into.insert(name.clone());
+        }
+    }
+}
+
+impl The {
+    fn name(&self, into: &mut BTreeSet<String>) {
+        if let The::Entry { name, .. } = self {
+            name.name(into);
+        }
+    }
+}
+
+impl Term {
+    fn name(&self, into: &mut BTreeSet<String>) {
+        if let Term::Variable { name, .. } = self {
+            into.insert(name.clone());
+        }
+    }
+}
+
+impl Shape {
+    fn name(&self, into: &mut BTreeSet<String>) {
+        match self {
+            Shape::Term(term) => term.name(into),
+            Shape::Record { entries, rest } => {
+                entries.iter().for_each(|(_, held)| held.name(into));
+                rest.iter().for_each(|rest| rest.name(into));
+            }
+            Shape::Tuple(items) | Shape::List(items) => {
+                items.first.iter().for_each(|held| held.name(into));
+                items.rest.iter().for_each(|rest| rest.name(into));
+            }
+            Shape::Optional(inner) => inner.name(into),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

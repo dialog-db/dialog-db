@@ -4,7 +4,7 @@ use crate::corpus::Composite;
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
-fn value(text: &str) -> Value {
+pub(super) fn value(text: &str) -> Value {
     let mut rest = text;
     let value = parse(&mut rest);
     assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");
@@ -596,7 +596,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
 }
 
 /// Every value in `value`, itself first.
-fn collect(value: &Value, into: &mut Vec<Value>) {
+pub(super) fn collect(value: &Value, into: &mut Vec<Value>) {
     into.push(value.clone());
     if let Value::Composite(composite) = value {
         if composite.is_map() {
@@ -612,7 +612,7 @@ fn collect(value: &Value, into: &mut Vec<Value>) {
 
 /// `value` with `part` in the place [`collect`] gives as the `at`th. `None`
 /// where no composite holds it there.
-fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
+pub(super) fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
     if *at == 0 {
         *at = usize::MAX;
         return Some(part.clone());

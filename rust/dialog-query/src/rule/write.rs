@@ -1450,7 +1450,7 @@ impl<'a> Borrowed<'a> {
 }
 
 /// The premises of a stored body: `when` asserted, `unless` negated.
-fn premises(when: Vec<Proposition>, unless: Vec<Proposition>) -> Vec<Premise> {
+pub(crate) fn premises(when: Vec<Proposition>, unless: Vec<Proposition>) -> Vec<Premise> {
     when.into_iter()
         .map(Proposition::conformed)
         .map(Premise::Assert)
