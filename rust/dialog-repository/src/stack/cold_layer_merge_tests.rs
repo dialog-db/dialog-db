@@ -31,11 +31,11 @@ use dialog_storage::resource::Resource as _;
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Interposing, Under, connect};
 use crate::stack::durable::context_of;
 use crate::{
-    Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, Repository,
-    RepositoryExt as _, SiteAddress, Stack, erased, integrate,
+    Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
+    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, erased, integrate,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -397,7 +397,6 @@ async fn it_waits_no_longer_where_the_sides_wrote_apart() -> Result<()> {
             .all(|(_, _, whole, differing)| differing.0 <= whole.0 && differing.1 <= whole.1),
         "notes, written, whole and differing (blocks, trips): {took:?}"
     );
-    eprintln!("APART {took:?}");
     Ok(())
 }
 
@@ -444,5 +443,91 @@ async fn it_fetches_nothing_more_where_one_side_holds_much_more() -> Result<()> 
         }
     }
     assert!(dearer.is_empty(), "{dearer:?}");
+    Ok(())
+}
+
+/// Another replica publishes while this one syncs, wherever in the sync it
+/// does so: the sync brings what it published, or fails with
+/// [`PushError::NonFastForward`] and leaves the remote at what the other
+/// published. The next sync lands, and neither write is lost. The push asks
+/// nobody where the remote stands, since the pull just did, so it is the
+/// remote that refuses it.
+#[dialog_common::test]
+async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
+    let (mut refused, mut landed) = (0, 0);
+    for at in (1..).step_by(4) {
+        let seed = Seed::new(1578);
+        let _entropy: entropy::Seeded = seed.entropy();
+        let served = Served::new(&seed).await?;
+        let (upstream, operator) = (served.branch("main").await?, &served.operator);
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        upstream.refresh(operator).await?;
+        write(&upstream, many(0..60), operator).await?;
+
+        let (session, peer) = test_session_with_peer().await;
+        let branch = served.joined(&session, &peer).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&session)
+            .await?;
+        let stack = branch.stack().perform(&session).await?;
+        stack
+            .transaction()
+            .integrate(noted(["ours".into()]))
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        write(&upstream, noted(["theirs".into()]), operator).await?;
+
+        let env = Interposing::new(session.clone());
+        let (racing, writer) = (upstream.clone(), operator.clone());
+        env.under(Under::NodeRead, at, move |_| {
+            Box::pin(async move {
+                write(&racing, noted(["racing".into()]), &writer)
+                    .await
+                    .expect("the other replica publishes");
+            })
+        });
+        let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
+        if !env.fired() {
+            break;
+        }
+        match synced {
+            Ok(()) => landed += 1,
+            Err(SyncError::Push(PushError::NonFastForward { .. })) => {
+                refused += 1;
+                let tracked = served
+                    .remote
+                    .branch("main")
+                    .open()
+                    .perform(operator)
+                    .await?;
+                tracked.fetch().perform(operator).await?;
+                assert_eq!(
+                    tracked.revision(),
+                    upstream.revision(),
+                    "read {at}: the remote stands where the other replica left it"
+                );
+            }
+            Err(error) => panic!("read {at}: {error:?}"),
+        }
+        stack
+            .sync(Download::MinimalRanges)
+            .perform(&session)
+            .await?;
+        let env = Counting::new(session);
+        assert_eq!(read(&stack, &env).await?, 63, "read {at}: every note");
+    }
+    assert!(
+        refused > 0 && landed > 0,
+        "the write lands before the pull asks and after: {refused} refused, {landed} landed"
+    );
     Ok(())
 }

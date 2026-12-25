@@ -60,9 +60,9 @@ const LOAD_CONCURRENCY: usize = 64;
 /// itself are as many as its fan-out.
 const COVERED_READS: usize = 4;
 
-/// How many leaves a tree may have to be read whole beside those that differ
-/// (see [`SparseTree::in_one_sweep`]).
-const WHOLE_READS: usize = 32;
+/// How many leaves a tree may have to be read whole beside those that differ,
+/// however few those are (see [`SparseTree::in_one_sweep`]).
+const WHOLE_READS: usize = 16;
 
 /// How many entries the nodes under a root hold on average, at most, where
 /// they are taken for leaves (see [`SparseTree::in_one_sweep`]).
@@ -784,24 +784,26 @@ where
     }
 
     /// The nodes of this side, where they are leaves and so few that one
-    /// sweep reads them all; none otherwise. For the pass that finds the root
-    /// open and nothing pruned yet.
+    /// sweep can read them all; none otherwise. For the pass that finds the
+    /// root open and nothing pruned yet.
     ///
     /// A caller that applies what a comparison finds may need a leaf the
     /// comparison never reads, and learn which only from what it finds: a
     /// fact that replaces another has the replaced one removed from the leaf
     /// that files it by its value. That is a round trip after the sweep, and
-    /// a caller that reads all of a small tree does not wait for it. So those
-    /// nodes are read beside the ones that differ.
+    /// a caller that reads all of a small tree does not wait for it. So the
+    /// sweep reads these nodes beside the ones that differ where they are
+    /// [`WHOLE_READS`] at most, or where at least half of them differ: it
+    /// never reads more than that many, or twice what the comparison needs.
     ///
     /// Whether they are leaves is a guess from the sizes links carry. Wrong,
-    /// it costs that round trip, or the read of [`WHOLE_READS`] nodes.
+    /// it costs that round trip, or those reads.
     fn in_one_sweep(&self) -> Vec<Blake3Hash> {
         let links: Vec<&Link> = self.nodes.iter().filter_map(|node| node.unread()).collect();
         let size = links.iter().fold(0u64, |size, link| {
             size.saturating_add(link.scale.estimate())
         });
-        if links.len() > WHOLE_READS || size > links.len() as u64 * LEAF_ENTRIES {
+        if links.len() > LOAD_CONCURRENCY || size > links.len() as u64 * LEAF_ENTRIES {
             return Vec::new();
         }
         links.iter().map(|link| link.node.clone()).collect()
@@ -2778,8 +2780,13 @@ where
                     }
                 }
                 if !pending.is_empty() {
-                    // What these reads find is left in the environment.
-                    let beside = beside.as_mut().map(core::mem::take).unwrap_or_default();
+                    // What the reads beside them find is left in the
+                    // environment.
+                    let mut beside = beside.as_mut().map(core::mem::take).unwrap_or_default();
+                    let differing = pending.iter().filter(|(is_target, ..)| *is_target).count();
+                    if beside.len() > WHOLE_READS && beside.len() > differing * 2 {
+                        beside.clear();
+                    }
                     for hash in &beside {
                         if attempted_target.insert(hash.clone()) {
                             let (env, reading) = (target_storage, target_reading);

@@ -14,7 +14,7 @@ use crate::stack::durable::merge;
 
 use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
-    StackEnv,
+    StackEnv, Upstream,
 };
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
@@ -262,7 +262,21 @@ impl SyncStack<'_> {
             Box::pin(stack.pointing(merged).perform(env)).await?;
         }
         if !primary.pushes().is_empty() {
-            Box::pin(primary.push().having_served(served.as_ref()).perform(env)).await?;
+            let push = primary.push().having_served(served.as_ref());
+            // The pull asked where each upstream it pulls from stands, so
+            // the push does not ask those again. One that moved meanwhile
+            // refuses the head, as it does whenever one moves after it was
+            // asked.
+            let pulls = primary.pulls();
+            let known = |upstream: &Upstream| {
+                let pulled = pulls.iter().any(|from| from.target() == upstream.target());
+                served.is_some() && pulled
+            };
+            let push = match primary.pushes().iter().all(known) {
+                true => push.assuming_upstream(),
+                false => push,
+            };
+            Box::pin(push.perform(env)).await?;
         }
         if stack.unrecorded() {
             Box::pin(stack.invocation().perform(env)).await?;
