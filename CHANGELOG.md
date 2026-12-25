@@ -30,7 +30,7 @@ hold, and compares the rows of the things a change moved.
 What this changes for you:
 
 - One more fact, or one fewer, under a recursion of 10,000 rows is taken in
-  within about 1.5 ms where it took between 20 ms and 2.2 s. The time follows
+  within about 1.5 ms where it took between 29 ms and 2.2 s. The time follows
   what the change moves and not what is held. The first poll takes as long as
   before.
 - Such a subscription keeps more in memory for as long as it lives: at 10,000
