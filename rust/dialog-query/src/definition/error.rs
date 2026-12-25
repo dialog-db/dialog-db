@@ -152,6 +152,7 @@ fn show(value: &Value, text: &mut String) {
             Value::Boolean(held) => held.to_string(),
             Value::UnsignedInt(held) => held.to_string(),
             Value::SignedInt(held) => held.to_string(),
+            Value::Float(held) => format!("{held:?}"),
             other => format!("{other:?}"),
         };
         text.push_str(&word);
