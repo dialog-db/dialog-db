@@ -32,7 +32,7 @@ use super::resolve::resolve;
 use super::upstream::Target;
 use crate::RemoteFallback;
 use crate::ResolveEnv;
-use crate::repository::archive::{erased, fill_import};
+use crate::repository::archive::{Served, erased, fill_import};
 use crate::repository::remote::Step;
 use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
 use crate::{
@@ -53,6 +53,8 @@ pub struct Push<'a> {
     /// Whether the push carries the trees its head newly points durable
     /// layers at. Always, outside a test of a peer that does not.
     carrying: bool,
+    /// What remotes served the operation this push is part of.
+    served: Option<&'a Served>,
 }
 
 impl<'a> Push<'a> {
@@ -62,7 +64,17 @@ impl<'a> Push<'a> {
             to: None,
             confirm_upstream: true,
             carrying: true,
+            served: None,
         }
+    }
+
+    /// Push as the end of an operation that noted in `served` the blocks
+    /// remotes served it. A remote that served the root of a tree holds the
+    /// tree, by the closure property [`perform`](Self::perform) states, so
+    /// it is not asked again whether it does.
+    pub(crate) fn having_served(mut self, served: Option<&'a Served>) -> Self {
+        self.served = served;
+        self
     }
 
     /// Push the head without the trees it points durable layers at, as a
@@ -184,6 +196,7 @@ impl Push<'_> {
         let branch = self.branch;
         let confirm = self.confirm_upstream;
         let carrying = self.carrying;
+        let served = self.served;
         resolve(branch, env).await?;
 
         // Push to the given target -- the tracked entry for it, or, for
@@ -204,7 +217,10 @@ impl Push<'_> {
                 let target = upstream.target();
                 (
                     target,
-                    Box::pin(push_upstream(branch, upstream, confirm, carrying, env)).await,
+                    Box::pin(push_upstream(
+                        branch, upstream, confirm, carrying, served, env,
+                    ))
+                    .await,
                 )
             }))
             .await;
@@ -240,7 +256,10 @@ impl Push<'_> {
                 let tree = branch.tracked().tree(&target.target());
                 target.with_tree(tree)
             });
-        Box::pin(push_upstream(branch, upstream, confirm, carrying, env)).await
+        Box::pin(push_upstream(
+            branch, upstream, confirm, carrying, served, env,
+        ))
+        .await
     }
 }
 
@@ -411,6 +430,7 @@ async fn push_upstream<Env>(
     upstream_state: Upstream,
     confirm_upstream: bool,
     carrying: bool,
+    served: Option<&Served>,
     env: &Env,
 ) -> Result<Option<Revision>, PushError>
 where
@@ -577,7 +597,10 @@ where
                 }
 
                 if !landed {
-                    let target_may_have = upstream.revision().is_some();
+                    let known = Known {
+                        any: upstream.revision().is_some(),
+                        served,
+                    };
                     // The head's tree lands with every tree it newly
                     // points a durable layer at, before the head: the
                     // head names them, so a replica that pulls it finds
@@ -587,7 +610,7 @@ where
                         remote,
                         base.as_ref(),
                         &revision.tree,
-                        target_may_have,
+                        known,
                         carrying,
                         env,
                     ))
@@ -775,9 +798,8 @@ where
 /// remote holds whole, does not: blob bytes and spilled values first,
 /// then the subtrees this replica holds by reference, then its own
 /// novelty, children before parents, so every prefix of the upload
-/// leaves the remote closure-complete. `target_may_have` says whether
-/// the remote holds anything of the repository at all; with nothing,
-/// every probe would miss, and none is made.
+/// leaves the remote closure-complete. `known` is what is known
+/// of what the remote holds, which it is not asked again.
 ///
 /// `pointing` says the tree is a branch's own, whose pointer claims name
 /// the trees of durable layers. Each tree a claim `tree` adds over `base`
@@ -787,7 +809,9 @@ where
 /// without the blocks the trees it points at need, whether the push is
 /// a stack's or a plain one of its primary. The claims are found in the walk of the difference the
 /// upload makes anyway, so a push that adds none reads nothing and asks
-/// the remote nothing for them. A claim `base` holds already names a
+/// the remote nothing for them. A remote that served the root of a
+/// replaced claim's tree, as `known` says, holds the tree and is not
+/// asked. A claim `base` holds already names a
 /// tree the push that published `base` carried, or that a peer
 /// published without its tree, and is left as it is.
 ///
@@ -800,7 +824,7 @@ async fn upload_tree<Env>(
     remote: &ConnectedReplica,
     base: Option<&TreeReference>,
     tree: &TreeReference,
-    target_may_have: bool,
+    known: Known<'_>,
     pointing: bool,
     env: &Env,
 ) -> Result<(), PushError>
@@ -991,19 +1015,22 @@ where
             // a claim with a plain push and no tree, and one relayed a
             // claim to a second remote without the tree no store held.
             // A remote holds a block only with every block under it, so
-            // one probe of the root settles it.
+            // one probe of the root settles it, and so does the root
+            // having come from the remote since the sync this push ends
+            // began.
             let mut against = None;
             for (_, candidate) in held.iter().filter(|(of, _)| of == layer) {
-                let known = upstream
+                let asked = upstream
                     .iter()
                     .find(|(tree, _)| tree == candidate)
                     .map(|(_, holds)| *holds);
-                let holds = match known {
+                let holds = match asked {
                     Some(holds) => holds,
                     None => {
-                        let holds = target_may_have
-                            && remote_has_block(&NodeHash::from(*candidate.hash()), remote, env)
-                                .await?;
+                        let root = NodeHash::from(*candidate.hash());
+                        let holds = known.any
+                            && (known.served(remote, &root)
+                                || remote_has_block(&root, remote, env).await?);
                         upstream.push((candidate.clone(), holds));
                         holds
                     }
@@ -1014,13 +1041,7 @@ where
                 }
             }
             let carried = Box::pin(upload_tree(
-                branch,
-                remote,
-                against,
-                pointed,
-                target_may_have,
-                false,
-                env,
+                branch, remote, against, pointed, known, false, env,
             ))
             .await;
             match carried {
@@ -1061,7 +1082,7 @@ where
                 branch,
                 remote,
                 &sources,
-                target_may_have,
+                known.any,
                 &mut visited,
                 env,
             )
@@ -1602,6 +1623,29 @@ where
         });
     };
     upload_spill(&digest, &bytes, target, env).await
+}
+
+/// What a push knows of what its remote holds without asking it.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    /// Whether it holds anything of the repository at all; with nothing,
+    /// every probe would miss, and none is made.
+    any: bool,
+    /// What remotes served the operation the push is part of.
+    served: Option<&'a Served>,
+}
+
+impl Known<'_> {
+    /// Whether `remote` served `block`, at any of the addresses the peer
+    /// holding it is reached at.
+    fn served(&self, remote: &ConnectedReplica, block: &NodeHash) -> bool {
+        self.served.is_some_and(|served| {
+            remote
+                .addresses()
+                .iter()
+                .any(|address| served.by(address, &remote.did(), block))
+        })
+    }
 }
 
 /// One request answering "does `remote` hold this block": a forked
