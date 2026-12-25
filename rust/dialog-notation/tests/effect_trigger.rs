@@ -25,7 +25,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as AttributeRelation;
 use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeQuery, InductiveRule, Term};
-use dialog_repository::{CommitError, Download};
+use dialog_repository::{Branch, CommitError, Download};
 
 #[path = "support/session.rs"]
 mod session;
@@ -1151,7 +1151,8 @@ macro_rules! on_both_providers {
 /// two are merged, by a select through the stack as by the body of an effect
 /// (#1445). [`Branch::pull`](dialog_repository::Branch::pull) merges no layer
 /// and `Stack::set_aside` names the one that waits;
-/// [`Stack::sync`](dialog_repository::Stack::sync) merges it.
+/// [`Stack::sync`](dialog_repository::Stack::sync) merges it, and so does a
+/// commit that writes into it, but not one that writes elsewhere.
 async fn reads_the_newer_side_until_they_merge<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
@@ -1161,7 +1162,9 @@ where
 {
     let derived = "(claim (:o/any* text) :app.o/any)\n(deduce (?t :o/any* ?v) (?t :c/done ?v))";
     for head in ["(?x :c/done ?k :in _)", "(?x :o/any* ?k :in _)"] {
-        // Either replica's side of the layer the newer.
+        // Either replica's side of the layer the newer. The side with more
+        // commits is, by far enough: with about as many on each, the hash of
+        // the versions decides, which differs from run to run.
         for (ours, theirs) in [(1, 4), (4, 1)] {
             for merges in [false, true] {
                 let case = format!("{head}, {ours} here, {theirs} there, merges: {merges}");
@@ -1191,41 +1194,49 @@ where
                 }
                 two.branch.refresh(&operator).await?;
 
+                // What the layer shows, and that it waits for a merge or not.
+                let shows =
+                    async |branch: &Branch, read: bool, merged: bool, after: &str| -> Result<()> {
+                        let stack = branch.stack().perform(&operator).await?;
+                        let the = AttributeRelation::from("app.o/v".parse::<Relation>()?);
+                        let query = AttributeQuery::new(
+                            Term::from(the),
+                            Term::<Entity>::var("of"),
+                            Term::<Any>::var("is"),
+                            Term::<Vec<u8>>::blank(),
+                            None,
+                        );
+                        let reader = stack.query();
+                        let rows = reader.select(query).perform(&operator).try_vec().await?;
+                        assert_eq!(rows.len(), usize::from(read), "{case}, after {after}");
+                        let waits: Vec<String> = stack
+                            .set_aside()
+                            .iter()
+                            .map(|aside| aside.layer.to_string())
+                            .collect();
+                        let waiting: &[&str] = if merged { &[] } else { &["memory:a"] };
+                        assert_eq!(waits, waiting, "{case}, after {after}");
+                        Ok(())
+                    };
                 let read = merges || theirs > ours;
-                // A commit merges no layer either.
-                for commits in 0..2 {
-                    if commits == 1 {
-                        let note = text(None, "app.c/note", "x:8", "i")?;
-                        stacked(&operator, &two.branch, note).await?;
-                    }
-                    let stack = two.branch.stack().perform(&operator).await?;
-                    let the = AttributeRelation::from("app.o/v".parse::<Relation>()?);
-                    let query = AttributeQuery::new(
-                        Term::from(the),
-                        Term::<Entity>::var("of"),
-                        Term::<Any>::var("is"),
-                        Term::<Vec<u8>>::blank(),
-                        None,
-                    );
-                    let reader = stack.query();
-                    let rows = reader.select(query).perform(&operator).try_vec().await?;
-                    assert_eq!(rows.len(), usize::from(read), "{case}, {commits} commits");
-                    let waits: Vec<String> = stack
-                        .set_aside()
-                        .iter()
-                        .map(|aside| aside.layer.to_string())
-                        .collect();
-                    let waiting: &[&str] = if merges { &[] } else { &["memory:a"] };
-                    assert_eq!(waits, waiting, "{case}, {commits} commits");
-                }
+                shows(&two.branch, read, merges, "it").await?;
+                let elsewhere = text(None, "app.c/note", "x:8", "i")?;
+                stacked(&operator, &two.branch, elsewhere).await?;
+                shows(&two.branch, read, merges, "a commit into the primary").await?;
                 let done = text(None, "app.c/done", "x:1", "go")?;
                 stacked(&operator, &two.branch, done).await?;
-                let wrote: &[&str] = if read {
-                    &[r#"(x:1 :o/out* "theirs")"#]
-                } else {
-                    &[]
-                };
+                let theirs = [r#"(x:1 :o/out* "theirs")"#];
+                let wrote = if read { &theirs[..] } else { &[] };
                 assert_eq!(out(&mut two).await?, wrote, "{case}");
+
+                let into = text(Some("memory:a"), "app.c/note", "x:9", "i")?;
+                stacked(&operator, &two.branch, into).await?;
+                shows(&two.branch, true, true, "a commit into the layer").await?;
+                // The effect that missed the row does not fire again for it.
+                assert_eq!(out(&mut two).await?, wrote, "{case}, merged");
+                let done = text(None, "app.c/done", "x:1", "again")?;
+                stacked(&operator, &two.branch, done).await?;
+                assert_eq!(out(&mut two).await?, theirs, "{case}, triggered again");
             }
         }
     }

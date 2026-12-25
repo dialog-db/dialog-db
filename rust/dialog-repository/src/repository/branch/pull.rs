@@ -196,8 +196,8 @@ impl Branch {
     ///
     /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
     /// no layer, so one that both sides moved is read on its newer side alone
-    /// until a sync merges it, and [`Stack::set_aside`] says which layer waits
-    /// for that.
+    /// until a sync, or a write into the layer, merges it, and
+    /// [`Stack::set_aside`] says which layer waits for that.
     ///
     /// [`Stack::sync`]: crate::Stack::sync
     /// [`Stack::set_aside`]: crate::Stack::set_aside
