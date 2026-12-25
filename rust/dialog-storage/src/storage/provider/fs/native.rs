@@ -344,6 +344,48 @@ pub(super) async fn write_atomic(
     }
 }
 
+/// Write `contents` to `handle` unless a file is there: stage into a sibling
+/// temp file, then hard-link it into place, which fails where something is.
+pub(super) async fn create_atomic(
+    handle: &FileSystemHandle,
+    contents: &[u8],
+) -> Result<bool, FileSystemError> {
+    let io = |e: io::Error| FileSystemError::Io(e.to_string());
+    let path: PathBuf = handle.try_into()?;
+    // Nothing is staged where a file is there already: the contents may be
+    // a signing key.
+    if fs::try_exists(&path).await.map_err(io)? {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await.map_err(io)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", unique_suffix()));
+    fs::write(&tmp, contents).await.map_err(io)?;
+    let linked = fs::hard_link(&tmp, &path).await;
+    let _ = fs::remove_file(&tmp).await;
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // No hard links here.
+        Err(_) => create_locked(handle, contents).await,
+    }
+}
+
+/// [`create_atomic`] where there are no hard links: look and write while
+/// holding the file's lock.
+async fn create_locked(
+    handle: &FileSystemHandle,
+    contents: &[u8],
+) -> Result<bool, FileSystemError> {
+    let _guard = lock(handle).await?;
+    if read_optional(handle).await?.is_some() {
+        return Ok(false);
+    }
+    write_atomic(handle, contents).await?;
+    Ok(true)
+}
+
 /// A process-unique suffix for staging temp files.
 fn unique_suffix() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -916,6 +958,71 @@ mod tests {
             .collect::<anyhow::Result<Vec<_>>>()?;
         names.sort();
         Ok(names)
+    }
+
+    /// Of the threads that create one file at once, one writes it, whether
+    /// the file is linked into place or, where there are no hard links,
+    /// written under its lock. Nothing is left beside it.
+    #[dialog_common::test]
+    async fn it_lets_one_of_several_creates_write() -> anyhow::Result<()> {
+        const WRITERS: usize = 6;
+        for locked in [false, true] {
+            for round in 0..100 {
+                let dir = tempfile::tempdir()?;
+                let at = dir.path().join("at");
+                std::fs::create_dir(&at)?;
+                let handle = FileSystemHandle::try_from(at.clone())?.resolve("self")?;
+                let start = Barrier::new(WRITERS);
+                let wrote = std::thread::scope(|scope| {
+                    let writers: Vec<_> = (0..WRITERS)
+                        .map(|writer| {
+                            let (handle, start) = (&handle, &start);
+                            scope.spawn(move || -> anyhow::Result<bool> {
+                                let runtime = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()?;
+                                let contents = format!("writer {writer}");
+                                start.wait();
+                                Ok(runtime.block_on(async {
+                                    match locked {
+                                        false => create_atomic(handle, contents.as_bytes()).await,
+                                        true => create_locked(handle, contents.as_bytes()).await,
+                                    }
+                                })?)
+                            })
+                        })
+                        .collect();
+                    writers
+                        .into_iter()
+                        .map(|writer| writer.join().expect("a writer ends"))
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })?;
+                let first = wrote.iter().position(|wrote| *wrote);
+                assert_eq!(
+                    wrote.iter().filter(|wrote| **wrote).count(),
+                    1,
+                    "round {round}, locked {locked}: {wrote:?}"
+                );
+                let held = String::from_utf8(read(&handle).await?)?;
+                assert_eq!(Some(held), first.map(|writer| format!("writer {writer}")));
+                assert_eq!(names(&at)?, vec!["self".to_string()]);
+            }
+        }
+        Ok(())
+    }
+
+    /// A process that ends between staging a file and linking it leaves the
+    /// staged one, which nobody reads: the name is free for the next create.
+    #[dialog_common::test]
+    async fn it_creates_past_a_file_that_was_staged_and_never_linked() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let handle = FileSystemHandle::try_from(dir.path().to_path_buf())?.resolve("self")?;
+        std::fs::write(dir.path().join("self.999999999-0.tmp"), b"staged")?;
+        assert_eq!(read_optional(&handle).await?, None);
+        assert!(create_atomic(&handle, b"kept").await?);
+        assert!(!create_atomic(&handle, b"another").await?);
+        assert_eq!(read(&handle).await?, b"kept");
+        Ok(())
     }
 
     #[dialog_common::test]

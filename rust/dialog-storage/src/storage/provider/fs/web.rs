@@ -648,6 +648,23 @@ pub(super) async fn write_atomic(
     write(handle, contents).await
 }
 
+/// Written under the handle's Web Lock. A file that is there and empty is one
+/// whose first write did not finish, and holds nothing to keep.
+pub(super) async fn create_atomic(
+    handle: &FileSystemHandle,
+    contents: &[u8],
+) -> Result<bool, FileSystemError> {
+    let _guard = lock(handle).await?;
+    if read_optional(handle)
+        .await?
+        .is_some_and(|held| !held.is_empty())
+    {
+        return Ok(false);
+    }
+    write(handle, contents).await?;
+    Ok(true)
+}
+
 /// Streaming reader. Slices to the requested range (a `Blob.slice`), then
 /// streams the result incrementally via `Blob.stream()` — nothing buffers the
 /// whole file.

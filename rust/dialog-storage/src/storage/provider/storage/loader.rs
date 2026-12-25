@@ -18,24 +18,25 @@ use crate::resource::{Pool, Resource};
 
 /// Handles storage::Load and storage::Create, mutating the shared table.
 ///
-/// Maintains a location -> DID mapping so that loading the same location
-/// twice returns the existing DID (important for non-persistent backends).
+/// Keeps the store each location was opened as, so that everyone who asks
+/// for a location goes on with one store: a second one would, in memory, be
+/// an empty one beside the first.
 ///
 /// Both tables are shared behind an `Arc`, so a clone of a loader
 /// resolves locations through the same mapping and mounts into the same
 /// pool. Cloning to get a second handle onto one set of spaces is the
-/// point; a clone with its own mounts table would hand the same location
+/// point; a clone with its own table of stores would hand the same location
 /// two DIDs.
 pub struct Loader<S> {
     spaces: Arc<Pool<Did, S>>,
-    mounts: Arc<Pool<String, Did>>,
+    stores: Arc<Pool<String, S>>,
 }
 
 impl<S> Clone for Loader<S> {
     fn clone(&self) -> Self {
         Self {
             spaces: Arc::clone(&self.spaces),
-            mounts: Arc::clone(&self.mounts),
+            stores: Arc::clone(&self.stores),
         }
     }
 }
@@ -44,17 +45,8 @@ impl<S> Loader<S> {
     pub fn new(spaces: Arc<Pool<Did, S>>) -> Self {
         Self {
             spaces,
-            mounts: Arc::new(Pool::new()),
+            stores: Arc::new(Pool::new()),
         }
-    }
-
-    fn register(&self, did: Did, location_key: String, store: S) {
-        self.mounts.insert(location_key, did.clone());
-        self.spaces.insert(did, store);
-    }
-
-    fn lookup(&self, key: &String) -> Option<Did> {
-        self.mounts.get(key)
     }
 
     /// The provider mounted for the space `did`, if any.
@@ -89,29 +81,19 @@ where
         let location = Location::of(&input);
         let key = location_key(location);
 
-        // Return existing credential if this location is already mounted
-        if let Some(did) = self.lookup(&key)
-            && let Some(store) = self.spaces.get(&did)
-        {
-            return did!("local:storage")
-                .credential()
-                .key(credential::SELF)
-                .load()
-                .perform(&store)
-                .await
-                .map_err(credential_load_error);
-        }
-
         // `load`, not `open`: a `storage::Load` of a space that was never
         // created must fail without materializing its backing store (an
         // `open` here would, on IndexedDB, create the database into being).
-        let store = S::load(location).await.map_err(|error| {
-            if S::is_not_found(&error) {
-                StorageError::NotFound(error.to_string())
-            } else {
-                StorageError::Storage(error.to_string())
-            }
-        })?;
+        let store = match self.stores.get(&key) {
+            Some(store) => store,
+            None => S::load(location).await.map_err(|error| {
+                if S::is_not_found(&error) {
+                    StorageError::NotFound(error.to_string())
+                } else {
+                    StorageError::Storage(error.to_string())
+                }
+            })?,
+        };
 
         let cred: Credential = did!("local:storage")
             .credential()
@@ -121,8 +103,9 @@ where
             .await
             .map_err(credential_load_error)?;
 
-        let did = cred.did();
-        self.register(did, key, store);
+        // Another caller may have been quicker to open it.
+        let store = self.stores.get_or_insert(key, store);
+        self.spaces.insert(cred.did(), store);
         Ok(cred)
     }
 }
@@ -142,30 +125,36 @@ where
         let cred = storage::Create::of(&input).credential.clone();
         let key = location_key(location);
 
-        // Check if this location is already mounted
-        if self.lookup(&key).is_some() {
-            return Err(StorageError::AlreadyExists(key));
-        }
-
         // Check if this DID is already mounted
         let did = cred.did();
         if self.spaces.contains(&did) {
             return Err(StorageError::AlreadyExists(format!("{did}")));
         }
 
-        let store = S::open(location)
-            .await
-            .map_err(|e| StorageError::Storage(e.to_string()))?;
+        let store = match self.stores.get(&key) {
+            Some(store) => store,
+            None => {
+                let store = S::open(location)
+                    .await
+                    .map_err(|e| StorageError::Storage(e.to_string()))?;
+                self.stores.get_or_insert(key.clone(), store)
+            }
+        };
 
+        // The one step that says whose space this is: a location that has an
+        // identity keeps it, whoever gave it one, this process or another.
         did!("local:storage")
             .credential()
             .key(credential::SELF)
-            .save(cred.clone())
+            .create(cred.clone())
             .perform(&store)
             .await
-            .map_err(|e| StorageError::Storage(e.to_string()))?;
+            .map_err(|error| match error {
+                credential::CredentialError::AlreadyExists(_) => StorageError::AlreadyExists(key),
+                error => StorageError::Storage(error.to_string()),
+            })?;
 
-        self.register(did, key, store);
+        self.spaces.insert(did, store);
         Ok(cred)
     }
 }
