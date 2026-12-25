@@ -30,7 +30,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
 use crate::pattern::REST;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};
 use super::{member, option, typed};
@@ -715,7 +715,7 @@ pub const SHOW_OPEN_MARKER: bool = true;
 
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
-/// ([`SHOW_OPEN_MARKER`]), a tuple or a list its items.
+/// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
     let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
@@ -749,30 +749,13 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
             items.extend(rest(list.run())?);
-            if list.is_tuple() {
-                return Ok(Syntax::Tuple(items));
+            if !list.is_tuple() {
+                return Err(Error::Unsupported(format!(
+                    "the list {pattern}: parentheses are not data without a quote, so a \
+                     pattern of a list has no written form"
+                )));
             }
-            let unwritten = || {
-                Error::Unsupported(format!(
-                    "the list {pattern}, which parentheses do not say: it is empty, or begins \
-                     as a call or a typed term does"
-                ))
-            };
-            if items.is_empty() {
-                return Err(unwritten());
-            }
-            let first = items.remove(0);
-            let said = Syntax::Application(
-                Box::new(first),
-                Parameters {
-                    items,
-                    ..Parameters::default()
-                },
-            );
-            match said.as_list().is_some() {
-                true => Ok(said),
-                false => Err(unwritten()),
-            }
+            Ok(Syntax::Tuple(items))
         }
     }
 }

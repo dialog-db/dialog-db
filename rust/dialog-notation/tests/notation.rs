@@ -3115,23 +3115,14 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
         report(&mut notebook, "(select (?n :note/tags [:open ...]))").await?,
         vec!["(note:5 :note/tags [:open :done])"]
     );
-    // A `( )` where a value stands, not quoted, is a list, which no tuple
-    // is. One that begins with a word is refused, with what to write.
-    assert!(
-        report(
-            &mut notebook,
-            r#"(select (?n :note/tags ("math" "engines")))"#
-        )
-        .await?
-        .is_empty()
-    );
+    // A `( )` where a value stands, not quoted, is refused, with what to
+    // write.
     let bare = notebook
-        .submit(r#"(select (?n :note/tags (math "engines")))"#)
+        .submit(r#"(select (?n :note/tags ("math" "engines")))"#)
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&bare, Err(Ok(Error::Refused(why)))
-            if why.contains("[1 2 3]") && why.contains("(1 2 3)")),
+        matches!(&bare, Err(Ok(Error::Refused(why))) if why.contains("[1 2 3]")),
         "{bare:?}"
     );
     Ok(())

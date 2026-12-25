@@ -1200,8 +1200,8 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A tuple is said as `[a b]`, a
-/// list as `(a b)` and a set as `#{a b}`.
+/// A value, as the tree that says it. A tuple is said as `[a b]` and a
+/// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
@@ -1238,26 +1238,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
-        // A list parentheses do not say, an empty one or one whose first
-        // item would make them a call or a typed variable, stays the value
-        // it is, and is shown as what has no written form (see
-        // `Syntax::printed`): any tree would read back as something else.
-        Value::Composite(composite) if composite.is_list() => {
-            let mut items = composite.items().map(|item| written(&item));
-            let tree = items.next().map(|first| {
-                Syntax::Application(
-                    Box::new(first),
-                    Parameters {
-                        items: items.collect(),
-                        ..Parameters::default()
-                    },
-                )
-            });
-            match tree {
-                Some(tree) if tree.as_list().is_some() => tree,
-                _ => Syntax::Constant(value.clone()),
-            }
-        }
+        // Parentheses are not data without a quote, and a quoted form is
+        // the map of the form, so a list has no written form. It stays the
+        // value it is, and is shown as what has none (see
+        // `Syntax::printed`): a tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -2134,7 +2119,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct, a tuple `[a b]` or a list `(?a ?b)` is, and a
+/// The pattern a struct or a tuple, written `[a b]`, is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2176,11 +2161,10 @@ fn shape(
             ))),
         }
     }
-    /// The tuple or the list `items` are, as `kind` makes it, and `... ?run`
-    /// after them for the ones after them, as one of the same kind.
+    /// The tuple `items` are, and `... ?run` after them for the ones after
+    /// them, as a tuple.
     fn sequence(
         node: &Syntax,
-        kind: fn(Vec<Pattern>) -> ListPattern,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: bool,
@@ -2204,15 +2188,15 @@ fn shape(
             }
             None => None,
         };
-        let list = kind(
+        let tuple = ListPattern::tuple(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+            Some(run) => tuple.with_run(run),
+            None => tuple,
         }
         .into())
     }
@@ -2273,9 +2257,7 @@ fn shape(
                 .into()
             }
             // `[a b]` is the tuple of what it holds.
-            Syntax::Tuple(items) => {
-                sequence(node, ListPattern::tuple, items.iter().collect(), name, open)?
-            }
+            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
@@ -2414,15 +2396,13 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
-            // `(?a ?b)` is the list of what it holds, another value than
-            // the tuple.
+            // Parentheses are not data without a quote, so no list is
+            // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {
-                if let Some(items) = node.as_list() {
-                    return sequence(node, ListPattern::new, items, name, open);
-                }
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a tuple is `[1 2 3]`, a list `(1 2 3)`, and \
-                     a form as data is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: parentheses are not data without a \
+                     quote. A value of several items is `[1 2 3]`, and a form as data is \
+                     quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is

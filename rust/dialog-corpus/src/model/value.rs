@@ -1708,7 +1708,7 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list, `(a b)`: `composite:list`, and a set, its members in their
+    /// A list: `composite:list`, and a set, its members in their
     /// order, each once. Types a slot, never a key.
     List = 25,
     /// Any finite decimal, including whole numbers.

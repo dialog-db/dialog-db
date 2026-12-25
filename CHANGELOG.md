@@ -3962,11 +3962,11 @@ not scan the whole state").
 
 ### Breaking: a tuple and a list are two values
 
-[#1653](https://github.com/dialog-db/dialog-db/pull/1653), fixes [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+[#1653](https://github.com/dialog-db/dialog-db/pull/1653), for [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
 
 A composite value has two kinds of sequence: a tuple, written `[1 2]`, and a
-list, written `(1 2)`. They are two values, told apart by their bytes, their
-order, their reference, their type and their JSON.
+list, which the notation does not write yet. They are two values, told apart by
+their bytes, their order, their reference, their type and their JSON.
 
 What this changes for you:
 
@@ -3978,18 +3978,17 @@ What this changes for you:
   `composite:tuple`. In `dialog-notation`, `data::list` is `data::tuple`.
 - JSON says `{"tuple": […]}` for a tuple and `{"list": […]}` for a list, in a
   value and in a pattern alike.
-- In the notation `(?a ?b)`, where a value stands, is a list and a pattern of
-  one, with `... ?rest` as in a tuple. Parentheses that begin with a word or a
-  keyword stay a call, a fold or a typed term, and `([:done :todo] ?v)` stays
-  a variable typed by its cases. A list that begins with a word, a keyword
-  or a tuple, and the empty list, have no written form: an answer holds the
-  value, text shows it as `…`, as it shows bytes, and `Syntax::printed` refuses
-  it.
+- In the notation parentheses are not data without a quote: `(1 2)` where a
+  value stands and `(?a ?b)` where a pattern stands are refused, as before, and
+  the error says to write `[1 2 3]`. So a list has no written form. An answer
+  holds the value, text shows it as `…`, as it shows bytes, and
+  `Syntax::printed` refuses it.
 - A read typed as one kind of composite, by its variable or by the field's
-  declared type, finds that kind alone. A field declared `composite:map` also
-  gave lists before.
-- The `list` aggregate gives a list, where it gave a tuple. `distinct`
-  gives a set, as before, and a set is still of the type `composite:list`.
+  declared type, finds that kind alone. One typed `composite:map` in either
+  way also gave lists before.
+- The `list` aggregate gives the value it gave, which is a tuple now, of the
+  type `composite:tuple`. `distinct` gives a set, as before, and a set is still
+  of the type `composite:list`.
 
 Why: with one kind, a form kept as a value needs a mark to tell a call from a
 tuple.
@@ -14131,7 +14130,7 @@ and names the rule.
   `Branch::upgrade_rules`, which reports it as undecodable. Save it again. A
   stored declaration of an attribute typed `composite:list` is no longer the
   attribute its entity names either. A stored rule that folds
-  with `list` concludes a list from now on. 0.5.0 has neither composites nor
+  with `list` keeps its entity and concludes what it concluded. 0.5.0 has neither composites nor
   patterns. A build from before does not read a list, nor a body that says
   `tuple`.
 - A replica may already hold two bodies under a rule's entity. Nothing is rewritten: the rule answers again as soon as this release opens the replica, and the other body is reported. An older release reads what this one writes, and still reads the smallest body there. Nothing to run.
