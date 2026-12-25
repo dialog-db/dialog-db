@@ -758,7 +758,10 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert!(message.contains(said), "{from} {into}: {message}");
         assert_eq!(message.contains(nothing), said == nothing, "{message}");
         assert_eq!(
-            message.contains(&format!("read ?v through a claim of `{into}` over")),
+            message.contains(&match into.starts_with('[') {
+                true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
+                false => format!("read ?v through a claim of `{into}` over"),
+            }),
             said != nothing,
             "{message}"
         );
@@ -802,7 +805,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
             };
             let message = refused.to_string();
             assert!(
-                message.contains("read ?v through a claim of `[:done]` over the attribute"),
+                message.contains("read ?v as the cases where it is read, `([:done] ?v)`"),
                 "{message}"
             );
             assert!(!message.contains("premise `"), "{message}");
@@ -811,6 +814,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let narrower = "(?x :c/done ?v)";
     for effect in [
         program(None, narrower),
+        // As the refusal says to read it.
+        "(effect (?x :c/a ([:done] ?v)) :name :app/e (retract (?x :o/v* ?v)))".to_string(),
         program(Some(""), narrower),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -894,15 +899,17 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 // A premise in the concept alone changes nothing here.
                 let message = refused.map(|refused| refused.to_string());
                 assert_eq!(
-                    message.is_some_and(|message| message.ends_with(
-                        "read ?v through a claim of `[:done :todo]` over the attribute it is \
-                         read from, in a premise beside this write"
-                    )),
+                    message.is_some_and(|message| message
+                        .ends_with("read ?v as the cases where it is read, `([:done :todo] ?v)`")),
                     said.is_none(),
                     "{program}"
                 );
                 for listed in [
                     format!("{read} (?t :c/v ?v)"),
+                    // As the refusal says, where a fact reads it.
+                    read.replace(":k/w ?v", ":k/w ([:done :todo] ?v)")
+                        .replace(":k/w ?w", ":k/w ([:done :todo] ?w)")
+                        .replace("{:a ?v}", "{:a ([:done :todo] ?v)}"),
                     format!("{read} (?v = :done)"),
                     format!("(?u = :done) (?v = ?u) {read}"),
                 ] {
