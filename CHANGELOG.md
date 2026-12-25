@@ -2415,6 +2415,38 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
+
+[#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
+
+Where an `any` read and a read of a number type met in one variable, the
+`any` read took the other's type. A stored `4.3` was read as `4`, and met the
+`natural` `4` beside it. Read through a concept, or under `unless`, the same
+number was `4.3`. So one row was in the join of two reads and in the `unless`
+of the same two.
+
+What this changes for you:
+
+- `(?p :a/any ?v) (?p :a/n ?v)`, `:a/n` a `natural`, no longer holds of a
+  `4.3` and a `4`. It holds of a `4.0` and a `4`. The same goes for `integer`,
+  for a whole number past 2^53 beside a `float`, and for two variables tied
+  by `=`.
+- A row is in a join or in its `unless`, not in both.
+- A direct read and a read through a concept answer alike.
+- Still rounded: a read of a claim that declares the type, a type written on
+  the variable, `(natural ?v)`, and a read of `any` whose value is concluded,
+  written or sent into a field of a type.
+- A `float32` or a `float64` beside the `any` read still gives it its reading.
+
+Why: adding a read to a rule removes rows, and does not change which numbers
+are equal.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins an `any` read with a typed one no longer
+  answers for a number the type cannot hold.
+
 ### An edit after a delete neither fails nor hides a write
 
 [#1454](https://github.com/dialog-db/dialog-db/issues/1454).
