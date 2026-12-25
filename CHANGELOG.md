@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that compares a `float` read finds a number that rounds to the bound
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), closing #1174.
+
+A `float` read gives a number as the float nearest it, so it gives a stored
+natural `9007199254740993` as `9007199254740992`. With the comparison
+`(?v <= 9007199254740992)` a select answered that row, and a `deduce`, a rule
+or a concept with the same body did not.
+
+What this changes for you:
+
+- Such a rule or concept answers the row, as the select does. Only a number
+  that no `float` holds, beside a bound that is the float it reads as, is
+  affected: a whole number past 2^53, or a long decimal.
+
+Why: the comparison was also used to narrow what is read from the store, as if
+each stored number were the float it reads as. The store is now read up to the
+float beyond the bound, and the comparison decides, as it already did for
+`float32` and `float64`.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
@@ -1005,7 +1025,7 @@ What this changes for you:
 - **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
 - **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
-- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, compares the number the claim's type reads: a stored `3.5` is within it under `integer` and not under `float`, and `3.0` bounds as `3` does (#1174).
 
 Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
 
