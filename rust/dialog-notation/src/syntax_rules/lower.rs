@@ -653,47 +653,6 @@ fn starless(fact: &Syntax) -> Error {
     ))
 }
 
-/// `form`, a `deduce`, with each fact of it that names the relation
-/// `from` naming `to` in its place. What a backtick or a quote holds is
-/// syntax and no fact of the rule: it stands as written.
-fn renamed(form: &Syntax, from: &str, to: &str) -> Syntax {
-    if matches!(form.applies(), Some(QUASIQUOTE | QUOTE)) {
-        return form.clone();
-    }
-    match form {
-        Syntax::Application(operator, operand) => {
-            let mut items: Vec<Syntax> = operand
-                .items
-                .iter()
-                .map(|item| renamed(item, from, to))
-                .collect();
-            if let Some(relation) = items.first_mut()
-                && relation.as_label() == Some(from)
-            {
-                *relation = phase::keyword(to);
-            }
-            Syntax::Application(
-                operator.clone(),
-                Parameters {
-                    items,
-                    terms: operand
-                        .terms
-                        .iter()
-                        .map(|(key, term)| (key.clone(), renamed(term, from, to)))
-                        .collect(),
-                },
-            )
-        }
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), renamed(value, from, to)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 /// Whether `node` is `...`, the key of a map that stands before what
 /// takes the entries not named. Among the parts of a call or a list
 /// and the members of a set, `...` and the form after it are one node
@@ -1046,15 +1005,8 @@ pub(super) fn written_as_rule(form: &Syntax) -> bool {
 }
 
 /// The rule about syntax `form` is, read.
-pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error> {
-    // The notation's own expander takes a `deduce` that concludes an
-    // expansion for one of its rewrites and leaves it as it is written.
-    // Here it is a rule like any other, so it is brought to its core form
-    // with the relation under a name the expander does not know, and the
-    // facts of the core form are given the name back.
-    let expansion = Conclusion::Expansion.written();
+pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error> {
     let written = form;
-    let form = &renamed(form, expansion, STARLESS);
     if let Some(fact) = names(written, STARLESS) {
         return Err(starless(fact));
     }
@@ -1078,8 +1030,8 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     }
     let mut core = match Core::read(form).map_err(|(_, error)| error)? {
         Some(core) => core,
-        // Written with its head first, it is the core form the
-        // prelude's rule for `deduce` or `concept` makes of it.
+        // Written with its head first, it is the core form that
+        // `deduce` or `concept` stands for.
         None if written_as_rule(form) => {
             if let Some(head) = form.operand().and_then(|operand| operand.items.first())
                 && head.applies() == Some(REFUSAL)
@@ -1107,14 +1059,6 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
             member.form = refusal_fact(&member.form, subject.as_ref())?;
         }
         coded(&member.form)?;
-    }
-    for member in core
-        .when
-        .iter_mut()
-        .chain(&mut core.unless)
-        .chain(&mut core.assert)
-    {
-        member.form = renamed(&member.form, STARLESS, expansion);
     }
     if core.kind != Kind::Deduce {
         return Err(Error::Refused(format!(
@@ -1197,12 +1141,8 @@ pub(super) struct Said {
 /// What the `deduce` or `concept` `form` says of relations. One the
 /// notation's own rules cannot bring to its core form says of none, and a
 /// `deduce` that is such a one is about syntax where it holds a backtick.
-pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
+pub(super) fn said(form: &Syntax, prelude: &phase::Words) -> Said {
     let mut said = Said::default();
-    // Read as [`read`] reads it, the relation of an expansion under a name
-    // the expander does not know.
-    let expansion = Conclusion::Expansion.written();
-    let form = &renamed(form, expansion, STARLESS);
     let core = match Core::read(form) {
         Ok(Some(core)) => Some(core),
         Ok(None) => prelude.steps(form).ok().and_then(|steps| {
@@ -1218,10 +1158,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
     let relation = |member: &phase::Member| {
         phase::fact_parts(&member.form)
             .and_then(|(_, relation, _)| relation.as_label())
-            .map(|label| match label == STARLESS {
-                true => expansion.to_string(),
-                false => label.to_string(),
-            })
+            .map(str::to_string)
     };
     said.concludes = core.assert.iter().filter_map(relation).collect();
     said.reads = core
@@ -1433,7 +1370,7 @@ pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
     if super::record::on() {
         super::record::note(&form.to_string(), &[]);
     }
-    let read = read(form, &phase::Rules::prelude())?;
+    let read = read(form, &phase::Words::new())?;
     lowered(
         &read,
         &Survey::of(std::slice::from_ref(&read), Kept::default()),
@@ -1442,7 +1379,7 @@ pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
 
 /// [`lower`], for the way `eval` evaluates rules.
 pub fn lower_by(form: &Syntax, eval: super::Eval) -> Result<Lowered, Error> {
-    let read = read(form, &phase::Rules::prelude())?;
+    let read = read(form, &phase::Words::new())?;
     let survey = Survey::of(std::slice::from_ref(&read), Kept::default());
     match eval {
         super::Eval::Inverted => lowered(&read, &survey),

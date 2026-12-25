@@ -67,7 +67,7 @@ pub use self::compile::{Compiled, compile, compile_declared};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
 pub use self::expand::{
-    Expanded, Expansion, Macro, Rule, Rules, expand, expand_all, expand_once, steps,
+    Expanded, Expansion, Macro, Words, expand, expand_all, expand_once, steps,
 };
 pub use self::primitive::{Definition, Fact, Premise, Selector, The};
 pub use self::read::read;

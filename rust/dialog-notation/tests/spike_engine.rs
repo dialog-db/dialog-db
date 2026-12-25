@@ -1,7 +1,7 @@
 //! SPIKE, not a test of behaviour: rules about syntax evaluated by the
 //! rule engine (`dialog-query`) over facts about forms held in memory,
 //! measured against today's hand-written expander
-//! (`dialog_notation::phase::Rules`).
+//! (`dialog_notation::phase::Words`).
 //!
 //! It prints lines that start with `SPIKE ` and asserts nothing about
 //! time. Run it alone:

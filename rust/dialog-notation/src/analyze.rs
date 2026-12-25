@@ -61,7 +61,7 @@ impl Analysis {
 #[derive(Clone, Debug, Default)]
 struct State {
     relations: crate::phase::Relations,
-    agreed: crate::phase::Rules,
+    words: crate::phase::Words,
     policies: crate::view::policy::Policies,
     document_claims: Vec<(usize, crate::phase::Claim)>,
     sent: Vec<(usize, String)>,
@@ -89,7 +89,7 @@ impl State {
             )
             .collect();
         let phased =
-            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+            crate::phase::document::read(&unskipped, &mut self.relations, &self.words);
         self.document_claims = phased.declared;
         self.origin.clear();
         self.repeats.clear();
@@ -624,8 +624,6 @@ fn writes(rule: &Syntax) -> bool {
 pub(crate) struct Landing {
     /// The rules it retracts by their entities.
     retracted: Vec<Entity>,
-    /// The rules about syntax it writes.
-    syntax: Vec<Syntax>,
     /// What it declares.
     declared: crate::phase::claim::Declared,
     /// The shapes it keeps.
@@ -646,7 +644,6 @@ impl Landing {
     fn defines_nothing(&self) -> bool {
         let Landing {
             retracted,
-            syntax,
             declared,
             shapes,
             handled,
@@ -654,7 +651,6 @@ impl Landing {
             rules,
         } = self;
         retracted.is_empty()
-            && syntax.is_empty()
             && declared.is_generated()
             && shapes.is_empty()
             && handled.is_empty()
@@ -823,11 +819,11 @@ impl Analyzer {
     }
 
     /// An analyzer of the rules that rules about syntax are lowered to
-    /// ([`crate::phase::Rules::for_lowered`]).
+    /// ([`crate::phase::Words::for_lowered`]).
     #[cfg(feature = "repository")]
     pub(crate) fn for_lowered() -> Result<Self, Error> {
         let mut analyzer = Analyzer::new()?;
-        analyzer.state.agreed = analyzer.state.agreed.for_lowered();
+        analyzer.state.words = analyzer.state.words.for_lowered();
         Ok(analyzer)
     }
 
@@ -877,12 +873,12 @@ impl Analyzer {
     /// built-in macro already registered expands, `view/html`, is
     /// refused, [`Error::Builtin`], and nothing is registered: it would
     /// take every form of the word from the rule, or silently replace
-    /// the macro ([`crate::phase::Rules::with_macro`]).
+    /// the macro ([`crate::phase::Words::with_macro`]).
     pub fn with_macro(
         mut self,
         expander: impl crate::phase::Macro + 'static,
     ) -> Result<Self, Error> {
-        self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
+        self.state.words = self.state.words.clone().with_macro(expander)?;
         self.edition = Edition::next();
         Ok(self)
     }
@@ -1019,15 +1015,14 @@ impl Analyzer {
         self.ruled.push(Ruled::Revokes(step.clone()));
     }
 
-    /// What the document this copy checked defines and retracts: `trees`,
-    /// those `refused` left out. `before` is what was in force as it was
+    /// What the document this copy checked defines and retracts, the
+    /// trees `refused` left out. `before` is what was in force as it was
     /// read, once the rules it retracts were taken
     /// ([`retract_first`](Self::retract_first)): a concept it retracts and
     /// defines again as it was is declared by it.
     pub(crate) fn landing(
         self,
         before: &Analyzer,
-        trees: &[Syntax],
         refused: &BTreeSet<usize>,
     ) -> Landing {
         let relations = &self.state.relations;
@@ -1045,12 +1040,6 @@ impl Analyzer {
                 .iter()
                 .filter(|(at, _)| !refused.contains(at))
                 .map(|(_, rule)| rule.clone())
-                .collect(),
-            syntax: trees
-                .iter()
-                .enumerate()
-                .filter(|(at, tree)| !refused.contains(at) && crate::phase::expand::Rule::is(tree))
-                .map(|(_, tree)| tree.clone())
                 .collect(),
             shapes: self
                 .shapes
@@ -1133,11 +1122,6 @@ impl Analyzer {
             self.unrule(rule);
         }
         self.settle_derived();
-        // What was accepted at the check is no refusal here: a word is
-        // refused by the prelude's words and the host's macros alone.
-        self.state
-            .agreed
-            .define_all(landing.syntax.iter().enumerate());
         self.state.relations.admit(&landing.declared);
         for shaped in &landing.shapes {
             self.keep_shape(shaped);
@@ -1654,8 +1638,6 @@ impl Analyzer {
         // pass, where not all are.
         let mut names: Option<Names> = None;
         let mut touched: Option<BTreeSet<usize>> = None;
-        // Whether the names are those the forms expand to now.
-        let mut expanded = false;
         loop {
             crate::pattern::next_pass();
             // A pass over what a refusal touches alone, beside the forms that
@@ -1675,9 +1657,8 @@ impl Analyzer {
                     .filter(|at| judged.contains(at))
                     .collect();
                 if !refused.is_empty() {
-                    touched = names.touched(&refused);
+                    touched = Some(names.touched(&refused));
                     keep(refused, &diagnostics, &mut skipping, &mut said);
-                    expanded = touched.is_some();
                     continue;
                 }
                 crate::pattern::next_pass();
@@ -1708,15 +1689,8 @@ impl Analyzer {
                     diagnostics,
                 };
             }
-            // The forms expand to other names once a rule about syntax is
-            // refused, which `touched` says by giving none.
-            let known = names
-                .take()
-                .filter(|_| expanded)
-                .unwrap_or_else(|| Names::of(trees, &self.state.agreed));
-            touched = known.touched(&refused);
-            expanded = touched.is_some();
-            names = Some(known);
+            let known = names.get_or_insert_with(|| Names::of(trees, &self.state.words));
+            touched = Some(known.touched(&refused));
             keep(refused, &diagnostics, &mut skipping, &mut said);
         }
     }

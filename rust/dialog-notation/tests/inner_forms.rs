@@ -31,8 +31,8 @@ fn one(text: &str) -> Syntax {
 }
 
 /// The prelude's rules and each of `written`, a rule about syntax.
-fn rules(written: &[&str]) -> Result<phase::Rules> {
-    let mut rules = phase::Rules::prelude();
+fn rules(written: &[&str]) -> Result<phase::Words> {
+    let mut rules = phase::Words::new();
     for rule in written {
         rules.define(&one(rule)).map_err(|(_, error)| error)?;
     }
@@ -41,7 +41,7 @@ fn rules(written: &[&str]) -> Result<phase::Rules> {
 
 /// The rule that applied at each step `form` takes, and whether it
 /// applied inside the form.
-fn taken(rules: &phase::Rules, form: &str) -> Result<Vec<(String, bool)>> {
+fn taken(rules: &phase::Words, form: &str) -> Result<Vec<(String, bool)>> {
     Ok(rules
         .steps(&one(form))
         .map_err(|(_, error)| error)?
@@ -51,7 +51,7 @@ fn taken(rules: &phase::Rules, form: &str) -> Result<Vec<(String, bool)>> {
 }
 
 /// The one core form `form` expands to.
-fn core(rules: &phase::Rules, form: &str) -> Result<Core> {
+fn core(rules: &phase::Words, form: &str) -> Result<Core> {
     rules
         .expand(&one(form))
         .map_err(|(_, error)| error)?

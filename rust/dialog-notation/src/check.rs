@@ -611,7 +611,7 @@ fn checked_without(
         checked.analyzed_forms = analysis.origin.clone();
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
-        checked.landing = trial.landing(before, &trees, &BTreeSet::new());
+        checked.landing = trial.landing(before, &BTreeSet::new());
     }
     checked
 }
@@ -1441,7 +1441,7 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
-    checked.landing = trial.landing(before, &trees, &refused);
+    checked.landing = trial.landing(before, &refused);
     Ok(checked)
 }
 

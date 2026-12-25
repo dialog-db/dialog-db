@@ -196,7 +196,7 @@ pub(super) mod tests {
               :assert #{(?f :syntax/warning* \"odd\")}})",
         )?;
         assert!(stored(&rule, &[]).is_err());
-        let read = lower::read(&rule, &phase::Rules::prelude())?;
+        let read = lower::read(&rule, &phase::Words::new())?;
         Ok(defined(&read.core, &attributes(&[]))?)
     }
 

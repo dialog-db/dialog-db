@@ -348,7 +348,7 @@ mod tests {
             .iter()
             .find(|form| form.applies() == Some("deduce"))
             .expect("a rule is written");
-        read(rule, &phase::Rules::prelude())?.canonical(&kept)
+        read(rule, &phase::Words::new())?.canonical(&kept)
     }
 
     /// A rule is spelled one way whatever its variables are called and

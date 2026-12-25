@@ -541,7 +541,7 @@ fn parted(trees: &[Syntax]) -> Parted {
     // and then every rule that concludes what one of them reads.
     // A relation is what its claim keeps it under, whatever it is called.
     let kept = Kept::of(trees);
-    let prelude = phase::Rules::prelude();
+    let prelude = phase::Words::new();
     let said: Vec<Option<lower::Said>> = trees
         .iter()
         .map(|tree| lower::written_as_rule(tree).then(|| lower::said(tree, &prelude)))

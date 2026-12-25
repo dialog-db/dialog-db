@@ -28,8 +28,8 @@ fn one(text: &str) -> Syntax {
 }
 
 /// The prelude's rules and each of `written`, a rule about syntax.
-fn rules(written: &[&str]) -> Result<phase::Rules> {
-    let mut rules = phase::Rules::prelude();
+fn rules(written: &[&str]) -> Result<phase::Words> {
+    let mut rules = phase::Words::new();
     for rule in written {
         rules.define(&one(rule)).map_err(|(_, error)| error)?;
     }
@@ -38,14 +38,14 @@ fn rules(written: &[&str]) -> Result<phase::Rules> {
 
 /// Where `rule` is refused, and why.
 fn refused(rule: &str) -> (Vec<Segment>, String) {
-    match phase::Rules::prelude().define(&one(rule)) {
+    match phase::Words::new().define(&one(rule)) {
         Err((at, Error::Refused(why))) => (at, why),
         other => panic!("{rule} is not refused: {other:?}"),
     }
 }
 
 /// The rule that applied at each step `form` takes.
-fn taken(rules: &phase::Rules, form: &str) -> Result<Vec<String>> {
+fn taken(rules: &phase::Words, form: &str) -> Result<Vec<String>> {
     Ok(rules
         .steps(&one(form))
         .map_err(|(_, error)| error)?
@@ -55,7 +55,7 @@ fn taken(rules: &phase::Rules, form: &str) -> Result<Vec<String>> {
 }
 
 /// The one core form `form` expands to.
-fn core(rules: &phase::Rules, form: &str) -> Result<Core> {
+fn core(rules: &phase::Words, form: &str) -> Result<Core> {
     rules
         .expand(&one(form))
         .map_err(|(_, error)| error)?
@@ -98,7 +98,7 @@ fn the_spelling_before_is_no_rule_about_syntax() {
     let before = "(deduce {:when #{(expand (app/overdue ?t))} \
          :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})";
     assert!(!phase::Rule::is(&one(before)));
-    assert!(phase::Rules::prelude().define(&one(before)).is_err());
+    assert!(phase::Words::new().define(&one(before)).is_err());
 }
 
 /// A test is a premise beside the pattern: what a part is, and under
@@ -358,7 +358,7 @@ fn a_shape_a_form_does_not_have_is_a_pattern_of_the_rules_form() {
 /// asked.
 #[dialog_common::test]
 fn dialogs_own_rules_give_the_same_in_the_opposite_order() {
-    let written = phase::Rules::prelude();
+    let written = phase::Words::new();
     let opposite = written.reversed();
     for form in [
         // A concept of a short name, and of a relation written in full.
@@ -383,7 +383,7 @@ fn dialogs_own_rules_give_the_same_in_the_opposite_order() {
         "(deduce* [(?t :todo/late true) (?t :todo/soon false)] (?t :todo/due ?d))",
         "(deduce* (?t :todo/late true) (?t :todo/due ?d))",
     ] {
-        let shown = |rules: &phase::Rules| match rules.steps(&one(form)) {
+        let shown = |rules: &phase::Words| match rules.steps(&one(form)) {
             Ok(steps) => steps
                 .iter()
                 .map(|step| step.form.to_string())

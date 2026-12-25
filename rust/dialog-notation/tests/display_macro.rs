@@ -260,7 +260,7 @@ fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()
         .map(|step| step.rule)
         .collect();
     assert_eq!(steps, ["view/html", "concept"]);
-    let declared = dialog_notation::phase::Rules::prelude()
+    let declared = dialog_notation::phase::Words::new()
         .declared(&view)
         .map_err(|(_, error)| error)?
         .map(|claim| claim.to_string());

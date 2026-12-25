@@ -77,7 +77,7 @@ pub struct Rules {
     words: BTreeSet<String>,
     /// The notation's own rules, which bring a form a document writes
     /// to its core forms.
-    prelude: phase::Rules,
+    prelude: phase::Words,
     /// Each lowered rule compiled: see [`Compiled`].
     compiled: Vec<Compiled>,
     /// For each rule about syntax, by its place in `lowered`, the first
@@ -202,7 +202,7 @@ impl Laid {
         &mut self,
         index: usize,
         rule: &Lowered,
-        prelude: &phase::Rules,
+        prelude: &phase::Words,
         (eval, said, later): (Eval, &str, bool),
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) -> Result<(), Error> {
@@ -910,7 +910,7 @@ impl Rules {
         if let Some(source) = &source {
             record::note(source, &[]);
         }
-        let prelude = phase::Rules::prelude();
+        let prelude = phase::Words::new();
         let mut claims = Vec::new();
         let mut read = Vec::new();
         // The place of each rule among `forms`.
@@ -2807,7 +2807,7 @@ impl Rules {
     fn standing(&self, form: &Syntax) -> Vec<Syntax> {
         let mut standing = Vec::new();
         for core in self.cores(form).unwrap_or_default() {
-            if phase::Rule::is(&core) || !matches!(phase::Core::read(&core), Ok(Some(_))) {
+            if !matches!(phase::Core::read(&core), Ok(Some(_))) {
                 continue;
             }
             let mut found = Vec::new();
@@ -3981,7 +3981,7 @@ mod tests {
             heads: Vec::new(),
             tests: BTreeMap::new(),
         };
-        let prelude = phase::Rules::prelude();
+        let prelude = phase::Words::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let mut submitted = Vec::new();
             let refused =

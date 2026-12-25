@@ -64,7 +64,7 @@ use crate::analyze::Analyzer;
 use crate::data;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::phase::Rules;
+use crate::phase::Words;
 use crate::written::{Point, Segment, Span};
 use crate::{Error, Syntax};
 
@@ -187,7 +187,7 @@ fn expansion(tree: &Value) -> Output {
                 true => form.value(),
                 false => Syntax::Said(Box::new(form), relations.clone()).value(),
             };
-            match (misplaced.first(), Rules::prelude().expanded(&form)) {
+            match (misplaced.first(), Words::new().expanded(&form)) {
                 (Some(said), _) => refused(code(said), said.message.clone(), &said.path[1..]),
                 (_, Ok(None)) => (Vec::new(), Vec::new()),
                 (_, Ok(Some((core, claim)))) => match claim

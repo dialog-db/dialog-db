@@ -7,7 +7,7 @@
 //! itself: a `deduce` that reads a form, `(?f :syntax/form `pattern)`,
 //! and concludes what it expands to, `(?f :syntax/expansion*
 //! `expansion)` ([`Rule`]; specification 001,
-//! `design/specification/001-rules-about-syntax.md`, "Rules about
+//! `design/specification/001-rules-about-syntax.md`, "Words about
 //! syntax"). A backtick holds syntax, which the reader gives as
 //! `(quasiquote form)`. A test of a part is a premise, `(keyword ?k)`.
 //! A variable that only the expansion names is the expansion's own, new
@@ -35,16 +35,16 @@
 //! is (`phase/compile.rs`, `label`).
 //!
 //! A document may write rules about syntax of its own, in the same
-//! spelling ([`Rules::define`]); they expand through the same steps. A
+//! spelling ([`Words::define`]); they expand through the same steps. A
 //! form is taken by the definition of its head word, the prelude's or a
-//! document's, whose clauses are its candidates ([`Rules`]).
+//! document's, whose clauses are its candidates ([`Words`]).
 //!
 //! ## A form inside a form
 //!
 //! A rule about syntax takes a form wherever it is written in a core
 //! form, and not only a form of its own: `(app/overdue ?t)` among the
 //! premises of a rule, under `(unless …)`, or in the markup of a head
-//! ([`Rules::inside`]). Specification 001,
+//! ([`Words::inside`]). Specification 001,
 //! `design/specification/001-rules-about-syntax.md`, "Operators and who
 //! may define them" and "Forms inside a form", says what holds:
 //!
@@ -152,26 +152,21 @@
 //! rule for a word away and that word expands to nothing
 //! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub mod builtin;
-pub(crate) mod formula;
+pub(crate) mod word;
 
 pub use builtin::Macro;
 
 use crate::Error;
-use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in, matches_made};
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
 use super::Refusal;
 use super::core::{Core, Kind, Member};
 use super::read::{facts, origin, written_path};
-
-/// The prelude of the agreed spelling: its written forms, each a rule
-/// about syntax.
-pub const PRELUDE: &str = include_str!("prelude.clj");
 
 /// How much budget the rules about syntax may burn on one walk of a form,
 /// every rule and step of it, before the form is refused as one whose
@@ -208,7 +203,7 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// ([`crate::pattern::apart`]). Base and pool last every pass of the
 /// check. A walk taken in one pass is given again in a later one,
 /// burning nothing and doing no work, where it is of the same form by
-/// the same rules in force, every definition of them ([`Rules::walked`]).
+/// the same rules in force, every definition of them ([`Words::walked`]).
 /// A walk whose rules in force differ in a later pass is taken again and
 /// charged as any walk is. So
 /// every walk is charged, and what the passes burn together is bounded
@@ -309,7 +304,7 @@ pub(crate) fn grant(form: &Syntax) -> (usize, usize) {
 
 thread_local! {
     /// The walks taken where the forms of a document are judged apart
-    /// ([`Rules::walked`]), by the form's text and the rules it was
+    /// ([`Words::walked`]), by the form's text and the rules it was
     /// walked by ([`forget_walks`]).
     static WALKED: std::cell::RefCell<
         std::collections::HashMap<(u32, u32), crate::pattern::Kept<Walk>>,
@@ -317,7 +312,7 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Forget the walks taken ([`Rules::walked`]), and again when the guard
+/// Forget the walks taken ([`Words::walked`]), and again when the guard
 /// this gives is dropped, a panic included: what a check form by form
 /// does around its passes, so no other check is given them.
 pub(crate) fn forget_walks() -> impl Drop {
@@ -350,7 +345,7 @@ pub(crate) const GROWTH: usize = 16;
 pub(crate) const SPARE: usize = 1024;
 
 /// The relation a rule about syntax reads the form it is about by,
-/// `(?f :syntax/form `pattern)` (specification 001, "Rules about
+/// `(?f :syntax/form `pattern)` (specification 001, "Words about
 /// syntax").
 pub const FORM: &str = "syntax/form";
 
@@ -463,74 +458,6 @@ impl Bound {
     }
 }
 
-/// What a rule about syntax concludes.
-#[derive(Clone, Debug)]
-enum Answer {
-    /// `(?f :syntax/expansion* `template)…`: the form becomes the
-    /// templates, filled, in the order the rule's `:assert` writes them;
-    /// one form, or several
-    /// where it concludes several, as a `concept` its claim and its
-    /// `deduce`.
-    Syntax(Vec<Syntax>),
-    /// `(refusal ?part "why")`: the form is refused, at the part; with
-    /// the code its author chose where the refusal names one, `(refusal
-    /// ?part "why" :svg/unknown-element)`.
-    Refusal(Syntax, String, Option<String>),
-}
-
-/// A rule about syntax: a `deduce` that reads a form and concludes what
-/// it expands to (specification 001, "Rules about syntax").
-///
-/// ```clj
-/// (deduce (?f :syntax/expansion* `expansion)
-///   (?f :syntax/form `pattern)
-///   test… (unless test…)…)
-/// ```
-///
-/// It is written so, or as the core form it stands for, which the
-/// prelude's own are written as:
-///
-/// ```clj
-/// (deduce {:when   #{(?f :syntax/form `pattern) test… (unless test…)…}
-///          :assert #{(?f :syntax/expansion* `expansion)}
-///          :name   :word})
-/// ```
-#[derive(Clone, Debug)]
-pub struct Rule {
-    /// What the rule is called, by its `:name`: what a step says it is.
-    pub name: String,
-    /// The word its pattern applies: a form of that word is one the rule
-    /// may take.
-    word: String,
-    pattern: Syntax,
-    when: Vec<(String, Syntax)>,
-    unless: Vec<(String, Syntax)>,
-    /// The variables that hold a member, each `(?run collection/member
-    /// _)` among its premises: what a run of a set or a list took is not
-    /// empty. It is how a rule says so of a set, which has no first
-    /// member for a pattern to name.
-    holding: Vec<String>,
-    /// The shapes its form does not have, each ``(unless (?f :syntax/form
-    /// `pattern))``: the rule takes no form that one of them matches. It
-    /// is how a rule is kept apart from another of its word.
-    unlike: Vec<Syntax>,
-    /// The formulas over syntax under `(unless …)`, `(input name
-    /// output)`: the rule takes no form one of them gives an output for.
-    without: Vec<(Syntax, String, Syntax)>,
-    /// Whether it refuses only a form no rule expands, `(unless (?f
-    /// :syntax/expansion* _))` among its premises: it says what is wrong
-    /// with a form of its word that nothing takes, and is asked after
-    /// every rule that does not say so.
-    otherwise: bool,
-    /// The formulas over syntax among its premises, `(input name
-    /// output)`, in the order written ([`formula`]).
-    formulas: Vec<(Syntax, String, Syntax)>,
-    answer: Answer,
-    /// Whether it is a rule of the prelude, whose matches are not
-    /// counted against the bound of a form's work ([`WORK`]).
-    prelude: bool,
-}
-
 /// The syntax a backtick holds, `` `tree `` as the reader gives it
 /// ([`crate::primitive::QUASIQUOTE`]); `None` for anything else.
 pub(crate) fn held(part: &Syntax) -> Option<&Syntax> {
@@ -563,835 +490,29 @@ fn concludes(conclusion: &Syntax) -> bool {
     fact_of(conclusion, EXPANSION).is_some() || conclusion.applies() == Some("refusal")
 }
 
-impl Rule {
-    /// Whether `form` is a rule about syntax, as a document writes one:
-    /// a `deduce` that concludes `(?f :syntax/expansion* …)` or
-    /// `(refusal …)`.
-    pub fn is(form: &Syntax) -> bool {
-        Rule::core(form).is_some()
-    }
-
-    /// The core form the rule about syntax `form` is, each member with
-    /// where it was written in `form`; `None` where `form` is no rule
-    /// about syntax. One written with its head first, `(deduce (?f
-    /// :syntax/expansion* …) premise…)`, is the core form the prelude's
-    /// rule for `deduce` makes of it.
-    fn core(form: &Syntax) -> Option<Core> {
-        let rule = |core: &Core| {
-            core.kind == Kind::Deduce && core.assert.iter().any(|member| concludes(&member.form))
-        };
-        match Core::read(form) {
-            Ok(Some(core)) => rule(&core).then_some(core),
-            Ok(None) => {
-                let head = form
-                    .operand()
-                    .filter(|_| form.applies() == Some(Kind::Deduce.word()))?
-                    .items
-                    .first()?;
-                if !concludes(head) {
-                    return None;
-                }
-                // The prelude's own rules for `deduce` say what the head
-                // and the premises are.
-                let short = Rules::of(
-                    PRELUDE_RULES
-                        .iter()
-                        .filter(|rule| rule.word == Kind::Deduce.word())
-                        .cloned()
-                        .collect(),
-                );
-                let (made, _) = short.by_rules(form, "0", &Bound::of(form), true).ok()??;
-                let mut core = Core::read(&made).ok()??;
-                locate(&mut core, form, &facts(form));
-                rule(&core).then_some(core)
-            }
-            Err(_) => None,
-        }
-    }
-
-    /// The rule about syntax `form` is; `None` where it is none.
-    pub fn read(form: &Syntax) -> Result<Option<Rule>, Refusal> {
-        let Some(core) = Rule::core(form) else {
-            return Ok(None);
-        };
-        let refusal = |at: &Member, why: String| -> Refusal {
-            (
-                at.at.clone(),
-                Error::Refused(format!("{form} is a rule about syntax: {why}")),
-            )
-        };
-        let refuse = |at: &Member, why: String| Err(refusal(at, why));
-        let concluded = |conclusion: &Member| match (
-            conclusion.form.applies(),
-            conclusion
-                .form
-                .operand()
-                .map(|operand| operand.items.as_slice()),
-        ) {
-            _ if fact_of(&conclusion.form, EXPANSION).is_some() => {
-                let (_, value) = fact_of(&conclusion.form, EXPANSION).expect("an expansion");
-                match held(value) {
-                    Some(template) => Ok(Answer::Syntax(vec![template.clone()])),
-                    None => Err(refusal(
-                        conclusion,
-                        format!(
-                            "it concludes the expansion {value}, and an expansion is syntax, \
-                             written after a backtick: `(?f :syntax/expansion* `(assert (?who \
-                             :app/greeting ?text)))`"
-                        ),
-                    )),
-                }
-            }
-            (
-                Some("refusal"),
-                Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
-            ) => Ok(Answer::Refusal(part.clone(), why.clone(), None)),
-            (
-                Some("refusal"),
-                Some(
-                    [
-                        part,
-                        Syntax::Constant(dialog_corpus::Value::String(why)),
-                        code,
-                    ],
-                ),
-            ) => match code.as_label().filter(|code| code.contains('/')) {
-                Some(code) => Ok(Answer::Refusal(
-                    part.clone(),
-                    why.clone(),
-                    Some(code.to_string()),
-                )),
-                None => Err(refusal(
-                    conclusion,
-                    format!(
-                        "it refuses with the code {code}, and a refusal's code is a \
-                         namespaced keyword its author chooses, `:svg/unknown-element`: a code \
-                         without a namespace is the notation's"
-                    ),
-                )),
-            },
-            _ => Err(refusal(
-                conclusion,
-                format!(
-                    "it concludes {}, and a rule about syntax concludes `(?f \
-                         :syntax/expansion* `expansion)`, one or several, or `(refusal ?part \
-                         \"why\")`, with a code after it where the author chooses one, \
-                         `(refusal ?part \"why\" :svg/unknown-element)`",
-                    conclusion.form
-                ),
-            )),
-        };
-        // Several expansions stand for several forms, in the order
-        // written; a refusal is the rule's one conclusion.
-        let mut answer: Option<Answer> = None;
-        for conclusion in &core.assert {
-            answer = Some(match (answer, concluded(conclusion)?) {
-                (None, one) => one,
-                (Some(Answer::Syntax(mut templates)), Answer::Syntax(more)) => {
-                    templates.extend(more);
-                    Answer::Syntax(templates)
-                }
-                _ => {
-                    return refuse(
-                        conclusion,
-                        "a rule about syntax that refuses concludes one `(refusal ?part \
-                         \"why\")`, and nothing beside it"
-                            .into(),
-                    );
-                }
-            });
-        }
-        let Some(answer) = answer else {
-            return Err((
-                Path::new(),
-                Error::Refused(format!(
-                    "{form} is a rule about syntax, and concludes `(?f :syntax/expansion* \
-                     `expansion)`"
-                )),
-            ));
-        };
-        let mut pattern = None;
-        let mut when = Vec::new();
-        let mut holding = Vec::new();
-        let mut formulas = Vec::new();
-        // The form each conclusion and the pattern are about: one
-        // variable, the rule's form.
-        let mut about: Vec<(&Syntax, &Member)> = core
-            .assert
-            .iter()
-            .filter_map(|member| Some((fact_of(&member.form, EXPANSION)?.0, member)))
-            .collect();
-        // A formula over syntax among the premises, `(input name
-        // output)`.
-        let formula_in = |premise: &Syntax| {
-            let (input, name, output) =
-                super::formula_parts(premise).filter(|(_, name, _)| formula::is_formula(name))?;
-            // A record's keys are its members' names, as a template
-            // fills them and a formula gives them.
-            let output = match output {
-                Syntax::Map(entries) if !crate::select::is_set(output) => Syntax::Map(
-                    entries
-                        .iter()
-                        .map(|(key, value)| match key.as_label() {
-                            Some(label) => (Syntax::Reference(label.into()), value.clone()),
-                            None => (key.clone(), value.clone()),
-                        })
-                        .collect(),
-                ),
-                other => other.clone(),
-            };
-            Some((input.clone(), name.to_string(), output.clone()))
-        };
-        for premise in &core.when {
-            if let Some(formula) = formula_in(&premise.form) {
-                formulas.push(formula);
-                continue;
-            }
-            if let Some((subject, value)) = fact_of(&premise.form, FORM) {
-                match held(value) {
-                    Some(written) if pattern.is_none() => pattern = Some(written.clone()),
-                    Some(_) => {
-                        return refuse(
-                            premise,
-                            "it has one `(?f :syntax/form `pattern)` among its premises".into(),
-                        );
-                    }
-                    None => {
-                        return refuse(
-                            premise,
-                            format!(
-                                "it reads the form {value}, and a pattern is syntax, written \
-                                 after a backtick: `(?f :syntax/form `(app/greet ?who ?text))`"
-                            ),
-                        );
-                    }
-                }
-                about.push((subject, premise));
-                continue;
-            }
-            // What a run took holds a member, `(?run collection/member
-            // _)`: the engine's premise, asked here of what the pattern
-            // bound. It binds no member, since a rule takes a form one
-            // way.
-            if let Some((taken, MEMBER, member)) = super::formula_parts(&premise.form) {
-                match (taken, member) {
-                    (Syntax::Variable(name), Syntax::Blank) => holding.push(name.clone()),
-                    _ => {
-                        return refuse(
-                            premise,
-                            format!(
-                                "{} is read here as whether what a variable took holds a \
-                                 member, `(?run collection/member _)`, and names no member",
-                                premise.form
-                            ),
-                        );
-                    }
-                }
-                continue;
-            }
-            when.push(test(premise).map_err(|why| refusal(premise, why))?);
-        }
-        // Every conclusion is about the form the pattern reads.
-        if let Some((subject, _)) = about.last().copied() {
-            for (other, member) in &about {
-                if !matches!(subject, Syntax::Variable(_)) || *other != subject {
-                    return refuse(
-                        member,
-                        format!(
-                            "{} is about {other}, and a rule about syntax is about one form, \
-                             a variable that its pattern and each of its conclusions name: \
-                             `(?f :syntax/form `pattern)`, `(?f :syntax/expansion* `expansion)`",
-                            member.form
-                        ),
-                    );
-                }
-            }
-        }
-        // Under `(unless …)`, a test of a part, or a shape the form does
-        // not have: the form's own variable, and a pattern after a
-        // backtick. A variable of that pattern is its own, and binds
-        // nothing of the rule.
-        let mut unless = Vec::new();
-        let mut unlike = Vec::new();
-        let mut without = Vec::new();
-        let mut otherwise = false;
-        for premise in &core.unless {
-            // A formula that gives nothing of this form.
-            if let Some(formula) = formula_in(&premise.form) {
-                without.push(formula);
-                continue;
-            }
-            // No rule expands the form: what a refusal of a form that
-            // nothing takes says, and only a refusal, since an expansion
-            // that held where there is none would take itself away.
-            if let Some((subject, _)) = fact_of(&premise.form, EXPANSION) {
-                if !matches!(answer, Answer::Refusal(..)) {
-                    return refuse(
-                        premise,
-                        "it concludes an expansion where the form has none, and so would \
-                         take its own premise away: only a rule that refuses reads \
-                         `(unless (?f :syntax/expansion* _))`"
-                            .into(),
-                    );
-                }
-                if about.last().is_some_and(|(form, _)| *form != subject) {
-                    return refuse(
-                        premise,
-                        format!(
-                            "{} is about {subject}, and a rule about syntax is about one \
-                             form, the variable its pattern names",
-                            premise.form
-                        ),
-                    );
-                }
-                otherwise = true;
-                continue;
-            }
-            let Some((subject, value)) = fact_of(&premise.form, FORM) else {
-                unless.push(test(premise).map_err(|why| refusal(premise, why))?);
-                continue;
-            };
-            let Some(shape) = held(value) else {
-                return refuse(
-                    premise,
-                    format!(
-                        "it reads the form {value}, and a pattern is syntax, written after a \
-                         backtick: ``(unless (?f :syntax/form `(app/greet ?who :loud)))``"
-                    ),
-                );
-            };
-            if about.last().is_some_and(|(form, _)| *form != subject) {
-                return refuse(
-                    premise,
-                    format!(
-                        "{} is about {subject}, and a rule about syntax is about one form: \
-                         the shape it does not have is said of the variable its pattern \
-                         names",
-                        premise.form
-                    ),
-                );
-            }
-            unlike.push(shape.clone());
-        }
-        // A set pattern whose parts do not say which of them holds a
-        // member is refused here, where the rule is written: in the
-        // pattern of the form, in a shape it does not have, and in what
-        // a formula gives.
-        let read = pattern
-            .iter()
-            .chain(&unlike)
-            .chain(formulas.iter().chain(&without).map(|(_, _, output)| output));
-        for written in read {
-            if let Err(error) = crate::pattern::parts::check(written) {
-                return Err((
-                    core.when
-                        .first()
-                        .map(|member| member.at.clone())
-                        .unwrap_or_default(),
-                    Error::SetPattern(written.to_string(), error),
-                ));
-            }
-        }
-        // What a part written `... PATTERN` collects is written back
-        // under `...` in what the rule concludes, and read nowhere else.
-        if let Err(error) = crate::pattern::collected::check(
-            crate::pattern::collected::Over::Syntax,
-            core.when.iter().map(|member| &member.form),
-            core.unless.iter().map(|member| &member.form),
-            core.assert
-                .iter()
-                .chain(&core.retract)
-                .map(|member| &member.form),
-        ) {
-            return Err((
-                core.when
-                    .first()
-                    .map(|member| member.at.clone())
-                    .unwrap_or_default(),
-                Error::Collected(error),
-            ));
-        }
-        let Some(pattern) = pattern else {
-            return Err((
-                Path::new(),
-                Error::Refused(format!(
-                    "{form} is a rule about syntax, and holds of a form by `(?f :syntax/form \
-                     `pattern)`"
-                )),
-            ));
-        };
-        // Its word is what a form is found by, so a rule for every form
-        // is no rule.
-        let Some(word) = pattern.applies().map(str::to_string) else {
-            return Err((
-                vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{form}: a rule about syntax is for a word, `(?f :syntax/form \
-                     `(app/toggle ?x))`, and its pattern applies none"
-                )),
-            ));
-        };
-        let name = match core.key("name") {
-            Some(name) => match (name.as_label(), name) {
-                (Some(label), _) => label.to_string(),
-                (None, Syntax::Constant(dialog_corpus::Value::String(text))) => text.clone(),
-                (None, other) => other.to_string(),
-            },
-            None => word.clone(),
-        };
-        // What the premises bind: the parts the pattern took, and what a
-        // formula gives.
-        let mut bound: Vec<String> = Vec::new();
-        pattern.variables(&mut bound);
-        // The form the rule is about is no part of it.
-        if let Some((Syntax::Variable(subject), member)) = about.last().copied()
-            && bound.contains(subject)
-        {
-            return refuse(
-                member,
-                format!(
-                    "?{subject} names the form the rule is about, and a part of its pattern \
-                     as well: name the form by a variable of its own, `(?f :syntax/form \
-                     `pattern)`"
-                ),
-            );
-        }
-        for (_, _, output) in &formulas {
-            output.variables(&mut bound);
-        }
-        // A variable that only the expansions name is the expansion's
-        // own, new at each use of the rule. One they name once joins
-        // nothing: it is a variable of the pattern misspelt, or a part
-        // that `_` says (specification 001, "Variables an expansion
-        // introduces"). A refusal says a part of the form, so every
-        // variable of one is the pattern's.
-        let mut own: Vec<(String, Path)> = Vec::new();
-        for conclusion in &core.assert {
-            let expansion = fact_of(&conclusion.form, EXPANSION).is_some();
-            for (inside, node) in parts_of(&conclusion.form) {
-                let Syntax::Variable(name) = node else {
-                    continue;
-                };
-                if bound.contains(name) {
-                    continue;
-                }
-                // The form's own variable is the subject of the fact.
-                if expansion && inside.first() != Some(&Segment::Item(1)) {
-                    continue;
-                }
-                if !expansion {
-                    return Err((
-                        conclusion.written(&inside),
-                        Error::Refused(format!(
-                            "{form} is a rule about syntax: it refuses ?{name}, which is no \
-                             part of its pattern"
-                        )),
-                    ));
-                }
-                own.push((name.clone(), conclusion.written(&inside)));
-            }
-        }
-        own.sort();
-        let once = own
-            .iter()
-            .find(|(name, _)| own.iter().filter(|(other, _)| other == name).count() == 1);
-        if let Some((name, at)) = once {
-            return Err((
-                at.clone(),
-                Error::Refused(format!(
-                    "{form} is a rule about syntax: its expansion names ?{name} once, and no \
-                     part of its pattern is ?{name}. A variable that only the expansion \
-                     names is new at each use of the rule, and one named once joins \
-                     nothing: it is a variable of the pattern misspelt, or a part that `_` \
-                     says"
-                )),
-            ));
-        }
-        Ok(Some(Rule {
-            name,
-            word,
-            pattern,
-            when,
-            unless,
-            holding,
-            unlike,
-            without,
-            otherwise,
-            formulas,
-            answer,
-            prelude: false,
-        }))
-    }
-
-    /// What the rule's pattern binds of `form`, where every test of it
-    /// holds and none under `(unless …)` does, and what each of its
-    /// formulas over syntax binds after it ([`formula`]): a variable
-    /// only the rule names is named apart by `fresh`, as the template
-    /// names it. A formula that gives nothing leaves the rule unapplied;
-    /// one that refuses refuses the form.
-    fn applies<'t>(
-        &self,
-        form: &'t Syntax,
-        fresh: &str,
-        bound: &Bound,
-    ) -> Result<Option<Bindings<'t>>, Box<Refused>> {
-        self.metered(|| self.applying(form, fresh, bound))
-    }
-
-    /// What `run` gives, burning budget for this rule's work where it is
-    /// bounded ([`crate::pattern::bounded`]): none for a rule of the
-    /// prelude, whose work is the expander's ([`crate::pattern::unbounded`]).
-    fn metered<T>(&self, run: impl FnOnce() -> T) -> T {
-        match self.prelude {
-            true => crate::pattern::unbounded(run),
-            false => run(),
-        }
-    }
-
-    /// The refusal of `form` when this rule's match or fill ran out of
-    /// budget ([`crate::pattern::exhausted`]): never taken as a rule that
-    /// does not apply, or the form would go on to the next rule.
-    fn spent(&self, form: &Syntax) -> Box<Refused> {
-        let past = match crate::pattern::cut() {
-            // The form's own budget ran out over its walks, where the forms
-            // are judged apart.
-            true if crate::pattern::judged_apart() => {
-                "the budget one form of a document checked form by form may spend, its \
-                 own base and the pool the forms share, over its walks (a set pattern \
-                 that names the members it wants before members of any shape tries far \
-                 less)"
-                    .to_string()
-            }
-            // The document's budget ran out, not this walk's: what was
-            // being matched when it did is not what burnt it.
-            true => "the budget the rules about syntax of a document of this size may spend, \
-                     spent by its earlier forms (a set pattern that names the members it \
-                     wants before members of any shape tries far less)"
-                .to_string(),
-            false => format!(
-                "the {WORK} units of budget the rules about syntax may spend on one walk of a \
-                 form, trying a set's members, comparing a map's keys and filling templates \
-                 (a set pattern that names the members it wants before members of any shape tries far less)"
-            ),
-        };
-        Box::new(Refused {
-            part: form.clone(),
-            error: Error::Endless(Box::new(crate::Endless {
-                form: form.to_string(),
-                past,
-                through: vec![self.name.clone()],
-            })),
-            builtin: false,
-        })
-    }
-
-    /// [`applies`](Self::applies), its work burning budget where it is
-    /// bounded.
-    fn applying<'t>(
-        &self,
-        form: &'t Syntax,
-        fresh: &str,
-        bound: &Bound,
-    ) -> Result<Option<Bindings<'t>>, Box<Refused>> {
-        let refused = |error: Error| {
-            Box::new(Refused {
-                part: form.clone(),
-                error,
-                builtin: false,
-            })
-        };
-        let matched = matches_in(form, &self.pattern, Bindings::new(), Order::Written);
-        if crate::pattern::exhausted() {
-            return Err(self.spent(form));
-        }
-        let Some(mut bindings) = matched else {
-            return Ok(None);
-        };
-        // Each test looks at the part it names, a set's or a map's keys
-        // among it.
-        let holds = |(kind, part): &(String, Syntax)| {
-            let part = match part {
-                Syntax::Variable(name) => match bindings.get(name) {
-                    Some(Binding::One(part)) => &**part,
-                    _ => return Some(false),
-                },
-                part => part,
-            };
-            crate::pattern::burn_bulk(part).then(|| is_shaped(kind, part))
-        };
-        for test in &self.when {
-            match holds(test) {
-                Some(true) => {}
-                Some(false) => return Ok(None),
-                None => return Err(self.spent(form)),
-            }
-        }
-        for test in &self.unless {
-            match holds(test) {
-                Some(false) => {}
-                Some(true) => return Ok(None),
-                None => return Err(self.spent(form)),
-            }
-        }
-        // What a run took holds a member; so does a set or a list a
-        // variable took whole.
-        for name in &self.holding {
-            let some = match bindings.get(name) {
-                Some(Binding::Many(taken) | Binding::Set(taken)) => !taken.is_empty(),
-                Some(Binding::Row(row)) => !row.is_empty(),
-                Some(Binding::Nothing) => false,
-                Some(Binding::One(taken)) => match &**taken {
-                    Syntax::Tuple(items) => !items.is_empty(),
-                    set @ Syntax::Map(entries) => {
-                        !crate::select::is_empty_set(set) && !entries.is_empty()
-                    }
-                    _ => false,
-                },
-                None => false,
-            };
-            if !some {
-                return Ok(None);
-            }
-        }
-        // A shape the form does not have: the rule leaves a form that
-        // one of them matches to the rule that is for it.
-        for shape in &self.unlike {
-            let like = matches_in(form, shape, Bindings::new(), Order::Written).is_some();
-            if crate::pattern::exhausted() {
-                return Err(self.spent(form));
-            }
-            if like {
-                return Ok(None);
-            }
-        }
-        for (input, name, output) in &self.formulas {
-            let given = match fill_in(input, &bindings, fresh, Order::Written) {
-                _ if crate::pattern::exhausted() => return Err(self.spent(form)),
-                given => given.map_err(refused)?,
-            };
-            let given = bound.hold(given, form, &self.name)?;
-            // A formula walks what it is given, and `syntax/bound` walks
-            // the body once more for each field it puts a list in.
-            if !crate::pattern::burn_with(|left| formula::cost(name, &given, left)) {
-                return Err(self.spent(form));
-            }
-            let made = formula::evaluate(name, &given);
-            if crate::pattern::exhausted() {
-                return Err(self.spent(form));
-            }
-            let Some(made) = made.map_err(refused)? else {
-                return Ok(None);
-            };
-            let made = bound.hold(made, form, &self.name)?;
-            // What the formula made is dropped here: the variables bound
-            // of it keep copies of their own.
-            let matched = matches_made(&made, output, bindings, Order::Written);
-            if crate::pattern::exhausted() {
-                return Err(self.spent(form));
-            }
-            match matched {
-                Some(bound) => bindings = bound,
-                None => return Ok(None),
-            }
-        }
-        // A formula that gives nothing of this form. One that refuses
-        // refuses here as it does in the rule that reads it, so that the
-        // form is refused alike whichever of the rules is asked first.
-        for (input, name, output) in &self.without {
-            let given = match fill_in(input, &bindings, fresh, Order::Written) {
-                _ if crate::pattern::exhausted() => return Err(self.spent(form)),
-                given => given.map_err(refused)?,
-            };
-            let given = bound.hold(given, form, &self.name)?;
-            if !crate::pattern::burn_with(|left| formula::cost(name, &given, left)) {
-                return Err(self.spent(form));
-            }
-            let made = formula::evaluate(name, &given);
-            if crate::pattern::exhausted() {
-                return Err(self.spent(form));
-            }
-            let Some(made) = made.map_err(refused)? else {
-                continue;
-            };
-            let gives = matches_in(&made, output, bindings.clone(), Order::Written).is_some();
-            if crate::pattern::exhausted() {
-                return Err(self.spent(form));
-            }
-            if gives {
-                return Ok(None);
-            }
-        }
-        Ok(Some(bindings))
-    }
-}
-
-/// Whether a macro word carries a namespace, `app/toggle`: a word and
-/// a name joined by `/`. A word without one is the dialog core's.
-fn namespaced(word: &str) -> bool {
-    word.split_once('/')
-        .is_some_and(|(namespace, name)| !namespace.is_empty() && !name.is_empty())
-}
-
-/// A test of a rule about syntax, `(keyword ?k)`: what it says a part
-/// is, and the part.
-fn test(premise: &Member) -> Result<(String, Syntax), String> {
-    let form = &premise.form;
-    match (form.applies(), form.operand()) {
-        (Some(kind), Some(operand))
-            if operand.terms.is_empty() && operand.items.len() == 1 && SHAPES.contains(&kind) =>
-        {
-            Ok((kind.to_string(), operand.items[0].clone()))
-        }
-        _ => Err(format!(
-            "{form} is no test: a rule about syntax tests what a part is, `(keyword ?k)`, \
-             with one of {}",
-            SHAPES
-                .iter()
-                .map(|kind| format!("`{kind}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
-}
-
-/// The rules about syntax a form is expanded by, each word's definition
-/// by the word: the prelude's words and those the documents defined, in
-/// one table; and the built-in macros, each tried before them for the
-/// forms of its word ([`Macro`]).
+/// What a form is expanded by: Dialog's own words ([`word`]), and the
+/// built-in macros, each tried before them for the forms of its word
+/// ([`Macro`]).
 ///
-/// A form is taken by the definition of its head word: the clauses of
-/// it that apply are its candidates, and [`elect`] chooses between them.
-///
-/// A word has one definition in force: the clauses one document writes
-/// for it, whatever each is named. A later document's definition of the
-/// word replaces it whole, and a refused document defines nothing. A
-/// document's word carries a namespace, `app/toggle`: one without is the
-/// dialog core's ([`Error::Unnamespaced`]), the prelude's bare words among
-/// them; a namespaced word of a prelude, or the word of a built-in macro,
-/// is refused as built in ([`Error::Builtin`]).
+/// The rules about syntax a branch stores or a document writes are not
+/// among them: [`crate::syntax_rules`] has expanded a document by them
+/// before any of it is given to this.
 #[derive(Clone, Debug)]
-pub struct Rules {
-    /// Each word's definition, by the word.
-    words: BTreeMap<String, Definition>,
+pub struct Words {
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
     /// The number these rules are known by in a check form by form
-    /// ([`Rules::id`]), worked out once a check, and again after the
+    /// ([`Words::id`]), worked out once a check, and again after the
     /// rules change.
     id: crate::pattern::Interned,
     /// Whether what these expand is what rules about syntax are lowered
-    /// to, which the driver writes ([`Rules::for_lowered`]).
+    /// to, which the driver writes ([`Words::for_lowered`]).
     lowered: bool,
 }
 
-/// One word's definition: its clauses, in the order written.
-#[derive(Clone, Debug)]
-struct Definition {
-    clauses: Vec<Rule>,
-    /// The clauses as written, what tells a document's definition anew
-    /// from the same one given again; none for the prelude's.
-    written: Vec<String>,
-    /// Whether it is the prelude's, or of rules taken as a prelude's
-    /// ([`Rules::of`]): a document may not define its word.
-    prelude: bool,
-}
-
-/// `rules`, taken as a prelude's: the definitions by word, each word's
-/// clauses in the order written.
-fn taken_as_prelude(rules: Vec<Rule>) -> BTreeMap<String, Definition> {
-    let mut words: BTreeMap<String, Definition> = BTreeMap::new();
-    for rule in rules {
-        words
-            .entry(rule.word.clone())
-            .or_insert_with(|| Definition {
-                clauses: Vec::new(),
-                written: Vec::new(),
-                prelude: true,
-            })
-            .clauses
-            .push(rule);
-    }
-    words
-}
-
-/// Whether `word` is starred, `deduce*` or `app/mark*`: a word whose
-/// every candidate takes the form ([`elect`]).
-fn starred(word: &str) -> bool {
-    word.len() > 1 && word.ends_with('*')
-}
-
-/// The clauses of `word` that take a form, chosen from `candidates`,
-/// each clause of the word's definition that applies there with what it
-/// bound, in the order written: the one place a word's candidates are
-/// chosen between. `candidates` is drawn as it is needed, a clause tried
-/// (and its budget burnt) only when it is drawn.
-///
-/// A starred word, `app/mark*`, keeps every candidate: the form becomes
-/// the forms of each, in the order written, as a rule concluding several
-/// expansions makes several ([`SEVERAL`]).
-///
-/// Interim: this lands on integration as a stand-in, replaced by later
-/// macro work (the A2 election in #1127). Any other word keeps its first
-/// candidate in the order written. Written order is not the rule: it is a stand-in
-/// until the election decides between a word's candidates.
-fn elect<'r>(
-    word: &str,
-    mut candidates: impl Iterator<Item = Result<(&'r Rule, Bindings<'r>), Box<Refused>>>,
-) -> Result<Vec<(&'r Rule, Bindings<'r>)>, Box<Refused>> {
-    match word {
-        word if starred(word) => candidates.collect(),
-        // Interim, replaced by later macro work (#1127).
-        _ => candidates
-            .next()
-            .transpose()
-            .map(|first| first.into_iter().collect()),
-    }
-}
-
-/// Each of `clauses` that applies to `site`, with what it bound, drawn
-/// one clause at a time in the order written: each clause a document
-/// wrote burns one for being tried, and its match burns as it goes; one
-/// that ran out of budget refuses the form, never taken as a clause that
-/// does not apply.
-fn candidates<'r>(
-    clauses: impl Iterator<Item = &'r Rule> + 'r,
-    site: &'r Syntax,
-    tag: &'r str,
-    bound: &'r Bound,
-) -> impl Iterator<Item = Result<(&'r Rule, Bindings<'r>), Box<Refused>>> + 'r {
-    clauses.filter_map(move |rule| {
-        if !rule.metered(|| crate::pattern::burn(1)) {
-            return Some(Err(rule.spent(site)));
-        }
-        rule.applies(site, tag, bound)
-            .transpose()
-            .map(|applied| applied.map(|bindings| (rule, bindings)))
-    })
-}
-
-/// One clause of a word's definition a document writes: the rule as
-/// written, and the rule.
-type Clause<'a> = (&'a Syntax, Rule);
-
-/// The prelude's rules, read once.
-static PRELUDE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    let mut rules = Vec::new();
-    for form in crate::parse(PRELUDE).expect("the prelude reads") {
-        match Rule::read(&form) {
-            Ok(Some(rule)) => rules.push(Rule {
-                prelude: true,
-                ..rule
-            }),
-            Ok(None) => panic!("{form} is no rule about syntax"),
-            Err((_, error)) => panic!("{error}"),
-        }
-    }
-    rules
-});
-
-impl Default for Rules {
+impl Default for Words {
     fn default() -> Self {
-        Rules::prelude()
+        Words::new()
     }
 }
 
@@ -1417,7 +538,7 @@ pub struct Expansion {
     pub declares: Option<Syntax>,
     /// Whether a built-in macro took the step ([`Macro`]): its `rule` is
     /// then the macro's word. A rule about syntax a document names after
-    /// a macro's word is refused ([`Rules::define`]), and this, not the
+    /// a macro's word is refused ([`Words::define`]), and this, not the
     /// name, says which steps a macro took.
     pub builtin: bool,
 }
@@ -1451,7 +572,7 @@ struct Refused {
 
 /// Every step a form took on its way to its core form, and, where it was
 /// refused, why, and whether a built-in macro refused it
-/// ([`Rules::walked`]).
+/// ([`Words::walked`]).
 #[derive(Clone)]
 pub(crate) struct Walk {
     /// The steps it took, in order.
@@ -1462,19 +583,19 @@ pub(crate) struct Walk {
     pub by_macro: bool,
     /// What each form inside the form became, with where that form was
     /// written: what a member a rule made of it is said at
-    /// ([`Rules::inside`]).
+    /// ([`Words::inside`]).
     pub placed: Placed,
 }
 
 /// What each form inside a form became, with the way to where that form
-/// was written ([`Rules::inside`]).
+/// was written ([`Words::inside`]).
 pub(crate) type Placed = Vec<(Syntax, Path)>;
 
 /// A refusal, and whether a built-in macro refused.
 type Stopped = Box<(Refusal, bool)>;
 
 /// A place inside a form, still to be looked at for a form that a rule
-/// about syntax takes ([`Rules::inside`]).
+/// about syntax takes ([`Words::inside`]).
 struct Inner {
     /// The way to it in the form as it stands.
     path: Path,
@@ -1648,7 +769,7 @@ fn shift(open: &mut [Inner], at: &[Segment], by: isize) {
 
 /// Say each member of `core` that a rule made of a form inside a form
 /// where that form was written: `placed` holds what each such form
-/// became, and where it was written ([`Rules::inside`]). A member made
+/// became, and where it was written ([`Words::inside`]). A member made
 /// otherwise stays said at the whole form ([`locate`]). It takes a time
 /// linear in `placed` and the members.
 fn place_made(core: &mut Core, placed: &[(Syntax, Path)]) {
@@ -2029,7 +1150,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
 /// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
 /// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
 /// the notation computes. The prelude's rules' words are refused beside
-/// these, by [`Rules::with_macro`].
+/// these, by [`Words::with_macro`].
 fn notation_word(word: &str) -> bool {
     let primitive = crate::primitive::PICKS
         .iter()
@@ -2037,41 +1158,17 @@ fn notation_word(word: &str) -> bool {
         .chain(crate::primitive::FOLDS.iter())
         .chain(crate::primitive::CARDINALITIES.iter())
         .chain(super::primitive::CONSTRAINTS.iter())
-        .chain(formula::FORMULAS.iter())
         .chain(["option"].iter())
         .any(|known| *known == word);
     primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }
 
-impl Rules {
-    /// These rules, those of each word asked in the opposite order: what
-    /// a test compares with, since the prelude's rules of one word take
-    /// forms apart from one another and none is preferred for where it
-    /// was written.
-    #[doc(hidden)]
-    pub fn reversed(&self) -> Rules {
-        let mut rules = self.clone();
-        for definition in rules.words.values_mut() {
-            definition.clauses.reverse();
-        }
-        rules
-    }
-
-    /// The prelude's rules alone, and the built-in macro of the HTML
-    /// display, `view/html` ([`super::view::Html`]).
-    pub fn prelude() -> Rules {
-        Rules::of(PRELUDE_RULES.clone())
-            .with_macro(super::view::Html)
-            .expect("the prelude has no rule for `view/html`")
-    }
-
-    /// `rules` alone, each taken as a prelude's, each word's clauses in
-    /// the order given: a set of written forms other than the agreed
-    /// spelling's. No built-in macro is among them.
-    pub fn of(rules: Vec<Rule>) -> Rules {
-        Rules {
-            words: taken_as_prelude(rules),
-            macros: Vec::new(),
+impl Words {
+    /// Dialog's own words, and the built-in macro of the HTML display,
+    /// `view/html` ([`super::view::Html`]).
+    pub fn new() -> Words {
+        Words {
+            macros: vec![Arc::new(super::view::Html)],
             id: crate::pattern::Interned::default(),
             lowered: false,
         }
@@ -2083,7 +1180,7 @@ impl Rules {
     /// in another premise. What a set's part collected the engine
     /// refuses there all the same.
     #[cfg(feature = "repository")]
-    pub(crate) fn for_lowered(mut self) -> Rules {
+    pub(crate) fn for_lowered(mut self) -> Words {
         self.lowered = true;
         self.id = crate::pattern::Interned::default();
         self
@@ -2101,7 +1198,7 @@ impl Rules {
     /// from the rule, or silently replace the macro. So is one for a word
     /// the notation itself gives meaning, `claim`, `select`, `all`, `=`,
     /// `max`, `count`, … ([`notation_word`]).
-    pub fn with_macro(mut self, expander: impl Macro + 'static) -> Result<Rules, Error> {
+    pub fn with_macro(mut self, expander: impl Macro + 'static) -> Result<Words, Error> {
         let word = expander.word().to_string();
         if notation_word(&word) {
             return Err(Error::Builtin(
@@ -2122,12 +1219,12 @@ impl Rules {
                 ),
             ));
         }
-        if self.words.contains_key(&word) {
+        if word::is_word(&word) {
             return Err(Error::Builtin(
                 word.clone(),
                 format!(
-                    "`{word}` is expanded by a rule about syntax, which a macro for it would \
-                     take every form from: register the macro under a word of its own"
+                    "`{word}` is a form Dialog expands itself, which a macro for it would take \
+                     every form of: register the macro under a word of its own"
                 ),
             ));
         }
@@ -2142,243 +1239,6 @@ impl Rules {
             .iter()
             .find(|kept| kept.word() == word)
             .map(|kept| kept.as_ref())
-    }
-
-    /// Every rule: each word's clauses in the order written, the words
-    /// in their order.
-    pub fn rules(&self) -> impl Iterator<Item = &Rule> {
-        self.words
-            .values()
-            .flat_map(|definition| definition.clauses.iter())
-    }
-
-    /// The clauses of `word`'s definition in force, in the order
-    /// written, where it has one.
-    pub fn definition(&self, word: &str) -> Option<&[Rule]> {
-        self.words
-            .get(word)
-            .map(|definition| definition.clauses.as_slice())
-    }
-
-    /// The prelude's rules.
-    fn prelude_rules(&self) -> impl Iterator<Item = &Rule> {
-        self.words
-            .values()
-            .filter(|definition| definition.prelude)
-            .flat_map(|definition| definition.clauses.iter())
-    }
-
-    /// Keep the rule about syntax `form` is, after the ones kept, as the
-    /// one clause of its word's definition: a document of that one rule
-    /// ([`define_all`](Self::define_all)). A word defined before is
-    /// defined anew, the earlier definition let go whole. A word without
-    /// a namespace is refused, the core's, [`Error::Unnamespaced`], the
-    /// prelude's words among them; so is a rule whose pattern applies no
-    /// word, which would be tried on every form.
-    pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
-        match self.define_all([(0, form)]).into_iter().next() {
-            Some((_, refusal)) => Err(refusal),
-            None => Ok(()),
-        }
-    }
-
-    /// Keep the rules about syntax `forms` are, one document's, each
-    /// with its place. The rules of one word are its one definition,
-    /// whatever each is named, its clauses in the order written: a rule
-    /// and the refusal beside it, as the prelude writes them. A word an
-    /// earlier document defined is defined anew: the earlier definition is
-    /// let go whole, as a concept defined again is, so one definition of a
-    /// word is in force at a time.
-    ///
-    /// A refused rule is no clause: it is given back, by its place, and
-    /// the other clauses of its word are kept as the word's definition.
-    /// A word all of whose clauses are refused is not defined anew, so an
-    /// earlier document's definition of it stays in force.
-    pub fn define_all<'a>(
-        &mut self,
-        forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
-    ) -> Vec<(usize, Refusal)> {
-        let mut refused = Vec::new();
-        // The document's rules by word, each word where it is first
-        // written, its clauses in the order written.
-        let mut words: Vec<(String, Vec<Clause>)> = Vec::new();
-        for (at, form) in forms {
-            match self.read(form) {
-                Ok(rule) => {
-                    let word = rule.word.clone();
-                    match words.iter_mut().find(|(kept, _)| *kept == word) {
-                        Some((_, clauses)) => clauses.push((form, rule)),
-                        None => words.push((word, vec![(form, rule)])),
-                    }
-                }
-                Err(refusal) => refused.push((at, refusal)),
-            }
-        }
-        for (word, clauses) in words {
-            let written: Vec<String> = clauses.iter().map(|(form, _)| form.to_string()).collect();
-            // The definition in force, given again, is kept as it is; any
-            // other replaces it whole, whatever its clauses are named.
-            if self
-                .words
-                .get(&word)
-                .is_some_and(|kept| kept.written == written)
-            {
-                continue;
-            }
-            self.words.insert(
-                word,
-                Definition {
-                    clauses: clauses.into_iter().map(|(_, rule)| rule).collect(),
-                    written,
-                    prelude: false,
-                },
-            );
-        }
-        refused.sort_by_key(|(at, _)| *at);
-        self.id.reset();
-        refused
-    }
-
-    /// The rule about syntax `form` is, as a document may define one.
-    fn read(&self, form: &Syntax) -> Result<Rule, Refusal> {
-        // A backtick inside a backtick is the dialog core's to write: only
-        // a rule of its own gives a rule about syntax (specification 001,
-        // "Patterns and expansions").
-        if Rule::is(form) {
-            let held: Vec<Path> = parts_of(form)
-                .into_iter()
-                .filter(|(_, node)| node.applies() == Some(crate::primitive::QUASIQUOTE))
-                .map(|(path, _)| path)
-                .collect();
-            let inner = held
-                .iter()
-                .filter(|inner| {
-                    held.iter()
-                        .any(|outer| outer.len() < inner.len() && inner.starts_with(outer))
-                })
-                .min();
-            if let Some(inner) = inner {
-                return Err((
-                    inner.clone(),
-                    Error::Refused(format!(
-                        "{form} is a rule about syntax that holds a backtick inside a \
-                         backtick: only a rule of the dialog core gives a rule about syntax"
-                    )),
-                ));
-            }
-        }
-        let Some(rule) = Rule::read(form)? else {
-            return Err((
-                Path::new(),
-                Error::Refused(format!("{form} is no rule about syntax")),
-            ));
-        };
-        let at_pattern = || vec![Segment::Item(0)];
-        let word = rule.word.as_str();
-        if self.builtin(word).is_some() {
-            return Err((
-                at_pattern(),
-                Error::Builtin(
-                    word.to_string(),
-                    format!(
-                        "{form} is a rule about syntax for `{word}`, a built-in macro, which \
-                         is tried first: the rule would never apply"
-                    ),
-                ),
-            ));
-        }
-        // A step is said by the name of the rule that took it, and a
-        // macro's by its word: a rule named by one would read as it.
-        if self.builtin(&rule.name).is_some() {
-            let at_name = form
-                .operand()
-                .and_then(|operand| match operand.items.first() {
-                    Some(Syntax::Map(entries)) => entries
-                        .iter()
-                        .position(|(key, _)| super::member(key) == Some("name"))
-                        .map(|at| vec![Segment::Item(0), Segment::Value(at)]),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            return Err((
-                at_name,
-                Error::Builtin(
-                    rule.name.clone(),
-                    format!(
-                        "{form} is a rule about syntax named `:{name}`, the word of a built-in \
-                         macro: name it after the word it expands, `:{word}`",
-                        name = rule.name
-                    ),
-                ),
-            ));
-        }
-        let prelude = self
-            .words
-            .get(word)
-            .is_some_and(|definition| definition.prelude);
-        // A word without a namespace is the dialog core's: the prelude's
-        // written forms, and any the core comes to write.
-        if !namespaced(word) {
-            let whose = match prelude {
-                false => "a word without a namespace, which the dialog core keeps for its own",
-                true => {
-                    "a written form of the prelude, and a word without a namespace is the \
-                          dialog core's"
-                }
-            };
-            return Err((
-                at_pattern(),
-                Error::Unnamespaced(
-                    word.to_string(),
-                    format!(
-                        "{form} is a rule about syntax for `{word}`, {whose}: a document's \
-                         macro is named under a namespace of its own, `app/{word}`"
-                    ),
-                ),
-            ));
-        }
-        // A namespaced word of the prelude, were there one, is built in:
-        // every replica holds its definition, which no document replaces.
-        if prelude {
-            return Err((
-                at_pattern(),
-                Error::Builtin(
-                    word.to_string(),
-                    format!(
-                        "{form} is a rule about syntax for `{word}`, a written form of the \
-                         prelude, which every replica holds: name the document's macro under a \
-                         word of its own"
-                    ),
-                ),
-            ));
-        }
-        // A step is said by the name of the rule that took it, and the
-        // prelude's by theirs: a rule named by one, or `:all`, the word
-        // of the form that stands for several, would read as it.
-        if rule.name == "all" || self.prelude_rules().any(|kept| kept.name == rule.name) {
-            let at_name = form
-                .operand()
-                .and_then(|operand| match operand.items.first() {
-                    Some(Syntax::Map(entries)) => entries
-                        .iter()
-                        .position(|(key, _)| super::member(key) == Some("name"))
-                        .map(|at| vec![Segment::Item(0), Segment::Value(at)]),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            return Err((
-                at_name,
-                Error::Builtin(
-                    rule.name.clone(),
-                    format!(
-                        "{form} is a rule about syntax named `:{name}`, the name of a rule of \
-                         the prelude: name it after the word it expands, `:{word}`",
-                        name = rule.name
-                    ),
-                ),
-            ));
-        }
-        Ok(rule)
     }
 
     /// What the built-in macro of `site`'s word makes of it, and the
@@ -2420,101 +1280,45 @@ impl Rules {
         Ok(Some((made, word)))
     }
 
-    /// What the rules of `site`'s word make of it, and the names of the
-    /// rules that took it: `None` where its word has no rule, or none of
-    /// them applies. A rule's own variables are named apart by `tag`.
-    /// Several forms are held as several ([`SEVERAL`]). What they made is
-    /// within `bound`, and read as a form of its own where `site` stands
-    /// `alone` ([`by_macro`](Self::by_macro)): a part of another form is
-    /// left as the rule wrote it, a fact among the premises being no fact
-    /// on its own. A rule that refuses gives the part it refuses and why.
-    fn by_rules(
+    /// What `site`'s word makes of it, where it is one of Dialog's own
+    /// ([`word`]), and what the step is called: `None` where it is none of
+    /// them, or stands as it is. A variable of the word's own is named apart
+    /// by `tag`. Several forms are held as several ([`SEVERAL`]). What it
+    /// made is within `bound`, and read as a form of its own where `site`
+    /// stands `alone` ([`by_macro`](Self::by_macro)): a part of another form
+    /// is left as the word wrote it, a fact among the premises being no fact
+    /// on its own.
+    fn by_word(
         &self,
         site: &Syntax,
         tag: &str,
         bound: &Bound,
         alone: bool,
     ) -> Result<Option<(Syntax, String)>, Box<Refused>> {
-        let refused = |part: &Syntax, error: Error| {
+        let refused = |part: Syntax, error: Error| {
             Box::new(Refused {
-                part: part.clone(),
+                part,
                 error,
                 builtin: false,
             })
         };
-        let Some((word, definition)) = site
-            .applies()
-            .and_then(|word| Some((word, self.words.get(word)?)))
-        else {
+        let made = word::expand(site, tag).map_err(|why| {
+            let (part, error) = *why;
+            refused(part, error)
+        })?;
+        let Some(word::Made { step, mut forms }) = made else {
             return Ok(None);
         };
-        // A rule that refuses a form nothing takes is asked after the
-        // others, whatever order they were written in.
-        let asked = |last: bool| {
-            let clauses = definition
-                .clauses
-                .iter()
-                .filter(move |rule| rule.otherwise == last);
-            elect(word, candidates(clauses, site, tag, bound))
+        let made = match forms.len() {
+            1 => forms.remove(0),
+            _ => super::apply(SEVERAL, forms),
         };
-        let mut elected = asked(false)?;
-        if elected.is_empty() {
-            elected = asked(true)?;
-        }
-        if elected.is_empty() {
-            return Ok(None);
-        }
-        let mut names: Vec<&str> = Vec::new();
-        for (rule, _) in &elected {
-            if !names.contains(&rule.name.as_str()) {
-                names.push(&rule.name);
-            }
-        }
-        let name = names.join(" ");
-        let mut made = Vec::new();
-        for (rule, bindings) in &elected {
-            // A template is filled burning budget as the match did, and
-            // refused where it ran out.
-            let fill = |template: &Syntax| {
-                rule.metered(|| match fill_in(template, bindings, tag, Order::Written) {
-                    // Refused whatever it gave, where it ran out: a
-                    // fill may give up only leaving a part as it was.
-                    _ if crate::pattern::exhausted() => Err(rule.spent(site)),
-                    filled => filled.map_err(|error| refused(site, error)),
-                })
-            };
-            match &rule.answer {
-                Answer::Syntax(templates) => {
-                    for template in templates {
-                        made.push(fill(template)?);
-                    }
-                }
-                Answer::Refusal(part, why, code) => {
-                    let part = bound.hold(fill(part)?, site, &rule.name)?;
-                    // A part that took several parts is said at the first.
-                    let part = match part {
-                        Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
-                        part => part,
-                    };
-                    let said = format!("{part} {why}");
-                    let error = match code {
-                        Some(code) => Error::Coded(code.clone(), said),
-                        None => Error::Refused(said),
-                    };
-                    return Err(refused(&part, error));
-                }
-            }
-        }
-        let made = match made.len() {
-            1 => made.remove(0),
-            _ => super::apply(SEVERAL, made),
-        };
-        let made = bound.hold(made, site, &name)?;
+        let made = bound.hold(made, site, step)?;
         let made = match alone {
-            true => printed(made).map_err(|error| refused(site, error))?,
+            true => printed(made).map_err(|error| refused(site.clone(), error))?,
             false => made,
         };
-        Ok(Some((made, name)))
+        Ok(Some((made, step.to_string())))
     }
 
     /// The step a rule takes at `form`, the whole form or, where it is
@@ -2586,7 +1390,7 @@ impl Rules {
                 return Err(refused(site, error));
             }
             // The form's word's definition gives its candidates.
-            let Some((made, name)) = self.by_rules(site, &tag, bound, true)? else {
+            let Some((made, name)) = self.by_word(site, &tag, bound, true)? else {
                 continue;
             };
             let whole = match path.as_slice() {
@@ -2728,7 +1532,7 @@ impl Rules {
                 let Some(site) = super::node_at(&whole, &top) else {
                     continue;
                 };
-                if Rule::is(site) || !matches!(Core::read(site), Ok(Some(_))) {
+                if !matches!(Core::read(site), Ok(Some(_))) {
                     continue;
                 }
                 Inner {
@@ -2774,7 +1578,7 @@ impl Rules {
                 Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE | "refusal") => {
                     continue;
                 }
-                Some(word) => self.builtin(word).is_some() || self.words.contains_key(word),
+                Some(word) => self.builtin(word).is_some() || word::is_word(word),
                 None => false,
             };
             let taken = match held {
@@ -2787,7 +1591,7 @@ impl Rules {
                     let by = match self.by_macro(&site, bound, false) {
                         Ok(Some((made, word))) => Ok(Some((made, word, true))),
                         Ok(None) => self
-                            .by_rules(&site, &named.to_string(), bound, false)
+                            .by_word(&site, &named.to_string(), bound, false)
                             .map(|taken| taken.map(|(made, name)| (made, name, false))),
                         Err(refused) => Err(refused),
                     };
@@ -2999,11 +1803,6 @@ impl Rules {
             if self.lowered {
                 key.push_str("lowered\u{0}");
             }
-            for definition in self.words.values().filter(|kept| !kept.prelude) {
-                for rule in &definition.clauses {
-                    key.push_str(&format!("{rule:?}\u{0}"));
-                }
-            }
             for expander in &self.macros {
                 key.push_str(expander.word());
                 key.push('\u{0}');
@@ -3110,9 +1909,6 @@ impl Rules {
     /// form may stand for several rules. `None` where `form` is no form
     /// of the agreed spelling.
     pub fn expanded_all(&self, form: &Syntax) -> Result<Option<Expanded>, Refusal> {
-        if Rule::is(form) {
-            return Ok(None);
-        }
         let read = facts(form);
         let Walk {
             steps,
@@ -3227,7 +2023,7 @@ impl Rules {
 }
 
 /// What a form expands to: each core form it stands for, and the claims
-/// declared beside them ([`Rules::expanded_all`]).
+/// declared beside them ([`Words::expanded_all`]).
 #[derive(Clone, Debug)]
 pub struct Expanded {
     /// The core forms, in the order the rules gave them.
@@ -3369,50 +2165,50 @@ fn unheld(markup: &Syntax) -> Option<String> {
 }
 
 /// The form `form` is after one step of the prelude's rules, or `None`
-/// when none applies ([`Rules::expand_once`]).
+/// when none applies ([`Words::expand_once`]).
 pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-    Rules::prelude().expand_once(form)
+    Words::new().expand_once(form)
 }
 
-/// Every step of the prelude's rules `form` takes ([`Rules::steps`]).
+/// Every step of the prelude's rules `form` takes ([`Words::steps`]).
 ///
 /// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Rules::prelude`]): a macro a host registers with
+/// ([`Words::prelude`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
 /// [`crate::check`] accepts is the analyzer's.
 pub fn steps(form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
-    Rules::prelude().steps(form)
+    Words::new().steps(form)
 }
 
 /// The claim `form` declares as it expands by the prelude's rules.
 pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
-    Rules::prelude().declared(form)
+    Words::new().declared(form)
 }
 
 /// `form` expanded by the prelude's rules until none applies: its core
-/// form ([`Rules::expand`]).
+/// form ([`Words::expand`]).
 ///
 /// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Rules::prelude`]): a macro a host registers with
+/// ([`Words::prelude`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
 /// [`crate::check`] accepts is the analyzer's.
 pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
-    Rules::prelude().expand(form)
+    Words::new().expand(form)
 }
 
 /// `form` expanded by the prelude's rules until none applies: each core
-/// form it stands for ([`Rules::expand_all`]).
+/// form it stands for ([`Words::expand_all`]).
 ///
 /// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Rules::prelude`]): a macro a host registers with
+/// ([`Words::prelude`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's [`Macro::check`] is asked, so the command a
 /// handler posts and the types it sends are not checked. What
 /// [`crate::check`] accepts is the analyzer's.
 pub fn expand_all(form: &Syntax) -> Result<Vec<Core>, Refusal> {
-    Rules::prelude().expand_all(form)
+    Words::new().expand_all(form)
 }

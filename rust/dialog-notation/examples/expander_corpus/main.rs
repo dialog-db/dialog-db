@@ -1,5 +1,5 @@
 //! The macros this repository defined for the old expander
-//! (`dialog_notation::phase::Rules`), what it made of the forms that use
+//! (`dialog_notation::phase::Words`), what it made of the forms that use
 //! them, and the same macros on the driver that replaces it (#1461), with
 //! what that costs (#1462).
 //!

@@ -449,7 +449,6 @@ pub(super) fn tested(
         if let Some((_, formula, _)) = phase::formula_parts(&member.form)
             && formula != "="
             && !formula.starts_with("collection/")
-            && !phase::expand::formula::is_formula(formula)
         {
             member.form.variables(&mut computed);
         }
@@ -586,7 +585,7 @@ pub(super) fn tested(
             let mut named = Vec::new();
             premise.variables(&mut named);
             return match named.iter().find(|name| parts.holds(name)) {
-                Some(name) if formula != "=" && !phase::expand::formula::is_formula(formula) => {
+                Some(name) if formula != "=" => {
                     Err(no_value(
                         premise,
                         name,
@@ -649,7 +648,6 @@ pub(super) fn tested(
             )),
             // A run is a list, whatever its members are.
             _ if run(&name) && formula.starts_with("collection/") => same(),
-            _ if phase::expand::formula::is_formula(formula) => same(),
             _ => Err(no_value(
                 premise,
                 &name,

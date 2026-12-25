@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Syntax;
-use crate::phase::Rules;
-use crate::phase::expand::{Rule, several};
+use crate::phase::Words;
+use crate::phase::expand::several;
 
 /// The forms of a document by the names they write and define, themselves or
 /// in what they expand to: a use of a macro names neither what its expansion
@@ -19,30 +19,19 @@ pub(super) struct Names {
     readers: BTreeMap<String, BTreeSet<usize>>,
     definers: BTreeMap<String, BTreeSet<usize>>,
     defined: BTreeMap<usize, BTreeSet<String>>,
-    /// The rules about syntax, which may expand any form.
-    rules: BTreeSet<usize>,
 }
 
 impl Names {
-    /// The names of `trees`, expanded by `rules`: the rules about syntax of
-    /// the pass before, which walked each form, so that no walk is taken
-    /// again.
-    pub(super) fn of(trees: &[Syntax], rules: &Rules) -> Self {
+    /// The names of `trees`, each expanded by `words`.
+    pub(super) fn of(trees: &[Syntax], words: &Words) -> Self {
         let mut names = Names {
             written: BTreeMap::new(),
             readers: BTreeMap::new(),
             definers: BTreeMap::new(),
             defined: BTreeMap::new(),
-            rules: BTreeSet::new(),
         };
         for (at, tree) in trees.iter().enumerate() {
-            if Rule::is(tree) {
-                names.rules.insert(at);
-            }
-            let (steps, _) = match Rule::is(tree) {
-                true => Default::default(),
-                false => rules.walk(tree),
-            };
+            let (steps, _) = words.walk(tree);
             let forms = || std::iter::once(tree).chain(steps.iter().map(|step| &step.form));
             let written = written_in(forms());
             let defined: BTreeSet<String> = forms().flat_map(defined_by).collect();
@@ -58,26 +47,19 @@ impl Names {
         names
     }
 
-    /// The forms that write a name one of `refused` defines. `None` where one
-    /// is a rule about syntax, which touches any form.
-    pub(super) fn touched(&self, refused: &BTreeSet<usize>) -> Option<BTreeSet<usize>> {
-        if !refused.is_disjoint(&self.rules) {
-            return None;
-        }
-        Some(
-            refused
-                .iter()
-                .flat_map(|at| &self.defined[at])
-                .filter_map(|name| self.readers.get(name))
-                .flatten()
-                .copied()
-                .collect(),
-        )
+    /// The forms that write a name one of `refused` defines.
+    pub(super) fn touched(&self, refused: &BTreeSet<usize>) -> BTreeSet<usize> {
+        refused
+            .iter()
+            .flat_map(|at| &self.defined[at])
+            .filter_map(|name| self.readers.get(name))
+            .flatten()
+            .copied()
+            .collect()
     }
 
     /// `forms`, with every form but `gone` that defines what one of them
-    /// writes, what one of those writes, and so on, and the rules about
-    /// syntax.
+    /// writes, and what one of those writes, and so on.
     pub(super) fn beside(
         &self,
         forms: &BTreeSet<usize>,
@@ -85,7 +67,7 @@ impl Names {
     ) -> BTreeSet<usize> {
         let mut found: BTreeSet<usize> = BTreeSet::new();
         let mut asked: BTreeSet<&String> = BTreeSet::new();
-        let mut open: Vec<usize> = forms.iter().chain(&self.rules).copied().collect();
+        let mut open: Vec<usize> = forms.iter().copied().collect();
         while let Some(at) = open.pop() {
             if gone(at) || !found.insert(at) {
                 continue;
@@ -198,7 +180,7 @@ mod tests {
     fn names() -> Names {
         Names::of(
             &crate::parse(DOCUMENT).expect("the document parses"),
-            &Rules::prelude(),
+            &Words::new(),
         )
     }
 
@@ -217,7 +199,7 @@ mod tests {
                  (concept (?x :c/two ?v) (?x :c/name ?v))",
             )
             .expect("the document parses"),
-            &Rules::prelude(),
+            &Words::new(),
         );
         let touched = named.touched(&BTreeSet::from([0]));
         assert_eq!(touched, Some(BTreeSet::from([0, 3])));

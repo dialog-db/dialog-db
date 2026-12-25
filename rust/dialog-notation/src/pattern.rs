@@ -1461,7 +1461,7 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
 /// as the reader makes of it. `tree` as it is where it is not such an
 /// application, or the struct says `...`. Its entries are moved, not
 /// copied, and looked over once, burning one each ([`burn`]).
-fn called(tree: Syntax) -> Syntax {
+pub(crate) fn called(tree: Syntax) -> Syntax {
     let Syntax::Application(_, operand) = &tree else {
         return tree;
     };
@@ -2093,7 +2093,7 @@ impl Seen {
 /// The set of `members` as written, each once where it is first filled:
 /// [`Order::Written`]'s counterpart of [`set`]. `None` where the budget
 /// ran out ([`burn`]).
-fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
+pub(crate) fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
     let mut kept: Vec<Syntax> = Vec::new();
     let mut seen = Seen::default();
     for member in members {

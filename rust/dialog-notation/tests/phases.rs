@@ -222,7 +222,7 @@ fn shown(form: &Syntax) -> String {
 
 /// Every step `form` takes by `rules`: the rule that applied, where,
 /// and the form it gave.
-fn chain(rules: &phase::Rules, form: &Syntax) -> Result<Vec<(String, Vec<Segment>, String)>> {
+fn chain(rules: &phase::Words, form: &Syntax) -> Result<Vec<(String, Vec<Segment>, String)>> {
     Ok(rules
         .steps(form)
         .map_err(|(_, error)| error)?
@@ -243,7 +243,7 @@ fn step(rule: &str, path: Vec<Segment>, text: &str) -> (String, Vec<Segment>, St
 /// `item` a `deduce` by `concept` (listing E2).
 #[dialog_common::test]
 fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
-    let prelude = &phase::Rules::prelude();
+    let prelude = &phase::Words::new();
     for core in [
         "(:grocery/toggle! {:item item:1})",
         "(assert (:grocery/toggle! {:item item:1}))",
@@ -316,7 +316,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 /// is no rule about syntax: `view/html` is a built-in macro.
 #[dialog_common::test]
 fn it_has_a_rule_for_each_written_form_and_no_other() {
-    let prelude = phase::Rules::prelude();
+    let prelude = phase::Words::new();
     assert!(prelude.builtin("view/html").is_some());
     let names = |word: &str| -> Vec<&str> {
         prelude
@@ -420,7 +420,7 @@ fn it_expands_nothing_the_prelude_has_no_rule_for() -> Result<()> {
         .flatten()
         .filter(|rule| rule.name != "effect")
         .collect();
-    let rules = phase::Rules::of(without);
+    let rules = phase::Words::of(without);
     assert!(
         rules
             .expand_once(&flip)
@@ -676,7 +676,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                              (assert (?item ?flag ?flipped))))}
          :name   :grocery/toggle})"#;
     const USE: &str = "(app/toggle :grocery/done :grocery/toggle!)";
-    let mut rules = phase::Rules::prelude();
+    let mut rules = phase::Words::new();
     rules.define(&one(TOGGLE)).map_err(|(_, error)| error)?;
     let steps = chain(&rules, &one(USE))?;
     assert_eq!(
@@ -1371,7 +1371,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// at each step is refused past the depth the expander takes.
 #[dialog_common::test]
 fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
-    let mut rules = phase::Rules::prelude();
+    let mut rules = phase::Words::new();
     rules
         .define(&one(
             "(deduce {:when #{(?f :syntax/form `(app/grow ?x))} :assert #{(?f :syntax/expansion* `(app/grow [?x ?x]))} :name :grow})",
@@ -1384,7 +1384,7 @@ fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()
                 && endless.through.iter().all(|rule| rule == "grow")),
         "{grown:?}"
     );
-    let mut rules = phase::Rules::prelude();
+    let mut rules = phase::Words::new();
     rules
         .define(&one(
             "(deduce {:when #{(?f :syntax/form `(app/nest ?x))} :assert #{(?f :syntax/expansion* `(app/nest [[[[[[[[?x]]]]]]]]))} \
@@ -1772,7 +1772,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
 #[dialog_common::test]
 fn it_replaces_a_rule_about_syntax_defined_again() -> Result<()> {
     for name in ["mark", "remark"] {
-        let mut rules = phase::Rules::prelude();
+        let mut rules = phase::Words::new();
         rules
             .define(&one(
                 "(deduce {:when #{(?f :syntax/form `(app/mark ?x))} :assert #{(?f :syntax/expansion* `(assert (?x :grocery/done true)))} :name :mark})",
@@ -1804,7 +1804,7 @@ fn it_replaces_a_rule_about_syntax_defined_again() -> Result<()> {
 }
 
 /// A namespaced word a prelude defines, as a set of rules taken as a
-/// prelude's may ([`phase::Rules::of`]), is built in: a document's rule
+/// prelude's may ([`phase::Words::of`]), is built in: a document's rule
 /// for it is refused, `Error::Builtin`, and the prelude's stays the one
 /// that expands it. (The dialog prelude's own words have no namespace,
 /// and a document's rule for one is refused as the core's word,
@@ -1816,7 +1816,7 @@ fn it_refuses_a_document_rule_for_a_namespaced_word_of_a_prelude() -> Result<()>
     ))
     .map_err(|(_, error)| error)?
     .expect("a rule about syntax");
-    let mut rules = phase::Rules::of(vec![core]);
+    let mut rules = phase::Words::of(vec![core]);
     let taken = rules.define(&one(
         "(deduce {:when #{(?f :syntax/form `(core/mark ?x))} :assert #{(?f :syntax/expansion* `(assert (?x :grocery/done false)))} :name :mine})",
     ));

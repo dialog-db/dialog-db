@@ -1,6 +1,6 @@
 //! Rules about syntax evaluated by the rule engine
 //! (`dialog_notation::syntax_rules`), beside today's expander
-//! (`dialog_notation::phase::Rules`), which they are checked against.
+//! (`dialog_notation::phase::Words`), which they are checked against.
 //!
 //! An author writes a rule as the notation spells any rule: it reads a
 //! form by a pattern after a backtick and concludes facts about the
@@ -113,8 +113,8 @@ fn tree(text: &str) -> Result<Syntax> {
 }
 
 /// Today's expander with the rules of `fixtures/core-form.clj` defined.
-fn expander() -> Result<phase::Rules> {
-    let mut rules = phase::Rules::prelude();
+fn expander() -> Result<phase::Words> {
+    let mut rules = phase::Words::new();
     let trees: Vec<Syntax> = read(include_str!("fixtures/core-form.clj"))?
         .iter()
         .map(Syntax::try_from)
@@ -132,7 +132,7 @@ fn expander() -> Result<phase::Rules> {
 }
 
 /// What today's expander makes of `form`: the form its last step gives.
-fn todays(rules: &phase::Rules, form: &Syntax) -> Result<Syntax> {
+fn todays(rules: &phase::Words, form: &Syntax) -> Result<Syntax> {
     let steps = rules
         .steps(form)
         .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
@@ -1114,7 +1114,7 @@ const OVERDUE_TODAY: &str = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t)
 /// what it retracts. A form written as the notation spells a rule is
 /// brought to its core form by the notation's own rules.
 fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
-    let core = phase::Rules::prelude()
+    let core = phase::Words::new()
         .expand(form)
         .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
         .with_context(|| format!("{form} is no core form"))?;
@@ -1137,7 +1137,7 @@ fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
 /// What today's expander makes of `form` with the rules `today` beside
 /// the notation's own: the sets of its core form.
 fn todays_sets(today: &[&str], form: &str) -> Result<[Vec<String>; 4]> {
-    let mut rules = phase::Rules::prelude();
+    let mut rules = phase::Words::new();
     for rule in today {
         rules
             .define(&tree(rule)?)
@@ -1750,7 +1750,7 @@ fn core_rules(reversed: bool) -> String {
 
 /// The forms today's expander makes of `form`: the one its last step
 /// gives, or each of the several that step holds.
-fn todays_forms(rules: &phase::Rules, form: &Syntax) -> Result<Vec<Syntax>> {
+fn todays_forms(rules: &phase::Words, form: &Syntax) -> Result<Vec<Syntax>> {
     let last = todays(rules, form)?;
     Ok(match (last.applies(), last.operand()) {
         (Some(phase::expand::SEVERAL), Some(operand)) => operand.items.clone(),
@@ -2058,7 +2058,7 @@ const PORT_FORMS: [(&str, &str); 14] = [
 
 /// The core forms today's expander makes of `form` with the fixture's
 /// rules, in order, each compared as [`normal`] says.
-fn todays_cores(rules: &phase::Rules, form: &Syntax) -> Result<Vec<String>> {
+fn todays_cores(rules: &phase::Words, form: &Syntax) -> Result<Vec<String>> {
     let cores = rules
         .expand_all(form)
         .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
