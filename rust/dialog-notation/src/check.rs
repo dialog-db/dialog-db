@@ -1108,6 +1108,7 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 ///
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
     check_forms_parsed(analyzer, &parse_document(text), &BTreeSet::new())
 }

@@ -149,18 +149,22 @@ names is known when the rule is stored, and it stands in the value.
     as text. A key of text that could be a name is refused when the rule is
     stored. Not taken: a name kept as a symbol, which #1669 keeps for words of
     the grammar.
-16. **A document is checked on a branch by a call of its own, `check_on`.
-    [mine]** It stores the rules the document defines and reads the stored ones
-    its forms lead to, at the cost told below. A form of an operator with a
-    namespace of an author's is asked about even where no rule takes it, since
-    what a word stands for is known only by asking. A rule of the
-    document is looked up with the first of these, for its age. So it is not put
-    into `check`, which reads nothing. A document's own rule that cannot be stored
-    or used beside the stored ones, or that the driver does not read, is refused
-    at its form, and is no error of the call. A stored rule that
-    takes no part is a warning at each form that leads to it. Not taken: loading
-    every stored rule into the `Analyzer`, which a partial replica would have to
-    fetch whole.
+16. **Every check of a document takes the branch it is for. [his, 2026-12-25]**
+    `check`, `check_trees` and `check_forms` read the stored rules a text's forms
+    lead to, and are waited on. A caller with no branch writes
+    `StoredRules::None`; there is no default. This was a call beside `check`
+    until he chose "Yes, now" over waiting for the old expander to go. A form of
+    an operator with a namespace of an author's is asked about even where no rule
+    takes it, since what a word stands for is known only by asking. A text with
+    none, a page's send above all, asks nothing. A rule of the document is looked
+    up with the first of these, for its age. A document's own rule that cannot be
+    stored or used beside the stored ones, or that the driver does not read, is
+    refused at its form, and is no error of the call. A stored rule that takes no
+    part is a warning at each form that leads to it. Not taken: loading every
+    stored rule into the `Analyzer`, which a partial replica would have to fetch
+    whole. The compiler under the three stays as it was, private to the crate and
+    open to its tests (`compiler`, under the feature `inspect`), which is what the
+    tests of core forms call.
 
 17. **A rule is told by the entity it is stored under, everywhere. [the lead's]**
     A warning, an origin, an approval and `Rules::told` give that one entity,
@@ -170,8 +174,8 @@ names is known when the rule is stored, and it stands in the value.
     form is told by a reference of how it is written (`rule:…`). Where a later
     release stores such a rule, its entity changes and its approvals lapse: the
     warning is given again, with the approval to write. Nothing expands
-    otherwise, and `check_on` accepts no such rule, so only approvals taken from
-    a text checked with `check` can lapse. Not taken: keeping both names for such
+    otherwise, and `check` accepts no such rule, so only approvals taken from
+    a text checked with `check_written` can lapse. Not taken: keeping both names for such
     a rule, which every reader of approvals would have to look up.
 
 ## What the review will test, answered first
@@ -233,30 +237,35 @@ Asked by the review thread. The tests are in
   names of relations, so an alias can order them wrongly; a stored rule holds
   resolved relations, which removes the alias from what the driver sees.
 
+## What the grammar learned
+
+Five things authors write that the driver reads and the stored form could not
+say. Nothing of version 1 is released, so they are part of it. Once it is, each
+such addition is a construct of a newer version: a reader that does not know it
+sets that rule aside and warns, and every other rule goes on.
+
+| Written | In the grammar | Size |
+| --- | --- | --- |
+| `{?key ?value}`, `... {?key ?value}` | a map under a quasiquote may have one entry whose key is a variable, and `...` may stand before such a map. The numbering gives the key a place of its own, so two rules that swap key and value are two | the largest: the shape, reading, writing and numbering |
+| `(keyword ?x)`, `(list ?x)`, `(map ?x)` and the rest | a premise of a word and a variable, the word one of nine kinds of node | small |
+| `(?f :app.do/part* (distinct ?p))` | `distinct` and `count` where a premise reads a relation, as they stood in a conclusion. Counted among the folds when a cycle is looked for | small |
+| `` `(?t :todo/done true :todo/rank 1) `` | a set directly under a quasiquote, which is what a fact of several relations is. `` `#{... ?facts} `` with it | small |
+| `(refusal ?part "why" :app/code)` | nothing: it is stored as the fact it is, `(?f :syntax/error* {:at ?part :reason "why" :code :app/code})`. The driver learned the code | small, none of it here |
+
+A form that several rules refuse has a code only where all say the same one.
+
 ## Not done
 
 - **A written number's lens** (call 4), until the grammar has the term.
-- **A claim of a type other than `any`**, a variable key in a map's pattern, a
-  premise in a named layer, a key such as `:doc` beside the body. Each is
-  refused by name when the rule is stored. `:name` is left out of the rule and is
-  the caller's to write as a fact.
-- **A set that is all a conclusion says**, `` `#{... ?facts} ``: the grammar has a
-  quasiquote over a list alone, so `stored` refuses it. Inside a list,
-  `` `(app/all #{... ?facts}) ``, it is stored.
-- **A premise that gathers**, `(?f :app.do/assert* (distinct ?asserts))`: the
-  grammar has `distinct` and `count` in what a rule concludes and in no premise,
-  so `stored` refuses it. A rule of its own that concludes the set is stored,
-  and the rule reads that. The effect form of the old expander gathers so, and
-  needs one of the two before it is a stored rule.
-- **A test of what kind of node a part is**, `(list ?x)`, `(keyword ?x)`: the
-  grammar has the types of values and no kinds of nodes, so `stored` refuses it.
-  `(integer ?x)`, `(text ?x)` and a comparison with a constant, a list or a tuple
-  are stored. One with a whole map or set, and one with a tree after `'`, are
-  refused.
-- **`check` knows of no stored rule.** It takes neither a branch nor what a read
-  goes through, and does not wait. An embedder calls `check_on` (call 16) for a
-  document it applies to a branch. Making it the one way is a step of replacing
-  the old expander.
+- **A claim of a type other than `any`**, a premise in a named layer, a key such
+  as `:doc` beside the body. Each is refused by name when the rule is stored.
+- **A comparison with a tree after `'`**, or with a whole map or set. Refused by
+  name.
+- **A test `(float32 ?x)` or `(float64 ?x)`**: the grammar has no word for either.
+- **A name.** A macro's `:name` is held to what a name is and then left out, as an
+  ordinary rule's is, which `check` warns of there. What names an ordinary rule is
+  `@name`, a fact `dialog.meta/name` about it. A macro does not take `@name` yet,
+  so a warning tells a stored one by the relation it concludes and its entity.
 - **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
 - **What a newer version does** (call 11) is the maintainer's to decide.
