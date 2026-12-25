@@ -364,7 +364,7 @@ impl Equality {
         if absent(this) || absent(is) {
             return Ok(None);
         }
-        let (value, other) = match (this.build(&base), is.build(&base)) {
+        let (value, other) = match (this.make(&base)?, is.make(&base)?) {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.

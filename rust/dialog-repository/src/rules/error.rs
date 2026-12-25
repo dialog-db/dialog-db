@@ -17,13 +17,14 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
+use dialog_corpus::MAX_DEPTH;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
     Value,
 };
 use dialog_query::attribute::The;
-use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE};
+use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
@@ -477,8 +478,10 @@ impl Display for RuleError {
                 write!(
                     f,
                     " goes over what a read may do with the rule concluding {concept}: \
-                     {MAX_MADE} values made in all, {MAX_MADE_OF_ONE} about one thing, or \
-                     {MAX_JOINED} pairs of rows joined. So the rule is left out; give it a \
+                     {MAX_MADE} values made in all, {MAX_MADE_OF_ONE} about one thing, \
+                     {MAX_JOINED} pairs of rows joined, {MAX_WEIGHT} bytes of text and \
+                     composites made in all, or \
+                     composites nested {MAX_DEPTH} deep. So the rule is left out; give it a \
                      condition that ends it sooner"
                 )
             }

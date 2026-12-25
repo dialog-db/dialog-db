@@ -52,7 +52,9 @@
 
 use super::ConceptQuery;
 use super::affected::{MovedRead, moved_reads, relations_read};
-use super::growth::{Body, Counting, Growing, Limit, Made, Read, Site, Step, growing, opened};
+use super::growth::{
+    Body, Counting, Growing, Limit, Made, Read, Site, Step, Weight, growing, opened, outgrown,
+};
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
@@ -83,6 +85,7 @@ use futures_util::TryStreamExt;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::pin::pin;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// One derived conclusion: operand name to value. Operands resolved
@@ -276,6 +279,9 @@ pub struct InMemoryAnswerTable {
     /// The rows the recursion made, counted once there are enough that they
     /// may be too many.
     made: Option<Made>,
+    /// What the rows the recursion made weigh, those staged with them, where
+    /// it makes any.
+    weight: Option<Weight>,
 }
 
 /// The rules a recursion was evaluated without.
@@ -411,8 +417,16 @@ impl InMemoryAnswerTable {
             .total
             .get_mut(concept)
             .and_then(|rows| rows.remove(&row_key(row)));
-        if let (Some(made), Some(places)) = (&mut self.made, removed) {
+        let Some(places) = removed else {
+            return;
+        };
+        if let Some(made) = &mut self.made {
             made.drops(concept, &places.first.row, places.given);
+        }
+        if let Some(weight) = &mut self.weight
+            && !places.given
+        {
+            weight.drops(concept, &places.first.row);
         }
     }
 
@@ -427,12 +441,15 @@ impl InMemoryAnswerTable {
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key));
+        let new = held.is_none();
         let known = held.and_then(|places| {
-            if given
-                && !mem::replace(&mut places.given, true)
-                && let Some(made) = &mut self.made
-            {
-                made.gives(concept, &places.first.row);
+            if given && !mem::replace(&mut places.given, true) {
+                if let Some(made) = &mut self.made {
+                    made.gives(concept, &places.first.row);
+                }
+                if let Some(weight) = &mut self.weight {
+                    weight.drops(concept, &places.first.row);
+                }
             }
             places.beside(&answer)
         });
@@ -447,11 +464,23 @@ impl InMemoryAnswerTable {
         }
         match self.staged.entry(concept.clone()).or_default().entry(key) {
             Entry::Vacant(row) => {
+                if let Some(weight) = &mut self.weight
+                    && new
+                    && !given
+                {
+                    weight.holds(concept, &answer.row);
+                }
                 row.insert(Places::of(answer, given));
             }
             Entry::Occupied(mut row) => {
                 let places = row.get_mut();
-                places.given |= given;
+                if given
+                    && !mem::replace(&mut places.given, true)
+                    && new
+                    && let Some(weight) = &mut self.weight
+                {
+                    weight.drops(concept, &places.first.row);
+                }
                 match places.beside(&answer) {
                     Some(staged) => {
                         staged.take(answer);
@@ -480,6 +509,75 @@ impl InMemoryAnswerTable {
             }
             self.made = Some(made);
         }
+    }
+
+    /// Weighs the rows held and staged, where the recursion through `members`
+    /// makes any.
+    fn weigh(&mut self, members: &HashMap<Entity, Member>) {
+        let counting = counting(members);
+        if counting.growing.is_empty() {
+            self.weight = None;
+            return;
+        }
+        if self
+            .weight
+            .as_ref()
+            .is_some_and(|held| held.is_by(&counting))
+        {
+            return;
+        }
+        let mut weight = Weight::new(counting);
+        for (concept, rows) in &self.total {
+            for places in rows.values().filter(|places| !places.given) {
+                weight.holds(concept, &places.first.row);
+            }
+        }
+        for (concept, rows) in &self.staged {
+            for (key, places) in rows {
+                if !places.given && !self.holds(concept, key) {
+                    weight.holds(concept, &places.first.row);
+                }
+            }
+        }
+        self.weight = Some(weight);
+    }
+
+    /// Whether the rows made weigh more than `limit`.
+    fn too_heavy(&self, limit: Limit) -> bool {
+        self.weight
+            .as_ref()
+            .is_some_and(|weight| weight.bytes > limit.weight)
+    }
+
+    /// Leaves of `derived` one of each row of `concept` not held yet, or
+    /// that lies elsewhere, once they weigh so much that they may be too
+    /// heavy: what they weigh then.
+    fn thin(&self, concept: &Entity, derived: &mut Vec<Answer>) -> usize {
+        let Some(weight) = &self.weight else {
+            return 0;
+        };
+        let staged = self.staged.get(concept);
+        let mut seen: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+        let mut kept: Vec<Answer> = Vec::new();
+        let mut weighs = 0;
+        for answer in mem::take(derived) {
+            let key = row_key(&answer.row);
+            let known =
+                self.holds(concept, &key) || staged.is_some_and(|rows| rows.contains_key(&key));
+            let alike = seen.entry(key).or_default();
+            if alike.is_empty() && !known {
+                weighs += weight.of(concept, &answer.row);
+            }
+            match alike.iter().find(|at| kept[**at].lies_with(&answer)) {
+                Some(at) => kept[*at].take(answer),
+                None => {
+                    alike.push(kept.len());
+                    kept.push(answer);
+                }
+            }
+        }
+        *derived = kept;
+        weighs
     }
 
     /// Works out which rows count ([`Made::recount`]).
@@ -1500,7 +1598,7 @@ where
                 Stage::Lookup(plan, of, rows) => {
                     look_up(plan, of, rows, partials, env, descent).await?
                 }
-                Stage::Sibling(index) => held.join(partials, split, *index),
+                Stage::Sibling(index) => light(held.join(partials, split, *index))?,
             };
             if partials.is_empty() {
                 break;
@@ -1566,7 +1664,7 @@ where
             });
             let index = siblings.remove(connected.unwrap_or(0));
             let occurrence = &split.occurrences[index];
-            partials = held.join(partials, split, index);
+            partials = light(held.join(partials, split, index))?;
             add_terms(&mut scope, occurrence);
             stages.settled.push(Stage::Sibling(index));
         } else {
@@ -1663,15 +1761,37 @@ where
     Env: crate::Scope<'a>,
 {
     let mut next = Vec::new();
+    let mut weighs = 0;
     for partial in partials {
-        let rows: Vec<Match> = plan
+        let held = partial.is_bounded().then(|| partial.weight());
+        let rows = plan
             .clone()
-            .evaluate_within(partial.seed(), env, descent.clone())
-            .try_collect()
-            .await?;
-        next.extend(rows);
+            .evaluate_within(partial.seed(), env, descent.clone());
+        let Some(held) = held else {
+            let rows: Vec<Match> = rows.try_collect().await?;
+            next.extend(rows);
+            continue;
+        };
+        let mut rows = pin!(rows);
+        while let Some(row) = rows.try_next().await? {
+            weighs += row.weight().saturating_sub(held);
+            if weighs > Limit::large().weight {
+                return Err(outgrown());
+            }
+            next.push(row);
+        }
     }
     Ok(next)
+}
+
+/// `rows`, those of one row joined with a table, unless they are of a rule
+/// whose values are bounded and too heavy to go on with.
+fn light(rows: Vec<Match>) -> Result<Vec<Match>, EvaluationError> {
+    let bounded = rows.iter().filter(|row| row.is_bounded());
+    match bounded.map(Match::weight).sum::<usize>() > Limit::large().weight {
+        true => Err(outgrown()),
+        false => Ok(rows),
+    }
 }
 
 /// The rows of one occurrence by the entity an operand of them holds.
@@ -1841,6 +1961,25 @@ fn grown(members: &HashMap<Entity, Member>) -> (Vec<&Entity>, Growing, Vec<(&Ent
     (nodes, growing, makers)
 }
 
+/// The rules of `members` whose values may grow without end, by the identity
+/// they are stored under.
+fn makers(members: &HashMap<Entity, Member>) -> BTreeSet<Option<Entity>> {
+    let makers = grown(members).2;
+    makers
+        .iter()
+        .map(|(_, split)| split.rule.compiled_identity())
+        .collect()
+}
+
+/// An empty row `split` is evaluated from: of bounded values where it is one
+/// of `makers`.
+fn seeded(split: &SplitRule, makers: &BTreeSet<Option<Entity>>) -> Match {
+    match makers.contains(&split.rule.compiled_identity()) {
+        true => Match::bounded(),
+        false => Match::eager(),
+    }
+}
+
 /// What the rows of the recursion through `members` are counted by. Nothing
 /// where it ends by itself.
 fn counting(members: &HashMap<Entity, Member>) -> Counting {
@@ -1888,11 +2027,8 @@ async fn delta_rounds<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let making: BTreeSet<Option<Entity>> = grown(members)
-        .2
-        .iter()
-        .map(|(_, split)| split.rule.compiled_identity())
-        .collect();
+    table.weigh(members);
+    let making = makers(members);
     if let Some(made) = &table.made
         && !made.is_by(&counting(members))
     {
@@ -1920,8 +2056,9 @@ where
             // nearly always tells, and each step found is one there is, so
             // where those are too many no more are looked at.
             for all in [false, true] {
-                let steps =
-                    find_links(members, &making, table, all, &mut turn, env, descent).await?;
+                let steps = find_links(members, &making, table, all, &mut turn, env, descent)
+                    .await
+                    .map_err(|error| named(error, root, rounds))?;
                 if let Some(made) = &mut table.made {
                     if !all {
                         made.unlink();
@@ -1941,11 +2078,12 @@ where
             let open = open_reads(members, made);
             table.recount(&open, &mut turn).await;
         }
-        if table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
-            return Err(EvaluationError::FixpointDivergence {
-                concept: root.to_string(),
-                rounds,
-            });
+        let endless = || EvaluationError::FixpointDivergence {
+            concept: root.to_string(),
+            rounds,
+        };
+        if table.too_heavy(limit) || table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
+            return Err(endless());
         }
         if !more {
             break;
@@ -1995,6 +2133,7 @@ where
                             &delta,
                             &totals,
                             linked,
+                            (table, limit),
                             &mut steps,
                             stages
                                 .entry((node.clone(), at, delta_index))
@@ -2006,7 +2145,8 @@ where
                             env,
                             descent,
                         )
-                        .await?,
+                        .await
+                        .map_err(|error| named(error, root, rounds))?,
                     );
                 }
                 if let Some(made) = &mut table.made {
@@ -2016,10 +2156,26 @@ where
                 for answer in derived.into_iter().flatten() {
                     table.insert(&node, answer);
                 }
+                if table.too_heavy(limit) {
+                    return Err(endless());
+                }
             }
         }
     }
     Ok(())
+}
+
+/// `error`, with what [`outgrown`] leaves for the recursion to say.
+fn named(error: EvaluationError, root: &Entity, rounds: usize) -> EvaluationError {
+    match error {
+        EvaluationError::FixpointDivergence { concept, .. } if concept.is_empty() => {
+            EvaluationError::FixpointDivergence {
+                concept: root.to_string(),
+                rounds,
+            }
+        }
+        error => error,
+    }
 }
 
 /// The steps by which the rules of `members` lead from the rows `table` holds
@@ -2071,6 +2227,7 @@ where
                 &totals[0],
                 &totals,
                 linked,
+                (table, Limit::large()),
                 &mut steps,
                 &mut Stages {
                     settled: Vec::new(),
@@ -2097,6 +2254,7 @@ async fn fire_occurrence<'a, Env>(
     delta: &[&Answer],
     totals: &[Vec<&Answer>],
     linked: Option<(&Made, bool)>,
+    (table, limit): (&InMemoryAnswerTable, Limit),
     steps: &mut HashSet<Step>,
     stages: &mut Stages,
     turn: &mut Turn,
@@ -2113,8 +2271,15 @@ where
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut held = Siblings::new(totals);
+    let node = ProgramAnalysis::node(&member.descriptor);
+    // What was derived weighs, and what it may until the rows held already
+    // are taken out of it.
+    let mut weighs = 0;
     for row in delta {
-        let mut matched = Match::eager();
+        let mut matched = match stages.keeping {
+            true => Match::bounded(),
+            false => Match::eager(),
+        };
         if !split.bind(&mut matched, delta_index, row) {
             continue;
         }
@@ -2146,14 +2311,23 @@ where
             let Some(answer) = answer_complete(member, split, complete) else {
                 continue;
             };
+            if let Some(weight) = &table.weight {
+                weighs += weight.of(&node, &answer.row);
+            }
             if let Some((made, makes)) = linked {
                 let reads = split.occurrences.iter();
                 let reads = reads.map(|read| read_at(read, complete, made)).collect();
-                let node = ProgramAnalysis::node(&member.descriptor);
                 let place = made.place(&node, &answer.row);
-                steps.insert((reads, (node, place), makes));
+                steps.insert((reads, (node.clone(), place), makes));
             }
             derived.push(answer);
+        }
+        if weighs > limit.weight {
+            let held = table.weight.as_ref().map_or(0, |weight| weight.bytes);
+            weighs = table.thin(&node, &mut derived);
+            if held + weighs > limit.weight {
+                return Err(outgrown());
+            }
         }
     }
     Ok(derived)
@@ -2424,7 +2598,14 @@ where
     let mut nodes = Vec::with_capacity(rule.len());
     let mut turn = Turn::default();
     for (node, split) in mem::take(rule) {
-        let member = member_of(members, &node);
+        member_of(members, &node).rules.push(split);
+        nodes.push(node);
+    }
+    with.weigh(members);
+    let mut endless = false;
+    for node in &nodes {
+        let member = &members[node];
+        let split = member.rules.last().expect("a rule put in last");
         let totals: Vec<Vec<&Answer>> = split
             .occurrences
             .iter()
@@ -2433,11 +2614,12 @@ where
         let none = &mut HashSet::new();
         let derived = fire_occurrence(
             member,
-            &split,
+            split,
             0,
             &totals[0],
             &totals,
             None,
+            (&with, limit),
             none,
             &mut Stages {
                 settled: Vec::new(),
@@ -2447,18 +2629,30 @@ where
             env,
             descent,
         )
-        .await?;
-        for answer in derived {
-            with.insert(&node, answer);
+        .await;
+        match derived {
+            Ok(derived) => {
+                for answer in derived {
+                    with.insert(node, answer);
+                }
+            }
+            Err(EvaluationError::FixpointDivergence { .. }) => endless = true,
+            Err(error) => return Err(error),
         }
-        member.rules.push(split);
-        nodes.push(node);
+        if endless || with.too_heavy(limit) {
+            endless = true;
+            break;
+        }
     }
     // The links it adds among rows already held are not known.
     if let Some(made) = &mut with.made {
         made.relink();
     }
-    match delta_rounds(root, members, &mut with, limit, env, descent).await {
+    let ended = match endless {
+        true => Err(outgrown()),
+        false => delta_rounds(root, members, &mut with, limit, env, descent).await,
+    };
+    match ended {
         Ok(()) => Ok(Some(with)),
         Err(EvaluationError::FixpointDivergence { .. }) => {
             for node in nodes.into_iter().rev() {
@@ -2833,6 +3027,8 @@ where
         return Ok(None);
     }
 
+    let makers = makers(members);
+    table.weigh(members);
     for (entity, member) in members {
         for (at, split) in member.rules.iter().enumerate() {
             // Classify every base premise first: any unsupported
@@ -2854,7 +3050,7 @@ where
                     BaseSource::Attribute(slots) => {
                         let (the, of, is) = slots.as_ref();
                         for fact in additions {
-                            let mut matched = Match::eager();
+                            let mut matched = seeded(split, &makers);
                             let mut scope = Environment::new();
                             if bind_changed(
                                 &mut matched,
@@ -2880,7 +3076,7 @@ where
             for read in moves.under(entity, at) {
                 let mut seeds = Vec::new();
                 for gained in &read.gained {
-                    let mut matched = Match::eager();
+                    let mut matched = seeded(split, &makers);
                     let mut scope = Environment::new();
                     if bind_changed(
                         &mut matched,
@@ -2948,6 +3144,9 @@ where
                         for answer in rows {
                             let node = ProgramAnalysis::node(&member.descriptor);
                             table.stage(&node, answer, split.occurrences.is_empty());
+                        }
+                        if table.too_heavy(Limit::large()) {
+                            return Err(outgrown());
                         }
                     }
                 }
@@ -3106,6 +3305,7 @@ where
 
     // Phase 1b: cascade suspicion through occurrence positions,
     // reading pre-removal totals.
+    let makers = makers(members);
     let mut frontier = suspects.clone();
     while !frontier.values().all(BTreeMap::is_empty) {
         let mut next: HashMap<Entity, BTreeMap<Vec<u8>, Row>> = HashMap::new();
@@ -3137,7 +3337,7 @@ where
                         })
                         .collect();
                     for combination in Combinations::new(choices.iter().map(Vec::len).collect()) {
-                        let mut matched = Match::eager();
+                        let mut matched = seeded(split, &makers);
                         let mut scope = Environment::new();
                         let mut compatible = true;
                         for (index, (occurrence, row_index)) in

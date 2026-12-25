@@ -4961,7 +4961,7 @@ A peer's rule that makes values without end, `?n` one more than every count
 there is say, failed every read of the relation it concludes. Now the rule is
 left out, the relation answers its stored facts and what the other rules
 derive, and the rule is reported. A recursion that makes values is stopped once
-it goes over one of three limits:
+it goes over one of these limits:
 
 - 250,000 values made in all. Of the rows it derives that are alike in
   everything but the values it makes, the first is not counted, and none is
@@ -4971,9 +4971,18 @@ it goes over one of three limits:
 - 25,000 values made about one thing.
 - 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
   than once.
+- 32 MiB of text and composites made in all. A value that holds the one before it twice doubles at each step, and
+  thirty steps ended the process.
+- 128 composites nested in one another. A rule on a cycle that went on past it
+  answered the first 128 and reported nothing.
 
 What this changes for you:
 
+- No rule and no query makes a composite, or a text by `text/concatenate`,
+  `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
+  not. Outside a cycle the row that would hold it is left out, as one that would
+  nest too deep is, and that is not reported yet. What is written or read is not
+  made, and may be larger.
 - A long count that used to answer may now be left out: about
   1,000 things to more than 251 each, or about one thing to more than 999 by a
   rule that joins every two of its counts. `dialog.rule/error` names the limits.
@@ -5021,8 +5030,8 @@ What this changes for you:
   the rule at fault, or where another rule goes over a limit.
 - New: `RuleError::Unsettled`, `QuarantineReason::Unsettled` and the commands
   `source::Unsettled` and `source::Settled`, which an environment that
-  evaluates queries must provide. The limits are `MAX_MADE`, `MAX_MADE_OF_ONE` and `MAX_JOINED` of
-  `concept::query::growth`.
+  evaluates queries must provide. The limits are `MAX_MADE`, `MAX_MADE_OF_ONE`, `MAX_JOINED`,
+  `MAX_WEIGHT` and `MAX_WEIGHT_OF_ONE` of `concept::query::growth`.
 
 Why: a peer writes the rules it likes, and none of them may stop a replica from
 answering what the others derive.
