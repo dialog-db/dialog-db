@@ -6,12 +6,15 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::{AttributeStatement, Relation};
-use crate::corpus::CorpusRelation;
+use crate::constraint::Equality;
+use crate::corpus::{CorpusRelation, Type};
 use crate::query::Application as _;
-use crate::rule::DeductiveRule;
+use crate::rule::{DeductiveRule, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
-use crate::{Cardinality, ConceptQuery, Match, Parameters, Term, Value};
+use crate::type_system::Type as Kind;
+use crate::types::Any;
+use crate::{Cardinality, ConceptQuery, Match, Parameters, Term, TypeError, Value};
 use anyhow::{Context as _, Result};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::TryStreamExt as _;
@@ -208,5 +211,118 @@ async fn it_meets_two_reads_where_each_by_itself_reads_one_number() -> Result<()
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// `?o` tied to `written` by an `=`, on either side of it.
+fn written(written: &Json, first: bool) -> Json {
+    let (one, other) = match first {
+        true => (written.clone(), variable("o", "any")),
+        false => (variable("o", "any"), written.clone()),
+    };
+    json!({"assert": "==", "where": {"this": one, "is": other}})
+}
+
+/// A rule that ties a variable to a number that a read of the variable does
+/// not hold is refused as it is read or built, in every order of its premises
+/// and through a second variable, and the reason names the number (#1758).
+/// One that ties it to a number the read holds is taken.
+#[dialog_common::test]
+fn it_refuses_a_written_number_that_a_read_does_not_hold() {
+    let every = |read: &str, number: &Json| -> Vec<Vec<Json>> {
+        let mut bodies = Vec::new();
+        for reading in [direct("m/c", "o", read), field("m/c", "o", read)] {
+            for first in [true, false] {
+                bodies.push(vec![reading.clone(), written(number, first)]);
+                bodies.push(vec![written(number, first), reading.clone()]);
+            }
+        }
+        for reading in [direct("m/c", "y", read), field("m/c", "y", read)] {
+            bodies.push(vec![
+                equal("o", "y"),
+                reading.clone(),
+                written(number, true),
+            ]);
+            bodies.push(vec![written(number, true), reading, equal("y", "o")]);
+        }
+        bodies
+    };
+    let rule = |when: &[Json]| {
+        serde_json::from_value::<DeductiveRuleDescriptor>(
+            json!({"deduce": {"with": {"o": {"the": "m/out"}}}, "when": when}),
+        )
+        .expect("a rule that is well formed")
+        .compile()
+    };
+    for (read, number) in [
+        ("natural:", json!(1.5)),
+        ("natural:", json!(-1)),
+        ("integer:", json!(1.5)),
+        ("natural:8", json!(1.5)),
+        ("natural:8", json!(300)),
+        ("integer:8", json!(-200)),
+        ("decimal:1", json!(2.25)),
+    ] {
+        for when in every(read, &number) {
+            let refused = rule(&when);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::TypeInference { reason })
+                        if reason.contains(&format!("which holds no {number}"))
+                ),
+                "{read} and {number}, {}: {refused:?}",
+                json!(when)
+            );
+        }
+    }
+    for (read, number) in [
+        ("natural:", json!(1.0)),
+        ("integer:", json!(-1)),
+        ("natural:8", json!(255)),
+        ("decimal:1", json!(1.5)),
+        ("decimal:", json!(0.1)),
+        ("float:", json!(1.5)),
+        ("float:", json!(9_007_199_254_740_993u64)),
+        ("float:32", json!(0.1)),
+        ("any", json!(1.5)),
+    ] {
+        for when in every(read, &number) {
+            let taken = rule(&when);
+            assert!(
+                taken.is_ok(),
+                "{read} and {number}, {}: {taken:?}",
+                json!(when)
+            );
+        }
+    }
+}
+
+/// An `=` gives a variable a number written out as that number or not at all,
+/// so where nothing refuses the body before it runs, no row holds the number
+/// rounded.
+#[dialog_common::test]
+async fn it_gives_a_variable_no_written_number_its_type_does_not_hold() -> Result<()> {
+    let whole = Term::<Any>::typed_var("n".to_string(), Kind::from(Type::UnsignedInt));
+    for (number, expected) in [
+        (Value::Float(1.5), None),
+        (Value::SignedInt(-1), None),
+        (Value::Float(2.0), Some(Value::UnsignedInt(2))),
+    ] {
+        for (this, is) in [
+            (whole.clone(), Term::Constant(number.clone())),
+            (Term::Constant(number.clone()), whole.clone()),
+        ] {
+            let rows: Vec<Match> = Equality::new(this, is)
+                .evaluate(Match::new().seed())
+                .try_collect()
+                .await?;
+            let given: Vec<Value> = rows
+                .iter()
+                .map(|row| row.value_of("n").cloned().context("no number"))
+                .collect::<Result<_>>()?;
+            assert_eq!(given, Vec::from_iter(expected.clone()), "{number:?}");
+        }
+    }
     Ok(())
 }
