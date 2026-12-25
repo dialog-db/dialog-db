@@ -107,6 +107,7 @@ pub mod supplied;
 /// Term types for pattern matching with variables and constants.
 pub mod term;
 
+mod matching;
 mod memo;
 
 /// Numbers through the query engine: lenses, constants, typed writes,
@@ -154,6 +155,8 @@ mod mixed_arithmetic_tests;
 /// as tests.
 #[cfg(test)]
 mod value_pattern_tests;
+#[cfg(test)]
+mod written_number_tests;
 
 /// A rule's read of a keyed collection by key, over entries another rule
 /// concludes, pinned as tests.

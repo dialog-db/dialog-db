@@ -148,8 +148,8 @@ fn deriving(cardinality: Cardinality) -> Result<RuleRegistry> {
 type Operator = Peer<VolatileSpace, Session>;
 
 /// A branch of [`THINGS`] things whose facts are in no order but their
-/// entities': each value of `thing/back` and `thing/name` runs the other
-/// way, and what `flag/a` and `thing/derived` hold is of the later half.
+/// entities': each value of `thing/back`, `thing/name` and `thing/near` runs
+/// the other way, and what `flag/a` and `thing/derived` hold is of the later half.
 async fn things() -> Result<(Branch, Operator)> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
@@ -167,6 +167,11 @@ async fn things() -> Result<(Branch, Operator)> {
             .assert(half.of(this.clone()).is(at as u64))
             .assert(flag.of(this.clone()).is(true))
             .assert(the!("thing/plain").of(this.clone()).is(at as u64))
+            .assert(
+                the!("thing/near")
+                    .of(this.clone())
+                    .is(7.0 + back as f64 / 1000.0),
+            )
             .assert(the!("thing/twice").of(this.clone()).is(1u64))
             .assert(the!("thing/twice").of(this.clone()).is(2u64))
             .assert(the!("thing/back").of(this.clone()).is(thing(back)))
@@ -706,6 +711,48 @@ async fn it_merges_a_read_of_a_value_that_the_row_binds() -> Result<()> {
     )
     .await?;
     assert_answers(&rows, 0..THINGS, 1);
+    Ok(())
+}
+
+/// A number that the row binds names a range of the stored numbers, which
+/// is read in their order (#1071, #1320): merged with a read in the order of
+/// the entity, and with one that is not.
+#[dialog_common::test]
+async fn it_merges_a_range_of_numbers_with_reads_out_of_order() -> Result<()> {
+    let near = |cardinality| {
+        scan(
+            Term::from(the!("thing/near")),
+            Term::var("this"),
+            Term::<Any>::typed_var("number", Kind::from(Type::UnsignedInt)),
+            cardinality,
+        )
+    };
+    let plain = || read(the!("thing/plain"), "plain");
+    let derived = || read(the!("thing/derived"), "derived");
+    for (cardinality, others, derives) in [
+        (Cardinality::Many, vec![plain()], false),
+        (Cardinality::One, vec![plain()], false),
+        (Cardinality::Many, vec![derived(), plain()], true),
+        (Cardinality::One, vec![derived()], true),
+    ] {
+        let mut seed = Match::new();
+        seed.bind(&Term::var("number"), Value::UnsignedInt(7))?;
+        let Premise::Assert(Proposition::Attribute(ranged)) = near(cardinality) else {
+            panic!("a read of an attribute");
+        };
+        assert!(ranged.pinned_by(&seed));
+        let rows = merged(
+            [others, vec![near(cardinality)]].concat(),
+            deriving(Cardinality::Many)?,
+            seed,
+        )
+        .await?;
+        assert_answers(&rows, 0..THINGS, 1);
+        assert!(
+            rows.iter()
+                .all(|row| row.value_of("derived").is_some() == derives)
+        );
+    }
     Ok(())
 }
 
