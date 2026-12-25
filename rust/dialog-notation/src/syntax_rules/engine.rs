@@ -2526,7 +2526,7 @@ impl Rules {
             let site = stands[0].clone();
             let denied = self
                 .premise(&walk.forms[site.within], &site.path)
-                .map_err(&refused)?;
+                .map_err(refused)?;
             let more = expansions.len() - 1;
             let (_, parts) = walk.forms[site.within].extent();
             if !denied

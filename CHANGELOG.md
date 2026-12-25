@@ -163,7 +163,7 @@ What this changes for you:
   count would be over the rows of each expansion apart.
 - One written form comes to 64 rules at the most by such premises, and to no
   more syntax nodes than it may grow to. Past either it is refused at the form
-  (`Error::Endless`).
+  (`Error::Several`, saying the limit).
 - Also refused, as with one rule: a form one of whose expansions no rule
   takes further (`Error::Unknown`) or comes back to the form
   (`Error::Cycle`).

@@ -1550,7 +1550,7 @@ facts on a branch.
   pair, so no warning.
 - **Bound.** One written form comes to 64 rules at the most, and the syntax
   nodes of all of them together count against the size it may grow to. Past
-  either it is refused at the form, `Error::Endless`, before the rules are made.
+  either it is refused at the form, `Error::Several`, before the rules are made.
 - **Refused**, `Error::Several`, with the reason: a value, a head, an effect,
   since one form stands there; and a held premise of a rule that gathers in its
   head, `(count ?x)`, since each rule would count its own rows.
