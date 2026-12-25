@@ -695,7 +695,7 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
     notebook
         .submit(&format!(
             r#"{declared}
-               (deduce (?t :rec/seen* ?x) (?t :rec/one {{:a ?x :b _}} :in ?layer))
+               (concept (?t :rec/seen* ?x) (?t :rec/one {{:a ?x :b _}} :in ?layer))
                (assert (r:1 :rec/one {{:a "memory" :b "b"}}))
                (assert (r:1 :rec/one {{:a "session" :b "b"}} :in :session))"#
         ))
@@ -744,7 +744,7 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
     let mut wrong = Vec::new();
     for (definition, read) in [
         (
-            "(deduce (?t :todo/seen ?x) (?t :todo/title ?x :in _))",
+            "(concept (?t :todo/seen ?x) (?t :todo/title ?x :in _))",
             "(?t :todo/seen ?x :in :memory)",
         ),
         (
@@ -942,17 +942,17 @@ async fn it_answers_as_its_twin_that_writes_out_every_layer() -> Result<()> {
         (claim (:g/twin* {:x text :y text}) :app.g/twin)
         (claim (:g/any-but* text) :app.g/any-but)
         (claim (:g/twin-but* text) :app.g/twin-but)
-        (deduce (?t :g/any* {:x ?x :y ?y}) (?t :g/a* ?x :in _) (?t :g/b* ?y :in _))
-        (deduce (?t :g/any-but* ?x) (?t :g/a* ?x :in _) (unless (?t :g/c* ?x :in _)))"
+        (concept (?t :g/any* {:x ?x :y ?y}) (?t :g/a* ?x :in _) (?t :g/b* ?y :in _))
+        (concept (?t :g/any-but* ?x) (?t :g/a* ?x :in _) (unless (?t :g/c* ?x :in _)))"
         .to_string();
     for a in layers {
         for b in layers {
             declared.push_str(&format!(
-                "(deduce (?t :g/twin* {{:x ?x :y ?y}}) (?t :g/a* ?x {a}) (?t :g/b* ?y {b}))"
+                "(concept (?t :g/twin* {{:x ?x :y ?y}}) (?t :g/a* ?x {a}) (?t :g/b* ?y {b}))"
             ));
         }
         declared.push_str(&format!(
-            "(deduce (?t :g/twin-but* ?x) (?t :g/a* ?x {a})
+            "(concept (?t :g/twin-but* ?x) (?t :g/a* ?x {a})
                (unless (?t :g/c* ?x :in :memory)) (unless (?t :g/c* ?x :in :session)))"
         ));
     }

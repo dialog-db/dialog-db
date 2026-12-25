@@ -231,7 +231,7 @@ const STATUS: &str = r#"
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -293,7 +293,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
+            "{STATUS}\n(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -302,7 +302,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+            "{STATUS}\n(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -311,15 +311,15 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
     // Each leaves the layer to range over every layer, one row a layer,
     // which a set or a starred concept holds.
     for text in [
-        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
-        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
+        "(concept (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
+        "(concept (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
         "(concept (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
     ] {
         let refused = refusal(&format!("{STATUS}\n{text}"))?;
         assert!(refused.is_none(), "{text}: {refused:?}");
     }
     let starred = refusal(&format!(
-        "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+        "{STATUS}\n(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
     assert!(matches!(&starred, Some(Error::Misnamed(..))), "{starred:?}");
     Ok(())
@@ -435,7 +435,7 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
 async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/route ?layer)
@@ -482,7 +482,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
 async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
     let view = format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(concept (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -543,7 +543,7 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
     let refused = refusal(
         r#"(claim (:todo/title text) :app.todo/title)
 (claim (:todo/view {:html any}) :app.todo/view)
-(deduce (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
+(concept (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
     )?;
     assert!(
         matches!(&refused, Some(Error::Unbuilt(_, what)) if what.contains("layer")),
@@ -568,7 +568,7 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
 (concept (?t :todo/first {:rank (min ?rank) :title ?title})
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
-(deduce (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
+(concept (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
 (view/html (?t :todo/page [:p ?title]) (?t :todo/first {:title ?title}))
 (assert (memory:a :todo/rank 1))
 (assert (memory:b :todo/rank 2))"#;
@@ -665,8 +665,8 @@ const SCORES: &str = r#"
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
         "(concept (?b :board/top {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
-        "(deduce (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
-        "(deduce (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
+        "(concept (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
+        "(concept (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
         "(view/html (?b :board/page [:p ?x]) (?b :board/name _) (?b :board/score* ?x))",
     ] {
         // A markup head: `{:html [:p ?x]}` in a rule, `[:p ?x]` in a view.
@@ -768,12 +768,12 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         "{SCORES}
 (concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (concept (?b :board/low {{:best (min ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(concept (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (view/html (?b :board/page [:ul ... #{{[:li ?x]}}]) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
+(concept (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
 (view/html (?b :board/top-page [:p ?y]) (?b :board/top {{:best ?y}}))
 (concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
+(concept (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
 (view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* (max ?x)))"
     ))
     .await?;
@@ -848,8 +848,8 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 (claim (:board/high {:best integer}) :app.board/high)
 (claim (:board/low {:best integer}) :app.board/low)
 (concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
-(deduce (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
-(deduce (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
+(concept (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
+(concept (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
@@ -909,7 +909,7 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
 (claim (:board/name text) :app.board/name)
 (claim (:board/tag* text) :app.board/tag)
 (claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :tags [... #{{:tag ?g}}]})
+(concept (?b :board/view {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))"#,
@@ -938,7 +938,7 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
     let refused = refusal(
         r#"(claim (:board/tag* text) :app.board/tag)
 (claim (:board/page {:html any}) :app.board/page)
-(deduce (?b :board/page {:html [:p ?g]}) (?b :board/tag* ?g))"#,
+(concept (?b :board/page {:html [:p ?g]}) (?b :board/tag* ?g))"#,
     )?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(_)))),
@@ -960,7 +960,7 @@ async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
 (claim (:board/name text) :app.board/name)
 (claim (:board/label* {:name text}) :app.board/label)
 (claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :labels [... #{{:label ?g}}]})
+(concept (?b :board/view {:name ?n :labels [... #{{:label ?g}}]})
   (?b :board/name ?n)
   (?b :board/label* {:name ?g}))
 (assert (b:1 :board/name "Home"))"#,
@@ -1008,7 +1008,7 @@ async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Res
 (claim (:board/view any) :app.board/view)
 (concept (?t :todo/card {:title ?title :done ?done})
   (?t :todo/title ?title :todo/done ?done))
-(deduce (?b :board/view {:name ?n :todos [... #{{:title ?title :done ?done}}]})
+(concept (?b :board/view {:name ?n :todos [... #{{:title ?title :done ?done}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/card {:title ?title :done ?done}))
@@ -1054,7 +1054,7 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
 (claim (:board/view any) :app.board/view)
 (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
 (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
-(deduce (?b :board/view {:name ?n :docs [... #{{:title ?t}}]})
+(concept (?b :board/view {:name ?n :docs [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :board/doc* ?d)
   (?d :doc/card {:title ?t}))
@@ -1094,7 +1094,7 @@ async fn a_starred_concept_is_a_collection_of_every_record() -> Result<()> {
 (claim (:board/view any) :app.board/view)
 (concept (?d :doc/titles* {:title ?t}) (?d :doc/imported-title ?t))
 (concept (?d :doc/titles* {:title ?t}) (?d :doc/edited-title ?t))
-(deduce (?b :board/view {:name ?n :titles [... #{{:title ?t}}]})
+(concept (?b :board/view {:name ?n :titles [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :doc/titles* {:title ?t}))
 (assert (b:1 :board/name "Home"))
@@ -1131,7 +1131,7 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/note text) :app.todo/note)
 (claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :todos [... #{{:title ?title :note ?note}}]})
+(concept (?b :board/view {:name ?n :todos [... #{{:title ?title :note ?note}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -1174,7 +1174,7 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
 (claim (:board/name text) :app.board/name)
 (claim (:board/tag* text) :app.board/tag)
 (claim (:board/tree any) :app.board/tree)
-(deduce (?b :board/tree {:name ?n :tags [... #{{:tag ?g}}]})
+(concept (?b :board/tree {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))
@@ -1379,9 +1379,9 @@ async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
 (claim (:todo/tag* text) :app.todo/tag)
 (claim (:h/named* text) :app.h/named)
 (concept (?t :h/any* {:x ?x :y ?y}) (?t :todo/title ?x :in _) (?t :todo/tag* ?y :in _))
-(deduce (?t :h/named* ?x)
+(concept (?t :h/named* ?x)
   (?t :todo/title ?x :in memory:a) (?t :todo/tag* _ :in memory:b))
-(deduce (?t :h/named* ?x)
+(concept (?t :h/named* ?x)
   (?t :todo/title ?x :in :memory) (?t :todo/tag* _ :in :memory))"#,
         )
         .await?;
@@ -1484,12 +1484,12 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
 (claim (:k/v integer) :demo.k/v)
 (claim (:h/r* integer) :demo.h/r)
 (claim (:h/d* integer) :demo.h/d)
-(deduce (?t :m/w* ?x) (?t :n/w* ?x))
-(deduce (?t :m/v* ?x) (?t :n/v* ?x))
-(deduce (?t :k/w ?x) (?t :o/w ?x))
-(deduce (?t :k/v ?x) (?t :o/v ?x))
-(deduce (?t :h/r* ?x) (?t :n/z* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :m/w* ?x) (?t :n/w* ?x))
+(concept (?t :m/v* ?x) (?t :n/v* ?x))
+(concept (?t :k/w ?x) (?t :o/w ?x))
+(concept (?t :k/v ?x) (?t :o/v ?x))
+(concept (?t :h/r* ?x) (?t :n/z* ?x :in _))
+(concept (?t :h/d* ?x) (?t :h/r* ?x :in _))
 (concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
     let mut wrong = Vec::new();
     for (w, v) in [
@@ -1505,7 +1505,7 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
         ] {
             for (early, late) in [("w", "v"), ("v", "w")] {
                 let mut replica =
-                    Replica::open(&format!("{PROGRAM}\n(deduce (?t :h/r* ?x) {body})")).await?;
+                    Replica::open(&format!("{PROGRAM}\n(concept (?t :h/r* ?x) {body})")).await?;
                 let fact =
                     |name: &str| format!("(assert (n:1 :n/{name}* 1)) (assert (n:1 :o/{name} 1))");
                 replica.write(&fact(early)).await?;
@@ -1589,10 +1589,10 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
 (claim (:n/z* integer) :app.n/z)
 (claim (:n/next* entity) :app.n/next)
 (claim (:h/r* text) :demo.h/r)";
-    const EVERY: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
-    const PLAIN: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
+    const EVERY: &str = "(concept (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
+    const PLAIN: &str = "(concept (?t :h/r* ?x) (?t :n/w* ?x))
+(concept (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
     const SELECT: &str = "(select (?t :h/r* ?x))";
     for (rules, beside) in [
         (EVERY, "(assert (n:0 :n/z* 2 :in :session))"),
@@ -1659,10 +1659,10 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
 (claim (:n/next* entity) :app.n/next)
 (claim (:h/r* text) :demo.h/r)
 (claim (:h/d* text) :demo.h/d)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/v* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :h/r* ?x) (?t :n/w* ?x :in _))
+(concept (?t :h/r* ?x) (?t :n/v* ?x :in _))
+(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(concept (?t :h/d* ?x) (?t :h/r* ?x :in _))
 (concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
     const SELECTS: [&str; 4] = [
         "(select (?t :h/r* ?x))",
@@ -1761,12 +1761,12 @@ async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer()
 (claim (:n/kept* entity) :demo.n/kept)
 (claim (:n/all* entity) :demo.n/all)
 (claim (:n/alone* text) :demo.n/alone)
-(deduce (?a :n/reach* ?b) (?a :n/next* ?b))
-(deduce (?a :n/reach* ?c) (?a :n/next* ?b) (?b :n/reach* ?c))
-(deduce (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
-(deduce (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
-(deduce (?a :n/all* ?c) (?a :n/reach* ?c :in _))
-(deduce (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
+(concept (?a :n/reach* ?b) (?a :n/next* ?b))
+(concept (?a :n/reach* ?c) (?a :n/next* ?b) (?b :n/reach* ?c))
+(concept (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
+(concept (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
+(concept (?a :n/all* ?c) (?a :n/reach* ?c :in _))
+(concept (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
     let layers = [":memory", ":session", "memory:a"];
     for (named, edged) in layers
         .iter()
@@ -1977,8 +1977,8 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
 (claim (:h/o text) :demo.h/o)"#;
     let rules = |name: &str| {
         [
-            format!("(deduce (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
-            "(deduce (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
+            format!("(concept (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
+            "(concept (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
         ]
     };
     let mut answers: Vec<Vec<String>> = Vec::new();
@@ -2040,8 +2040,8 @@ async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()>
 (claim (:n/alt text) :app.n/alt)
 (claim (:n/flag text) :app.n/flag)
 (claim (:h/o text) :demo.h/o)
-(deduce (?a :h/o ?x) (?a :n/name ?x :in {memory}))
-(deduce (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
+(concept (?a :h/o ?x) (?a :n/name ?x :in {memory}))
+(concept (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
         ))
         .await?;
         let ask = "(select (?a :h/o ?x :in ?l))";
@@ -2103,11 +2103,11 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
 (claim (:h/c integer) :demo.h/c)
 (claim (:h/d integer) :demo.h/d)
 (claim (:h/e integer) :demo.h/e)
-(deduce (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
-(deduce (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
-(deduce (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
-(deduce (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
+(concept (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
+(concept (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
+(concept (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
+(concept (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
+(concept (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
 (concept (?t :k/a {{:n (max ?n)}}) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
 (concept (?t :k/b {{:n ?n}}) (?t :k/a {{:n ?n}} :in _))
 (concept (?t :k/c {{:n ?n}}) (?t :k/b {{:n ?n}} :in _))
@@ -2169,9 +2169,9 @@ async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
 (claim (:n/next* entity) :app.n/next)
 (claim (:h/r* integer) :demo.h/r)
 (claim (:h/d* integer) :demo.h/d)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
+(concept (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(concept (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
     )
     .await?;
     let read = "(select (?t :h/d* ?x :in ?l))";
@@ -2205,8 +2205,8 @@ async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
 #[dialog_common::test]
 async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Result<()> {
     let rules = [
-        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
-        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
+        "(concept (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
+        "(concept (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
     ];
     let writes = [
         "(assert (n:1 :n/u* 7 :in memory:a))",
@@ -2228,7 +2228,7 @@ async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Resul
 (claim (:h/j* integer) :demo.h/j)
 {one}
 {two}
-(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
+(concept (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
             ))
             .await?;
             let read = "(select (?t :h/j* ?x :in ?l))";
@@ -2306,8 +2306,8 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/placed-page {:html any}) :app.todo/placed-page)
-(deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
-(deduce (?t :todo/placed-card {:title ?title :rank ?r})
+(concept (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(concept (?t :todo/placed-card {:title ?title :rank ?r})
   (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
 (view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
@@ -2388,7 +2388,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce {:when #{(?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m)} :assert #{(?t :todo/climb* ?m)}})
 (view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))
@@ -2495,11 +2495,11 @@ const FOLDED: &str = r#"
 (concept (?b :board/busy {:n ?n})
   (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))
 (claim (:board/many natural) :app.board/many)
-(deduce (?b :board/many ?n) (?b :board/name _) (?b :board/score* (count ?n)))
+(concept (?b :board/many ?n) (?b :board/name _) (?b :board/score* (count ?n)))
 (claim (:board/set any) :app.board/set)
-(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))
+(concept (?b :board/set (distinct ?x)) (?b :board/score* ?x))
 (claim (:board/top integer) :app.board/top)
-(deduce (?b :board/top ?x) (?b :board/score* (max ?x)))
+(concept (?b :board/top ?x) (?b :board/score* (max ?x)))
 (claim (:board/edge {:low integer}) :app.board/edge)
 (concept (?b :board/edge {:low ?x}) (?b :board/score* (min ?x)))
 (claim (:board/tally-page {:html any}) :app.board/tally-page)
@@ -2687,7 +2687,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 #[dialog_common::test]
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
     let rule = "(claim (:board/set any) :app.board/set)
-(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
+(concept (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
@@ -2884,7 +2884,7 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
         "{SCORES}
 {GATHERED}
 (assert (b:2 :board/name \"Away\"))
-(deduce (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
+(concept (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
 (view/html (?b :board/counted [:div [:p ?n] [:ul ... #{{[:li ?x]}}]])
   (?b :board/scores {{:all _ :n ?n}}) (?b :board/score* ?x))"
     ))

@@ -327,7 +327,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     };
     let words: [(&str, &[&str]); 4] = [
         ("effect", &["effect"; 3]),
-        ("deduce", &["deduce", "the"]),
+        ("deduce", &["deduce", "deduce", "the"]),
         ("deduce*", &["deduce*", "deduce*"]),
         (
             "concept",
@@ -612,8 +612,69 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
     Ok(())
 }
 
+/// A `deduce` that is no map, and a `deduce*`, is refused, and the error
+/// shows the form that says the same (#1625). What it shows is taken, and
+/// answers.
+#[dialog_common::test]
+async fn it_refuses_a_deduce_without_a_map_and_shows_what_says_it() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:a/b text) :xyz.a/b) (claim (:a/c text) :xyz.a/c)
+        (claim (:a/item* {text text}) :xyz.a.item)
+        (claim (:a/two {:one text :two (option text)}) :xyz.a/two)"#;
+    for (written, shown, select, answer) in [
+        (
+            "(deduce (?x :a/b ?y) (?x :a/c ?y))",
+            "(concept (?x :a/b ?y) (?x :a/c ?y))",
+            "(select (?x :a/b ?y))",
+            r#"(x:1 :a/b "c")"#,
+        ),
+        (
+            r#"(deduce (?x :a/item* {"k" ?y}) (?x :a/c ?y))"#,
+            r#"(concept (?x :a/item* {"k" ?y}) (?x :a/c ?y))"#,
+            "(select (?x :a/item* {?k ?y}))",
+            r#"(x:1 :a/item* {"k" "c"})"#,
+        ),
+        (
+            "(deduce (?x :a/two {:one ?y}) (?x :a/c ?y))",
+            "(concept (?x :a/two {:one ?y}) (?x :a/c ?y))",
+            "(select (?x :a/two {:one ?y}))",
+            r#"(x:1 :a/two {:one "c"})"#,
+        ),
+        (
+            "(deduce (:a/b ?y) (?x :a/c ?y))",
+            "(deduce {:when #{(?x :a/c ?y)} :assert #{(:a/b ?y)}})",
+            "(select (?e :a/b ?y))",
+            r#":a/b "c")"#,
+        ),
+        (
+            "(deduce* [(?x :a/b ?y) (?x :a/item* {?y ?y})] (?x :a/c ?y))",
+            "(deduce {:when #{(?x :a/c ?y)} :assert #{(?x :a/b ?y) (?x :a/item* {?y ?y})}})",
+            "(select (?x :a/item* {?k ?y}))",
+            r#"(x:1 :a/item* {"c" "c"})"#,
+        ),
+    ] {
+        let refused = refusals(&format!("{CLAIMS} {written}"))?;
+        let [Error::Refused(message)] = refused.as_slice() else {
+            panic!("{written}: {refused:?}");
+        };
+        let Some((said, _)) = message.split_once(" is how this `") else {
+            panic!("{written}: {message}");
+        };
+        assert_eq!(one(said), one(shown), "{written}");
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{CLAIMS} (assert (x:1 :a/c \"c\")) {said}"))
+            .await?;
+        let rows = notebook.submit(select).await?.0;
+        assert!(
+            matches!(rows.as_slice(), [row] if row.ends_with(answer)),
+            "{written}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax the prelude writes refuses a form at the part the
-/// author wrote: the head of `deduce*` not in a list, and the relation a
+/// author wrote: the head of a `deduce*`, which is no form, and the relation a
 /// concept says after `:the`.
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
@@ -633,7 +694,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
     let starred = refused("(deduce* (?i :grocery/label ?n) (?i :grocery/name ?n))")?;
     assert!(
         matches!(starred.as_slice(), [(path, Error::Refused(message))]
-            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("in a list")),
+            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("which is no form")),
         "{starred:?}"
     );
     let the = refused(
@@ -1480,7 +1541,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         (
             format!(
                 "(claim (:x/y text) {{:the :{DERIVED} :cardinality :many}})
-                 (deduce (?e :x/y ?n) (?e :grocery/name ?n))"
+                 (deduce {{:when #{{(?e :grocery/name ?n)}} :assert #{{(?e :x/y ?n)}}}})"
             ),
             DERIVED,
             "x/y",
@@ -1809,7 +1870,7 @@ fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
         )
     };
     // A `deduce` in its short form is rewritten to the core form.
-    let deduced = |at: usize| format!("(deduce (?x :g/done true) (?x :g/seen {at}))");
+    let deduced = |at: usize| format!("(concept (?x :g/done true) (?x :g/seen {at}))");
     // A write is a core form already, and takes no step of its own.
     let written = |at: usize| format!("(assert (x:{at} :g/done true))");
     assert_eq!(refusals(&concluding(31, &deduced))?, Vec::<Error>::new());

@@ -74,22 +74,28 @@
          :assert #{(refusal (effect ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`")}
          :name   :effect})
 
-; Deducing a fact while the premises hold: the short form of `deduce`.
-(deduce {:when   #{(expand (deduce ?head ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (deduce {:when   #{... ?premise}
-                                    :assert #{?head}
-                                    ... {?key ?value}}))}
+; A `deduce` is written with a map, and the short way to derive a
+; relation of a subject is a `concept`. A `deduce` of a fact and its
+; premises is refused with the concept that says it, and with where the
+; map is what says it: a concept's relation is only read. One of a fact
+; no concept has for its head, of no subject or with an attribute, is
+; refused with its map, and so is one of several facts, `deduce*`.
+(deduce {:when   #{(expand (deduce (?subject ?relation ?value) ... ?rest))
+                   (:keyword ?relation)}
+         :assert #{(refusal (concept (?subject ?relation ?value) ... ?rest) "is how this `deduce` is written, unless a text also asserts or retracts its relation: a concept's relation is only read, and a rule deriving one that is written too takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`")}
          :name   :deduce})
-
-; Deducing several facts over one body.
+(deduce {:when   #{(expand (deduce ?head ... {?key ?value} ... ?premise)) (:fact ?head)}
+         :assert #{(refusal (deduce {:when   #{... ?premise}
+                                     :assert #{?head}
+                                     ... {?key ?value}}) "is how this `deduce` is written: it takes a map")}
+         :name   :deduce})
 (deduce {:when   #{(expand (deduce* [... ?head] ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (deduce {:when   #{... ?premise}
-                                    :assert #{... ?head}
-                                    ... {?key ?value}}))}
+         :assert #{(refusal (deduce {:when   #{... ?premise}
+                                     :assert #{... ?head}
+                                     ... {?key ?value}}) "is how this `deduce*` is written: a rule of several facts is a `deduce` with a map")}
          :name   :deduce*})
 (deduce {:when   #{(expand (deduce* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :assert #{(refusal ?head "is a head of `deduce*`, which is no form: `concept` derives one fact, and a rule of several is a `deduce` with a map, `(deduce {:when #{premise…} :assert #{fact…}})`")}
          :name   :deduce*})
 
 ; A concept whose head's field is a variable an `=` among its premises
@@ -132,10 +138,11 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
-                             ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+         :assert #{(syntax (deduce
+                             {:when   #{... ?premise
+                                        ({:subject ?subject :rank ?rank} entity/from ?slot)}
+                              :assert #{(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                        (_ claim/many {:the ?records :of ?slot :is ?record})}}))
                    (syntax (concept (?subject ?relation ?record)
                              ... {?key ?attribute}
                              (_ claim/max {:the ?ranks :of ?subject :is ?rank})
@@ -151,10 +158,11 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
-                             ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+         :assert #{(syntax (deduce
+                             {:when   #{... ?premise
+                                        ({:subject ?subject :rank ?rank} entity/from ?slot)}
+                              :assert #{(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                        (_ claim/many {:the ?records :of ?slot :is ?record})}}))
                    (syntax (concept (?subject ?relation ?record)
                              ... {?key ?attribute}
                              (_ claim/min {:the ?ranks :of ?subject :is ?rank})

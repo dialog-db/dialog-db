@@ -190,7 +190,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     (
                         format!(
                             "(claim (:rule/k{at}* {into}) :mt.rule/k{at})
-                             (deduce (?c :rule/k{at}* ?n) {premises})"
+                             (concept (?c :rule/k{at}* ?n) {premises})"
                         ),
                         format!("(select (?c :rule/k{at}* ?v))"),
                         format!("(c:1 :rule/k{at}* {three})"),
@@ -318,7 +318,7 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
                 "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {sent}}})}} \"b\"]}})"
             );
             assert_eq!(rows, Some(vec![row]), "{page}");
-            let rule = format!("(deduce (?c :r/x* ?n) {premises})");
+            let rule = format!("(concept (?c :r/x* ?n) {premises})");
             let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
             assert_eq!(rows, None, "{rule}");
             let rule = induce(&at.to_string(), into, premises);
@@ -354,7 +354,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(c:1 :page/k {:html [:button {:onclick (:send/float! {:x 3})} \"b\"]})",
         ),
         (
-            format!("(claim (:rule/k* float) :mt.rule/k) (deduce (?c :rule/k* ?n) {premises})"),
+            format!("(claim (:rule/k* float) :mt.rule/k) (concept (?c :rule/k* ?n) {premises})"),
             "(select (?c :rule/k* ?v))".to_string(),
             "(c:1 :rule/k* 3.0)",
         ),
@@ -411,7 +411,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
                 (
                     format!(
                         "(claim (:rule/k{at}* {into}) :mt.rule/k{at})
-                         (deduce (?c :rule/k{at}* ?n) {premises})"
+                         (concept (?c :rule/k{at}* ?n) {premises})"
                     ),
                     format!("(select (?c :rule/k{at}* ?v))"),
                     format!("(c:1 :rule/k{at}* {one})"),
@@ -446,12 +446,15 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
     assert_eq!(claimed.refusals().count(), 0);
     analyzer.applied(&claimed);
     for (form, bound) in [
-        ("(deduce (?p :u/out* ?x) (?p :u/c ?x))", "float"),
-        ("(deduce (?p :u/out* ?n) (?p :u/c ?x) (?n = ?x))", "float"),
-        ("(deduce (?p :u/out* ?n) (?x = ?n) (?p :u/c ?x))", "float"),
-        ("(deduce (?p :u/out* ?n) (?p :u/e ?x) (?n = ?x))", ""),
-        ("(deduce (?p :u/real* ?n) (?p :u/c ?x) (?n = ?x))", ""),
-        ("(deduce (?p :u/out* ?n) (?p :u/d ?x) (?n = ?x))", "integer"),
+        ("(concept (?p :u/out* ?x) (?p :u/c ?x))", "float"),
+        ("(concept (?p :u/out* ?n) (?p :u/c ?x) (?n = ?x))", "float"),
+        ("(concept (?p :u/out* ?n) (?x = ?n) (?p :u/c ?x))", "float"),
+        ("(concept (?p :u/out* ?n) (?p :u/e ?x) (?n = ?x))", ""),
+        ("(concept (?p :u/real* ?n) (?p :u/c ?x) (?n = ?x))", ""),
+        (
+            "(concept (?p :u/out* ?n) (?p :u/d ?x) (?n = ?x))",
+            "integer",
+        ),
     ] {
         let checked = check(&analyzer, form);
         assert_eq!(checked.refusals().count(), 0, "{form}");

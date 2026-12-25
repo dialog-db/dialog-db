@@ -46,7 +46,7 @@ async fn holding(document: &str) -> Result<Notebook> {
 /// rule concludes into.
 const SMALL: &str = r#"
     (claim (:thing/kind entity) :xyz.thing/kind)
-    (deduce (?x :thing/kind :small)
+    (concept (?x :thing/kind :small)
       (?x :thing/size ?n)
       (?n < 10))
 "#;
@@ -80,7 +80,7 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
     let mut notebook = holding(
         r#"
         (claim (:kind/of {:class entity}) :xyz.kind/sort)
-        (deduce (?x :kind/of {:class :small})
+        (concept (?x :kind/of {:class :small})
           (?x :thing/size ?n)
           (?n < 10))
         "#,
@@ -107,7 +107,7 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
 async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<()> {
     let mut notebook = holding(&format!(
         "{SMALL}
-        (deduce (?x :thing/kind :large)
+        (concept (?x :thing/kind :large)
           (?x :thing/size ?n)
           (?n >= 10))"
     ))

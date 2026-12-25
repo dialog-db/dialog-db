@@ -20,6 +20,7 @@
 use dialog_capability::Pending;
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 
@@ -58,4 +59,9 @@ pub trait Read<E> {
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend;
+
+    /// Read as much of the store as the first fact `query` answers takes, so
+    /// that a read of it after this one waits for that much less. What it
+    /// answers, and a failure, are the later read's to say.
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()>;
 }

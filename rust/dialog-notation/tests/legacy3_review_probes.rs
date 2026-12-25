@@ -112,31 +112,31 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
 #[dialog_common::test]
 async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Result<()> {
     let documents = [
-        r#"(deduce (?p :x/rec {:a ?x :b "t"}) (?p :src/f ?x))"#,
+        r#"(concept (?p :x/rec {:a ?x :b "t"}) (?p :src/f ?x))"#,
         r#"(induce {:when   #{(?p :src/f64 ?x)}
                     :assert #{(?p :x/rec {:a ?x :b "t"})}})"#,
-        r#"(deduce (?p :x/keyed {"k" ?x}) (?p :src/f64 ?x))"#,
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?y = ?x))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))",
+        r#"(concept (?p :x/keyed {"k" ?x}) (?p :src/f64 ?x))"#,
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) (?y = ?x))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))",
         "(induce {:when   #{(?p :src/f64 ?x)
                             (?x = ?z)
                             (?z = ?y)}
                   :assert #{(?p :dst/f32 ?y)}})",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :with 1} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :subtract 1} math/difference ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/modulo ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/f64 ?x) \
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :with 1} math/sum ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :subtract 1} math/difference ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/modulo ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/f64 ?x) \
          ({:of ?a :times ?x} math/product ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by ?x} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?q) \
+        "(concept (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?q) \
          ({:of ?q :with 0.5} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
+        "(concept (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math/quotient ?q) ({:of ?q :with ?x} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))",
+        "(concept (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))",
         "(claim (:c/v {:f float}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/f ?x)) \
-         (deduce (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
+         (concept (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?y :t "a"})} "go"])
              (?p :src/f ?x) (?y = ?x))"#,
         r#"(induce {:when   #{(?p :src/f64 ?x)
@@ -164,7 +164,7 @@ async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Resul
 async fn it_writes_nothing_of_a_refused_wider_float_chain() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :src/f 0.1))"]).await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))")
+        .submit("(concept (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))")
         .await;
     assert!(
         matches!(
@@ -188,17 +188,17 @@ async fn it_writes_nothing_of_a_refused_wider_float_chain() -> Result<()> {
 #[dialog_common::test]
 async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
     let documents = [
-        "(deduce (?p :dst/f32 0.1) (?p :src/n _))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n _) (?y = 0.1))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n _) (?z = 0.1) (?y = ?z))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
-        r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
+        "(concept (?p :dst/f32 0.1) (?p :src/n _))",
+        "(concept (?p :dst/f32 ?y) (?p :src/n _) (?y = 0.1))",
+        "(concept (?p :dst/f32 ?y) (?p :src/n _) (?z = 0.1) (?y = ?z))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
+        r#"(concept (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
         r#"(induce {:when   #{(?p :src/n ?x)
                               ({:of 1 :by ?x} math/quotient ?y)}
                     :assert #{(?p :x/keyed {"k" ?y})}})"#,
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) ({:of ?a :by 3} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?x) (?p :src/any ?x))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f32 ?a) ({:of ?a :by 3} math/quotient ?y))",
+        "(concept (?p :dst/f32 ?x) (?p :src/any ?x))",
     ];
     let mut wrong = Vec::new();
     for document in documents {
@@ -210,7 +210,7 @@ async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
     // A sum of that quotient, a float, and a `float32` read is a mix of
     // number types, refused at the check (the maintainer, 2026-12-16,
     // "Approve narrowing").
-    let mixed = "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/n ?x) \
+    let mixed = "(concept (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/n ?x) \
                  ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))";
     let refused = refusals(mixed);
     if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
@@ -244,7 +244,7 @@ async fn it_divides_under_unless_as_outside_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_divides_by_a_float_zero_as_before() -> Result<()> {
     let mut notebook = notebook(&[
-        "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math/quotient ?r))",
+        "(concept (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(assert (x:1 :src/f 3.5)) (assert (x:1 :src/g 2.0))",
         "(assert (x:2 :src/f 3.5)) (assert (x:2 :src/g 0.0))",
         "(assert (x:3 :src/f 3.5)) (assert (x:3 :src/g -0.0))",
@@ -263,13 +263,13 @@ async fn it_refuses_a_quotient_of_a_subject_or_of_text_written_out() -> Result<(
     let mut wrong = Vec::new();
     for (document, variable) in [
         (
-            "(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))",
+            "(concept (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))",
             "?p",
         ),
         (
             // A deduce is closed over its `=` (#1078), so the refusal names
             // what `?t` is tied to (#1147).
-            r#"(deduce (?p :dst/f ?r) (?p :src/n _) (?t = "a") ({:of ?t :by 2} math/quotient ?r))"#,
+            r#"(concept (?p :dst/f ?r) (?p :src/n _) (?t = "a") ({:of ?t :by 2} math/quotient ?r))"#,
             "\"a\"",
         ),
     ] {
@@ -339,7 +339,7 @@ async fn it_reads_a_peers_edge_values_under_float32_as_their_nearest() -> Result
         let mut seen = std::collections::BTreeSet::new();
         values.retain(|value| seen.insert(value.to_bits()));
         let mut notebook = notebook(&[&format!(
-            "(deduce (?p :hit/a 1) (?p :p/a ?v) (?v < {literal}))"
+            "(concept (?p :hit/a 1) (?p :p/a ?v) (?v < {literal}))"
         )])
         .await?;
         let mut kept: Vec<(String, f64)> = Vec::new();
@@ -512,15 +512,15 @@ async fn it_reads_unsized_claims_as_before() -> Result<()> {
 async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
     let mut lines = Vec::new();
     for rule in [
-        "(deduce (?p :hit/a ?n) (?p :src/n ?n))",
-        "(deduce (?p :hit/a 1) (?p :src/n ?n) (?n > 2))",
-        "(deduce (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math/sum ?m))",
-        r#"(deduce (?p :app/title ?t) (?p :src/t ?t) (unless (?p :src/n 3)))"#,
+        "(concept (?p :hit/a ?n) (?p :src/n ?n))",
+        "(concept (?p :hit/a 1) (?p :src/n ?n) (?n > 2))",
+        "(concept (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math/sum ?m))",
+        r#"(concept (?p :app/title ?t) (?p :src/t ?t) (unless (?p :src/n 3)))"#,
         r#"(induce {:when   #{(?p :src/n ?n)
                               (unless (?n = 4))}
                     :assert #{(?p :app/title "x")}})"#,
-        r#"(deduce (?p :x/keyed {"k" ?v}) (?p :src/f32 ?v))"#,
-        "(deduce (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
+        r#"(concept (?p :x/keyed {"k" ?v}) (?p :src/f32 ?v))"#,
+        "(concept (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
     ] {
         let mut analyzer = Analyzer::new()?;
         let landed = check(&analyzer, CLAIMS);
@@ -591,7 +591,7 @@ async fn it_answers_nothing_of_a_division_by_a_zero_written_out() -> Result<()> 
     ] {
         let mut notebook = notebook(&[
             &format!(
-                "(deduce (?p :dst/any ?r) (?p :src/n ?x) ({{:of ?x :by {divisor}}} math/quotient ?r))"
+                "(concept (?p :dst/any ?r) (?p :src/n ?x) ({{:of ?x :by {divisor}}} math/quotient ?r))"
             ),
             "(assert (x:1 :src/n 3))",
         ])
@@ -612,7 +612,7 @@ async fn it_shows_what_a_quotient_of_a_subject_answers() -> Result<()> {
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))")
+        .submit("(concept (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))")
         .await;
     notebook.submit("(assert (x:1 :src/n 3))").await?;
     let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;

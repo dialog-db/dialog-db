@@ -114,7 +114,7 @@ async fn one(notebook: &mut Notebook, read: &str) -> Result<String> {
 #[dialog_common::test]
 async fn it_keeps_a_formula_result_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
     let mut notebook = notebook(&[
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
+        "(concept (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
         "(induce {:when   #{(?p :src/f32 ?x)
                             ({:of ?x :with 0.1} math/sum ?y)}
                   :assert #{(?p :dst/g32 ?y)}})",
@@ -148,7 +148,7 @@ async fn it_keeps_a_formula_result_concluded_into_a_float32_field_as_its_nearest
 async fn it_refuses_a_float_read_flowing_into_a_float32_field() -> Result<()> {
     for (read, wider) in [("(?p :src/f ?x)", "float"), ("(?p :src/f64 ?x)", "float64")] {
         for document in [
-            format!("(deduce (?p :dst/f32 ?x) {read})"),
+            format!("(concept (?p :dst/f32 ?x) {read})"),
             format!("(induce {{:when #{{{read}}} :assert #{{(?p :dst/g32 ?x)}}}})"),
             format!("(induce {{:when #{{{read}}} :assert #{{(?p :app/f! {{:f ?x}})}}}})"),
             format!(
@@ -217,8 +217,8 @@ async fn it_reads_a_peers_value_either_side_of_a_float32_bound_as_its_nearest() 
             f64::from_bits(upper.to_bits() + 1),
         ];
         let mut notebook = notebook(&[
-            &format!("(deduce (?p :hit/a 1) (?p {relation} {literal}))"),
-            &format!("(deduce (?p :hit/b 1) (?p {relation} ?v) (?v = {literal}))"),
+            &format!("(concept (?p :hit/a 1) (?p {relation} {literal}))"),
+            &format!("(concept (?p :hit/b 1) (?p {relation} ?v) (?v = {literal}))"),
         ])
         .await?;
         let mut held = Vec::new();

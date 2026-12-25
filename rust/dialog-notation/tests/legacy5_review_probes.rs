@@ -449,7 +449,7 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     }
     let concluded = answer(
         &mut notebook,
-        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f32 ?x))",
+        "(concept (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f32 ?x))",
     )
     .await;
     let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;

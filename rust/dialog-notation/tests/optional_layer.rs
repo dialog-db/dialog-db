@@ -26,8 +26,8 @@ const DOCUMENTS: &str = r#"
 (claim (:doc/lent* entity) :app.doc/lent)
 (claim (:doc/note text) :app.doc/note)
 (claim (:doc/memo text) :app.doc/memo)
-(deduce (?d :doc/lent* ?l) (?d :doc/shared* ?l))
-(deduce (?d :doc/memo ?n) (?d :doc/note ?n))
+(concept (?d :doc/lent* ?l) (?d :doc/shared* ?l))
+(concept (?d :doc/memo ?n) (?d :doc/note ?n))
 (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/shared* :session))
 (assert (doc:1 :doc/pick :session)) (assert (doc:1 :doc/note "hello" :in :session))
 (assert (doc:2 :doc/title "two")) (assert (doc:2 :doc/shared* :session))
@@ -99,7 +99,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 let rows = match notebook
                     .submit(&format!(
                         "(claim (:seen/s{at}* text) :app.seen/s{at})
-                         (deduce (?d :seen/s{at}* ?t) {body})
+                         (concept (?d :seen/s{at}* ?t) {body})
                          (select (?d :seen/s{at}* ?t))"
                     ))
                     .await

@@ -37,7 +37,7 @@ const CONCEPTS: &str = r#"
     (claim (:todo/loud text) :xyz.todo.loud/title)
     (claim (:todo/seen text) :xyz.todo.seen/title)"#;
 
-const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const DEDUCE: &str = "(concept (?t :todo/loud ?x) (?t :todo/title ?x))";
 const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
                                :assert #{(?t :todo/seen ?x)}})";
 
@@ -921,8 +921,8 @@ fn retraction(definition: &str) -> Result<String> {
 fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     let retract = retraction(W)?;
     for used in [
-        "(deduce (?x :o/v* true) (?x :c/n _) (unless (?x :k/w* _)))",
-        "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))",
+        "(concept (?x :o/v* true) (?x :c/n _) (unless (?x :k/w* _)))",
+        "(concept (?x :o/v* ?v) (?x :k/w* {:m ?v}))",
         "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))",
         "(select (?x :k/w* ?v))",
         r#"(assert (x:9 :k/w* {:m "c"}))"#,
@@ -1073,9 +1073,9 @@ fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
 #[dialog_common::test]
 fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
     const BOTH: &str = "(concept (?x :k/w* {:m ?v :n ?v}) (?x :c/any ?v))";
-    const READS_M: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
-    const READS_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:n ?v}))";
-    const MAY_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v :n (option ?n)}))";
+    const READS_M: &str = "(concept (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
+    const READS_N: &str = "(concept (?x :o/v* ?v) (?x :k/w* {:n ?v}))";
+    const MAY_N: &str = "(concept (?x :o/v* ?v) (?x :k/w* {:m ?v :n (option ?n)}))";
     let mine = format!("(claim (:k/w* {{:m text}}) :xyz.mine/w) {W}");
     for (definition, reader, anew, warned) in [
         (W, READS_M, mine.as_str(), true),
@@ -1121,7 +1121,7 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
 /// refused, `Undeclared`, where the retraction is, with nothing written.
 #[dialog_common::test]
 async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
-    const READER: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
+    const READER: &str = "(concept (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
     const ROWS: [&str; 2] = ["(x:1 :o/v* \"a\")", "(x:2 :o/v* \"b\")"];
     const READ: &str = "(select (?x :k/w* {:m ?v}))";
     let retract = retraction(W)?;

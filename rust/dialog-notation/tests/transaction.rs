@@ -140,7 +140,7 @@ async fn it_reads_through_a_transaction_what_its_commit_holds() -> Result<()> {
             "(x:1 :r/o ?v)",
         ),
         (
-            r#"(deduce (?t :d/v ?v) (?t :r/o ?v)) (assert (x:1 :r/o "C"))"#,
+            r#"(concept (?t :d/v ?v) (?t :r/o ?v)) (assert (x:1 :r/o "C"))"#,
             "(x:1 :d/v ?v)",
         ),
     ] {

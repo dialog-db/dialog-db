@@ -263,7 +263,11 @@ fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Res
     let binding = "(?h = [1 ?t])";
     let forms: [fn(&str) -> String; 3] = [
         |premises| format!("(select (?p :app/title ?t) {premises})"),
-        |premises| format!("(deduce (?p :app/cached ?h) (?p :app/title ?t) {premises})"),
+        |premises| {
+            format!(
+                "(deduce {{:when #{{(?p :app/title ?t) {premises}}} :assert #{{(?p :app/cached ?h)}}}})"
+            )
+        },
         |premises| {
             format!(
                 "(deduce {{:when #{{(?p :app/title ?t) {premises}}} \
@@ -405,7 +409,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         ("(concept (?p :app/page {:html ?h})", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(deduce (?p :app/cached ?h)", ")"),
+        ("(deduce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
             "(effect (?p :app/title ?t) @name :app/cache",
@@ -483,7 +487,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
     let (rows, _) = notebook.submit(read).await?;
     assert_eq!(rows.len(), 2, "a page by the other clause: {rows:?}");
     for definition in [
-        "(deduce (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
+        "(concept (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
         "(view/html (?p :app/page [:ul ... #{[:li ?h]}]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
     ] {
         let (_, said) = notebook.submit(definition).await?;

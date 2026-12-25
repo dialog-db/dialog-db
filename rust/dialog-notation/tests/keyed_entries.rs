@@ -30,14 +30,14 @@ const LIST: &str = r#"
 
 /// A rule reading the entry under `"b"`.
 const READ_B: &str = r#"
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?l :list/item* {"b" ?t}))
 "#;
 
 /// A rule concluding the entry under `"c"` from what `todo/done` does not
 /// hold: it concludes nothing `READ_B` reads.
 const CONCLUDE_C: &str = r#"
-(deduce (list:todos :list/item* {"c" ?t})
+(concept (list:todos :list/item* {"c" ?t})
   (?t :todo/title ?x)
   (unless (?t :todo/done _)))
 "#;
@@ -46,7 +46,7 @@ const CONCLUDE_C: &str = r#"
 /// under a negation of what this rule concludes: a cycle through the
 /// one entry.
 const READ_C: &str = r#"
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?l :list/item* {"c" ?t}))
 "#;
 
@@ -62,14 +62,14 @@ const DOMAIN: &str = r#"
 
 /// A rule reading the entry under `"title"`.
 const DONE_BY_TITLE: &str = r#"
-(deduce (?t :todo/done "y")
+(concept (?t :todo/done "y")
   (?t :todo/title "b"))
 "#;
 
 /// A rule concluding the entry under `"seen"`, reading the entry under
 /// `"title"` and negating what `DONE_BY_TITLE` concludes.
 const SEEN: &str = r#"
-(deduce (?t :todo/meta* {"seen" "x"})
+(concept (?t :todo/meta* {"seen" "x"})
   (?t :todo/title ?k)
   (unless (?t :todo/done _)))
 "#;
@@ -324,7 +324,7 @@ async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
            (assert (list:todos :list/item* {"b" todo:other}))
            (assert (todo:one :todo/next todo:two))
            (assert (todo:two :todo/next todo:three))"#,
-        &[r#"(deduce (?l :list/item* {"a" ?r})
+        &[r#"(concept (?l :list/item* {"a" ?r})
                (?l :list/item* {"a" ?x})
                (?x :todo/next ?r))"#],
     )
@@ -355,7 +355,7 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
     let mut rules = String::new();
     for at in 0..DEPTH {
         rules.push_str(&format!(
-            "(deduce (?l :list/item* {{\"k{at}\" ?t}}) (?l :list/item* {{\"k{}\" ?t}}))\n",
+            "(concept (?l :list/item* {{\"k{at}\" ?t}}) (?l :list/item* {{\"k{}\" ?t}}))\n",
             at + 1
         ));
     }
@@ -396,9 +396,9 @@ const TAGS: &str = r#"
 const TAG_RULES: [&str; 5] = [
     DONE_BY_TITLE,
     SEEN,
-    r#"(deduce (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
-    r#"(deduce (?a :todo/tag* ?v) (?a :todo/parent ?p) (?p :todo/tag* ?v))"#,
-    r#"(deduce (?t :todo/hot "y") (?t :todo/tag* "urgent") (?t :todo/meta* {"seen" _}))"#,
+    r#"(concept (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
+    r#"(concept (?a :todo/tag* ?v) (?a :todo/parent ?p) (?p :todo/tag* ?v))"#,
+    r#"(concept (?t :todo/hot "y") (?t :todo/tag* "urgent") (?t :todo/meta* {"seen" _}))"#,
 ];
 
 /// A recursion of the rules of a plain relation that is also an entry's
@@ -471,8 +471,8 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
     const RULES: [&str; 4] = [
         DONE_BY_TITLE,
         SEEN,
-        r#"(deduce (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
-        r#"(deduce (?t :todo/tag* "from-meta") (?t :todo/meta* {?k ?v}))"#,
+        r#"(concept (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
+        r#"(concept (?t :todo/tag* "from-meta") (?t :todo/meta* {?k ?v}))"#,
     ];
     let ends: [(&str, &[&str]); 4] = [
         (
@@ -535,8 +535,8 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
 async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_any_end()
 -> Result<()> {
     const RULES: [&str; 2] = [
-        r#"(deduce (?t :todo/tag* "from-meta") (?t :todo/meta* {?k _}))"#,
-        r#"(deduce (?t :todo/meta* {"tag" "derived"}) (?t :todo/title _) (unless (?t :todo/tag* "from-meta")))"#,
+        r#"(concept (?t :todo/tag* "from-meta") (?t :todo/meta* {?k _}))"#,
+        r#"(concept (?t :todo/meta* {"tag" "derived"}) (?t :todo/title _) (unless (?t :todo/tag* "from-meta")))"#,
     ];
     let ends: [(&str, &[&str]); 3] = [
         // The second rule (concluding {"tag" "derived"}) is newest, so it
@@ -609,9 +609,9 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
 /// answers what the reader derives whichever was installed first.
 #[dialog_common::test]
 async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_end() -> Result<()> {
-    const READER: &str = r#"(deduce (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
+    const READER: &str = r#"(concept (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
     const CONCLUDER: &str =
-        r#"(deduce (?t :todo/meta* {"tag" "c"}) (?t :todo/title _) (unless (?t :todo/tag* "a")))"#;
+        r#"(concept (?t :todo/meta* {"tag" "c"}) (?t :todo/title _) (unless (?t :todo/tag* "a")))"#;
     const URGENT: &str = r#"(todo:p :todo/tag* "urgent")"#;
     const DERIVED: &str = r#"(todo:p :todo/tag* "a")"#;
     let ends = [
@@ -697,7 +697,7 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
 (assert (todo:x :todo/title "x"))
 (assert (todo:y :todo/title "y"))
 "#;
-    const RECURSION: &str = r#"(deduce (?l :list/item* {"a" ?r})
+    const RECURSION: &str = r#"(concept (?l :list/item* {"a" ?r})
       (?l :list/item* {"a" ?x})
       (?x :todo/next ?r))"#;
     let ends: [(&str, &[&str]); 4] = [

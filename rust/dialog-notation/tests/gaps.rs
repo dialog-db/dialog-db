@@ -38,7 +38,7 @@ async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
 const DERIVED_KEYED: &str = r#"
     (claim (:item/title text) :app.item/title)
     (claim (:list/at {text entity}) {:the :app.list.at :cardinality :one})
-    (deduce (list:1 :list/at {?title ?item}) (?item :item/title ?title))
+    (concept (list:1 :list/at {?title ?item}) (?item :item/title ?title))
     (concept (?item :item/listed {:key ?key})
       (list:1 :list/at {?key ?item}))"#;
 

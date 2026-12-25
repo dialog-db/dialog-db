@@ -436,7 +436,7 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
         "(concept (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
         "(concept (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
-        "(deduce (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
     ] {
         let mut documents = vec![
             format!("{CLAIM} {M} {definition}"),

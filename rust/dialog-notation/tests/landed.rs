@@ -56,13 +56,13 @@ const USES: [(&str, &str, &str, &[&str]); 4] = [
         &[r#"(t:1 :task/open "a")"#],
     ),
     (
-        "(deduce (?t :task/flag true) (?t :task/open _))",
+        "(concept (?t :task/flag true) (?t :task/open _))",
         "",
         "(select (?t :task/flag ?n))",
         &["(t:1 :task/flag true)"],
     ),
     (
-        "(deduce (?t :task/flag true) (?t :task/name _) (unless (?t :task/open _)))",
+        "(concept (?t :task/flag true) (?t :task/name _) (unless (?t :task/open _)))",
         "",
         "(select (?t :task/flag ?n))",
         &[],
@@ -221,14 +221,14 @@ async fn it_refuses_a_use_of_what_never_landed() -> Result<()> {
 /// once the retraction lands.
 #[dialog_common::test]
 async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
-    const VIEW: &str = "(deduce (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
+    const VIEW: &str = "(concept (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
   (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut kept = Kept::open(branch, &env, &[CLAIMS]).await?;
     let busy = kept
-        .write("(deduce (?t :task/busy true) (?t :task/view ?v))")
+        .write("(concept (?t :task/busy true) (?t :task/view ?v))")
         .await?;
     let rule = busy
         .steps()
@@ -269,7 +269,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
 (concept (?t :task/open ?n) (?t :task/name ?n) (?t :task/done true))
 (claim (:task/other text) :app.second/other)
 (claim (:task/both text) :app.second/both)
-(deduce (?t :task/flag true) (?t :task/closed _))";
+(concept (?t :task/flag true) (?t :task/closed _))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let mut told = Vec::new();
@@ -318,7 +318,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         for document in [
             "(select (?t :task/own ?n))",
             "(select (?t :task/other ?n))",
-            "(deduce (?t :task/busy true) (?t :task/open _) (?t :task/closed _))",
+            "(concept (?t :task/busy true) (?t :task/open _) (?t :task/closed _))",
             r#"(assert (t:1 :task/open "x"))"#,
             r#"(assert (t:1 :task/pair "x"))"#,
         ] {
@@ -634,7 +634,7 @@ fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
     let document = "(concept (?t :task/open ?n) (?t :task/name ?n))
-        (deduce (?t :task/flag ?n) (?t :task/open ?n))";
+        (concept (?t :task/flag ?n) (?t :task/open ?n))";
     let used = "(select (?t :task/open ?n))";
     for checked in [check(&analyzer, document), check_forms(&analyzer, document)] {
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
@@ -648,11 +648,11 @@ fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
 }
 
 /// A task's view, kept as a shape.
-const VIEW: &str = "(deduce (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
+const VIEW: &str = "(concept (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
   (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
 
 /// A rule that reads the view as stored.
-const BUSY: &str = "(deduce (?t :task/busy true) (?t :task/view ?v))";
+const BUSY: &str = "(concept (?t :task/busy true) (?t :task/view ?v))";
 
 /// [`VIEW`] and [`BUSY`] checked before either landed are each accepted.
 /// The one applied second is refused as out of date, whichever it is: by

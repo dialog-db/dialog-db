@@ -66,8 +66,8 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(CLAIMS).await?;
                 for line in [
-                    format!("(deduce (?t :out/v* ?v) {})", pair(&read)),
-                    format!("(deduce (?t :out/v* ?v) {})", pair(&member)),
+                    format!("(concept (?t :out/v* ?v) {})", pair(&read)),
+                    format!("(concept (?t :out/v* ?v) {})", pair(&member)),
                     format!("(concept (?t :k/v {{:v ?v}}) {})", pair(&read)),
                     format!("(effect {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
                     format!("(assert (t:1 :c/any {constant}))"),
@@ -129,7 +129,7 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
     let values = [("[:draft :todo]", ":draft"), ("[:done :todo]", ":done")];
     for (at, (kind, value)) in values.iter().enumerate() {
         let rule =
-            format!("(deduce (?t :out/v* [{at} ?v]) (?t :c/any ({kind} ?v)) (?v = {value}))");
+            format!("(concept (?t :out/v* [{at} ?v]) (?t :c/any ({kind} ?v)) (?v = {value}))");
         main.submit(&rule).await?;
     }
     main.branch
@@ -170,7 +170,7 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
         "(?t :c/one ?v) (?v = :done) (unless (?t :c/any ([:done] ?v)))",
     ] {
         for text in [
-            format!("(deduce (?t :out/v* ?v) {body})"),
+            format!("(concept (?t :out/v* ?v) {body})"),
             format!("(concept (?t :k/v {{:v ?v}}) {body})"),
             format!("(select {body})"),
         ] {
@@ -196,7 +196,7 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         let read = format!("(?t :c/any {typed})");
         let tie = format!("(?v = {constant})");
         for form in [
-            "(deduce (?t :out/v* ?v) ONE OTHER)",
+            "(concept (?t :out/v* ?v) ONE OTHER)",
             "(concept (?t :k/v {:v ?v}) ONE OTHER)",
             "(select (?t :c/one ?v) ONE OTHER)",
             "(select (?t :c/one _) ONE OTHER)",
@@ -219,7 +219,7 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
     }
     let twice = |first: &str, second: &str| {
         refusal(&format!(
-            "(deduce (?t :out/v* ?v) (?t :c/any ({first} ?v)) (?t :c/one ({second} ?v)) (?v = 3))"
+            "(concept (?t :out/v* ?v) (?t :c/any ({first} ?v)) (?t :c/one ({second} ?v)) (?v = 3))"
         ))
     };
     let (one, other) = (twice("text", "keyword")?, twice("keyword", "text")?);
@@ -248,7 +248,7 @@ async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Resul
                 .await?;
         }
         for (at, value) in [ours, theirs].iter().enumerate() {
-            let rule = format!("(deduce (?t :out/v* [{at}]) (?t :c/any {value}))");
+            let rule = format!("(concept (?t :out/v* [{at}]) (?t :c/any {value}))");
             main.submit(&rule).await?;
         }
         main.branch

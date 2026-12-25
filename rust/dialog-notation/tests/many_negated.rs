@@ -87,7 +87,7 @@ async fn answers(
     Ok(())
 }
 
-const MARKED: &str = r#"(deduce (?x :d/marked* "x") (?x :g/mark _ :in _))"#;
+const MARKED: &str = r#"(concept (?x :d/marked* "x") (?x :g/mark _ :in _))"#;
 
 fn shown(at: usize) -> String {
     format!("(e:{at} :k/row* {{:v {at}}})")
@@ -112,7 +112,7 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
     let rules = format!(
-        r#"{MARKED} (deduce (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
+        r#"{MARKED} (concept (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
            (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
@@ -121,8 +121,8 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
 /// What a rule that reads itself reaches through every layer.
 #[dialog_common::test]
 async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
-    let rules = "(deduce (?x :d/reach* ?y) (?x :g/next* ?y :in _))
-                 (deduce (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
+    let rules = "(concept (?x :d/reach* ?y) (?x :g/next* ?y :in _))
+                 (concept (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
                  (concept (?x :k/row* {:v ?v}) (?x :g/a ?v) (unless (?x :d/reach* _)))";
     answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
@@ -194,8 +194,8 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
                 let rules = format!(
                     "(claim (:u/n{many} {row}) :xyz.u/n) (claim (:u/m{many} {named}) :xyz.u/m)
                      (claim (:u/k* any) :xyz.u/k) (claim (:u/r* any) :xyz.u/r)
-                     (claim (:u/s* any) :xyz.u/s) (deduce (?x :u/r* ?v) (?x :u/m{many} ?v))
-                     (deduce (?x :u/s* ?v) (?x :u/m{many} ?v) (?x :u/k* ?v))"
+                     (claim (:u/s* any) :xyz.u/s) (concept (?x :u/r* ?v) (?x :u/m{many} ?v))
+                     (concept (?x :u/s* ?v) (?x :u/m{many} ?v) (?x :u/k* ?v))"
                 );
                 let reads = [
                     format!(":u/m{many} ?v"),
@@ -278,8 +278,8 @@ const RANDOM: &str = "(claim (:h/n any) :xyz.h/n) (claim (:h/w any) :xyz.h/w)
     (claim (:h/log* {text any}) :xyz.h.log)
     (concept (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
     (concept (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
-    (deduce (?x :h/d* ?v) (?x :h/m* ?v :in _))
-    (deduce (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
+    (concept (?x :h/d* ?v) (?x :h/m* ?v :in _))
+    (concept (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
 
 /// The facts of up to 40 things: few numbers, held as several types, in
 /// memory, in the session or in both, and each absent from some things.

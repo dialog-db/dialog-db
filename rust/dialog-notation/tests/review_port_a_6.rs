@@ -113,7 +113,7 @@ const BODY_CLAIMS: &str = "(claim (:t/n text) :xyz.t/n)
     (claim (:t/copy text) :xyz.t/copy)
     (claim (:rule/source any) :dialog.rule/source)";
 
-/// The rule `(deduce (?t :t/copy ?n) (?t :t/n ?n))` as the JSON text a
+/// The rule `(concept (?t :t/copy ?n) (?t :t/n ?n))` as the JSON text a
 /// rule is written as: valid rule text.
 fn rule_text() -> Result<String> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
@@ -139,7 +139,7 @@ async fn every_further_spelling_of_a_rules_body_write_is_refused_at_the_check() 
         // A valid rule, as its JSON text.
         format!("(assert (rule:1 :rule/source {quoted}))"),
         // A stored rule's body, bytes, copied from it.
-        "(deduce (?t :t/copy ?n) (?t :t/n ?n))
+        "(concept (?t :t/copy ?n) (?t :t/n ?n))
          (induce {:when   #{(?r :rule/source ?b)}
                   :assert #{(rule:2 :rule/source ?b)}})"
             .to_string(),
@@ -196,7 +196,7 @@ async fn a_claim_and_a_read_of_a_rules_body_are_taken() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "{BODY_CLAIMS} (deduce (?t :t/copy ?n) (?t :t/n ?n))"
+            "{BODY_CLAIMS} (concept (?t :t/copy ?n) (?t :t/n ?n))"
         ))
         .await?;
     let (rows, diagnostics) = notebook.submitted("(select (?r :rule/source ?s))").await?;

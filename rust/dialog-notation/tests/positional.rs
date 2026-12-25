@@ -60,7 +60,7 @@ pub const LIST: &str = r#"
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(concept (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -324,9 +324,9 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
              (claim (:list/last-member* entity) :app.list/last-member)
              (concept (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
-             (deduce (?l :list/first-member* ?t)
+             (concept (?l :list/first-member* ?t)
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
-             (deduce (?l :list/last-member* ?t)
+             (concept (?l :list/last-member* ?t)
                (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
         )
         .await?;
@@ -479,7 +479,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a deduced text",
-            "(deduce (?t :c/text ?p) BODY)",
+            "(concept (?t :c/text ?p) BODY)",
             "(?t :c/text ?k)",
         ),
         (

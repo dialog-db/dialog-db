@@ -157,7 +157,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         ),
         // The short form of a rule has no `:when`.
         (
-            r#"(deduce (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
+            r#"(concept (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
             |error| matches!(error, Error::Retired(..)),
             "as a premise of its own, `(unless ",
         ),
@@ -246,7 +246,10 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
             "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
             "an inductive head",
         ),
-        ("(deduce (:n/note {:x ?x}) (?n :n/a ?x))", "a deduced head"),
+        (
+            "(deduce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "a deduced head",
+        ),
     ] {
         let mut notebook = self::notebook().await?;
         notebook.submit(rule).await?;
@@ -442,7 +445,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let unless: String = (0..count)
             .map(|at| format!("(unless (?n :n/tag* \"t{at}\")) "))
             .collect();
-        let text = format!("{CLAIMS} (deduce (?n :n/b ?x) (?n :n/a ?x) {unless})");
+        let text = format!("{CLAIMS} (concept (?n :n/b ?x) (?n :n/a ?x) {unless})");
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;

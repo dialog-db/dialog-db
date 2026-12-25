@@ -223,10 +223,10 @@ fn claims() -> String {
         }
         text.push_str(&format!("(claim (:m/{word}* {word}) :xyz.m/{word})\n"));
         text.push_str(&format!(
-            "(deduce (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
+            "(concept (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
         ));
         text.push_str(&format!(
-            "(deduce (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
+            "(concept (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
         ));
     }
     text.push_str(
@@ -364,7 +364,7 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim (:j{at}/v* any) :xyz.j{at}/v)\n(deduce (?p :j{at}/v* {other}) {body})\n\
+                "(claim (:j{at}/v* any) :xyz.j{at}/v)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
                  (concept (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
@@ -594,9 +594,9 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
 (claim (:w/a any) :xyz.w/v)
 (claim (:s/a any) :xyz.s/a)
 (claim (:s/b any) :xyz.s/b)
-(deduce (?p :v/a ?v) (?p :s/a ?v))
-(deduce (?p :v/a ?v) (?p :s/b ?v))
-(deduce (?p :w/a ?v) (?p :s/b ?v))
+(concept (?p :v/a ?v) (?p :s/a ?v))
+(concept (?p :v/a ?v) (?p :s/b ?v))
+(deduce {:when #{(?p :s/b ?v)} :assert #{(?p :w/a ?v)}})
 (assert (a:1 :s/a 1))
 (assert (a:1 :s/b 1.5))
 (assert (a:1 :w/a 1))

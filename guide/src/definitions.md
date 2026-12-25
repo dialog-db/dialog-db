@@ -116,7 +116,7 @@ A comment directly above a form is that form's description. An `@key value` amon
 
 Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too.
 
-`effect` expands to an `induce`. `concept` and `view/html` expand to a `deduce`.
+`effect` expands to an `induce`. `concept` and `view/html` expand to a `deduce`. A `concept` is the short way to write a `deduce` that derives one relation of a subject. The map is for the rest: several facts at once, a fact of no subject, and a relation that is written as well as derived.
 
 **Out:**
 
@@ -218,6 +218,15 @@ The concept takes the same steps. It expands to a `deduce`, since what it derive
    :assert #{(?item :grocery/item {:name ?name :done ?done})}})
 ```
 
+A concept's relation is only read. An `assert` or a `retract` of it is refused, since the relations its body reads are the ones to write. A relation that is both stored and derived takes the map: with the rule below, a card is late because someone said so or because its day has passed, and a read finds both.
+
+```clj
+(claim (:card/late boolean) :demo.card/late)
+(deduce {:when   #{(?card :card/overdue true)}
+         :assert #{(?card :card/late true)}})
+(assert (card:1 :card/late true))
+```
+
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in no layer, so the canonical form writes `_` where the layer of its conclusion would stand.
 
 If a head holds `(max ?x)`, the concept picks: `(concept (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
@@ -278,7 +287,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | The chapter says | The code today | Task |
 |---|---|---|
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
-| A concept is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
 | A rule about syntax reads `:syntax/form`, and order decides nothing | It is written `(expand …)` and `(syntax …)`, and the first that matches is taken | [#1234](https://github.com/dialog-db/dialog-db/issues/1234), [#1235](https://github.com/dialog-db/dialog-db/issues/1235) |
 | Rules about syntax are stored and synced | They live as long as the program that read them | [#1189](https://github.com/dialog-db/dialog-db/issues/1189) |
 | Claims are stored, and names are looked up in the database | Names are looked up in the texts this program has read | [#1484](https://github.com/dialog-db/dialog-db/issues/1484) |

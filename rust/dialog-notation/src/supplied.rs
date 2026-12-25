@@ -274,7 +274,13 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             .keys()
             .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
             .collect();
-        let (_, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &analyzer);
+        let (_, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &analyzer,
+        );
         diagnostics.extend(refused);
     }
     for diagnostic in &diagnostics {
@@ -386,6 +392,7 @@ fn word(error: &Error) -> &str {
         Error::ElectsOne(..) => "elects-one",
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
+        Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
@@ -570,7 +577,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(concept (?t :t/loud ?x) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -583,7 +590,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(deduce (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(concept (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

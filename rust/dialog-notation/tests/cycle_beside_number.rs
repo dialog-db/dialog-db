@@ -22,15 +22,15 @@ const CLAIMS: &str = "
 
 /// The cycle, and the rule beside it that starts it from a float.
 const RULES: [&str; 3] = [
-    "(deduce (?p :x/vi* ?v) (?p :y/w* ?v))",
-    "(deduce (?p :y/w* ?v) (?p :x/vi* ?v))",
-    "(deduce (?p :x/vf* ?v) (?p :x/f* ?v))",
+    "(concept (?p :x/vi* ?v) (?p :y/w* ?v))",
+    "(concept (?p :y/w* ?v) (?p :x/vi* ?v))",
+    "(concept (?p :x/vf* ?v) (?p :x/f* ?v))",
 ];
 
 const READERS: [&str; 3] = [
-    "(deduce (?p :z/copy* ?v) (?p :x/vi* ?v))",
-    "(deduce (?p :z/none \"none\") (?p :x/f* _) (unless (?p :x/vi* _)))",
-    "(deduce (?p :z/total (count ?v)) (?p :x/vi* ?v))",
+    "(concept (?p :z/copy* ?v) (?p :x/vi* ?v))",
+    "(concept (?p :z/none \"none\") (?p :x/f* _) (unless (?p :x/vi* _)))",
+    "(concept (?p :z/total (count ?v)) (?p :x/vi* ?v))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

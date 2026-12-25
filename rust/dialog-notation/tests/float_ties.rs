@@ -132,7 +132,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
         }
         for (install, read) in [
             (
-                format!("(claim (:d{at}/v any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v ?p) {body})"),
+                format!("(claim (:d{at}/v any) :xyz.d{at}/v)\n(concept (?p :d{at}/v ?p) {body})"),
                 format!("(select (?p :d{at}/v ?q))"),
             ),
             (
@@ -164,7 +164,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
 #[dialog_common::test]
 async fn it_answers_one_rule_alike_in_each_spelling_of_its_number() -> Result<()> {
     let rule = |number: &str| {
-        format!("(claim (:h/v any) :xyz.h/v)\n(deduce (?p :h/v ?p) (?p :a/f {number}))")
+        format!("(claim (:h/v any) :xyz.h/v)\n(concept (?p :h/v ?p) (?p :a/f {number}))")
     };
     for order in [["1", "1.0"], ["1.0", "1"]] {
         let mut notebook = notebook(&facts()).await?;
@@ -279,7 +279,7 @@ async fn it_joins_no_whole_number_with_a_fraction_above_it() -> Result<()> {
                  (claim (:out/v any) :xyz.out/v)"
                     .to_string(),
                 format!("(assert (s:1 :c/one {one}))\n(assert (t:1 :c/two {other}))"),
-                format!("(deduce (?t :out/v ?a) {body})"),
+                format!("(concept (?t :out/v ?a) {body})"),
             ] {
                 let (_, said) = notebook.submit(&line).await?;
                 assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
@@ -367,7 +367,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
         ] {
             let head = head.replace(":j/v*", &format!(":j{at}{order}/v*"));
             let install = format!(
-                "(claim (:j{at}{order}/v* any) :xyz.j{at}{order}/v)\n(deduce ({head}) {body})"
+                "(claim (:j{at}{order}/v* any) :xyz.j{at}{order}/v)\n(concept ({head}) {body})"
             );
             let (_, said) = notebook.submit(&install).await?;
             assert!(
@@ -445,7 +445,7 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
             (":h/v*", format!("{read} (?p :a/n ?x) {coalesce}")),
             (":h/w*", format!("{read} {coalesce} (?p :a/n ?x)")),
         ] {
-            let rule = format!("{claims}\n(deduce (?p {head} ?p) {body})");
+            let rule = format!("{claims}\n(concept (?p {head} ?p) {body})");
             let (_, said) = notebook.submit(&rule).await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             let (rows, _) = notebook.submit(&format!("(select (?p {head} ?p))")).await?;
@@ -516,7 +516,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v* ?p) {body})\n\
+                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
                  (concept (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
@@ -570,7 +570,7 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
             let (_, said) = notebook
                 .submit(&format!(
                     "(claim (:{name}/v* any) :xyz.{name}/v)\n\
-                     (deduce (?p :{name}/v* ?p) {body})\n\
+                     (concept (?p :{name}/v* ?p) {body})\n\
                      (concept (?p :{name}/k {{:x ?p}}) {body})"
                 ))
                 .await?;
@@ -604,7 +604,7 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
         .submit(&format!(
             "(claim (:a/t text) :xyz.a/t)\n(claim (:h/v* any) :xyz.h/v)\n\
              (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
-             (deduce (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
+             (deduce {{:when #{{(?p :a/f ?v) (?v = {k})}} :assert #{{(?p :h/v* ?v)}}}})"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -651,7 +651,7 @@ async fn it_finds_what_a_sized_float_reads_as_the_number_written() -> Result<()>
     let (rows, _) = notebook.submit("(select (?p :a/f 0.1))").await?;
     assert_eq!(subjects(&rows), set(&["x:1"]));
     // A relation a rule concludes holds what the rule read.
-    let copied = "(deduce (?p :d/s ?v) (?p :a/s ?v))";
+    let copied = "(concept (?p :d/s ?v) (?p :a/s ?v))";
     let (_, said) = notebook.submit(copied).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for number in ["0.1", "0.10000000149011612"] {
@@ -692,7 +692,7 @@ async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Re
                     "(assert (c:3 :c/n {natural}))\n(assert (c:3 :c/f 9007199254740992.0))\n\
                      (assert (c:3 :c/on c:3))"
                 ),
-                format!("(deduce (?c :r/k* ?n) {body})"),
+                format!("(concept (?c :r/k* ?n) {body})"),
             ] {
                 let (_, said) = notebook.submit(&line).await?;
                 assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
@@ -734,12 +734,15 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                          (claim (:o/min* any) :mn.o/min)"
                     )];
                     if cycle {
-                        lines.push("(deduce (?x :k/r* ?v) (?x :c/up* ?y) (?y :k/r* ?v))".into());
+                        lines.push(
+                            "(deduce {:when #{(?x :c/up* ?y) (?y :k/r* ?v)} :assert #{(?x :k/r* ?v)}})"
+                                .into(),
+                        );
                     }
                     lines.extend([
-                        "(deduce (?x :o/e* ?v) (?x :k/r* (max ?v)) (?x :k/r* (min ?v)))".into(),
-                        "(deduce (?x :o/max* ?v) (?x :k/r* (max ?v)))".into(),
-                        "(deduce (?x :o/min* ?v) (?x :k/r* (min ?v)))".into(),
+                        "(concept (?x :o/e* ?v) (?x :k/r* (max ?v)) (?x :k/r* (min ?v)))".into(),
+                        "(concept (?x :o/max* ?v) (?x :k/r* (max ?v)))".into(),
+                        "(concept (?x :o/min* ?v) (?x :k/r* (min ?v)))".into(),
                         format!("(assert (p:1 :k/r* {first}))"),
                     ]);
                     for line in lines {

@@ -54,7 +54,7 @@ fn writes() -> [(&'static str, &'static str); 3] {
         ("an assert", r#"(assert (x:1 :kept/v "v"))"#),
         (
             "a rule's conclusion",
-            "(deduce (?t :kept/v ?n) (?t :t/n ?n))",
+            "(concept (?t :kept/v ?n) (?t :t/n ?n))",
         ),
         (
             "a command's rule",

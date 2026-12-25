@@ -164,7 +164,7 @@ async fn an_author_cannot_conclude_a_report_relation() -> Result<()> {
     let mut notebook = holding().await?;
     let before = notebook.branch.revision();
     for written in [
-        "(deduce (?x :dialog.n.query.row/r0 ?a) (?x :t/name ?a))",
+        "(concept (?x :dialog.n.query.row/r0 ?a) (?x :t/name ?a))",
         "(assert (x:1 :dialog.n.query.row/r0 \"Z\"))",
     ] {
         let result = notebook.submit(written).await;
@@ -243,7 +243,7 @@ async fn serving_changes_only_the_unread_warning() -> Result<()> {
         "{CLAIMS}
          (claim (:counter/reset {{:counter entity}}) :xyz.counter/reset)
          (:counter/reset! {{:counter counter:a}})
-         (deduce (?x :u/name ?a) (?x :t/name ?a))
+         (concept (?x :u/name ?a) (?x :t/name ?a))
          (assert (x:9 :t/name \"Z\"))"
     );
     let plain = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());

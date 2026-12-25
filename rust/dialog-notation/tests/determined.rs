@@ -65,7 +65,7 @@ const SCORES: &str = r#"
 fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(deduce (?b :board/page {{:html [:p ?s]}})
+(concept (?b :board/page {{:html [:p ?s]}})
   (?b :board/name _)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math/sum ?s))"
@@ -85,7 +85,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(deduce (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(concept (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math/sum ?s))"
@@ -102,7 +102,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(deduce (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(concept (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math/sum ?s))"
@@ -137,7 +137,7 @@ const LAYERED: &str = r#"
 #[dialog_common::test]
 fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     let (refused, steps) = refusal(&format!(
-        "{LAYERED}\n(deduce (?t :todo/view {{:html [:p ?title]}})
+        "{LAYERED}\n(concept (?t :todo/view {{:html [:p ?title]}})
   (?t :todo/title ?title :in ?layer))"
     ))?;
     assert!(
@@ -150,7 +150,7 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
 (claim (:list/todo* entity) :app.list/todo)
 (claim (:list/view any) :app.list/view)
 (claim (:list/name text) :app.list/name)
-(deduce (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
+(concept (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))"
@@ -167,7 +167,7 @@ fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
         "{LAYERED}
 (claim (:list/name text) :app.list/name)
 (claim (:list/view {{:html any}}) :app.list/view)
-(deduce (?l :list/view {{:html [:p ?n ?title]}})
+(concept (?l :list/view {{:html [:p ?n ?title]}})
   (?l :list/name ?n)
   (_ :todo/title ?title))"
     ))?;
@@ -188,7 +188,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 (claim (:list/todo* entity) :app.list/todo)
 (claim (:list/name text) :app.list/name)
 (claim (:list/view any) :app.list/view)
-(deduce (?l :list/view {:titles [... #{{:title ?b}}]})
+(concept (?l :list/view {:titles [... #{{:title ?b}}]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -208,7 +208,7 @@ fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
         "(claim (:chat/channels* {:name text}) :app.chat/channels)
 (claim (:chat/view {:html any}) :app.chat/view)
 (claim (:chat/title text) :app.chat/title)
-(deduce (?c :chat/view {:html [:p ?t ?n]})
+(concept (?c :chat/view {:html [:p ?t ?n]})
   (?c :chat/title ?t)
   (?c :chat/channels* {:name ?n}))",
     )?;
@@ -266,7 +266,7 @@ const LISTED: &str = r#"
 (claim (:list/item {text entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
-(deduce (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
+(concept (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item {?k ?t})
   (?t :todo/title ?title))"#;

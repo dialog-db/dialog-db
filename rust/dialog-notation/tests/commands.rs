@@ -1385,12 +1385,12 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
         .await?;
     for (rule, select, values) in [
         (
-            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(deduce {:when #{(?e :n/text ?t) (?t text/upper-case ?u)} :assert #{(:n/up ?u)}})",
             "(select (?e :n/up ?u))",
             [r#":n/up "A""#, r#":n/up "B""#],
         ),
         (
-            "(deduce (:n/copy ?t) (?e :n/text ?t))",
+            "(deduce {:when #{(?e :n/text ?t)} :assert #{(:n/copy ?t)}})",
             "(select (?e :n/copy ?u))",
             [r#":n/copy "a""#, r#":n/copy "b""#],
         ),
@@ -1708,7 +1708,7 @@ async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Resul
     let rows = routed(
         "(induce {:when   #{(?i :mail/send! {:to ?t})}
                   :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})
-(deduce (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(concept (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
 (induce {:when   #{(?i :mail/got ?t)}
          :assert #{(?i :mail/kept* ?t)}})",
         &["(select (?i :mail/kept* ?t))", "(select (?i :mail/got ?t))"],

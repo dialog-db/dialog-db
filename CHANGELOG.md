@@ -870,6 +870,42 @@ What this changes for you:
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
 
+### Breaking: a `deduce` is written with a map, and `concept` is the short way to derive a relation
+
+[#1722](https://github.com/dialog-db/dialog-db/pull/1722), for
+[#1625](https://github.com/dialog-db/dialog-db/issues/1625).
+
+`(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are gone. A `deduce`
+takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`, and `concept` is
+how a rule that derives one relation of a subject is written short.
+
+What this changes for you:
+
+- A `deduce` or `deduce*` that is no map is refused, and the error shows the form
+  that says the same: `(deduce (?x :a/b ?y) (?x :a/c ?y))` is
+  `(concept (?x :a/b ?y) (?x :a/c ?y))`.
+- A concept's relation is only read. A rule for a relation that a text also
+  asserts or retracts is written with the map, as are one of several facts and
+  one of a fact with no subject.
+- A `concept` takes what a short `deduce` took: an entry of a keyed relation,
+  `(concept (?l :list/item* {?title ?t}) …)`, and a value or a record whose type
+  is not word for word that of its claim. Where its name has one claim, what it
+  concludes is checked against that claim, and a refusal says which value does
+  not fit. A record with a member its claim does not have, or without one it
+  always has, is refused as before.
+- A number tied to the variable a `concept` concludes is concluded as written:
+  `(?v = 1)` and `(?v = 1.0)` are two rules, where the short `deduce` made one.
+  The map still makes one.
+
+Why: the two forms said one thing, and which to use was the author's to guess.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. A rule stored
+  from a short `deduce` answers as before. The `concept` or the map that replaces
+  its text is the same rule, but for the number case above, where a `concept` is
+  another: write the map there, or retract the old rule.
+
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
@@ -3335,6 +3371,86 @@ would refuse is refused at the check.
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
 
+### Breaking: a claim is stored, and a name a document does not claim is looked up
+
+[#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
+
+A claim was known to the analyzer that read it and to nothing else, so every
+document had to write the claim of every name it used. Applying a document
+stores its claims now, and `check_on` reads a document against them:
+
+```clj
+; one document
+(claim (:todo/title text) :app.todo/title)
+
+; a later one, on this replica or on another that synced it
+(select (?t :todo/title ?x))
+```
+
+What this changes for you:
+
+- `check_on(&analyzer, &store, text, &env)` and `check_forms_on` are
+  `check` and `check_forms` against a database. Every name the document uses
+  and does not claim is asked for, all together; a document that claims every
+  name it uses reads nothing. `check` and `check_forms` ask nothing, as before.
+- A document's own claim of a name comes first, whatever the database holds.
+- Two claims of a name that a use cannot tell apart are refused,
+  `Error::Contested`, with the claims to choose from: two of one type under
+  different relations, or one relation claimed one value a subject and many.
+  Write the one you mean in the document. Claims of different types stand
+  beside each other, told apart by a use that fits one of them, `(text ?x)`
+  of a claim of `text` and one of `natural`. A use that fits two is refused
+  too, though it writes the type of one: `(text ?x)` where one is of `text`
+  and one of `any`. In one document the claim of that type is taken, as
+  before.
+- **A claim a peer syncs can make a name ambiguous.** That refuses text checked
+  anew that uses the name without claiming it, a document you evaluated before
+  included. No stored rule, open query or stored fact changes. A host that
+  evaluates its own documents at every start should claim in each the names it
+  uses; `Checked::taken` gives, for every name taken from the database, the
+  line to write.
+- What a peer wrote under a name that is no claim is set aside:
+  `Checked::set_aside`, and a warning at the first form that uses the name.
+- `@name` on a claim gives it another short name, and a document may use
+  either. It takes neither a `*` nor a `!`. The claim is stored under it as it is
+  under the first. `@my/tag` on a claim is said of the claim's own entity,
+  `claim:…`, no longer of the attribute's.
+- A retraction by a name with more than one claim is refused too where one of
+  them came from the database, whatever type it writes: a fact of ours could be
+  left standing, and nothing said. Claim the name in the document to say which.
+- Names are looked up where a fact read with no `:in` is, in `:memory`. A claim
+  that another layer alone holds, a session's say, is not used. The overlay of a
+  branch is `:session` to the branch, and to a stack over it, whose session layer
+  is its own, a part of `:memory`, as it is for every fact.
+- A claim is stored under its short name, so one read of the name gives it. An
+  app that writes its claims in the document pays nothing. A name that is not
+  claimed is looked up, and the first time a replica uses it that can take one
+  round trip more: for a document that only reads every fact of a relation,
+  `(select (?t :todo/title ?x))`, or that makes a rule or an effect of the name.
+  Once the replica holds the name, no document measured waits more.
+- A document that writes its claims reads the first facts of its selects while it
+  asks whether the claims are stored, so on such a replica 16 claims and 16
+  selects wait for 2 round trips and not 17.
+- `(retract claim:…)` takes a claim back, under every name it has.
+- A claim that is stored is not written again, nor is what is said of it, `@name`,
+  `@my/tag` or the comment above it, so a document of claims and reads makes no
+  revision when it is evaluated again.
+- `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
+  `Claim::refers` gives the entity the claim is stored as.
+- What a concept declares for itself is not stored as a claim. The concept is
+  found by its rules ([#1670](https://github.com/dialog-db/dialog-db/pull/1670)).
+
+Why: what a name means belongs with the data it names, where every replica
+reads the same.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A claim is stored
+  when a document that writes it is next applied; until then its name is not
+  found by `check_on`.
+- An older release reads such a database as before, and has no use for the new
+  facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
+
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -4319,6 +4435,54 @@ What this changes for you:
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
+
+### A concept is found by its name in a later document
+
+[#1670](https://github.com/dialog-db/dialog-db/pull/1670), for [#1652](https://github.com/dialog-db/dialog-db/issues/1652).
+
+`check_on` finds a concept no claim is written for by the rules that define it:
+
+```clj
+; one document
+(claim (:todo/title text) :app.todo/title)
+(concept (?t :todo/card* {:title ?x}) (?t :todo/title ?x))
+
+; a later one, on this replica or on another that synced it
+(select (?t :todo/card* ?r))
+```
+
+What this changes for you:
+
+- A concept needs no claim to be used by its name. Its name goes when its rules
+  are retracted.
+- Several definitions of one name, whoever wrote them, are one relation. A rule
+  that reads it is the same rule whichever of them have arrived.
+- A claim of the name under another relation beside the concept leaves the name
+  open, `Error::Contested`. That is so too where you defined the concept with no
+  claim and later claim it under a relation of your own. The refusal gives the
+  line to write in the document, and the `(retract rule:…)` that takes the first
+  definition back.
+- A concept is read and never written from a later document too: an `assert`, a
+  `retract` or an effect that writes it is refused, `Error::Derived`. Where a
+  claim of ours has the name as well, a write or a retraction means the claim.
+- A claim that is stored for the relation a concept keeps its rows under,
+  `:concept.todo/card`, types nothing: a read of the concept is the same with it
+  there. One the document writes itself types what that document reads.
+- A `deduce` into a concept no claim is written for may leave out a member
+  another definition has, or have one of its own. It was refused in the document
+  that defines the concept.
+- **A concept that folds, `(count ?x)` in its head, is not stored yet**
+  ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)), so its name is not
+  found: define it again in the document that reads it, which the refusal of a
+  name now says. Neither is one named by its relation in full,
+  `(concept (?t :app.todo/card …) …)`.
+- The first time a replica uses the name of a concept, a document that does
+  nothing but make a rule that reads it can wait two round trips more than with
+  the concept's claim written in it. Once the replica holds the name it waits no
+  more.
+
+Why: the name of a concept was known only to the document that defined it, and
+the refusal's advice, to declare a claim, answered nothing.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 

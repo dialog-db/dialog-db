@@ -144,7 +144,7 @@ async fn it_keeps_the_layer_a_member_names_at_every_depth() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_nested_definition_in_the_outer_reads_layer() -> Result<()> {
     let deduced = r#"(claim (:todo/titled text) :app.todo/titled)
-        (deduce (?t :todo/titled ?x) (?t :todo/one {:title ?x}))"#;
+        (concept (?t :todo/titled ?x) (?t :todo/one {:title ?x}))"#;
     assert_eq!(
         answered(&format!(
             "{deduced} (select (?t :todo/titled ?x :in :session))"
@@ -265,8 +265,8 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
 async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()> {
     let graph = r#"(claim (:g/edge* entity) :xyz.g/edge)
         (claim (:g/reach* entity) :xyz.g/reach)
-        (deduce (?x :g/reach* ?y) (?x :g/edge* ?y))
-        (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
+        (concept (?x :g/reach* ?y) (?x :g/edge* ?y))
+        (concept (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim (:g/poke {:node entity}) :xyz.g/poke)
         (claim (:g/seen* entity) :xyz.g/seen)
         (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
@@ -630,8 +630,8 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
 async fn it_reads_a_relation_on_a_cycle_in_a_named_layer_as_a_bare_read() -> Result<()> {
     let graph = r#"(claim (:g/edge* entity) :xyz.g/edge)
         (claim (:g/reach* entity) :xyz.g/reach)
-        (deduce (?x :g/reach* ?y) (?x :g/edge* ?y))
-        (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))"#;
+        (concept (?x :g/reach* ?y) (?x :g/edge* ?y))
+        (concept (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))"#;
     let mut notebook = titled().await?;
     notebook
         .submit(&format!(

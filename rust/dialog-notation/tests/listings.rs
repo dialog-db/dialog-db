@@ -41,10 +41,10 @@ fn claims(from: &str, into: &str) -> String {
 
 /// Each way to write a value into the claim, by name.
 const WRITES: [(&str, &str); 7] = [
-    ("rule", "(deduce (?t :out/v* ?v) (?t :c/v ?v))"),
-    ("tied", "(deduce (?t :out/v* ?v) (?t :c/v ?w) (?v = ?w))"),
-    ("member", "(deduce (?t :out/v* ?v) (?t :c/r {:m ?v}))"),
-    ("into", "(deduce (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
+    ("rule", "(concept (?t :out/v* ?v) (?t :c/v ?v))"),
+    ("tied", "(concept (?t :out/v* ?v) (?t :c/v ?w) (?v = ?w))"),
+    ("member", "(concept (?t :out/v* ?v) (?t :c/r {:m ?v}))"),
+    ("into", "(concept (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
     (
         "effect",
         "(effect (?t :c/v ?v) @name :app/e (assert (?t :out/v* ?v)))",
@@ -144,8 +144,8 @@ fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
         )
     };
     for write in [
-        "(deduce (?t :out/v* ?v) (?t :c/v ?v))",
-        "(deduce (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
+        "(concept (?t :out/v* ?v) (?t :c/v ?v))",
+        "(concept (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
     ] {
         let mut names = Vec::new();
         for from in listings(&[":done", ":todo"]) {
@@ -183,10 +183,10 @@ async fn it_concludes_a_case_of_a_listing_within_the_claims() -> Result<()> {
     {
         for into in listings(&[":done", ":todo"]) {
             for forms in [
-                "(deduce (?t :out/v* ?v) (?t :c/v ?v))",
-                "(concept (?x :k/w* ?v) (?x :c/v ?v)) (deduce (?t :out/v* ?v) (?t :k/w* ?v))",
+                "(concept (?t :out/v* ?v) (?t :c/v ?v))",
+                "(concept (?x :k/w* ?v) (?x :c/v ?v)) (concept (?t :out/v* ?v) (?t :k/w* ?v))",
                 "(concept (?x :k/r* {:a ?v}) (?x :c/v ?v))
-                 (deduce (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
+                 (concept (?t :out/v* ?v) (?t :k/r* {:a ?v}))",
             ] {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(&claims(&from, &into)).await?;
@@ -242,7 +242,7 @@ fn read_claims(listing: &str) -> String {
 /// narrower one.
 #[dialog_common::test]
 fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
-    let into = |claim: &str| format!("(deduce (?t :out/{claim}* ?v) (?t :k/r* {{:a ?v}}))");
+    let into = |claim: &str| format!("(concept (?t :out/{claim}* ?v) (?t :k/r* {{:a ?v}}))");
     for listing in listings(&[":done", ":todo"]) {
         let claims = read_claims(&listing);
         for (reads, narrow) in [
@@ -270,8 +270,10 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
                 assert!(
                     match &refused {
                         None => narrow,
-                        Some(Error::Refused(why)) => {
-                            !narrow && why.contains("no claim of `:k/r*` with its record")
+                        Some(Error::Unlisted(unlisted)) => {
+                            !narrow
+                                && unlisted.listing == "[:done]"
+                                && unlisted.bound.contains(":todo")
                         }
                         _ => false,
                     },
@@ -326,7 +328,7 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
         "(concept (?x :k/r* {:a ?v}) (?x :c/again* ?v))",
         "(concept (?x :k/r* {:a ?v}) (?x :c/again* ?v) (?x :c/over* ?v))",
     ];
-    let write = "(deduce (?t :out/v* ?v) (?t :k/r* {:a ?v}))";
+    let write = "(concept (?t :out/v* ?v) (?t :k/r* {:a ?v}))";
     for listing in listings(&[":done", ":todo"]) {
         let claims = format!(
             "{} (claim (:k/r* {{:a [:done :todo]}}) :xyz.k/r)",
@@ -386,7 +388,7 @@ async fn it_answers_a_member_of_the_cases_every_read_lists() -> Result<()> {
             notebook
                 .submit(&format!(
                     "(concept (?x :k/r* {{:a ?v}}) {})
-                     (deduce (?t :out/done* ?v) (?t :k/r* {{:a ?v}}))",
+                     (concept (?t :out/done* ?v) (?t :k/r* {{:a ?v}}))",
                     order.join(" ")
                 ))
                 .await?;
@@ -426,7 +428,7 @@ fn it_checks_a_write_by_the_cases_every_read_lists() -> Result<()> {
         ] {
             let mut bounds = Vec::new();
             for order in orders(&reads) {
-                let write = format!("(deduce (?t :out/done* ?v) {})", order.join(" "));
+                let write = format!("(concept (?t :out/done* ?v) {})", order.join(" "));
                 let refused = refusal(&claims, &write)?;
                 match &refused {
                     None => assert!(narrow, "{listing} {write}"),
@@ -450,7 +452,7 @@ fn it_does_not_take_two_claims_of_one_attribute_for_two_reads() -> Result<()> {
          (claim (:c/w* [:done :huge]) :xyz.c/v)
          (claim (:out/done* [:done]) :xyz.out/done)";
     for name in ["v", "w"] {
-        let write = format!("(deduce (?t :out/done* ?v) (?t :c/{name}* ?v))");
+        let write = format!("(concept (?t :out/done* ?v) (?t :c/{name}* ?v))");
         let refused = refusal(claims, &write)?;
         assert!(
             matches!(&refused, Some(Error::Unlisted(_))),
@@ -566,11 +568,13 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
             for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
                 let reads = order.join(" ");
                 for forms in [
-                    format!("(deduce (?x :o/v* ?v) {reads})"),
-                    format!("(concept (?x :k/w* ?v) {reads}) (deduce (?x :o/v* ?v) (?x :k/w* ?v))"),
+                    format!("(concept (?x :o/v* ?v) {reads})"),
+                    format!(
+                        "(concept (?x :k/w* ?v) {reads}) (concept (?x :o/v* ?v) (?x :k/w* ?v))"
+                    ),
                     format!(
                         "(concept (?x :k/r* {{:m ?v}}) {reads})
-                         (deduce (?x :o/v* ?v) (?x :k/r* {{:m ?v}}))"
+                         (concept (?x :o/v* ?v) (?x :k/r* {{:m ?v}}))"
                     ),
                 ] {
                     let mut notebook = Notebook::open().await?;
@@ -610,7 +614,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
         let rule = |reads: &str| -> Result<Option<String>> {
             let document = format!(
                 "{claims} (concept (?x :k/r* {{:a ?v}}) {reads})
-                 (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
+                 (concept (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
             );
             let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
@@ -654,7 +658,7 @@ fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
         ),
     ] {
         for order in orders(&reads) {
-            let write = format!("(deduce (?t :out/done* ?v) {})", order.join(" "));
+            let write = format!("(concept (?t :out/done* ?v) {})", order.join(" "));
             let refused = refusal(&claims, &write)?;
             assert!(
                 matches!(&refused, Some(Error::Unlisted(refused)) if refused.bound == bound),
@@ -704,8 +708,8 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
             );
             if into == "text" {
                 for write in [
-                    format!("{concept} (deduce (?x :o/v* ?v) (?x :k/w* ?v))"),
-                    format!("(deduce (?x :o/v* ?v) {})", order.join(" ")),
+                    format!("{concept} (concept (?x :o/v* ?v) (?x :k/w* ?v))"),
+                    format!("(concept (?x :o/v* ?v) {})", order.join(" ")),
                 ] {
                     let refused = refusal(&claims, &write)?;
                     assert!(
@@ -958,8 +962,8 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
             "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
             "(effect (?t :c/label ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
             "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
-            "(deduce (?t :out/v* ?v) (?t :c/label ?l) READ)",
-            "(deduce (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
+            "(concept (?t :out/v* ?v) (?t :c/label ?l) READ)",
+            "(concept (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
             "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])
                (?t :c/label ?l) READ)",
         ] {

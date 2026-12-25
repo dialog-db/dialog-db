@@ -155,7 +155,7 @@ const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w)
 
 const READ: &str = "(select (?t :h/r* ?x))";
 
-const STEP: &str = "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x))";
+const STEP: &str = "(concept (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x))";
 
 /// Write each of `writes` in turn; after each, the read kept from the
 /// start holds what is read anew. The number of rows held at the end.
@@ -180,8 +180,8 @@ async fn followed(rules: &str, writes: &[&str]) -> Result<usize> {
 /// again when either fact is.
 #[dialog_common::test]
 async fn it_holds_a_row_a_derived_member_brings() -> Result<()> {
-    let rules = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
-(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))";
+    let rules = "(concept (?a :h/i* ?x) (?a :n/u* ?x))
+(concept (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))";
     let (member, value) = ("(assert (n:2 :n/u* 1))", "(assert (n:2 :n/w* 1))");
     let next = "(assert (n:3 :n/next* n:2))";
     assert_eq!(followed(rules, &[value, member]).await?, 1);
@@ -208,9 +208,9 @@ async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
     let rules = "(claim (:n/f* entity) :app.n/f)
 (claim (:h/q* entity) :demo.h/q)
 (claim (:h/p* entity) :demo.h/p)
-(deduce (?z :h/q* ?z) (t:a :n/f* ?z))
-(deduce (?y :h/p* ?y) (?z :h/q* ?y))
-(deduce (?w :h/p* ?w) (?w :h/p* ?w))";
+(concept (?z :h/q* ?z) (t:a :n/f* ?z))
+(concept (?y :h/p* ?y) (?z :h/q* ?y))
+(concept (?w :h/p* ?w) (?w :h/p* ?w))";
     let read = "(select (?t :h/p* ?x))";
     let mut replica = Replica::open(rules).await?;
     let mut kept = replica.keep(read)?;
@@ -230,8 +230,8 @@ async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
 async fn it_holds_a_row_a_pulled_member_brings() -> Result<()> {
     let text = format!(
         "{CLAIMS}
-(deduce (?a :h/i* ?x) (?a :n/u* ?x))
-(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))
+(concept (?a :h/i* ?x) (?a :n/u* ?x))
+(concept (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))
 {STEP}"
     );
     let (next, value) = ("(assert (n:3 :n/next* n:2))", "(assert (n:2 :n/w* 1))");
@@ -264,8 +264,8 @@ async fn it_holds_a_row_a_pulled_member_brings() -> Result<()> {
 async fn it_follows_a_member_through_each_relation_it_is_derived_from() -> Result<()> {
     assert_eq!(
         followed(
-            "(deduce (?a :h/t* ?x) (?a :n/s* ?x))
-(deduce (?a :h/r* ?x) (?a :h/t* \"on\") (?a :n/w* ?x))",
+            "(concept (?a :h/t* ?x) (?a :n/s* ?x))
+(concept (?a :h/r* ?x) (?a :h/t* \"on\") (?a :n/w* ?x))",
             &[
                 "(assert (n:2 :n/w* 1))",
                 "(assert (n:2 :n/s* \"on\"))",
@@ -277,9 +277,9 @@ async fn it_follows_a_member_through_each_relation_it_is_derived_from() -> Resul
         1
     );
     // The member is another entity's, two relations away.
-    let rules = "(deduce (?a :h/j* ?x) (?a :n/u* ?x))
-(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))
-(deduce (?a :h/r* ?x) (?a :h/i* ?x))";
+    let rules = "(concept (?a :h/j* ?x) (?a :n/u* ?x))
+(concept (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))
+(concept (?a :h/r* ?x) (?a :h/i* ?x))";
     let (to, base) = ("(assert (n:2 :n/to* n:4))", "(assert (n:4 :n/u* 1))");
     let next = "(assert (n:3 :n/next* n:2))";
     assert_eq!(followed(rules, &[next, to, base]).await?, 2);
@@ -298,13 +298,13 @@ async fn it_follows_a_member_read_as_absent_or_optional() -> Result<()> {
     let value = "(assert (n:2 :n/w* 1))";
     let next = "(assert (n:3 :n/next* n:2))";
     let (member, gone) = ("(assert (n:2 :n/u* 1))", "(retract (n:2 :n/u* 1))");
-    let absent = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
-(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* _)))";
+    let absent = "(concept (?a :h/i* ?x) (?a :n/u* ?x))
+(concept (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* _)))";
     assert_eq!(followed(absent, &[next, value]).await?, 2);
     assert_eq!(followed(absent, &[next, value, member]).await?, 0);
     assert_eq!(followed(absent, &[next, value, member, gone]).await?, 2);
-    let optional = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
-(deduce (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/i* (option ?y)))";
+    let optional = "(concept (?a :h/i* ?x) (?a :n/u* ?x))
+(concept (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/i* (option ?y)))";
     for writes in [&[next, value][..], &[next, value, member, gone][..]] {
         assert_eq!(followed(optional, writes).await?, 2);
     }
@@ -315,8 +315,8 @@ async fn it_follows_a_member_read_as_absent_or_optional() -> Result<()> {
 /// row the first led to, though nothing was retracted.
 #[dialog_common::test]
 async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
-    let rules = "(deduce (?a :h/one ?x) (?a :n/u* (max ?x)))
-(deduce (?a :h/r* ?x) (?a :h/one ?x))";
+    let rules = "(concept (?a :h/one ?x) (?a :n/u* (max ?x)))
+(concept (?a :h/r* ?x) (?a :h/one ?x))";
     let next = "(assert (n:3 :n/next* n:2))";
     let (one, two) = ("(assert (n:2 :n/u* 1))", "(assert (n:2 :n/u* 2))");
     let gone = "(retract (n:2 :n/u* 2))";
@@ -330,9 +330,9 @@ const INHERITED: &str = "(claim (:n/lo natural) :app.n/lo)
 (claim (:h/a natural) :demo.h/a)
 (claim (:rule/error text) :dialog.rule/error)";
 
-const OWN: &str = "(deduce (?a :h/a ?x) (?a :n/lo ?x))";
+const OWN: &str = "(concept (?a :h/a ?x) (?a :n/lo ?x))";
 
-const PARENTS: &str = "(deduce (?a :h/a ?x) (?a :n/up ?b) (?b :h/a ?x))";
+const PARENTS: &str = "(concept (?a :h/a ?x) (?a :n/up ?b) (?b :h/a ?x))";
 
 /// A relation of one value that a thing takes from its parent (#1448),
 /// kept live, holds what is read anew as values and parents come and go.
@@ -394,9 +394,9 @@ async fn it_takes_a_value_from_a_parent_by_a_pulled_rule() -> Result<()> {
 /// A member that is a recursion of its own.
 #[dialog_common::test]
 async fn it_follows_a_member_that_recurs_itself() -> Result<()> {
-    let rules = "(deduce (?a :h/k* ?x) (?a :n/u* ?x))
-(deduce (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))
-(deduce (?a :h/r* ?x) (?a :h/k* ?x))";
+    let rules = "(concept (?a :h/k* ?x) (?a :n/u* ?x))
+(concept (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))
+(concept (?a :h/r* ?x) (?a :h/k* ?x))";
     let (next, to) = ("(assert (n:3 :n/next* n:2))", "(assert (n:2 :n/to* n:4))");
     let (base, gone) = ("(assert (n:4 :n/u* 1))", "(retract (n:4 :n/u* 1))");
     assert_eq!(followed(rules, &[next, to, base]).await?, 3);
@@ -440,28 +440,28 @@ async fn generated(claims: &str, space: &str, numbers: &[&str]) -> Result<()> {
     for program in 0..PROGRAMS {
         let mut rules = vec![STEP.to_string()];
         let members = [
-            "(deduce (?a :h/i* ?x) (?a :n/u* ?x))",
-            "(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :n/u* ?x))",
-            "(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))",
-            "(deduce (?a :h/i* ?x) (?a :n/u* ?x) (unless (?a :n/v* ?x)))",
-            "(deduce (?a :h/j* ?x) (?a :n/v* ?x))",
-            "(deduce (?a :h/j* ?x) (?a :n/v* ?x) (unless (?a :n/to* _)))",
-            "(deduce (?a :h/one ?x) (?a :n/u* (max ?x)))",
-            "(deduce (?a :h/one ?x) (?a :h/j* (min ?x)))",
-            "(deduce (?a :h/k* ?x) (?a :n/v* ?x))",
-            "(deduce (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/u* ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/to* ?b) (?b :n/u* ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/u* ?x) (unless (?a :n/v* ?x)))",
+            "(concept (?a :h/j* ?x) (?a :n/v* ?x))",
+            "(concept (?a :h/j* ?x) (?a :n/v* ?x) (unless (?a :n/to* _)))",
+            "(concept (?a :h/one ?x) (?a :n/u* (max ?x)))",
+            "(concept (?a :h/one ?x) (?a :h/j* (min ?x)))",
+            "(concept (?a :h/k* ?x) (?a :n/v* ?x))",
+            "(concept (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))",
         ];
         let heads = [
-            "(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :h/i* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/i* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* ?x)))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/j* _)))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/j* (option ?y)))",
-            "(deduce (?a :h/r* ?x) (?a :h/one ?x))",
-            "(deduce (?a :h/r* ?x) (?a :h/one _) (?a :n/w* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :h/k* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x) (?b :h/j* _))",
+            "(concept (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))",
+            "(concept (?a :h/r* ?x) (?a :h/i* ?x))",
+            "(concept (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/i* ?x))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* ?x)))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/j* _)))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/j* (option ?y)))",
+            "(concept (?a :h/r* ?x) (?a :h/one ?x))",
+            "(concept (?a :h/r* ?x) (?a :h/one _) (?a :n/w* ?x))",
+            "(concept (?a :h/r* ?x) (?a :h/k* ?x))",
+            "(concept (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x) (?b :h/j* _))",
         ];
         for _ in 0..2 + random.below(4) {
             rules.push(members[random.below(members.len())].to_string());
@@ -539,11 +539,11 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 (claim (:h/m text) :demo.h/m)
 (claim (:h/v natural) :demo.h/v)
 (concept (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
-(deduce (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
+(concept (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
     for rule in [
-        "(deduce (?t :c/k* {:mark ?m :value ?v}) (?t :n/m ?m) (?t :n/s ?v))",
-        "(deduce (?t :h/v ?v) (?t :n/s ?v))",
+        "(concept (?t :c/k* {:mark ?m :value ?v}) (?t :n/m ?m) (?t :n/s ?v))",
+        "(deduce {:when #{(?t :n/s ?v)} :assert #{(?t :h/v ?v)}})",
     ] {
         for (stored, derived) in [(1, 2), (2, 1)] {
             let stored = format!("(assert (n:1 :h/v {stored}))\n(assert (n:1 :h/m \"a\"))");
@@ -572,9 +572,9 @@ const ELECTING: &str = "(claim (:n/w* natural) :app.n/w)
 (claim (:n/up entity) :app.n/up)
 (claim (:h/e* entity) :demo.h/e)
 (claim (:h/r* natural) :demo.h/r)
-(deduce (?a :h/e* ?b) (?a :n/up ?b))
-(deduce (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))
-(deduce (?a :h/r* ?x) (?a :n/w* ?x))
+(concept (?a :h/e* ?b) (?a :n/up ?b))
+(concept (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))
+(concept (?a :h/r* ?x) (?a :n/w* ?x))
 (assert (n:2 :n/w* 1))
 (assert (n:4 :n/w* 4))";
 
@@ -653,20 +653,20 @@ async fn a_standing_recursion_over_contested_cells_holds_what_is_read_anew() -> 
     let mut held_rows = 0;
     for program in 0..CONTESTED {
         let members = [
-            "(deduce (?a :h/e* ?b) (?a :n/up ?b))",
-            "(deduce (?a :h/e* ?b) (?a :n/up ?c) (?c :n/up ?b))",
-            "(deduce (?a :h/i* ?x) (?a :n/one ?x))",
-            "(deduce (?a :h/i* ?x) (?a :n/up ?b) (?b :n/one ?x))",
-            "(deduce (?a :h/i* ?x) (?a :n/w* ?x) (unless (?a :n/one ?x)))",
-            "(deduce (?a :h/j* ?x) (?a :h/i* ?x))",
+            "(concept (?a :h/e* ?b) (?a :n/up ?b))",
+            "(concept (?a :h/e* ?b) (?a :n/up ?c) (?c :n/up ?b))",
+            "(concept (?a :h/i* ?x) (?a :n/one ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/up ?b) (?b :n/one ?x))",
+            "(concept (?a :h/i* ?x) (?a :n/w* ?x) (unless (?a :n/one ?x)))",
+            "(concept (?a :h/j* ?x) (?a :h/i* ?x))",
         ];
         let heads = [
-            "(deduce (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :h/i* ?x))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/j* ?x)))",
-            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/e* _)))",
-            "(deduce (?a :h/r* ?x) (?a :h/j* _) (?a :n/one ?x))",
+            "(concept (?a :h/r* ?x) (?a :h/e* ?b) (?b :h/r* ?x))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x))",
+            "(concept (?a :h/r* ?x) (?a :h/i* ?x))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/j* ?x)))",
+            "(concept (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/e* _)))",
+            "(concept (?a :h/r* ?x) (?a :h/j* _) (?a :n/one ?x))",
         ];
         let mut rules = vec![STEP.to_string(), members[0].to_string()];
         for _ in 0..1 + random.below(3) {

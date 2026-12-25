@@ -54,8 +54,21 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
     notebook
         .submit("(claim (:y/n natural) :app.y/n) (assert (y:0 :y/n 0)) (assert (y:1 :y/n 1)) (assert (y:2 :y/n 2))")
         .await?;
-    // The commit above made a fourth revision.
-    notebook.submit("(assert (y:3 :y/n 3))").await?;
+    // The commit above made a fourth revision. A claim is stored, so a
+    // document holding one is a commit: every claim read below is made
+    // in the fifth, and the reads commit nothing.
+    let claims: String = ["natural", "integer", "float", "any", "text", "entity"]
+        .iter()
+        .map(|kind| {
+            format!(
+                "(claim (:rev/{kind} {kind}) :dialog.revision/edition) \
+                 (claim (:st/{kind} {kind}) :app.y/n) "
+            )
+        })
+        .collect();
+    notebook
+        .submit(&format!("{claims}(assert (y:3 :y/n 3))"))
+        .await?;
     for (kind, expected) in [
         ("natural", vec!["0", "1", "2", "3", "4"]),
         ("integer", vec!["0", "1", "2", "3", "4"]),
@@ -64,11 +77,9 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
         ("text", vec![]),
         ("entity", vec![]),
     ] {
-        let derived = format!(
-            "(claim (:rev/{kind} {kind}) :dialog.revision/edition) (select (?r :rev/{kind} ?e))"
-        );
+        let derived = format!("(select (?r :rev/{kind} ?e))");
         assert_eq!(values(&mut notebook, &derived).await?, expected, "{kind}");
-        let stored = format!("(claim (:st/{kind} {kind}) :app.y/n) (select (?r :st/{kind} ?e))");
+        let stored = format!("(select (?r :st/{kind} ?e))");
         assert_eq!(
             values(&mut notebook, &stored).await?,
             expected[..expected.len().min(4)],
@@ -103,7 +114,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
     notebook
         .submit(
             "(claim (:rev/late* integer) :app.rev/late)
-             (deduce (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
+             (concept (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;
     let late = values(&mut notebook, "(select (x:1 :rev/late* ?e))").await?;

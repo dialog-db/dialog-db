@@ -26,12 +26,12 @@ const CLAIMS: &str = r#"
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(concept (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
 /// A rule reading the board's view as stored.
-const BUSY: &str = "(deduce (?b :board/busy true) (?b :board/view ?v))";
+const BUSY: &str = "(concept (?b :board/busy true) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
@@ -102,7 +102,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (claim (:list/item* entity) :app.list/item)
 (claim (:card/title text) :app.card/title)
 (claim (:list/view any) :app.list/view)
-(deduce (?l :list/view {:items [... #{{:title ?t}}]})
+(concept (?l :list/view {:items [... #{{:title ?t}}]})
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})

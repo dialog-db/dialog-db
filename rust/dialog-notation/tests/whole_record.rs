@@ -54,13 +54,16 @@ async fn refused(rule: &str) -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
     for source in ["in/r*", "in/more*", "in/may*", "in/kind*"] {
-        refused(&format!("(deduce (?t :out/r* ?v) (?t :{source} ?v))")).await?;
+        refused(&format!("(concept (?t :out/r* ?v) (?t :{source} ?v))")).await?;
         for tie in ["(?v = ?e)", "(?e = ?v)", "(?v = ?m) (?m = ?e)"] {
-            refused(&format!("(deduce (?t :out/r* ?v) (?t :{source} ?e) {tie})")).await?;
+            refused(&format!(
+                "(concept (?t :out/r* ?v) (?t :{source} ?e) {tie})"
+            ))
+            .await?;
         }
         // As a member of a record written out, it is no text either.
         refused(&format!(
-            "(deduce (?t :out/r* {{:a ?a}}) (?t :{source} ?e) (?a = ?e))"
+            "(concept (?t :out/r* {{:a ?a}}) (?t :{source} ?e) (?a = ?e))"
         ))
         .await?;
         refused(&format!(
@@ -75,8 +78,8 @@ async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
 /// claim of a text.
 #[dialog_common::test]
 async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
-    refused("(deduce (?t :out/r* ?v) (?t :in/t ?v))").await?;
-    refused("(claim (:out/t* text) :xyz.out/t) (deduce (?t :out/t* ?v) (?t :in/same* ?v))").await
+    refused("(concept (?t :out/r* ?v) (?t :in/t ?v))").await?;
+    refused("(claim (:out/t* text) :xyz.out/t) (concept (?t :out/t* ?v) (?t :in/same* ?v))").await
 }
 
 /// A concept with no written claim says nothing of the record it gives, so
@@ -87,14 +90,17 @@ async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Resul
         "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))",
         "(concept (?x :k/w* ?v) (?x :in/t ?v))",
     ] {
-        refused(&format!("{concept} (deduce (?t :out/r* ?v) (?t :k/w* ?v))")).await?;
+        refused(&format!(
+            "{concept} (concept (?t :out/r* ?v) (?t :k/w* ?v))"
+        ))
+        .await?;
     }
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
             "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))
-             (deduce (?t :out/r* {:a ?a}) (?t :k/w* {:a ?a}))
+             (concept (?t :out/r* {:a ?a}) (?t :k/w* {:a ?a}))
              (assert (c:1 :in/t \"t\"))",
         )
         .await?;
@@ -222,7 +228,7 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             vec!["(c:1 :out/r* {:a \"m\"})"],
         ),
     ] {
-        let program = format!("{definitions} (deduce (?x :{out} ?v) {read})");
+        let program = format!("{definitions} (concept (?x :{out} ?v) {read})");
         let said = misfit(&program).await?.whole.expect("a record is written");
         let ways: Vec<&str> = quoted(&said)
             .into_iter()
@@ -233,7 +239,7 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
         };
         let mut by_name = concluded(
             &format!(
-                "{definitions} (deduce (?x :{out} {as_written}) {})",
+                "{definitions} (concept (?x :{out} {as_written}) {})",
                 read.replace("?v", of)
             ),
             out,
@@ -276,7 +282,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
             None,
         ),
     ] {
-        let program = format!("{facts} (deduce (?x :out/r* ?v) {read})");
+        let program = format!("{facts} (concept (?x :out/r* ?v) {read})");
         let misfit = misfit(&program).await?;
         let Some(expected) = expected else {
             // What a `coalesce` gives is said by the check of what it gives.
@@ -289,7 +295,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
             panic!("{whole}");
         };
         let followed = format!(
-            "{facts} (deduce (?x :out/r* {as_written}) {})",
+            "{facts} (concept (?x :out/r* {as_written}) {})",
             read.replace("?v", of)
         );
         assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
@@ -297,14 +303,14 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
     // A keyword is no type word, and is written with its type as they are.
     let into = format!("{facts} (claim (:out/k* {{:a keyword}}) :xyz.out/k)");
     for read in ["(?x :in/w* ?v)", "(?x :k/w* ?v)"] {
-        let program = format!("{into} (deduce (?x :out/k* ?v) {read})");
+        let program = format!("{into} (concept (?x :out/k* ?v) {read})");
         let whole = misfit(&program).await?.whole.expect("a record is written");
         let quoted = quoted(&whole);
         let [of, as_written] = quoted[quoted.len() - 2..] else {
             panic!("{whole}");
         };
         let followed = format!(
-            "{into} (deduce (?x :out/k* {as_written}) {})",
+            "{into} (concept (?x :out/k* {as_written}) {})",
             read.replace("?v", of)
         );
         assert_eq!(
@@ -315,13 +321,13 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
     }
     // A member a concept never gives has no read by name to say.
     let program = "(concept (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
-         (deduce (?x :out/both* ?v) (?x :k/w* ?v))";
+         (concept (?x :out/both* ?v) (?x :k/w* ?v))";
     let whole = misfit(program).await?.whole.expect("a record is written");
     assert!(whole.contains("with `:b` bound by a premise"), "{whole}");
-    let into_any = format!("{facts} (deduce (?x :out/any* ?v) (?x :in/any* ?v))");
+    let into_any = format!("{facts} (concept (?x :out/any* ?v) (?x :in/any* ?v))");
     assert_eq!(concluded(&into_any, "out/any*").await?.len(), 4);
     // Shown to fit by another premise, it is taken.
-    let shown = format!("{facts} (deduce (?x :out/r* ?v) (?x :in/any* ?v) (_ :in/same* ?v))");
+    let shown = format!("{facts} (concept (?x :out/r* ?v) (?x :in/any* ?v) (_ :in/same* ?v))");
     assert!(concluded(&shown, "out/r*").await?.is_empty());
     Ok(())
 }
@@ -334,11 +340,11 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     let read = "(?x :in/t ?a) (?x :in/n (option ?b))";
     let mut said = std::collections::BTreeSet::new();
     for program in [
-        format!("(deduce (?x :out/both* {{:a ?a :b ?b}}) {read})"),
-        format!("(deduce (?x :out/both* ?v) {read} (?v = {{:a ?a :b ?b}}))"),
-        format!("(deduce (?x :out/both* ?v) ({{:a ?a :b ?b}} = ?v) {read})"),
+        format!("(concept (?x :out/both* {{:a ?a :b ?b}}) {read})"),
+        format!("(concept (?x :out/both* ?v) {read} (?v = {{:a ?a :b ?b}}))"),
+        format!("(concept (?x :out/both* ?v) ({{:a ?a :b ?b}} = ?v) {read})"),
         format!("(induce {{:when #{{{read}}} :assert #{{(?x :out/both* {{:a ?a :b ?b}})}}}})"),
-        "(deduce (?x :out/both* {:a ?a :b ?b}) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
+        "(concept (?x :out/both* {:a ?a :b ?b}) (?x :in/t ?a) (?x :in/n (option ?c)) (?b = ?c))"
             .to_string(),
     ] {
         let whole = misfit(&program).await?.whole.expect("a record is written");
@@ -359,7 +365,7 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:?}");
     // Read again without `option`, or compared, it is there.
     for beside in ["(?x :in/n ?b)", "(?b > 0)", "(?b = 1)"] {
-        let taken = format!("(deduce (?x :out/both* {{:a ?a :b ?b}}) {read} {beside})");
+        let taken = format!("(concept (?x :out/both* {{:a ?a :b ?b}}) {read} {beside})");
         assert_eq!(
             concluded(&taken, "out/both*").await?,
             ["(c:1 :out/both* {:a \"t\" :b 1})"],
@@ -378,11 +384,11 @@ async fn it_judges_the_rest_of_a_pattern() -> Result<()> {
         "(?t :in/more* {:a ?a ... ?w}) (?v = ?w)",
         "(?t :in/more* {... ?v})",
     ] {
-        refused(&format!("(deduce (?t :out/r* ?v) {rest})")).await?;
+        refused(&format!("(concept (?t :out/r* ?v) {rest})")).await?;
     }
     assert_eq!(
         concluded(
-            "(deduce (?t :out/r* ?v) (?t :in/more* {:b ?b ... ?v}))",
+            "(concept (?t :out/r* ?v) (?t :in/more* {:b ?b ... ?v}))",
             "out/r*"
         )
         .await?,
@@ -396,7 +402,7 @@ async fn it_judges_the_rest_of_a_pattern() -> Result<()> {
 /// the result as one that does; and so is a member of a record written out.
 #[dialog_common::test]
 async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
-    let record = "(deduce (?t :out/r* ?v) (?t :in/may* (option ?u)) (?t :in/any* ?f)
+    let record = "(concept (?t :out/r* ?v) (?t :in/may* (option ?u)) (?t :in/any* ?f)
                     (?t :in/more* {:b ?b ... ?s})";
     for fallback in ["\"none\"", "?f", "?s"] {
         // The source may lack the member, whatever the fallback is.
@@ -405,7 +411,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
         ))
         .await?;
     }
-    let same = "(deduce (?t :out/r* ?v) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
+    let same = "(concept (?t :out/r* ?v) (?t :in/same* (option ?u)) (?t :in/more* ?m)";
     for rest in [
         "({:source ?u :fallback \"none\"} coalesce ?v)",
         "({:source ?u :fallback ?m} coalesce ?v)",
@@ -433,7 +439,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     }
     let listed = |fallback: &str| {
         format!(
-            "(deduce (?t :out/l* ?w) (?t :in/any* {{:a (option ([:x :y] ?u))}})
+            "(concept (?t :out/l* ?w) (?t :in/any* {{:a (option ([:x :y] ?u))}})
                ({{:source ?u :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
         )
     };
@@ -454,7 +460,7 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
     );
     // The source of one may be missing still.
     let whole = misfit(
-        "(deduce (?t :out/both* {:a ?a :b ?b}) (?t :in/t ?a) (?t :in/n (option ?b))
+        "(concept (?t :out/both* {:a ?a :b ?b}) (?t :in/t ?a) (?t :in/n (option ?b))
            ({:source ?b :fallback 0} coalesce ?c))",
     )
     .await?
@@ -613,7 +619,7 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
             text += &format!(" (claim (:in/z{at}* {}) :xyz.in/z{at})", form(source));
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
-        text += &format!(" (deduce (?t :out/z* ?v){premises})");
+        text += &format!(" (concept (?t :out/z* ?v){premises})");
         let checked = check(&Analyzer::new()?, &text);
         let refusals: Vec<_> = checked.refusals().map(|told| &told.refusal).collect();
         match fits(sources, target) {
@@ -659,7 +665,7 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook
             .submit(&format!(
-                "(deduce (?t :{into} ?v) (?t :{source} ?v)) (assert (c:1 :{source} {record}))"
+                "(concept (?t :{into} ?v) (?t :{source} ?v)) (assert (c:1 :{source} {record}))"
             ))
             .await?;
         let (rows, _) = notebook
@@ -706,11 +712,11 @@ async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
     for (rule, expected) in [
         (
-            "(deduce (?t :out/r* ?v) (?t :in/same* ?v))",
+            "(concept (?t :out/r* ?v) (?t :in/same* ?v))",
             "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
         ),
         (
-            "(deduce (?t :out/may* ?v) (?t :in/more* ?v))",
+            "(concept (?t :out/may* ?v) (?t :in/more* ?v))",
             "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
         ),
         (

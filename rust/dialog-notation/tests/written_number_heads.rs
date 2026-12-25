@@ -37,7 +37,7 @@ const HEADS: [(&str, &str, &str); 4] = [
 
 /// The rule concluding `head` of `number` from what `body` reads.
 fn rule(head: &str, number: &str, body: &str) -> String {
-    format!("(deduce {} {body})", head.replace('N', number))
+    format!("(concept {} {body})", head.replace('N', number))
 }
 
 /// The two rules of `head`, one of a negative number and one of a natural.

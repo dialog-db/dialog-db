@@ -91,7 +91,7 @@
 ; encoding), and neither can bind. YAML 129-132.
 
 ; A block's entry is stray when another of its entries sorts first.
-(deduce (?b :block/stray-at* ?at)
+(concept (?b :block/stray-at* ?at)
   (?n :notebook/at* {?at ?b})
   (?other :notebook/at* {?first ?b})
   (?other <= ?n)
@@ -383,7 +383,7 @@
 (claim (:retitle/subject entity) :xyz.example.notebook.retitle/subject)
 
 ; The notebook a page shows is the one a retitle from its palette renames.
-(deduce (?i :retitle/subject ?n)
+(concept (?i :retitle/subject ?n)
   (?i :intent/command :notebook/retitle! :intent/expression ?e)
   (?e :expression/site ?site)
   (?site :site/concept tonk:notebook/route)
@@ -455,16 +455,14 @@
 ; constraint binds nothing, so the key is the position here.
 
 ; A placed block's position.
-(deduce (?b :block/at* ?k)
-  (?n :notebook/at* {?k ?b})
-  (unless (?b :block/stray-at* ?k)))
+(deduce {:when #{(?n :notebook/at* {?k ?b}) (unless (?b :block/stray-at* ?k))} :assert #{(?b :block/at* ?k)}})
 
 ; An inserted block's successor, so the position rules can recurse over it.
 ; `case:none` at the tail matches no block, which ends the recursion.
 ; YAML 738.
 
 ; Record an inserted block's successor.
-(deduce (?b :block/next* ?x)
+(concept (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p}))
 
 ; The document's edge has a position: the empty one, which `dialog/position`
@@ -484,14 +482,14 @@
 ; YAML 773.
 
 ; Position the last new block after the placed block it follows.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   ({:member ?b :after ?lo :before ""} dialog/position ?at))
 
 ; Position the last new block after the inserted block it follows.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
@@ -506,7 +504,7 @@
 ; YAML 811.
 
 ; Position a block before its placed successor, after a placed block.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
@@ -514,7 +512,7 @@
   ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
 
 ; Position a block before its inserted successor, after a placed block.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
@@ -522,7 +520,7 @@
   ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
 
 ; Position a block before its placed successor, after an inserted block.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
@@ -530,7 +528,7 @@
   ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
 
 ; Position a block before its inserted successor, after an inserted block.
-(deduce (?b :block/inserted-at* ?at)
+(concept (?b :block/inserted-at* ?at)
   (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)

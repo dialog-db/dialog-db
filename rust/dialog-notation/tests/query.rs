@@ -129,7 +129,7 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
                   :assert #{(?e :s/w ?a)}})",
         "(induce {:when   #{(?e :s/v [?a 5])}
                   :assert #{(?e :s/w #{?a 5})}})",
-        "(deduce (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        "(concept (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
     ] {
         assert!(
             matches!(refused(&mut notebook, text).await, Error::Unsupported(why) if why.contains("not a constant")),

@@ -14,7 +14,8 @@
 //! another rule:
 //!
 //! ```clj
-//! (deduce (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
+//! (deduce {:when   #{(?s :board/score* ?v)}
+//!          :assert #{(?s :dialog.n.f.<hash>/count (count ?v))}})
 //! ```
 //!
 //! and the premise reads that relation in its place. Where another
@@ -324,6 +325,16 @@ fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
         .iter_mut()
         .find(|(key, _)| key.as_label() == Some("when"))
         .map(|(_, when)| when)
+}
+
+/// The set `#{premise…}` of `premises`, as the reader gives one.
+fn set_of(premises: impl IntoIterator<Item = Syntax>) -> Syntax {
+    Syntax::Map(
+        premises
+            .into_iter()
+            .map(|premise| (Syntax::Reference(String::new()), premise))
+            .collect(),
+    )
 }
 
 /// Every variable `tree` names.
@@ -845,7 +856,7 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// ?v))` lays
 ///
 /// ```clj
-/// (deduce (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
+/// (deduce {:when #{(?t :c/v* ?v)} :assert #{(?t :fold-<hash>/max* ?v)}})
 /// ```
 ///
 /// and reads `(?t :fold-<hash>/max* (max ?m))`, an election over the
@@ -1098,9 +1109,12 @@ fn lift_head(
         let tree = placed(tree, "s[head]", subject);
         placed(tree, "o[head]", &Syntax::Variable(out.clone()))
     };
-    let mut rule = author(parsed(&format!("(deduce (?s :{folded}* ?o))")).map_err(refuse)?);
-    if let Syntax::Application(_, operand) = &mut rule {
-        operand.items.extend(rest.iter().cloned());
+    let rule = format!("(deduce {{:when #{{}} :assert #{{(?s :{folded}* ?o)}}}})");
+    let mut rule = author(parsed(&rule).map_err(refuse)?);
+    if let Syntax::Application(_, operand) = &mut rule
+        && let Some(when) = when_mut(operand)
+    {
+        *when = set_of(rest.iter().cloned());
     }
     // The select reads the fold into a variable of its own, beside the
     // premises as its author wrote them, so every check a select's
@@ -1270,12 +1284,7 @@ pub(crate) fn lift(
         }
         Premises::When => {
             if let Some(when) = when_mut(&mut operand) {
-                *when = Syntax::Map(
-                    premises
-                        .into_iter()
-                        .map(|premise| (Syntax::Reference(String::new()), premise))
-                        .collect(),
-                );
+                *when = set_of(premises);
             }
         }
     }
@@ -1511,7 +1520,9 @@ fn folding(
     let attribute = folded;
     let folded = short(&attribute);
     let claim = parsed(&format!("(claim (:{folded} {identity}) :{attribute})"))?;
-    let rule = parsed(&format!("(deduce (?s :{folded} ({word} ?v)) {read})"))?;
+    let rule = parsed(&format!(
+        "(deduce {{:when #{{{read}}} :assert #{{(?s :{folded} ({word} ?v))}}}})"
+    ))?;
     if !lifted.claims.contains(&claim) {
         lifted.claims.push(claim);
         lifted.rules.push(rule);
