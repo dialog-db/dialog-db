@@ -3689,11 +3689,19 @@ mod tests {
             let committed: Vec<&Syntax> = committed.iter().collect();
             let asked: Vec<&Syntax> = asked.iter().collect();
 
-            let mut transaction = branch.transaction();
-            for fact in rules.held(&committed)?.facts {
-                transaction = transaction.assert(fact);
-            }
-            transaction.commit().publish().perform(&operator).await?;
+            let facts = rules.held(&committed)?.facts;
+            branch
+                .transact(|mut transaction| {
+                    let facts = facts.clone();
+                    async move {
+                        for fact in facts {
+                            transaction = transaction.assert(fact);
+                        }
+                        Ok::<_, dialog_repository::CommitError>(transaction)
+                    }
+                })
+                .perform(&operator)
+                .await?;
 
             let (session, forms) = rules.stored(rules.held(&asked)?)?;
             let asking = rules.asking(&forms.words);

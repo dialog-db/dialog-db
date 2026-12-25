@@ -46,7 +46,9 @@
 //! collected is refused again by the engine, for a rule that was never
 //! written in this notation (`dialog_query::CollectedError`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "repository")]
+use std::collections::BTreeSet;
 
 use thiserror::Error;
 
@@ -513,6 +515,7 @@ fn unrequired<'a>(named: impl Iterator<Item = &'a Named> + Clone) -> BTreeMap<St
 /// The variables of a rule about syntax that may hold nothing where the
 /// rule holds: those under `(option …)` that nothing else in `when`,
 /// what must hold, names.
+#[cfg(feature = "repository")]
 pub(crate) fn may_be_nothing<'a>(when: impl Iterator<Item = &'a Syntax>) -> BTreeSet<String> {
     let mut walk = Premises::default();
     let read: Vec<Named> = when
