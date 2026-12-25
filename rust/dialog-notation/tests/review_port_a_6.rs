@@ -148,7 +148,7 @@ async fn every_further_spelling_of_a_rules_body_write_is_refused_at_the_check() 
     ] {
         let document = format!("{BODY_CLAIMS} {text}");
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         let refusals: Vec<_> = checked.refusals().collect();

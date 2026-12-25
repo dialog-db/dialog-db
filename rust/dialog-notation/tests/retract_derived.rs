@@ -29,7 +29,7 @@ async fn did<E: Writer>(
     text: &str,
 ) -> Result<String> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, env).await?;
+    let applied = apply(analyzer, branch, &checked, env).await?;
     Ok(facts(&applied.report))
 }
 
@@ -51,7 +51,7 @@ fn facts(report: &DocumentReport) -> String {
 /// What `:todo/loud` reads as.
 async fn loud<E: Writer>(analyzer: &mut Analyzer, branch: &Branch, env: &E) -> Result<Vec<String>> {
     let checked = check(analyzer, "(select (?t :todo/loud ?x))");
-    let applied = apply(branch, &checked, env).await?;
+    let applied = apply(analyzer, branch, &checked, env).await?;
     let mut rows: Vec<String> = Vec::new();
     for form in applied.answers.forms {
         rows.extend(form.answered?.iter().map(ToString::to_string));
@@ -173,17 +173,19 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
         (r#"(retract (todo:1 :todo/loud "B" :in session:a))"#, "0"),
         (r#"(retract (todo:1 :todo/loud "B" :in session:b))"#, "-"),
     ] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{text}: {refused:?}");
         let retractions = Retractions::new();
-        let (transaction, mut report) = stage(stack.transaction(), &checked, env).await?;
+        let (transaction, mut report) =
+            stage(stack.transaction(), &analyzer, &checked, env).await?;
         transaction
             .tell(&retractions)
             .commit()
             .publish()
             .perform(env)
             .await?;
+        analyzer.applied(&checked);
         report.told(retractions.take());
         assert_eq!(facts(&report), expected, "{text}");
     }

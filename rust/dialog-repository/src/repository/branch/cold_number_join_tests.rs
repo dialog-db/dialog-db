@@ -2,12 +2,15 @@
 //! by a number in about as many round trips as one field of it alone, and
 //! finds every row, however the number is spelled and read.
 
+use std::collections::HashMap;
 use std::future::Future;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Fact, FetchBudget, Instruction, Speculation, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Fact, FetchBudget, Instruction, Selector, Speculation, Value,
+};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -21,7 +24,7 @@ use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -57,7 +60,7 @@ fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
 fn held() -> Result<Changes> {
     let mut facts = Vec::new();
     for at in 0..ENTITIES {
-        let of = format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761));
+        let of = entity(at);
         let third = [Value::UnsignedInt(1), Value::Float(1.25), Value::Float(1.5)][at % 3].clone();
         let quarter = Value::UnsignedInt((at % 4) as u128);
         facts.push(fact("cell/third", &of, third)?);
@@ -66,6 +69,15 @@ fn held() -> Result<Changes> {
     }
     Ok(facts.into_iter().collect())
 }
+
+fn entity(at: usize) -> String {
+    format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
+}
+
+/// Of every eight entities that hold the number an eighth holds, how many a
+/// replica has read before: none, one, half, all but one and all. The plan
+/// goes by what is held, and no share of it may cost a row or a round trip.
+const HELD: [usize; 5] = [0, 1, 4, 7, 8];
 
 /// A read of `the` under `declared`: how many rows it finds, and the most
 /// round trips it may take under cardinality one and under many.
@@ -83,7 +95,7 @@ const SHARED: [Case; 4] = [
 fn held_by_few() -> Result<Changes> {
     let mut facts = Vec::new();
     for at in 0..ENTITIES {
-        let of = format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761));
+        let of = entity(at);
         let number = |number: usize| Value::UnsignedInt(number as u128);
         facts.push(fact("cell/eighth", &of, number(at % 8))?);
         facts.push(fact("cell/each", &of, number(at))?);
@@ -162,7 +174,12 @@ where
     upstream.push().perform(&operator).await?.context("push")?;
 
     let mut wrong = Vec::new();
-    for &(the, declared, rows, one, many) in cases {
+    // What each read took on a replica that held nothing.
+    let mut nothing_held = HashMap::new();
+    let shares = HELD
+        .iter()
+        .flat_map(|share| cases.iter().map(move |case| (*share, *case)));
+    for (share, (the, declared, rows, one, many)) in shares {
         for (cardinality, fields, ahead) in [
             ("one", 1, false),
             ("one", 1, true),
@@ -206,14 +223,27 @@ where
                 .await?
                 .context("the replica adopts the head")?;
 
+            for at in (0..ENTITIES).filter(|at| at % 8 == 1 && at / 8 % 8 < share) {
+                branch
+                    .claims()
+                    .select(Selector::new().of(entity(at).parse()?))
+                    .perform(&env)
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await?;
+            }
+
             env.reset();
-            let found: Vec<_> = branch
-                .query()
+            let source = branch.query();
+            let read = source
                 .select(query(the, declared, cardinality, fields)?)
-                .perform(&env)
-                .try_collect()
-                .await?;
-            let took = env.round_trips();
+                .perform(&env);
+            // Counted by what waits for what, so that chance, which may
+            // answer one of two reads first, adds no trip.
+            let (found, rounds) = env
+                .rounds(Order::Together, read.try_collect::<Vec<_>>())
+                .await;
+            let (found, took) = (found?, rounds.len() as u64);
             let trips = if cardinality == "one" { one } else { many };
             let fetched = env.count("hydrate::Hydrate");
             // The same read again finds what the first one read, whichever
@@ -233,10 +263,12 @@ where
                     env.count("hydrate::Hydrate")
                 ));
             }
-            if found.len() != rows || !(1..=trips).contains(&took) {
+            let case = (the, declared, cardinality, fields, ahead);
+            let trips = trips.min(*nothing_held.entry(case).or_insert(took));
+            if found.len() != rows || took > trips || (share == 0 && took == 0) {
                 wrong.push(format!(
-                    "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}: \
-                     {} of {rows} rows in {took} of {trips} trips",
+                    "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}, \
+                     {share} of 8 held: {} of {rows} rows in {took} of {trips} trips",
                     found.len()
                 ));
             }

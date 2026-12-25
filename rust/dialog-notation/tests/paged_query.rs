@@ -42,8 +42,8 @@ const ROWS: &str = r#"
 /// The select `asked`, checked after the documents, as the subscription
 /// [`Live::watch`] keeps.
 fn subscription_of(asked: &str) -> Result<Subscription> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{PAGED}\n{LISTS}\n{asked}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{PAGED}\n{LISTS}\n{asked}"));
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -298,15 +298,18 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     // What the documents define, known to the analyzer that stages.
-    let defined: Checked = check(&mut analyzer, &format!("{PAGED}\n{LISTS}"));
+    let defined: Checked = check(&analyzer, &format!("{PAGED}\n{LISTS}"));
+    analyzer.applied(&defined);
     anyhow::ensure!(defined.refusals().next().is_none(), "the documents check");
     let before = notebook.branch.revision();
     let mut staged = async |text: &str| -> Result<()> {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} was refused: {refused:?}");
         }
-        let (transaction, _) = stage(stack.transaction(), &checked, &notebook.operator).await?;
+        let (transaction, _) =
+            stage(stack.transaction(), &analyzer, &checked, &notebook.operator).await?;
+        analyzer.applied(&checked);
         transaction
             .commit()
             .publish()
