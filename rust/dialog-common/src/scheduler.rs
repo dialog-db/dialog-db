@@ -42,8 +42,10 @@
 //! The keeper is started once two pieces of work are under way, on the tokio
 //! runtime of a joiner that waits, or as a task of the page or worker in a
 //! browser. It holds work weakly but while it polls it, so work that every
-//! joiner dropped is cancelled, and it ends with the scheduler; one lost with
-//! its runtime is started again. Without either (a native
+//! joiner dropped is cancelled, and it ends with the scheduler. One lost with
+//! its runtime wakes every joiner, and the first that still waits starts
+//! another where it runs. Work that panics as the keeper polls it is left to
+//! its own joiners, and the keeper goes on. Without either (a native
 //! caller outside of tokio, a component on WASI) there is none, and work is
 //! driven by its joiners and by those that wait for a slot.
 //!
@@ -63,6 +65,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::future::{Future, poll_fn};
 use std::hash::Hash;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -230,7 +233,8 @@ thread_local! {
 /// of the request came.
 ///
 /// It holds within one poll. It is not so while another read waits for a
-/// place at the site: what the request holds back is wanted then.
+/// place at the request's own site: what the request holds back is wanted
+/// then. A queue at another site changes nothing.
 pub fn is_driven_for_another() -> bool {
     DRIVEN_FOR_ANOTHER.get()
 }
@@ -353,8 +357,8 @@ impl<F> Drop for Stirring<F> {
 
 struct State<Site, K, V> {
     /// In-flight work by key, held weakly (see `WeakFlight`), each with
-    /// the number [`Stir`] knows it by.
-    inflight: HashMap<K, (u64, WeakStored<V>)>,
+    /// what wakes its joiners.
+    inflight: HashMap<K, (Arc<Stirs>, WeakStored<V>)>,
     lanes: HashMap<Site, Lane<K>>,
     default_window: usize,
     /// Arrival order across every lane.
@@ -450,6 +454,11 @@ where
                 waker.wake();
             }
         }
+    }
+
+    /// Whether the work of `key` is this lane's, waiting or admitted.
+    fn holds(&self, key: &K) -> bool {
+        self.admitted.contains_key(key) || self.waiting.contains_key(key)
     }
 
     fn count(&mut self, priority: Priority) {
@@ -656,9 +665,11 @@ where
                     let work = future.boxed();
                     #[cfg(target_arch = "wasm32")]
                     let work = future.boxed_local();
-                    let shared = Stirring::new(work, number, self.stir.clone()).shared();
+                    let work = Stirring::new(work, number, self.stir.clone());
+                    let stirs = work.stirs.clone();
+                    let shared = work.shared();
                     if let Some(weak) = shared.downgrade() {
-                        state.inflight.insert(key.clone(), (number, weak));
+                        state.inflight.insert(key.clone(), (stirs, weak));
                     }
                     shared
                 }
@@ -711,7 +722,11 @@ struct Keeper<Site, K, V: Clone> {
     stir: Arc<Stir>,
 }
 
-impl<Site, K, V: Clone> Keeper<Site, K, V> {
+impl<Site, K, V> Keeper<Site, K, V>
+where
+    K: Eq + Hash,
+    V: Clone,
+{
     async fn run(self) {
         while self.stir.stirred().await {
             // The joiners were woken first; this lets them poll first, and
@@ -737,30 +752,35 @@ impl<Site, K, V: Clone> Keeper<Site, K, V> {
         if woken.is_empty() {
             return;
         }
-        let (mut away, is_queue) = {
+        let mut away: Vec<(u64, Stored<V>, bool)> = {
             // Only what is woken is upgraded, and all of it is kept: a
             // handle dropped here could be the last one, and what it frees
             // takes this lock.
             let state = lock(state);
-            let away: Vec<(u64, Stored<V>)> = (state.inflight.values())
-                .filter(|(number, _)| woken.contains(number))
-                .filter_map(|(number, weak)| Some((*number, weak.upgrade()?)))
+            let queues: Vec<&Lane<K>> = (state.lanes.values())
+                .filter(|lane| !lane.waiting.is_empty())
                 .collect();
-            let is_queue = (state.lanes.values()).any(|lane| !lane.waiting.is_empty());
-            (away, is_queue)
+            (state.inflight.iter())
+                .filter(|(_, (stirs, _))| woken.contains(&stirs.work))
+                .filter_map(|(key, (stirs, weak))| {
+                    let is_wanted = queues.iter().any(|lane| lane.holds(key));
+                    Some((stirs.work, weak.upgrade()?, is_wanted))
+                })
+                .collect()
             // The lock drops here, before any work is polled.
         };
-        away.sort_by_key(|(number, _)| *number);
-        let _for_another = (!is_queue).then(ForAnother::enter);
+        away.sort_by_key(|(number, ..)| *number);
         let mut context = Context::from_waker(Waker::noop());
-        for (_, work) in &mut away {
-            // Its own joiners are told if it ends.
-            let _ = work.poll_unpin(&mut context);
+        for (_, work, is_wanted) in &mut away {
+            let _for_another = (!*is_wanted).then(ForAnother::enter);
+            // Its own joiners are told if it ends, and meet its panic if it
+            // panics: the rest of the work still needs a keeper.
+            let _ = catch_unwind(AssertUnwindSafe(|| work.poll_unpin(&mut context)));
         }
         // Noted work that is gone has nobody left to want it.
         let mut stirred = self.stir.lock();
         for number in woken {
-            if away.binary_search_by_key(&number, |(at, _)| *at).is_err() {
+            if away.binary_search_by_key(&number, |(at, ..)| *at).is_err() {
                 stirred.woken.remove(&number);
             }
         }
@@ -768,12 +788,24 @@ impl<Site, K, V: Clone> Keeper<Site, K, V> {
 }
 
 impl<Site, K, V: Clone> Drop for Keeper<Site, K, V> {
-    /// Its runtime may end before the scheduler does: the next joiner that
-    /// waits starts another.
+    /// Its runtime may end before the scheduler does. Every joiner is woken
+    /// then, and the first that still waits, on whatever runtime, starts
+    /// another.
     fn drop(&mut self) {
-        let mut stirred = self.stir.lock();
-        stirred.kept = false;
-        stirred.keeper = None;
+        {
+            let mut stirred = self.stir.lock();
+            stirred.kept = false;
+            stirred.keeper = None;
+        }
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let under_way: Vec<Arc<Stirs>> = (lock(&state).inflight.values())
+            .map(|(stirs, _)| stirs.clone())
+            .collect();
+        for stirs in under_way {
+            stirs.wake_by_ref();
+        }
     }
 }
 
@@ -976,6 +1008,12 @@ mod tests {
 
     use futures_util::future::{join, join_all, join3, join4};
     use tokio::sync::Semaphore;
+    #[cfg(not(target_arch = "wasm32"))]
+    use {
+        std::panic::{AssertUnwindSafe, catch_unwind},
+        std::time::Duration,
+        tokio::time::{sleep, timeout},
+    };
 
     use super::{PATIENCE, Priority, Scheduler, Tally, a_turn};
     use crate::ConditionalSend;
@@ -1438,6 +1476,76 @@ mod tests {
         assert_eq!(in_turns(&mut next).await, Some(Ok(1)));
     }
 
+    /// Work that panics while its reader is away is left to that reader. The
+    /// keeper goes on, and what else was left gives its connection to the read
+    /// that waits.
+    ///
+    /// Native only: in a browser a panic ends the whole program.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_leaves_a_panic_to_the_reader_that_asked() {
+        let scheduler = Scheduled::new(64);
+        let connections = Connections(Arc::new(Semaphore::new(1)));
+        let ask = |key: u8| {
+            let connections = connections.clone();
+            scheduler.join("site", key, Priority::Demand, move || {
+                connections.request(key)
+            })
+        };
+        let mut panics = Box::pin(scheduler.join("site", 1, Priority::Demand, || async {
+            a_turn().await;
+            panic!("as this test asks");
+        }));
+        let mut left = Box::pin(ask(2));
+        assert!(poll_once(&mut panics).is_pending());
+        assert!(poll_once(&mut left).is_pending());
+
+        let answered = timeout(Duration::from_secs(5), ask(3)).await;
+        assert_eq!(answered, Ok(3));
+        assert!(scheduler.stir.lock().kept);
+        assert_eq!(poll_once(&mut left), Poll::Ready(2));
+        assert!(catch_unwind(AssertUnwindSafe(|| poll_once(&mut panics))).is_err());
+    }
+
+    /// A transport that asks is told that nobody waits for a request, unless
+    /// another waits for a place at the request's own site. A queue at another
+    /// site says nothing of it.
+    #[dialog_common::test]
+    async fn it_says_of_each_site_whether_a_read_waits_there() {
+        for (queue, is_for_another) in [("other", true), ("site", false)] {
+            let scheduler = Answering::new(2);
+            scheduler.set_window(&"other", 1);
+            let answers: Vec<Answer> = (0..4).map(|_| Answer::default()).collect();
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let mut left = Box::pin(scheduler.join("site", 0, Priority::Demand, || {
+                let (said, mut work) = (said.clone(), Box::pin(answers[0].work()));
+                std::future::poll_fn(move |context| {
+                    let is_for_another = super::is_driven_for_another();
+                    said.lock().expect("unpoisoned").push(is_for_another);
+                    work.as_mut().poll(context)
+                })
+            }));
+            assert!(poll_once(&mut left).is_pending());
+            let mut queued: Vec<_> = (1..4)
+                .map(|key| {
+                    let answer = &answers[key];
+                    Box::pin(scheduler.join(queue, key, Priority::Demand, || answer.work()))
+                })
+                .collect();
+            for reader in &mut queued {
+                assert!(poll_once(reader).is_pending());
+            }
+            assert!(scheduler.waiting(&queue) > 0);
+
+            said.lock().expect("unpoisoned").clear();
+            answers[0].wake();
+            for _ in 0..TURNS {
+                a_turn().await;
+            }
+            assert_eq!(*said.lock().expect("unpoisoned"), [is_for_another]);
+        }
+    }
+
     /// No keeper is started for a read that is alone, one is for the second,
     /// and it ends with its scheduler.
     #[dialog_common::test]
@@ -1575,6 +1683,54 @@ mod tests {
             left.come(Ok(1));
             assert_eq!(in_turns(&mut reader).await, None);
             assert_eq!(left.polls(), before + 1, "the new one drives it");
+        });
+    }
+
+    /// A read that waits on one runtime is answered, though the keeper was on
+    /// another that ends meanwhile, and nothing but the keeper would go on with
+    /// the request that holds the connection.
+    ///
+    /// Native only: a browser has one event loop, which ends with the page.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn it_wakes_a_reader_when_the_runtime_of_the_keeper_ends() {
+        let scheduler = Scheduled::new(64);
+        let connections = Connections(Arc::new(Semaphore::new(1)));
+        let ask = |key: u8| {
+            let connections = connections.clone();
+            scheduler.join("site", key, Priority::Demand, move || {
+                connections.request(key)
+            })
+        };
+        let gates = [Gate::default(), Gate::default()];
+        let mut others: Vec<_> = (gates.iter().zip(1u8..))
+            .map(|(gate, key)| {
+                Box::pin(scheduler.join("other", key, Priority::Demand, move || gate.work(key)))
+            })
+            .collect();
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+        };
+        let first = runtime().expect("a runtime");
+        first.block_on(async {
+            for other in &mut others {
+                assert!(poll_once(other).is_pending());
+            }
+        });
+        assert!(scheduler.stir.lock().kept);
+
+        let second = runtime().expect("a runtime");
+        second.block_on(async {
+            let mut left = Box::pin(ask(3));
+            assert!(poll_once(&mut left).is_pending());
+            let ends = async {
+                sleep(Duration::from_millis(20)).await;
+                first.shutdown_background();
+            };
+            let (answered, ()) = join(timeout(Duration::from_secs(5), ask(4)), ends).await;
+            assert_eq!(answered, Ok(4));
         });
     }
 
