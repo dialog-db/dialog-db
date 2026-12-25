@@ -7,8 +7,8 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Entity;
-use dialog_notation::syntax_rules::{Eval, Rules};
-use dialog_notation::{CollectedError, Error, Syntax, read};
+use dialog_notation::syntax_rules::{Eval, Rules, check_written};
+use dialog_notation::{Analyzer, CollectedError, Error, Syntax, read};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::SetPatternError;
 
@@ -447,7 +447,8 @@ async fn a_part_names_no_variable_a_member_may_leave_out() -> Result<()> {
 }
 
 /// A variable under `(option …)` is one form or nothing. A conclusion
-/// that writes one nothing else binds is refused; a premise that reads it
+/// that writes one nothing else binds, where no key can be left out, is
+/// refused; a premise that reads it
 /// does not hold where it is nothing; and nothing is no form, so the
 /// variable written in another place does not fit there. A premise under
 /// `unless` that reads it does not hold either, so the `unless` does.
@@ -468,7 +469,7 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
         assert!(
             matches!(
                 &why,
-                Error::Collected(CollectedError::MayBeNothing { name, .. }) if &**name == "x"
+                Error::Collected(CollectedError::NothingLeftOut { name, .. }) if &**name == "x"
             ),
             "{rules}: {why:?}"
         );
@@ -516,6 +517,260 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
         ],
     )
     .await
+}
+
+/// A rule that expands a person, whose nick a form may leave out, to
+/// `template`.
+fn person(template: &str) -> String {
+    format!(
+        "(deduce (?f :syntax/expansion* `{template})\n  \
+         (?f :syntax/form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))"
+    )
+}
+
+/// A key a rule asserts by `(option ?nick)` holds the nick where the form
+/// gives one and is left out where it gives none: a relation of a fact, a
+/// fact of a set, a member of a record and a conclusion of a rule.
+#[dialog_common::test]
+async fn a_marked_key_is_left_out_where_the_form_gives_nothing() -> Result<()> {
+    for (template, with, without) in [
+        (
+            "(assert (?p :app/name ?name :app/nick (option ?nick)))",
+            "(assert #{(person:ada :app/name \"Ada\") (person:ada :app/nick \"A\")})",
+            "(assert #{(person:ada :app/name \"Ada\")})",
+        ),
+        (
+            "(assert #{(?p :app/name ?name) (?p :app/nick (option ?nick) :in :session)})",
+            "(assert #{(person:ada :app/name \"Ada\") (person:ada :app/nick \"A\" :in :session)})",
+            "(assert #{(person:ada :app/name \"Ada\")})",
+        ),
+        (
+            "(assert (?p :app/card {:name ?name :nick (option ?nick)}))",
+            "(assert (person:ada :app/card {:name \"Ada\" :nick \"A\"}))",
+            "(assert (person:ada :app/card {:name \"Ada\"}))",
+        ),
+        (
+            "(induce {:when #{(?p :app/name _)} \
+             :assert #{(?p :app/name ?name) (?p :app/nick (option ?nick))}})",
+            "(induce {:when #{(person:ada :app/name _)} \
+             :assert #{(person:ada :app/name \"Ada\") (person:ada :app/nick \"A\")}})",
+            "(induce {:when #{(person:ada :app/name _)} \
+             :assert #{(person:ada :app/name \"Ada\")}})",
+        ),
+    ] {
+        let rules = person(template);
+        for eval in WAYS {
+            let read = Rules::read_by(&rules, eval)?;
+            let (operator, _profile) = test_session_with_peer().await;
+            let forms = trees(
+                "(app/person {:who person:ada :name \"Ada\" :nick \"A\"})\n\
+                 (app/person {:who person:ada :name \"Ada\"})",
+            )?;
+            let expanded = read.expand(&forms, &operator).await?;
+            for (came, expected) in expanded.into_iter().zip([with, without]) {
+                let said = |forms: &[Syntax]| -> Result<Vec<Entity>> {
+                    Ok(forms.iter().map(Syntax::entity).collect::<Result<_, _>>()?)
+                };
+                let came = came?.forms;
+                assert_eq!(
+                    said(&came)?,
+                    said(&trees(expected)?)?,
+                    "{template} by {eval:?} came to {came:?}, not {expected}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A key asserted by a plain `?nick` that a form may leave out is refused,
+/// naming the key and the mark to write.
+#[dialog_common::test]
+fn a_key_that_may_be_nothing_is_marked_so() -> Result<()> {
+    for (template, key) in [
+        ("(assert (?p :app/name ?name :app/nick ?nick))", "app/nick"),
+        ("(assert (?p :app/card {:name ?name :nick ?nick}))", "nick"),
+    ] {
+        let why = refused(&person(template))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::MayBeNothing { name, key: said, .. })
+                    if &**name == "nick" && &**said == key
+            ),
+            "{template}: {why:?}"
+        );
+        let write = format!("Write `:{key} (option ?nick)`");
+        assert!(why.to_string().contains(&write), "{why}");
+    }
+    Ok(())
+}
+
+/// The mark stands only as the value of a key in what is asserted: a part
+/// of a form, a member of a list, what a premise reads and what is taken
+/// back have no key that can be left out.
+#[dialog_common::test]
+fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
+    for template in [
+        "(app/greet ?p (option ?nick))",
+        "(app/greet {:who ?p :nick (option ?nick)})",
+        "(assert (?p :app/name ?name :app/nicks [(option ?nick)]))",
+        "(assert (?p :app/name ?name) (option ?nick))",
+        "(retract (?p :app/name ?name :app/nick (option ?nick)))",
+        "(induce {:when #{(?p :app/nick (option ?nick))} :assert #{(?p :app/name ?name)}})",
+    ] {
+        let why = refused(&person(template))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::NothingLeftOut { name, .. })
+                    if &**name == "nick"
+            ),
+            "{template}: {why:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule that may leave out all it asserts is refused: a form would come
+/// to an assertion of nothing.
+#[dialog_common::test]
+fn an_assertion_that_may_be_of_nothing_is_refused() -> Result<()> {
+    for template in [
+        "(assert (?p :app/nick (option ?nick)))",
+        "(assert #{(?p :app/nick (option ?nick)) (?p :app/alias (option ?nick))})",
+        "(induce {:when #{(?p :app/name ?name)} :assert #{(?p :app/nick (option ?nick))}})",
+    ] {
+        let why = refused(&person(template))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::NothingAsserted { .. })
+            ),
+            "{template}: {why:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `(option ?x)` of any other variable is not the mark: one the pattern
+/// always binds, and one that is the expansion's own, stand as written.
+#[dialog_common::test]
+async fn an_option_of_a_variable_that_is_always_there_is_as_written() -> Result<()> {
+    comes_to(
+        &rule("{:a ?x :b (option ?y)}", "{:when (option ?x)}"),
+        &[
+            ("{:a 1 :b 2}", Some("{:when (option 1)}")),
+            ("{:a 1}", Some("{:when (option 1)}")),
+        ],
+    )
+    .await?;
+    let (operator, _profile) = test_session_with_peer().await;
+    let own = "(deduce (?f :syntax/expansion* `(app/out (?p :app/nick (option ?n)) ?n))\n  \
+               (?f :syntax/form `(app/in ?p)))";
+    for eval in WAYS {
+        let read = Rules::read_by(own, eval)?;
+        let expanded = read
+            .expand(&trees("(app/in person:ada)")?, &operator)
+            .await?;
+        let [Ok(came)] = expanded.as_slice() else {
+            bail!("{eval:?}: {expanded:?}");
+        };
+        let shown = came.forms[0].to_string();
+        assert!(shown.contains("(option ?n"), "{eval:?}: {shown}");
+    }
+    Ok(())
+}
+
+/// What is refused of `text`, and what it says where nothing is.
+async fn checked(text: &str) -> Result<(Vec<Error>, Vec<String>)> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let checked = check_written(&Analyzer::new()?, text, &operator).await?;
+    let refused = checked.refusals().filter_map(|said| said.refusal.clone());
+    let analyzed = checked.analyzed().iter().map(ToString::to_string);
+    Ok((refused.collect(), analyzed.collect()))
+}
+
+/// A claim says that a subject may have no value by `(option …)` around its
+/// type, as one says it of a member of a record. A rule may leave out what
+/// is claimed so, and not what is claimed to be always there.
+#[dialog_common::test]
+async fn a_key_is_left_out_only_where_its_claim_is_optional() -> Result<()> {
+    let name = "(claim (:app/name text) :demo.app/name)";
+    let forms = "(app/person {:who person:ada :name \"Ada\"})\n\
+                 (app/person {:who person:bob :name \"Bob\" :nick \"B\"})";
+    let fact = person("(assert (?p :app/name ?name :app/nick (option ?nick)))");
+    let record = person("(assert (?p :app/card {:name ?name :nick (option ?nick)}))");
+    for (rules, optional, required, key) in [
+        (
+            &fact,
+            "(claim (:app/nick (option text)) :demo.app/nick)",
+            "(claim (:app/nick text) :demo.app/nick)",
+            "app/nick",
+        ),
+        (
+            &record,
+            "(claim (:app/card {:name text :nick (option text)}) :demo.app/card)",
+            "(claim (:app/card {:name text :nick text}) :demo.app/card)",
+            "nick",
+        ),
+    ] {
+        let (refused, analyzed) = checked(&format!("{name}\n{optional}\n{rules}\n{forms}")).await?;
+        assert!(refused.is_empty(), "{optional}: {refused:?}");
+        let [ada, bob] = analyzed.as_slice() else {
+            bail!("{optional}: {analyzed:?}");
+        };
+        assert!(!ada.contains("nick"), "{ada}");
+        assert!(bob.contains("nick") && bob.contains("\"B\""), "{bob}");
+
+        let (refused, analyzed) = checked(&format!("{name}\n{required}\n{rules}\n{forms}")).await?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Error::Collected(CollectedError::Required { name, key: said, .. })]
+                    if &**name == "nick" && &**said == key
+            ),
+            "{required}: {refused:?}"
+        );
+        assert!(analyzed.is_empty(), "{required}: {analyzed:?}");
+    }
+    Ok(())
+}
+
+/// `(option …)` stands around the whole type a claim gives, once, and what
+/// reads the relation reads it as one claimed without it.
+#[dialog_common::test]
+async fn a_claim_of_an_optional_type_reads_as_one_of_the_type() -> Result<()> {
+    let text = |kind: &str, term: &str| {
+        format!(
+            "(claim (:app/name text) :demo.app/name)\n\
+             (claim (:app/nick {kind}) :demo.app/nick)\n\
+             (select (?p :app/name ?m :app/nick {term}))"
+        )
+    };
+    for term in ["?n", "(option ?n)", "\"A\""] {
+        let (refused, optional) = checked(&text("(option text)", term)).await?;
+        let (_, required) = checked(&text("text", term)).await?;
+        assert!(refused.is_empty(), "{term}: {refused:?}");
+        assert!(!optional.is_empty(), "{term} is read");
+        assert_eq!(optional, required, "{term}");
+    }
+    for kind in ["(option (option text))", "{text (option text)}"] {
+        let (refused, _) = checked(&text(kind, "?n")).await?;
+        assert!(
+            matches!(
+                refused.first(),
+                Some(Error::Refused(_) | Error::Unsupported(_))
+            ),
+            "{kind}: {refused:?}"
+        );
+    }
+    // A value of another type is refused of either.
+    let (refused, _) = checked(&text("(option text)", "1")).await?;
+    let (required, _) = checked(&text("text", "1")).await?;
+    assert_eq!(refused.len(), required.len());
+    assert!(!refused.is_empty());
+    Ok(())
 }
 
 /// A form that holds the list `(option x)` under a key is matched by

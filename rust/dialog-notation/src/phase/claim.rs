@@ -291,8 +291,8 @@ impl Type {
                 )))
             }
             _ if option(written).is_some() => Err(Error::Refused(format!(
-                "{written}: `(option …)` types a member of a record; a relation of a value that \
-                 may be missing is read with `(option ?x)`"
+                "{written}: `(option …)` stands around the whole type a claim gives, `(option \
+                 text)`, or around a member's of a record, and inside no other type"
             ))),
             Syntax::Reference(word) if word == "any" => Ok(Type::Any),
             Syntax::Reference(word) if word == "keyword" => Ok(Type::Keyword),
@@ -975,16 +975,26 @@ impl Claim {
                 ),
             ));
         }
+        // `(option text)` says that a subject may have no value, and types
+        // the value as `text` does.
+        let (value, may_be_absent) = match option(&value) {
+            Some(inner) => (inner.clone(), true),
+            None => (value, false),
+        };
         let value = Type::read(&value).map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],
             false => vec![Segment::Item(map_at), Segment::Value(at)],
         };
+        let as_said = |value: &Type| match may_be_absent {
+            true => super::apply("option", vec![value.form()]),
+            false => value.form(),
+        };
         let mut the = None;
         let mut cardinality = None;
         let mut layer = None;
         {
-            let tree = &shown(value.form(), &said);
+            let tree = &shown(as_said(&value), &said);
             for (at, (key, said)) in said.iter().enumerate() {
                 match member(key) {
                     Some("the") => {
@@ -1106,7 +1116,7 @@ impl Claim {
                 Error::ClaimLayer(tree.to_string(), format!(":{layer}"), format!(":{name}")),
             ));
         }
-        let tree = &shown(value.form(), &said);
+        let tree = &shown(as_said(&value), &said);
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
@@ -1153,6 +1163,22 @@ impl Claim {
             read: None,
         };
         Ok((claim, name_at))
+    }
+
+    /// Whether it says that a subject may have no value, by `(option …)`
+    /// around the type of its value. It is said to who writes: a macro may
+    /// leave the relation out of what it asserts. A read is the same of
+    /// either claim: `?x` reads the subjects that have a value, and
+    /// `(option ?x)` those that have none as well.
+    pub fn optional(&self) -> bool {
+        let head = self
+            .form
+            .operand()
+            .and_then(|operand| operand.items.first());
+        let kind = head
+            .and_then(Syntax::operand)
+            .and_then(|kind| kind.items.last());
+        kind.is_some_and(|kind| option(kind).is_some())
     }
 
     /// Whether its name ends in `*`: it holds many values a subject.

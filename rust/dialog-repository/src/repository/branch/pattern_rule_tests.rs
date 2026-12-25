@@ -29,6 +29,7 @@ use dialog_query::{
 use futures_util::TryStreamExt as _;
 use futures_util::stream;
 use ipld_core::ipld::Ipld;
+use std::slice::from_ref;
 
 use crate::helpers::test_repo;
 use crate::rules::source_attr;
@@ -1285,7 +1286,7 @@ async fn shared_member_scenario<S: PeerSpace>(
     let mut subscription = branch.subscribe(asked.clone());
     let delta = subscription.poll(session).await?.expect("initial");
     let all = of(&["e1", "e2", "p2"])?;
-    assert_eq!(sets(&delta.asserted), [all.clone()]);
+    assert_eq!(sets(&delta.asserted), from_ref(&all));
 
     let mut held = first;
     let mut derived = vec![all];
