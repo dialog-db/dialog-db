@@ -73,6 +73,8 @@ reads another, and a retraction.
 
 ## Is a peer's rule numbered?
 
+Answered on #1630: no, a second spelling is another rule.
+
 Hashing the value shows that it is what its entity names. Numbering it shows
 only that it is no second spelling of a rule.
 
@@ -187,12 +189,48 @@ release stored stay as they are.
 
 ## Cost
 
-A note in `rule/source.rs` says that building a value and its reference for
-each rule installed once cost a third of an install's instructions. The new
-form does both, and numbers the rule. So `rule-install` and `rule-commit*` of
-the Perf gate are measured first, on a rough version, before anything else is
-built. If they do not hold, that is a question for the maintainer, with the
-numbers.
+**Measured, and it does not hold as the code is.** The probe is
+`wip/1630-install-cost` at 870efd39f, on integration at 242bcf518: each
+deductive rule that is installed also gets its definition, its canonical value
+and that value's reference, beside all that is done today. Release build, under
+callgrind.
+
+Instructions outside the allocator, which the Perf gate holds within 1%:
+
+| scenario | today | with the new form beside it | |
+|---|--:|--:|--:|
+| `rule-install`, 100 rules in one commit | 107.3 M | 142.1 M | +32.5% |
+| `rule-commit`, 10 commits of one rule | 88.9 M | 92.4 M | +3.9% |
+| `rule-commit-chain` | 95.6 M | 99.1 M | +3.7% |
+
+What today's form costs goes away in return. All instructions, the allocator's
+too, in millions:
+
+| | `rule-install` | `rule-commit` |
+|---|--:|--:|
+| New: definition of the rule | 1.3 | 0.4 |
+| New: `canonical` | 46.4 | 4.5 |
+| New: reference, as it is written | 5.3 | 0.5 |
+| New: read and reference, as it is read back (the same rules, estimated from one read) | 10.3 | 1.0 |
+| **New, together** | **63.3** | **6.4** |
+| Goes: `canonicalize_writes` | 21.2 | 1.0 |
+| Goes: `writes_rule`, the reference of today | 11.4 | 1.1 |
+| Goes: encode and decode of the body | 5.8 | 0.6 |
+| **Goes, together** | **38.4** | **2.7** |
+| **More** | **24.9** | **3.7** |
+| of the whole scenario | **+18%** | **+3%** |
+
+"Goes" is the most that can go: if the engine still needs its own canonical
+order to plan, less does. Not measured: making a rule for the engine out of a
+definition that is read. A stored body grows from 156 bytes to 191 in
+`rule-commit`.
+
+**Where it is.** `canonical` is three quarters of the new cost, and two thirds
+of that is `numbered`. Its code goes over the composite value, and each step
+into a composite copies the part it steps into, so a leaf is copied once for
+each level above it. Going over the parts of the definition instead, and
+encoding once at the end, takes most of that away. How much is to be measured.
+It is a change inside `definition/canonical.rs` and changes no name.
 
 ## Tests
 
@@ -211,7 +249,8 @@ numbers.
 
 ## Order
 
-1. Measure: an install that builds the value and its reference.
+1. Measure: an install that builds the value and its reference. Done, see Cost.
+   Then `canonical` made cheaper, and measured again.
 2. `named.rs` lifted, with `(max …)` and what is taken for `unless`.
 3. The check lowers the canonical form, with the author's names in the errors.
 4. The switch: the entity, `source`, the readers, `conclusion` out.
@@ -222,7 +261,7 @@ numbers.
 | | Who |
 |---|---|
 | Several premises under `unless` as a set: taken, to confirm | the maintainer |
-| `=` of two missing values (#1584) | the maintainer |
+| `=` of two missing values: taken as "it holds" (#1821), to confirm | the maintainer |
 | The limit on numbering, 262,144 steps (#1351) | the maintainer |
-| Is a second spelling from a peer another rule | proposed here |
 | `SIZE` | goes, unless a measurement speaks for it |
+| What an install may cost more, if `canonical` made cheaper still does not hold | the maintainer |
