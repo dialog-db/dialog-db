@@ -733,10 +733,10 @@ pub struct Analyzer {
     /// The definitions the document last analyzed let go, each with the
     /// rule whose retraction did ([`silenced`](Self::silenced)).
     lost: Vec<(Entity, Concept, Arc<Defined>)>,
-    /// The relations as the document last analyzed found them, where it
-    /// retracts a rule: what a rule kept concluded before
+    /// The relations and the rules kept as the document last analyzed found
+    /// them, where it retracts a rule: what a rule kept concluded before
     /// ([`misfitted`](Self::misfitted)).
-    before: Option<Arc<Relations>>,
+    before: Option<Arc<Before>>,
     /// Whether a definition was let go since what reads bind was last
     /// found ([`settle_derived`](Self::settle_derived)).
     undefined: bool,
@@ -1361,7 +1361,12 @@ impl Analyzer {
         self.before = trees
             .iter()
             .any(|tree| matches!(tree.applies(), Some("retract" | "revoke")))
-            .then(|| Arc::new(self.state.relations.clone()));
+            .then(|| {
+                Arc::new(Before {
+                    relations: self.state.relations.clone(),
+                    rules: self.stored.iter().map(|(rules, _)| rules.clone()).collect(),
+                })
+            });
         for (at, tree) in trees
             .iter()
             .enumerate()
@@ -1441,7 +1446,8 @@ impl Analyzer {
     /// concepts it reads fits, where one did before the document last
     /// analyzed: what the write is warned of where it is written after the
     /// retraction. It is said of each rule retracted that defined a concept
-    /// the rule reads, or one such a concept is read of.
+    /// the rule reads, or one such a concept is read of. A rule the document
+    /// itself writes is warned of where it is written.
     fn misfitted(&self) -> Vec<(Entity, String)> {
         use crate::phase::primitive::Definition;
         use crate::phase::resolve::unmet_of;
@@ -1449,7 +1455,8 @@ impl Analyzer {
             return Vec::new();
         };
         let mut said = Vec::new();
-        for (_, tree) in &self.stored {
+        let kept = self.stored.iter();
+        for (_, tree) in kept.filter(|(rules, _)| before.rules.contains(rules)) {
             let Ok(definition) = Definition::read(tree) else {
                 continue;
             };
@@ -1457,7 +1464,7 @@ impl Analyzer {
             if now.is_empty() {
                 continue;
             }
-            let was = unmet_of(&definition, before);
+            let was = unmet_of(&definition, &before.relations);
             now.retain(|write, _| !was.contains_key(write));
             let reached = self.reached(tree);
             let blamed = self
@@ -1822,6 +1829,15 @@ fn read_values(tree: &crate::syntax::Syntax, attribute: &str) -> Vec<crate::synt
             _ => None,
         })
         .collect()
+}
+
+/// What an analyzer held before a document that retracts a rule
+/// ([`Analyzer::misfitted`]).
+#[derive(Clone, Debug)]
+struct Before {
+    relations: crate::phase::claim::Relations,
+    /// The entities each rule kept was installed as.
+    rules: Vec<Vec<Entity>>,
 }
 
 /// The attributes the premises of `tree`, a rule kept on a branch, read.

@@ -1929,14 +1929,23 @@ async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<
     ] {
         let mut analyzer = claimed()?;
         let gone = retraction(&mut analyzer, text);
-        let later = retraction(&mut analyzer, float);
+        let other = retraction(&mut analyzer, float);
         assert!(taken(&mut analyzer, natural));
+        let apart = retraction(&mut analyzer, "(concept (?x :k/apart* ?v) (?x :c/n ?v))");
         assert!(taken(&mut analyzer, record));
         let mut after = analyzer.clone();
+        assert!(taken(&mut after, &other));
         assert!(taken(&mut analyzer, write));
 
-        let fits = check(&analyzer, &later);
+        let fits = check(&analyzer, &other);
         assert_eq!(warned(fits.diagnostics()), None, "{write}: text still fits");
+        analyzer.applied(&fits);
+        let replaced = check(&analyzer, &format!("{gone} {text}"));
+        assert_eq!(
+            warned(replaced.diagnostics()),
+            None,
+            "{write}: defined again"
+        );
 
         let checked = check(&analyzer, &gone);
         assert_eq!(checked.refusals().count(), 0, "{write}");
@@ -1950,10 +1959,8 @@ async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<
         );
 
         analyzer.applied(&checked);
-        let again = check(&analyzer, &later);
+        let again = check(&analyzer, &apart);
         assert_eq!(warned(again.diagnostics()), None, "{write}: said once");
-        let replaced = check(&analyzer, &format!("{later} {text}"));
-        assert_eq!(warned(replaced.diagnostics()), None, "{write}");
     }
     Ok(())
 }
