@@ -171,7 +171,7 @@ async fn it_refuses_the_positional_select() -> Result<()> {
 /// L7: the older rule about syntax.
 #[dialog_common::test]
 async fn it_refuses_the_older_rule_about_syntax() -> Result<()> {
-    let case = "(rule (?form :syntax/expansion* `(assert ?f)) (?form :syntax/form `(put ?f)))";
+    let case = "(rule (?form :syntax-expansion* `(assert ?f)) (?form :syntax-form `(put ?f)))";
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == case),

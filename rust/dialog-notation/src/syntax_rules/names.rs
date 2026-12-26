@@ -4,8 +4,8 @@
 //! ```clj
 //! ; one author
 //! (claim (:app/greeting text) :demo.app/greeting)
-//! (concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-//!   (?form :syntax/form `(app/greet ?who ?text)))
+//! (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
 //! (claim (:app/greeting text) :other.app/salute)
 //! (app/greet person:ada "Hello") ; writes :demo.app/greeting
@@ -40,7 +40,7 @@ use base58::ToBase58;
 use dialog_corpus::{Composite, CompositeKind, Relation, Value};
 use dialog_query::definition::{Claimed, Names};
 
-use super::lower::Read;
+use super::lower::{self, Read};
 use crate::Error;
 use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape};
 use crate::phase::view::HTML;
@@ -331,7 +331,7 @@ fn key_of(key: &Syntax) -> Option<&str> {
 }
 
 /// The relation a rule concludes what a form comes to by.
-const EXPANSION: &str = "syntax/expansion";
+const EXPANSION: &str = "syntax-expansion";
 
 /// The names of the relations `fact` is of.
 fn relations_of(fact: &Syntax) -> Vec<String> {
@@ -342,7 +342,7 @@ fn relations_of(fact: &Syntax) -> Vec<String> {
         _ => facts(fact).map(|(relation, _)| relation).collect(),
     };
     (names.into_iter())
-        .filter(|name| name.contains('/'))
+        .filter(|name| name.contains('/') || lower::of_syntax(name))
         .map(str::to_string)
         .collect()
 }
@@ -357,7 +357,7 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     }
     let is_claimed = |name: &str| {
         attribute_shape(name)
-            || name.starts_with("syntax/")
+            || lower::of_syntax(name)
             || named.defined.contains(name)
             || read.names.iter().any(|claim| claim.name == name)
             || relations.claims(name).iter().any(|claim| !claim.concept)
@@ -613,7 +613,7 @@ struct About {
 struct Reads {
     /// The operators of the forms it reads, `None` where it reads one of any.
     words: Option<BTreeSet<String>>,
-    /// The relations it reads beside `:syntax/form`.
+    /// The relations it reads beside `:syntax-form`.
     relations: BTreeSet<String>,
     concludes: BTreeSet<String>,
     /// The names its patterns and premises say, with no `!`.
@@ -682,7 +682,7 @@ impl Reads {
 }
 
 /// The relation a form is read by.
-const FORM: &str = "syntax/form";
+const FORM: &str = "syntax-form";
 
 /// Each relation `fact` names and the value beside it.
 fn facts(fact: &Syntax) -> impl Iterator<Item = (&str, &Syntax)> {

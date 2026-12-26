@@ -28,17 +28,17 @@ const CORE_FORM: &str = r#"
 (claim (:app.do/retract* any) :app.do.form/retract)
 (claim (:app.do/writes* boolean) :app.do.form/writes)
 (concept (?f :app.do/assert* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
 (concept (?f :app.do/retract* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
 (concept (?f :app.do/writes* true) (?f :app.do/assert* _))
 (concept (?f :app.do/writes* true) (?f :app.do/retract* _))
-(concept (?f :syntax/induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
-  (?f :syntax/form `(app/do {:when (option #{... ?premise}) ... _}))
+(concept (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
+  (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app.do/writes* true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))
@@ -48,8 +48,8 @@ const CORE_FORM: &str = r#"
 /// `app/do`.
 fn rule(at: usize) -> String {
     format!(
-        "(concept (?f :syntax/expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
-           (?f :syntax/form `(many/w{at} ?fact ... ?premise)))\n"
+        "(concept (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+           (?f :syntax-form `(many/w{at} ?fact ... ?premise)))\n"
     )
 }
 
@@ -61,8 +61,8 @@ fn usage(at: usize, nth: usize) -> Result<Syntax> {
 }
 
 /// The guide's `app/greet`: one step to a core form.
-const GREET: &str = "(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form `(app/greet ?who ?text)))\n";
+const GREET: &str = "(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax-form `(app/greet ?who ?text)))\n";
 
 fn greeting(nth: usize) -> Result<Syntax> {
     let form = read(&format!("(app/greet person:ada \"Hello {nth}\")"))?;
