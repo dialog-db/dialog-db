@@ -7,6 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -308,7 +311,7 @@ async fn it_does_not_replace_a_space_that_is_gone() -> Result<()> {
 /// skips keys leaves it. It is refused, and not taken for the original.
 #[dialog_common::test]
 async fn it_does_not_take_a_copy_without_its_identity_for_the_original() -> Result<()> {
-    let without: [fn(&Path) -> std::io::Result<()>; 6] = [
+    let without: [fn(&Path) -> io::Result<()>; 6] = [
         |notes| fs::remove_file(notes.join("credential/key/self")),
         |notes| fs::remove_dir_all(notes.join("credential")),
         // An empty directory.
@@ -329,12 +332,12 @@ async fn it_does_not_take_a_copy_without_its_identity_for_the_original() -> Resu
         #[cfg(unix)]
         |notes| {
             fs::remove_dir_all(notes)?;
-            std::os::unix::fs::symlink("nowhere", notes)
+            symlink("nowhere", notes)
         },
         #[cfg(not(unix))]
         |notes| fs::remove_dir_all(notes.join("credential/key")),
     ];
-    for (at, without) in without.into_iter().enumerate() {
+    for (case, without) in without.into_iter().enumerate() {
         let (_root, a, b, did) = kept().await?;
         copy(&a, &b)?;
         without(&b.join("notes"))?;
@@ -349,10 +352,17 @@ async fn it_does_not_take_a_copy_without_its_identity_for_the_original() -> Resu
                         StorageError::Missing { .. } | StorageError::Storage(_)
                     ))
                 ),
-                "{at}: {opened:?}"
+                "{case}: {opened:?}"
             );
         }
-        assert!(files(&a)? == original, "{at}: the original was written");
+        assert!(files(&a)? == original, "{case}: the original was written");
+        // The refusal says where the whole one is recorded.
+        if let Err(OpenRepositoryError::Storage(StorageError::Missing { reason, .. })) =
+            copied.open("notes").await
+        {
+            let recorded = Location::new(at(&a), "notes").uri().to_string();
+            assert!(reason.contains(&recorded), "{case}: {reason}");
+        }
         assert_eq!(start(&a, &a).await?.open("notes").await?.did(), did);
     }
     Ok(())

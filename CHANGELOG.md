@@ -759,8 +759,10 @@ What this changes for you:
 - `open` on a name creates a space only when nothing is known of the name. When
   the repository recorded under it is nowhere, it answers the new
   `StorageError::Missing`, and when its identity does not read, the error of
-  that. It created an empty space under the name where it could. To replace a
-  space that is lost, call `create`.
+  that. It created an empty space under the name where it could. The error says
+  where the space is recorded: look there first, and where something else stands
+  in the base directory under its name, move that away. To replace a space that
+  is lost, call `create`, which gives its name to a new one.
 - Code that takes `StorageError::NotFound` from loading a space by its name or
   its DID to mean "not on this device" has to take `Missing` as well: a space
   this peer has a record of, and whose storage was deleted, now answers that.

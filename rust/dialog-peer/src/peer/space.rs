@@ -148,7 +148,12 @@ where
                         return Err(storage_fx::StorageError::Missing {
                             name: name.into(),
                             repository,
-                            reason: format!("{} holds no identity", base.uri()),
+                            reason: format!(
+                                "{} holds no identity. It is recorded at {}, which was not \
+                                 asked: move away what is at the first to open it from there",
+                                base.uri(),
+                                location.uri()
+                            ),
                         });
                     }
                 }
