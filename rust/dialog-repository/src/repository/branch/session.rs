@@ -5664,17 +5664,39 @@ impl<'a> QueryEnv<'a> {
                             all.extend(&bundle);
                             every = Some(Box::new(all));
                         }
-                        let read = match reads {
+                        // The entries read through their collection, which
+                        // they are only while no rule derives them themselves.
+                        let (read, entries) = match reads {
                             true => {
                                 self.asking_derives(|derives| {
-                                    head.reading_collections(&|the: &The| {
-                                        derives_name(the).is_some_and(|name| derives(&name))
-                                    })
+                                    let entries = RefCell::new(BTreeSet::new());
+                                    let read = head.reading_collections(&|the: &The| {
+                                        let derived =
+                                            derives_name(the).is_some_and(|name| derives(&name));
+                                        let reach = Reach::of(the);
+                                        if !derived
+                                            && matches!(the, The::Relation(_))
+                                            && collection_name(&reach)
+                                                .is_some_and(|name| derives(&name))
+                                        {
+                                            entries.borrow_mut().extend(reach.on_entity());
+                                        }
+                                        derived
+                                    });
+                                    (read, entries.into_inner())
                                 })
                                 .await?
                             }
-                            false => Ok(None),
+                            false => (Ok(None), BTreeSet::new()),
                         };
+                        // The first rule that derives such an entry changes
+                        // how it is read, so its key is rule demand.
+                        if !entries.is_empty() {
+                            let manifest = &self.format().await?.manifest;
+                            for on in &entries {
+                                self.read_rules(&Index::Deriving.selector(on), manifest);
+                            }
+                        }
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,

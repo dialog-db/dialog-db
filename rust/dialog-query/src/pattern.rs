@@ -489,9 +489,9 @@ impl Pattern {
     /// makes no value.
     ///
     /// A variable of a refined type that reads some numbers as others
-    /// ([`reads_several`]), a member of a `float32` or a
-    /// `natural:8` field, is built as its value read through the type:
-    /// the nearest `float32`, the whole number below. The record holds
+    /// ([`reads_several`]), a member of a `natural:8`
+    /// field, is built as its value read through the type: the whole
+    /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
         self.build_within(row, &mut largest(false)).ok().flatten()
@@ -739,8 +739,8 @@ impl Pattern {
 }
 
 /// The type of `term` where it is refined and reads some numbers as
-/// others ([`reads_several`]), a member of a `float32` or a
-/// `natural:8` field: `None` for every other term, which a pattern builds
+/// others ([`reads_several`]), a member of a `natural:8`
+/// field: `None` for every other term, which a pattern builds
 /// and matches as the value it is. Borrowed from the term, so a leaf of
 /// no type, or of a type with no refinement, costs one match and no
 /// call.
@@ -762,17 +762,6 @@ fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
 /// it has one, reads, as a variable of that type does. Inside a map or a
 /// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
-    // A pin, a number written out read where a sized float stands, takes
-    // only the values that read as it: its type's interval is the scan's
-    // bound, which no type's view checks.
-    if let Some(kind) = reading_apart(term)
-        && let Some(pinned) = kind.pinned()
-        && !kind
-            .view(value.clone())
-            .is_some_and(|read| read.same_number(&pinned))
-    {
-        return false;
-    }
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
