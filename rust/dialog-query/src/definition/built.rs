@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read, layer};
@@ -80,7 +80,7 @@ impl TryFrom<&DeductiveRule> for Definition {
         Ok(Definition::Deduce(Deduce {
             when,
             assert,
-            names: Default::default(),
+            names: Names::new(),
         }))
     }
 }

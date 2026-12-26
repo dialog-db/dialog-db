@@ -3,7 +3,7 @@
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
-    Member, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+    Member, Names, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -94,7 +94,7 @@ impl Definition {
                     assert: writes("a `deduce`", "assert", &assert, false)?,
                     names: match names {
                         Some(names) => super::names::read(&names)?,
-                        None => Default::default(),
+                        None => Names::new(),
                     },
                 }))
             }
