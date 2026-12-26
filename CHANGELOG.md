@@ -3600,6 +3600,24 @@ What this changes for you:
 Why: a concept that was refused went on deciding what the rest of the
 document could write.
 
+### A subscription follows the first rule for one entry of a keyed collection
+
+[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
+[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
+
+A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
+through the collection's rules while no rule concludes the entry itself. The
+first such rule changes what it reads, and an open subscription now
+re-evaluates when it arrives, committed here or by a peer.
+
+What this changes for you:
+
+- A subscription answers as a new select does after that rule. It kept the old
+  rows, and no later poll repaired them.
+- A select reads what it read. No read makes another round trip.
+
+Why: a subscription and a select of one query agree after every commit.
+
 ### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
 
 [#1301](https://github.com/dialog-db/dialog-db/pull/1301), which fixes
@@ -3699,24 +3717,6 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
-
-### A subscription follows the first rule for one entry of a keyed collection
-
-[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
-[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
-
-A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
-through the collection's rules while no rule concludes the entry itself. The
-first such rule changes what it reads, and an open subscription now
-re-evaluates when it arrives, committed here or by a peer.
-
-What this changes for you:
-
-- A subscription answers as a new select does after that rule. It kept the old
-  rows, and no later poll repaired them.
-- A select reads what it read. No read makes another round trip.
-
-Why: a subscription and a select of one query agree after every commit.
 
 ### A cold read waits for fewer round trips: its scans set out at once
 
