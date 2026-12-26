@@ -245,7 +245,36 @@ pub struct ConceptNarrowing {
     pub(crate) stored: bool,
 }
 
+/// Whether `kind` is of every value, so that it narrows no read.
+fn reads_any(kind: &Kind) -> bool {
+    matches!(kind, Kind::Primitive(p) if *p == Primitive::ALL || *p == Primitive::ANY)
+}
+
 impl ConceptNarrowing {
+    /// `narrowing`, with the value of an attribute of any type narrowed to
+    /// `kind`, the type the caller reads it through ([`lens`]), unless it is
+    /// narrowed already. A constant and a blank of a type narrow nothing at
+    /// plan time, and a stored scan that is not told the type elects a value
+    /// of another one and passes over the value asked for.
+    fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
+        let kind = kind.without_interval();
+        let any = reads_any(&kind);
+        let mut narrowing = narrowing.unwrap_or_else(|| {
+            Arc::new(Self {
+                fields: Vec::new(),
+                exact_fields: Vec::new(),
+                stored: false,
+            })
+        });
+        let value = ConceptDescriptor::VALUE;
+        if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
+            Arc::make_mut(&mut narrowing)
+                .fields
+                .push((value.to_string(), kind));
+        }
+        narrowing
+    }
+
     /// Whether `narrowing` reads numbers [as stored](Self::stored).
     fn reads_stored(narrowing: Option<&Self>) -> bool {
         narrowing.is_some_and(|narrowing| narrowing.stored)
@@ -1134,12 +1163,38 @@ impl ConceptQuery {
                 // consumed, ranked past the values of its cell it
                 // displaced, so it competes as it would had its relation
                 // not been recursive.
+                let mut table = table;
+                let election = app.predicate.attribute_field().map(|(name, field)| {
+                    (name.to_string(), field.content_type(), Election::of(field))
+                });
+                // The type an attribute of any type is read through. A bound
+                // is no part of it: it is checked of the value elected.
+                let lens = match &election {
+                    Some((_, None, election)) if election.elects() => lens(&app.terms)
+                        .map(|kind| kind.without_interval())
+                        .filter(|kind| !reads_any(kind)),
+                    _ => None,
+                };
+                if let Some(kind) = &lens {
+                    let own = rules.implicit();
+                    let predicate = &app.predicate;
+                    table = Box::pin(fixpoint::with_stored_of(
+                        table, predicate, own, kind, env, &descent,
+                    ))
+                    .await?;
+                }
                 let mut table = fixpoint::read_out(table, &app.predicate);
-                if let Some((name, field)) = app.predicate.attribute_field() {
-                    let election = Election::of(field);
-                    if election.elects() {
-                        table = election.elect_component(table, name)?;
+                if let Some((name, _, election)) = &election
+                    && election.elects()
+                {
+                    // What the type does not read is a value of another
+                    // attribute, and is no candidate.
+                    if let Some(lens) = &lens {
+                        table.retain(|answer| {
+                            answer.row.get(name).is_some_and(|value| lens.reads(value))
+                        });
                     }
+                    table = election.elect_component(table, name)?;
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
                     true => fixpoint::hold(&mut table),
@@ -1678,6 +1733,12 @@ impl ConceptQuery {
                     let election = match app.predicate.attribute_field() {
                         Some((_, field)) => Election::of(field),
                         None => Election::plain(Cardinality::One),
+                    };
+                    let narrowing = match (&lens, &declared) {
+                        (Some(kind), None) if election.elects() => {
+                            Some(ConceptNarrowing::electing(narrowing, kind))
+                        }
+                        _ => narrowing,
                     };
                     let this_term = app.terms.get("this").cloned();
                     let key_operand = entry_key();
@@ -3837,12 +3898,17 @@ impl Election {
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
-    let mut picked: Vec<Candidate> = Vec::new();
-    let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
-    for candidate in candidates {
-        match at.get(&candidate.entity) {
-            Some(&index) => {
-                let incumbent = &picked[index];
+    // Where each entity's candidate lies among `candidates`, in the order
+    // the entities were first seen. An entity is hashed once a candidate,
+    // read where the candidate holds it, and the table has room for every
+    // one from the start: growing it would hash each of them again.
+    let mut picked: Vec<usize> = Vec::new();
+    let mut at: HashMap<&[u8], usize> = HashMap::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        match at.entry(&candidate.entity) {
+            hash_map::Entry::Occupied(slot) => {
+                let held = &mut picked[*slot.get()];
+                let incumbent = &candidates[*held];
                 if ranking.aggregate.prefers_as(
                     &ranking.listed,
                     declared,
@@ -3850,20 +3916,28 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) 
                     (&incumbent.value, incumbent.standing.as_ref()),
                 ) || (candidate.value == incumbent.value
                     && derives_over(
-                        (&candidate, candidate.standing.as_ref()),
+                        (candidate, candidate.standing.as_ref()),
                         (incumbent, incumbent.standing.as_ref()),
                     ))
                 {
-                    picked[index] = candidate;
+                    *held = index;
                 }
             }
-            None => {
-                at.insert(candidate.entity.clone(), picked.len());
-                picked.push(candidate);
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(picked.len());
+                picked.push(index);
             }
         }
     }
-    picked
+    drop(at);
+    let mut candidates: Vec<Option<Candidate>> = candidates.into_iter().map(Some).collect();
+    let mut chosen = Vec::with_capacity(picked.len());
+    chosen.extend(
+        picked
+            .into_iter()
+            .filter_map(|index| candidates[index].take()),
+    );
+    chosen
 }
 
 /// What `elected` keeps of `candidates`, once for each place it lies in: a
@@ -4141,6 +4215,54 @@ fn entry_key() -> &'static str {
 mod tests {
     use crate::premise::reading;
     use crate::query::Application as _;
+    mod picking {
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+        use super::super::{Candidate, Source, pick};
+        use crate::selective::{Ranking, Selective};
+        use crate::{Match, Value};
+
+        fn candidate((entity, value): (&str, u128)) -> Candidate {
+            Candidate {
+                entity: entity.as_bytes().to_vec(),
+                this: Value::String(entity.into()),
+                value: Value::UnsignedInt(value),
+                key: None,
+                standing: None,
+                layer: None,
+                deduced: false,
+                met: false,
+                unbound: false,
+                source: Source::Owned(Match::new()),
+            }
+        }
+
+        /// One candidate for each entity, in the order the entities were
+        /// first seen, whichever of its candidates is picked and wherever
+        /// the others stand among them.
+        #[dialog_common::test]
+        fn it_picks_one_of_each_entity_in_the_order_first_seen() {
+            let candidates = [("a", 1), ("b", 5), ("a", 3), ("c", 2), ("b", 4), ("a", 2)];
+            for (aggregate, expected) in [
+                (Selective::Max, [("a", 3), ("b", 5), ("c", 2)]),
+                (Selective::Min, [("a", 1), ("b", 4), ("c", 2)]),
+            ] {
+                let picked = pick(
+                    candidates.map(candidate).to_vec(),
+                    &Ranking::new(aggregate, Vec::new()),
+                    None,
+                );
+                let picked: Vec<_> = picked
+                    .into_iter()
+                    .map(|candidate| (candidate.entity, candidate.value))
+                    .collect();
+                let expected = expected
+                    .map(|(entity, value)| (entity.as_bytes().to_vec(), Value::UnsignedInt(value)));
+                assert_eq!(picked, expected, "{aggregate:?}");
+            }
+        }
+    }
     mod entry_form {
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

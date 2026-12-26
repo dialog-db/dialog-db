@@ -977,15 +977,19 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                     let kind = types.get(name)?;
                     let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
                     let kind = match own {
-                        own if types.meets_number(name)
+                        own if types.reads_apart(name)
                             && let Some(stored) = as_stored(own.as_ref(), kind) =>
                         {
                             stored
                         }
-                        Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
-                            true => own.optional(),
-                            false => own,
-                        },
+                        Some(own)
+                            if types.reads_apart(name) || crosses_number_types(&own, kind) =>
+                        {
+                            match kind.is_optional() {
+                                true => own.optional(),
+                                false => own,
+                            }
+                        }
                         _ => kind.clone(),
                     };
                     Some(Term::typed_var(name.to_string(), kind))
@@ -1015,9 +1019,8 @@ pub(crate) const DERIVED: &str = "~derived";
 /// give in types of their own ([`viewed_inputs`]).
 const OPERAND: &str = "~operand";
 
-/// `formula`, each number it is given that a read of `any` and a read of a
-/// number type both bind ([`TypeEnv::reads_apart`]) taken in the type the
-/// rule infers. The two reads meet by value, and the variable holds the
+/// `formula`, each number it is given that two reads bind, each in a way of
+/// its own ([`TypeEnv::reads_apart`]), taken in the type the rule infers. The two reads meet by value, and the variable holds the
 /// value of whichever ran first, `9007199254740992` or `9007199254740992.0`,
 /// while a formula computes in the type of what it is given: one adds up to
 /// a number the other cannot hold. So such an input is a variable of its own,
@@ -1156,14 +1159,13 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     // number of the other read, by value. Typed through the meet, a
     // `float:` read joined with an `integer:` read would read a stored
     // 3.5 as the integer 3.
-    if query
-        .is()
-        .kind()
-        .is_some_and(|own| crosses_number_types(&own, kind))
-    {
+    if query.is().kind().is_some_and(|own| {
+        crosses_number_types(&own, kind)
+            || (types.reads_apart(name) && as_stored(Some(&own), kind).is_none())
+    }) {
         return query;
     }
-    if types.meets_number(name)
+    if types.reads_apart(name)
         && let Some(stored) = as_stored(query.is().kind().as_ref(), kind)
     {
         return query.with_type(stored);
@@ -1177,13 +1179,13 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
 /// natural `4`, which it is not. `None` where `own` does not hold every
 /// number as it is, or the variable holds none, or is read through a sized
 /// float, which gives its reading to every read of the variable.
-pub(crate) fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
+fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
     (holds_every_number(own) && numbers(inferred).is_some() && inferred.float_view().is_none())
         .then(|| inferred.reading_every_number())
 }
 
 /// Whether a read of type `own` gives every number, each as it is stored.
-pub(crate) fn holds_every_number(own: Option<&Kind>) -> bool {
+fn holds_every_number(own: Option<&Kind>) -> bool {
     own.is_none_or(|own| !reads_several(own) && own.primitive_part().includes(Primitive::NUMBERS))
 }
 
