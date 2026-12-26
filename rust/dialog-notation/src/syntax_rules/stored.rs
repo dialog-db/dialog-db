@@ -78,7 +78,14 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
     })?;
-    let forms = told([&stored])?;
+    // Its author knows the rule by what it says, and not by its entity.
+    let forms = told([&stored]).map_err(|error| match error {
+        Error::Unsupported(_) => Error::Unsupported(format!(
+            "{rule}: a rule about syntax that says what no text does once stored, such as a variable \
+             or a blank after `'`, is not stored yet"
+        )),
+        error => error,
+    })?;
     Rules::of(&forms)?;
     Ok(stored)
 }
@@ -506,19 +513,7 @@ fn tied(value: &Value, ties: &mut Vec<String>) -> Result<Value, Error> {
             _ => {}
         }
     }
-    if held.is_map() {
-        let entries: Result<Vec<_>, Error> = held
-            .entries()
-            .map(|(key, value)| Ok((key, tied(&value, ties)?)))
-            .collect();
-        return composite(Composite::map(entries?));
-    }
-    let parts: Result<Vec<_>, Error> = held.items().map(|part| tied(&part, ties)).collect();
-    match (held.is_list(), held.is_tuple()) {
-        (true, _) => list(parts?),
-        (_, true) => composite(Composite::tuple(parts?)),
-        _ => set(parts?),
-    }
+    each(held, &mut |part| tied(part, ties))
 }
 
 /// The one form `text` says.
@@ -630,7 +625,10 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
                 Err(unsupported(written, "a comparison with a name"))
             }
             None if !is_type() => Err(unsupported(written, "this premise")),
-            _ => data(&written.form()),
+            _ => match data(&written.form())? {
+                value if quotes_a_value(&value) => Err(unsupported(written, QUOTED_VALUE)),
+                value => Ok(value),
+            },
         };
     };
     if phase::applied_layer(written).is_some() {
@@ -656,13 +654,8 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         }
     };
     let is = data(&value.form())?;
-    // Stored, a constant is quoted, so a quoted value would be that value.
-    if !attribute.starts_with(KEPT)
-        && let Some([opens, held]) = items(&is).as_deref()
-        && word(opens) == Some(QUOTE)
-        && is_plain(held)
-    {
-        return Err(unsupported(written, "a value written after `'`"));
+    if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
+        return Err(unsupported(written, QUOTED_VALUE));
     }
     let pick = if many { "claim/many" } else { "claim/one" };
     list(vec![
@@ -914,14 +907,72 @@ fn tree(value: &Value) -> Option<String> {
     }
 }
 
-/// The text of what any other member names. A constant that is a value,
-/// `[4 5]`, is written as the value: [`stored`] takes no such tree after a
-/// backtick or a quote, so a stored one is never that. One that holds a list or a name,
-/// which no value does unquoted, is a tree.
+/// The text of what any other member names, or a side of a comparison.
+/// Stored, a constant is quoted wherever it stands: one that is a value,
+/// `[4 5]`, is written as the value, since [`stored`] takes no such tree
+/// after a backtick or a quote. One that holds a list or a name, which no
+/// value does unquoted, is a tree.
 fn operand(value: &Value) -> Option<String> {
-    match items(value).as_deref() {
-        Some([opens, held]) if word(opens) == Some(QUOTE) && is_plain(held) => text(held),
-        _ => tree(value),
+    tree(&unquoted(value).ok()?)
+}
+
+/// `value` with each value in it that is quoted as it is without the quote.
+fn unquoted(value: &Value) -> Result<Value, Error> {
+    let Value::Composite(held) = value else {
+        return Ok(value.clone());
+    };
+    if let Some([opens, quoted]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE) if is_plain(quoted) => return Ok(quoted.clone()),
+            Some(QUOTE | QUASIQUOTE) => return Ok(value.clone()),
+            _ => {}
+        }
+    }
+    each(held, &mut |part| unquoted(part))
+}
+
+/// `held` with what `made` gives for each item, each member or the value of
+/// each entry of it.
+fn each(
+    held: &Composite,
+    made: &mut dyn FnMut(&Value) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    if held.is_map() {
+        let entries: Result<Vec<_>, Error> = held
+            .entries()
+            .map(|(key, value)| Ok((key, made(&value)?)))
+            .collect();
+        return composite(Composite::map(entries?));
+    }
+    let parts: Result<Vec<_>, Error> = held.items().map(|part| made(&part)).collect();
+    match (held.is_list(), held.is_tuple()) {
+        (true, _) => list(parts?),
+        (_, true) => composite(Composite::tuple(parts?)),
+        _ => set(parts?),
+    }
+}
+
+/// What a rule says that has no stored form of its own: see
+/// [`quotes_a_value`].
+const QUOTED_VALUE: &str = "a value written after `'`";
+
+/// Whether a value stands after a quote in `value`, `'[4 5]`. A stored
+/// constant is quoted, so it would be stored as the value alone, which it does
+/// not equal.
+fn quotes_a_value(value: &Value) -> bool {
+    let Value::Composite(held) = value else {
+        return false;
+    };
+    if let Some([opens, quoted]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE) => return is_plain(quoted),
+            Some(QUASIQUOTE) => return false,
+            _ => {}
+        }
+    }
+    match held.is_map() {
+        true => held.entries().any(|(_, value)| quotes_a_value(&value)),
+        false => held.items().any(|part| quotes_a_value(&part)),
     }
 }
 

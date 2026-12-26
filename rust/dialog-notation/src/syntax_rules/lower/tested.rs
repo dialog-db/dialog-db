@@ -330,7 +330,8 @@ impl Parts {
 }
 
 /// The relations of their authors' own by which `rules` conclude trees: a
-/// template, a part a pattern took, or what such a relation passed on.
+/// template, a form after a quote, a part a pattern took, or what such a
+/// relation passed on.
 pub(super) fn passed_on(rules: &[Read], kept: &Kept) -> BTreeSet<String> {
     let mut passed: BTreeSet<String> = BTreeSet::new();
     loop {
@@ -348,6 +349,7 @@ pub(super) fn passed_on(rules: &[Read], kept: &Kept) -> BTreeSet<String> {
                 // A record or a list of values, some of them parts, is a
                 // value: its members are read as any other's.
                 let tree = held(&value).is_some()
+                    || after_quote(&value).is_some()
                     || matches!(&value, Syntax::Variable(name) if parts.holds(name));
                 if let Some(relation) = relation.as_label()
                     && tree
