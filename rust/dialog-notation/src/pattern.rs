@@ -1319,15 +1319,26 @@ fn called(tree: Syntax) -> Syntax {
         let label = field_name(&key).unwrap_or_default().to_string();
         parameters.terms.insert(label, value);
     }
-    Syntax::Application(operator, primary(parameters))
+    let parameters = primary(&operator, parameters);
+    Syntax::Application(operator, parameters)
+}
+
+/// Whether `operator` is a relation, which a fact written with no subject
+/// begins with.
+fn relates(operator: &Syntax) -> bool {
+    operator.as_label().is_some_and(crate::phase::relation_name)
 }
 
 /// `parameters` as the reader makes them: a part named `of:`, where no
 /// part is written without a parameter name, is that part
 /// (`syntax.rs`), so a call a template fills is the tree its text reads
-/// back as.
-fn primary(mut parameters: Parameters) -> Parameters {
-    if parameters.items.is_empty()
+/// back as. The one member of a fact's record, `(:app/sum {:of 3})`, stays
+/// named, as it does there ([`crate::form::Form::of`]).
+fn primary(operator: &Syntax, mut parameters: Parameters) -> Parameters {
+    let record = parameters.terms.len() == 1
+        && (matches!(operator, Syntax::Variable(_)) || relates(operator));
+    if !record
+        && parameters.items.is_empty()
         && let Some(of) = parameters.terms.remove("of")
     {
         parameters.items.push(of);
@@ -1467,6 +1478,17 @@ pub fn matches_in(
                 return None;
             };
             let bindings = matches_in(operator, wanted, bindings, order)?;
+            // `(?f {:of ?x})` is a fact's record of one member where `?f` is a
+            // relation, and a call of one part, `(todo ?x)`, where it is not.
+            if let (Syntax::Variable(_), [], [item]) =
+                (&**wanted, named.items.as_slice(), operand.items.as_slice())
+                && operand.terms.is_empty()
+                && named.terms.len() == 1
+                && let Some(of) = named.terms.get("of")
+                && !relates(operator)
+            {
+                return matches_in(item, of, bindings, order);
+            }
             let mut bindings = run(&operand.items, &named.items, bindings, order)?;
             // A part a tree leaves out matches a part of variables under
             // its parameter name, which binds nothing, or a rest alone,
@@ -2031,11 +2053,9 @@ fn fill_scoped(
                     }
                 }
             }
-            let made = Syntax::Application(
-                Box::new(fill_scoped(operator, scope, fresh, order)?),
-                primary(filled),
-            );
-            called(made)
+            let operator = fill_scoped(operator, scope, fresh, order)?;
+            let filled = primary(&operator, filled);
+            called(Syntax::Application(Box::new(operator), filled))
         }
         literal => {
             burn_or_spent(burn_copy(literal))?;
