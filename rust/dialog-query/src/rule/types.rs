@@ -171,9 +171,8 @@ pub struct TypeEnv {
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
-    /// The variables the head reads through a sized number type that a
-    /// formula of the body makes or takes, each with that type
-    /// ([`Self::concluded`]).
+    /// The variables the head reads through a sized number type apart from
+    /// the body, each with that type ([`Self::concluded`]).
     concluded: BTreeMap<String, Kind>,
 }
 
@@ -495,10 +494,12 @@ impl TypeEnv {
             let Some(var) = named.get(field) else {
                 continue;
             };
-            // Read through its type once the body holds, and not within it.
-            if concluded.contains_key(field) {
-                continue;
-            }
+            // Read through its type once the body holds, and within it as the
+            // number it is.
+            let declared = &match concluded.contains_key(field) {
+                true => declared.reading_every_number(),
+                false => declared.clone(),
+            };
             let open = match ctx.resolve(&Inferred::Variable(*var)) {
                 Inferred::Static(kind) => kind,
                 Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
@@ -618,7 +619,7 @@ impl TypeEnv {
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(Self::number_reads(premises, &[])),
+            apart: Self::read_apart(Self::number_ways(premises, &[], true)),
             concluded,
             by_name,
             narrowings,
@@ -1518,9 +1519,14 @@ impl TypeEnv {
         })
     }
 
-    /// The variables of `head` in a field of a sized number type that a
-    /// formula of `premises` makes or takes, or that an equality ties to one
-    /// it does, each with the type ([`Self::concluded`]).
+    /// The variables of `head` in a field of a sized number type that the
+    /// head reads apart from the body, each with the type
+    /// ([`Self::concluded`]): all but two kinds.
+    ///
+    /// One a premise reads through that very type is what the type reads
+    /// already. One that a single read binds and nothing else mentions is
+    /// compared with nothing, so the read takes it through the type. In both,
+    /// a value the head is asked for is one to look up where it is read.
     fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
@@ -1538,28 +1544,40 @@ impl TypeEnv {
         if concluded.is_empty() {
             return concluded;
         }
-        let mut computed: HashSet<String> = HashSet::new();
-        for premise in premises {
-            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
-            if matches!(proposition, Proposition::Formula(_)) {
-                let parameters = proposition.parameters();
-                let names = parameters.leaves().filter_map(|term| term.name());
-                computed.extend(names.map(str::to_string));
-            }
-        }
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
-        loop {
-            let before = computed.len();
-            for (one, other) in &ties {
-                if computed.contains(*one) || computed.contains(*other) {
-                    computed.extend([one.to_string(), other.to_string()]);
+        let reads = Self::number_reads(premises, &[]);
+        concluded.retain(|field, kind| {
+            let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
+            let own = kind.number_reading();
+            if ways.iter().any(|way| Some(way) == own.as_ref()) {
+                return false;
+            }
+            let mut names = HashSet::from([field.as_str()]);
+            while let Some(name) = ties.iter().find_map(|(this, is)| {
+                match (names.contains(this), names.contains(is)) {
+                    (true, false) => Some(*is),
+                    (false, true) => Some(*this),
+                    _ => None,
                 }
+            }) {
+                names.insert(name);
             }
-            if computed.len() == before {
-                break;
+            let mut mentions = 0;
+            let mut read = false;
+            for premise in premises {
+                if Self::ties(core::slice::from_ref(premise)).next().is_some() {
+                    continue;
+                }
+                let parameters = premise.parameters();
+                let leaves = parameters.leaves().filter_map(|term| term.name());
+                let here = leaves.filter(|name| names.contains(name)).count();
+                mentions += here;
+                read |= here > 0
+                    && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
-        }
-        concluded.retain(|field, _| computed.contains(field));
+            let sized = ways.iter().any(|way| way.sized_view().is_some());
+            mentions != 1 || !read || sized
+        });
         concluded
     }
 
@@ -1584,6 +1602,17 @@ impl TypeEnv {
     /// every one an equality ties to it. The type of a field of `head` is a
     /// way its variable is read too: what is concluded is read through it.
     fn number_reads(premises: &[Premise], head: &[(String, Kind)]) -> HashMap<String, Vec<Kind>> {
+        Self::number_ways(premises, head, false)
+    }
+
+    /// [`Self::number_reads`], and where `made` says so the types formulas of
+    /// `premises` make their numbers in: what one makes is compared by value
+    /// with a read of the variable, as another read is.
+    fn number_ways(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        made: bool,
+    ) -> HashMap<String, Vec<Kind>> {
         let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
         let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
             let way = match kind {
@@ -1618,6 +1647,15 @@ impl TypeEnv {
                     for (_, shape) in query.terms.shapes() {
                         for term in shape.terms() {
                             add(term.name(), term.kind(), &mut read);
+                        }
+                    }
+                }
+                Premise::Assert(Proposition::Formula(formula)) if made => {
+                    let parameters = formula.parameters();
+                    for (name, cell) in formula.cells().iter() {
+                        if matches!(cell.requirement(), Requirement::Optional) {
+                            let term = parameters.get(name).and_then(Term::name);
+                            add(term, cell.content_type().clone(), &mut read);
                         }
                     }
                 }
@@ -2106,8 +2144,8 @@ impl TypeEnv {
     }
 
     /// The variables the head reads through a sized number type, each with
-    /// that type, where a formula of the body makes or takes the number. The
-    /// body compares numbers by value and is typed without the head's type:
+    /// that type, where the body does more with the number than read it once.
+    /// The body compares numbers by value and is typed without the head's type:
     /// `0.5` is not the `0` a `natural:8` reads of it (#1785). So who
     /// concludes from a row of the body reads these through their types,
     /// which hold no row past their range.

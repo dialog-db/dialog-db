@@ -16,7 +16,6 @@ use crate::supplied::{
     self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
 };
 use crate::term::Term;
-use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
 use dialog_common::Holds;

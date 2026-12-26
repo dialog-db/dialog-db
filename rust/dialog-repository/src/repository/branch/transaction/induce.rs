@@ -3453,6 +3453,9 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
                 Some(value) => value,
                 None => return Ok(Vec::new()),
             },
+            Some(kind) if !kind.primitive_part().contains(value.data_type()) => {
+                return Ok(Vec::new());
+            }
             _ => value,
         };
         // A collection write lands under `domain/key`, the key being

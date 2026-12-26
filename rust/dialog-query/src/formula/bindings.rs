@@ -10,7 +10,6 @@ use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
 use crate::selection::{Binding, Match};
 use crate::term::Term;
-use crate::type_system::Type as Kind;
 use crate::{Parameters, Value};
 
 use std::sync::Arc;

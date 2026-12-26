@@ -21,7 +21,8 @@ says how to cut a release.
 What a formula makes is the number it computes. Where another premise binds
 the same variable, the two are compared as numbers. A field of a sized type,
 `natural:8`, that a rule concludes such a number into still holds its type's
-value of it, and none past the range.
+value of it, and none past the range. The type is applied once the premises
+hold, to the row they give, and not within them.
 
 What this changes for you:
 
@@ -34,7 +35,13 @@ What this changes for you:
   `4.5`, where it was `4`, and `200` plus `100` is `300`, where the row was
   lost. Where a field declared `natural:8` takes it,
   it is as before.
-- A result joined with a read of `any` that holds `0.5` is not `0`.
+- A sum, a difference or a product joined with a read of `any` that holds
+  `0.5` is not `0`.
+- The type of the field takes no part in what the premises compare. A
+  difference of `0.5` that another premise reads as `0.5` too is concluded into
+  an `integer:8` as `0`, where the row was lost, and a number past the field's
+  range is never compared as one within it. An effect writes what a rule
+  concludes.
 - A number a formula makes before its reader is known finds a stored `0.5`
   that a `natural:8` reads as `0`.
 

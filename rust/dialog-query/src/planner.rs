@@ -26,7 +26,7 @@ use crate::pattern;
 use crate::proposition::Proposition;
 use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::rule::types::TypeEnv;
-use crate::schema::{RANGE_SCAN_COST, Requirement};
+use crate::schema::RANGE_SCAN_COST;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::types::Any;

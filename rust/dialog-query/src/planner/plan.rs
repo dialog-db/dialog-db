@@ -300,7 +300,7 @@ impl Plan {
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
-            Plan::Formula(header, query) => query.evaluate(selection, env),
+            Plan::Formula(_, query) => query.evaluate(selection, env),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
@@ -415,7 +415,7 @@ impl Plan {
                 header.narrowing,
                 descent,
             )),
-            Plan::Formula(header, query) => Box::pin(query.evaluate(selection, env)),
+            Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),

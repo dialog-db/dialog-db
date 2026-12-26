@@ -4,7 +4,7 @@
 use super::*;
 
 /// The number a read of `kind` gives of a stored `number`.
-fn seen(kind: &str, number: f64) -> Option<f64> {
+pub(super) fn seen(kind: &str, number: f64) -> Option<f64> {
     let whole = number.floor();
     match kind {
         "uint" => (whole >= 0.0).then_some(whole),
@@ -16,7 +16,7 @@ fn seen(kind: &str, number: f64) -> Option<f64> {
 }
 
 /// A number as the narrowest type that holds it.
-fn stored(number: f64) -> Value {
+pub(super) fn stored(number: f64) -> Value {
     match number.fract() == 0.0 {
         true if number >= 0.0 => Value::UnsignedInt(number as u128),
         true => Value::SignedInt(number as i128),
@@ -37,7 +37,7 @@ enum Goes {
 }
 
 /// [`rule`], its field `head` of the type `kind`.
-fn rule_into(head: &str, kind: &str, when: &[Json]) -> Result<DeductiveRule, TypeError> {
+pub(super) fn rule_into(head: &str, kind: &str, when: &[Json]) -> Result<DeductiveRule, TypeError> {
     let mut field = json!({ "the": "m/out" });
     match kind {
         "natural8" => field["as"] = json!("natural:8"),
@@ -97,6 +97,7 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                         Goes::Joined("any", "any"),
                         Goes::Joined("float", "integer8"),
                         Goes::Joined("any", "integer8"),
+                        Goes::Joined("natural8", "natural8"),
                         Goes::Unless("uint", "any"),
                         Goes::Unless("int", "any"),
                         Goes::Unless("float", "any"),
@@ -104,6 +105,7 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                         Goes::Unless("any", "any"),
                         Goes::Unless("float", "integer8"),
                         Goes::Unless("any", "integer8"),
+                        Goes::Unless("natural8", "natural8"),
                         Goes::Into("any"),
                         Goes::Into("natural8"),
                     ] {
@@ -308,6 +310,17 @@ async fn it_answers_the_reported_programs_in_every_order() -> anyhow::Result<()>
             None,
         ),
         (
+            "half, less 0, is not the 0 the field's own type reads of it".into(),
+            "natural8",
+            vec![
+                read_as("half", "x", "float"),
+                difference(var("x"), json!(0), r()),
+                read_as("half", "r", "natural8"),
+                read_as("half", "r", "any"),
+            ],
+            None,
+        ),
+        (
             "what is tied to a number concluded is the number".into(),
             "integer8",
             vec![
@@ -346,5 +359,23 @@ async fn it_answers_the_reported_programs_in_every_order() -> anyhow::Result<()>
             }
         }
     });
+    Ok(())
+}
+
+/// A number is concluded apart from the body only where no premise reads it
+/// through the head's own type. Where one does, a value the rule is asked
+/// for is looked up there, and does not wait for every row of the body.
+#[dialog_common::test]
+fn it_looks_up_a_number_its_own_type_reads() -> anyhow::Result<()> {
+    for (kind, apart) in [("natural8", false), ("uint", true), ("any", true)] {
+        for when in orders(&[
+            read_as("a", "x", kind),
+            difference(var("x"), json!(0), var("made")),
+        ]) {
+            let rule = rule_into("x", "natural8", &when)?;
+            let concluded = rule.analysis().types.concluded_as("x");
+            assert_eq!(concluded.is_some(), apart, "{when:?}");
+        }
+    }
     Ok(())
 }

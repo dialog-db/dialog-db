@@ -2,9 +2,9 @@
 //!
 //! A body compares numbers by value: `0.5` is not the `0` a `natural:8`
 //! reads of it, whether the head it concludes into is a `natural:8` or not
-//! (#1785). So where a formula makes or takes a number the head holds in a
-//! sized type, the body is planned without that type, and the row it gives is
-//! read through it once, after every premise.
+//! (#1785). So where a body does more with a number than read it once, and the
+//! head holds it in a sized type, the body is planned without that type, and
+//! the row it gives is read through it once, after every premise.
 
 use crate::selection::{Match, Selection};
 use crate::type_system::Type as Kind;
@@ -72,7 +72,8 @@ impl Conclusion {
                 Some(value) => value,
                 None => return Ok(false),
             },
-            false => value,
+            false if self.kind.primitive_part().contains(value.data_type()) => value,
+            false => return Ok(false),
         };
         if self.field == self.held {
             row.rebind(&self.field, value);

@@ -224,6 +224,7 @@ macro_rules! over {
     }};
 }
 
+mod chains;
 mod results;
 
 /// Each case is accepted in every order, and answers what `m/out` lists,
