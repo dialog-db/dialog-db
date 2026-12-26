@@ -853,47 +853,7 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                 _ => Proposition::OptionalAttribute(Box::new(maybe)),
             }
         }
-        Proposition::Concept(query) => {
-            // Project the rule-level kinds onto the concept's
-            // parameter terms. This records what the surrounding
-            // rule proved about each variable at the boundary: the
-            // projection consumed by diagnostics today and by
-            // checked execution later. (Row-level enforcement at the
-            // boundary is the consuming premise's job: a narrowed
-            // variable arriving Absent is filtered by whichever
-            // scalar slot demanded it.)
-            // A field of a number type keeps it where the rule meets it
-            // with another, as an attribute read does ([`narrow_attribute`]).
-            let mut terms = Parameters::new();
-            for (param, term) in query.terms.iter() {
-                let stamped = term.name().and_then(|name| {
-                    let kind = types.get(name)?;
-                    let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
-                    let kind = match own {
-                        own if types.reads_apart(name)
-                            && let Some(stored) = as_stored(own.as_ref(), kind) =>
-                        {
-                            stored
-                        }
-                        Some(own)
-                            if types.reads_apart(name) || crosses_number_types(&own, kind) =>
-                        {
-                            match kind.is_optional() {
-                                true => own.optional(),
-                                false => own,
-                            }
-                        }
-                        _ => kind.clone(),
-                    };
-                    Some(Term::typed_var(name.to_string(), kind))
-                });
-                terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
-            }
-            Proposition::Concept(ConceptQuery {
-                terms,
-                predicate: query.predicate,
-            })
-        }
+        Proposition::Concept(query) => Proposition::Concept(narrow_concept(query, types)),
         Proposition::Constraint(Constraint::Equality(equality)) => Proposition::Constraint(
             read_literals(Constraint::Equality(equality.typed(types)), types),
         ),
@@ -1064,6 +1024,45 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
         return query.with_type(stored);
     }
     query.with_type(kind.clone())
+}
+
+/// `query` with the rule-level kinds on its parameter terms. This records
+/// what the surrounding rule proved about each variable at the boundary: the
+/// projection consumed by diagnostics today and by checked execution later.
+/// (Row-level enforcement at the boundary is the consuming premise's job: a
+/// narrowed variable arriving Absent is filtered by whichever scalar slot
+/// demanded it.)
+///
+/// A field of a number type keeps it where the rule meets it with another, as
+/// an attribute read does ([`narrow_attribute`]).
+pub(super) fn narrow_concept(query: ConceptQuery, types: &TypeEnv) -> ConceptQuery {
+    let mut terms = Parameters::new();
+    for (param, term) in query.terms.iter() {
+        let stamped = term.name().and_then(|name| {
+            let kind = types.get(name)?;
+            let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
+            let kind = match own {
+                own if types.reads_apart(name)
+                    && let Some(stored) = as_stored(own.as_ref(), kind) =>
+                {
+                    stored
+                }
+                Some(own) if types.reads_apart(name) || crosses_number_types(&own, kind) => {
+                    match kind.is_optional() {
+                        true => own.optional(),
+                        false => own,
+                    }
+                }
+                _ => kind.clone(),
+            };
+            Some(Term::typed_var(name.to_string(), kind))
+        });
+        terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
+    }
+    ConceptQuery {
+        terms,
+        predicate: query.predicate,
+    }
 }
 
 /// `inferred`, the type a rule infers for a variable, as a read of type `own`

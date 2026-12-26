@@ -5229,6 +5229,34 @@ What this changes for you:
 Why: which of a commit's rows sets a rule off, and which premise is read
 first, are the engine's choices, and neither may change what a rule does.
 
+### A rule writes a number as the written type reads it, whichever commit it came in
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for
+[#1836](https://github.com/dialog-db/dialog-db/issues/1836).
+
+An inductive rule that reads a number from a field of no type and writes it
+into a field whose type reads it as another number, `7.5` into an `integer:`,
+wrote `7` where the number's row came in the commit with the rest or before
+it, and nothing where it came last. The row that set the rule off was held as
+it was stored, and the rule then looked in the store for a number that every
+read there gives as `7`. It is now read through the type the rule gives it, as
+a row read from the store is.
+
+What this changes for you:
+
+- Such a rule writes the number whichever commit its rows came in: `7` for
+  `7.5` into an `integer:`, and `-8` for `-7.5`, since an integer reads a
+  number with a fraction as its floor. Nothing is written twice.
+- Two fields of no type that meet in such a number do so whichever commit each
+  came in: `7.5` and `7.25` are both the `7` of the `integer:` they are written
+  into.
+- A number out of the range of a smaller type is written as it is, as before:
+  `300` into a `natural:8` is `300`.
+- Nothing stored changes. What an older release did not write stays unwritten
+  until a row sets the rule off again.
+
+Why: the order in which rows are committed must not change what a rule does.
+
 ### Breaking: a body stored beside a rule's own no longer takes the rule's place
 
 [#1547](https://github.com/dialog-db/dialog-db/pull/1547), for [#1525](https://github.com/dialog-db/dialog-db/issues/1525).

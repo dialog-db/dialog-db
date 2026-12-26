@@ -2609,6 +2609,13 @@ async fn seeded_matches<'a>(
             Some((premises, query)) => (query, Some(premises.as_slice())),
             None => (query, None),
         };
+        // A stored number is read through the type the rule gives the variable
+        // too, so a row's is: a 7.5 of a field of any type is the 7 of the
+        // `integer` it is written into, and the rule finds in the store the
+        // number it was woken by.
+        let numbers = rows.iter().any(|row| row.is.data_type().is_number());
+        let typed = numbers.then(|| Planner::typed(query.clone(), &rule.analysis().types));
+        let query = typed.as_ref().unwrap_or(query);
         let groups = match seeding {
             Seeding::Grouped => seed_groups(query, rows),
             Seeding::PerRow => (0..rows.len()).map(|at| vec![at]).collect(),
