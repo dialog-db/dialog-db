@@ -522,7 +522,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
             "16 stored claims, 16 selects",
             claiming().swap_remove(2).1,
             [[2, 1, 2, 0], [5, 1, 5, 0]],
-            [[19, 18, 19, 0], [22, 18, 22, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
         ),
         (
             "a stored claim",

@@ -2524,7 +2524,7 @@ What this changes for you:
   document waited for with its claims. Others wait no more.
 - A document that writes its claims reads the first facts of its selects while it
   asks whether the claims are stored, so on such a replica 16 claims and 16
-  selects wait for 2 round trips and not 17.
+  selects wait for 2 round trips and not 3.
 - Opening a stack reads where the primary points its layers beside which layers
   it declares, not after, which is one round trip less on a replica that holds
   neither where the two lie in different blocks. `Transaction::read_ahead` and
