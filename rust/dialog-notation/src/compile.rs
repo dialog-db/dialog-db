@@ -3077,7 +3077,7 @@ impl Scope {
     /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
     /// tie stands among what must hold, where the formula is under `unless`
     /// too, since it is of a constant.
-    fn made(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
+    fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
         let written = self.term(is, kind);
         let held = |kind| {
             let number = syntax::number(text).ok()?;
@@ -3646,7 +3646,7 @@ impl Scope {
                     // A number written out is one of the type the formula
                     // makes: the length `2.0` is `2`.
                     (None, Some(is @ Term::Number(text))) => {
-                        self.made(is, text, crate::phase::view::number_type_made(engine))?
+                        self.number_given(is, text, crate::phase::view::number_type_made(engine))?
                     }
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`is:` part")),
