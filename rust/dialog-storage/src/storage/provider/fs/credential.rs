@@ -41,6 +41,9 @@ impl Provider<Load<Credential>> for FileSystem {
         let data = handle.read().await?;
         let export = CredentialExport::try_from(data)
             .map_err(|e| CredentialError::Corrupted(e.to_string()))?;
+        if matches!(export, CredentialExport::Signer(_)) {
+            handle.narrow_secret().await;
+        }
 
         Credential::import(export)
             .await
@@ -58,7 +61,11 @@ impl Provider<Create<Credential>> for FileSystem {
             .await
             .map_err(|e| CredentialError::Storage(e.to_string()))?;
 
-        if !handle.create_atomic(export.as_bytes()).await? {
+        let created = match &export {
+            CredentialExport::Signer(_) => handle.create_secret(export.as_bytes()).await?,
+            CredentialExport::Verifier(_) => handle.create_atomic(export.as_bytes()).await?,
+        };
+        if !created {
             return Err(CredentialError::AlreadyExists(input.address().to_string()));
         }
         Ok(())
@@ -75,7 +82,10 @@ impl Provider<Save<Credential>> for FileSystem {
             .await
             .map_err(|e| CredentialError::Storage(e.to_string()))?;
 
-        handle.write_atomic(export.as_bytes()).await?;
+        match &export {
+            CredentialExport::Signer(_) => handle.write_secret(export.as_bytes()).await?,
+            CredentialExport::Verifier(_) => handle.write_atomic(export.as_bytes()).await?,
+        }
         Ok(())
     }
 }
@@ -94,6 +104,7 @@ impl Provider<Load<Secret>> for FileSystem {
     async fn execute(&self, input: Capability<Load<Secret>>) -> Result<Secret, CredentialError> {
         let handle = self.credential_site(input.address().as_str())?;
         let data = handle.read().await?;
+        handle.narrow_secret().await;
         Ok(Secret::from(data))
     }
 }
@@ -102,7 +113,7 @@ impl Provider<Load<Secret>> for FileSystem {
 impl Provider<Save<Secret>> for FileSystem {
     async fn execute(&self, input: Capability<Save<Secret>>) -> Result<(), CredentialError> {
         let handle = self.credential_site(input.address().as_str())?;
-        handle.write_atomic(input.secret().as_bytes()).await?;
+        handle.write_secret(input.secret().as_bytes()).await?;
         Ok(())
     }
 }
@@ -118,6 +129,9 @@ impl Provider<Retract<Secret>> for FileSystem {
 
 #[cfg(test)]
 mod concurrent_tests;
+
+#[cfg(all(test, unix))]
+mod permission_tests;
 
 #[cfg(test)]
 mod tests {

@@ -45,8 +45,8 @@ use crate::repository::branch::induction::{
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr};
 use crate::stack::durable::{
-    Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, judge, on_entity, read_claim,
-    read_failure, standing, tree_named, unreadable_claim,
+    Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
+    on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
@@ -981,7 +981,8 @@ async fn moved<'d>(
 /// layer was pointed at before does: the merge of two trees brings only
 /// what neither held. It has left when a tree the layer was pointed at
 /// held it and none it is pointed at now does. What this replica wrote into
-/// it while it was owed has not: the rules ran over it as it was written.
+/// it, or took out of it, while it was owed has done neither: the rules ran
+/// over it as it was written.
 ///
 /// The trees the rules ran over are read through `earlier`, and those that
 /// arrived through `store`.
@@ -1028,7 +1029,7 @@ async fn received(
         let mut any: Vec<Fact> = Vec::new();
         let differences = try_join_all(differences).await?;
         for install in installs(&differences) {
-            newest(&mut dated, install);
+            oldest(&mut dated, install);
         }
         for Difference { rows, .. } in differences {
             let (added, removed) = parted(rows);
@@ -1048,15 +1049,42 @@ async fn received(
         let beneath = ran.beneath.iter();
         let written = beneath.map(|then| difference(archive, Some(then), wrote, earlier, store));
         let written = try_join_all(written).await?;
-        // A rule it dated anew stood at that date before the rest arrived.
-        dated.retain(|(rule, key, _)| {
-            let mut own = written.iter().flat_map(|written| &written.entered);
-            !own.any(|(of, at)| of == rule && at == key)
-        });
-        let own = written.into_iter().map(|written| parted(written.rows).0);
-        let own = own.reduce(|own, added| common(own, &added));
+        let mut own: Option<Vec<Fact>> = None;
+        let mut taken = BTreeSet::new();
+        let mut rewrote = BTreeSet::new();
+        for written in written {
+            let (added, removed) = parted(written.rows);
+            // One it wrote again leaves and enters, and stands.
+            let stands: BTreeSet<_> = added.iter().map(identity).collect();
+            let removed = removed.iter().map(identity);
+            taken.extend(removed.filter(|fact| !stands.contains(fact)));
+            rewrote.extend(stands);
+            own = Some(match own {
+                Some(own) => common(own, &added),
+                None => added,
+            });
+        }
         let own: BTreeSet<_> = own.iter().flatten().map(identity).collect();
         entered.retain(|fact| !own.contains(&identity(fact)));
+        left = left.map(|mut left| {
+            left.retain(|fact| !taken.contains(&identity(fact)));
+            left
+        });
+        // A rule it dated anew stood at that date before the rest arrived,
+        // and one it retracted had gone. One that has left since, whoever
+        // wrote it last, stood until the rest arrived.
+        let derives = derives_attr();
+        let index = |(rule, key, _): &Dated| Fact {
+            the: derives.clone(),
+            of: rule.clone(),
+            is: Value::Entity(key.clone()),
+        };
+        let gone = left.iter().flatten().filter(|fact| fact.the == derives);
+        let gone: BTreeSet<_> = gone.map(identity).collect();
+        dated.retain(|install| {
+            let row = identity(&index(install));
+            gone.contains(&row) || !rewrote.contains(&row) && !taken.contains(&row)
+        });
     }
     let mut seen = BTreeSet::new();
     entered.retain(|fact| seen.insert(identity(fact)));
@@ -1078,7 +1106,7 @@ async fn received(
 }
 
 /// The installs that left the trees `differences` compare one tree with, the
-/// newest where several held a rule. A rule one of them holds as that tree
+/// oldest where several held a rule. A rule one of them holds as that tree
 /// does is left out: it was installed when the tree says.
 fn installs(differences: &[Difference]) -> Vec<Dated> {
     let mut dated = Vec::new();
@@ -1101,19 +1129,20 @@ fn installs(differences: &[Difference]) -> Vec<Dated> {
                 .iter()
                 .any(|difference| !entered(difference) && !left(difference));
         if !stands {
-            newest(&mut dated, install.clone());
+            oldest(&mut dated, install.clone());
         }
     }
     dated
 }
 
-/// `install` among `dated`, one an index row: the newest.
-fn newest(dated: &mut Vec<Dated>, install: Dated) {
+/// `install` among `dated`, one an index row: the oldest, as a rule held
+/// already and written again is no newer for it.
+fn oldest(dated: &mut Vec<Dated>, install: Dated) {
     match dated
         .iter_mut()
         .find(|(rule, key, _)| (rule, key) == (&install.0, &install.1))
     {
-        Some(held) => held.2 = held.2.clone().max(install.2),
+        Some(held) => held.2 = held.2.clone().min(install.2),
         None => dated.push(install),
     }
 }
@@ -1229,10 +1258,10 @@ async fn difference(
             let (rule, key) = (fact.of.clone(), key.clone());
             match arriving {
                 true => entered.push((rule, key)),
-                false => left.push((rule, key, {
+                false => {
                     let versions: Vec<_> = datum.versions().copied().collect();
-                    Standing::new(standing(&versions))
-                })),
+                    left.push((rule, key, Standing::new(first_standing(&versions))));
+                }
             }
         }
         rows.push(if arriving {

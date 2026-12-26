@@ -179,6 +179,10 @@ mod equality_number_tests;
 #[cfg(test)]
 mod range_order_tests;
 
+/// Two reads of one variable of different number types, pinned as tests.
+#[cfg(test)]
+mod read_apart_tests;
+
 /// A read of a deduced relation whose value is bound to a number
 /// constant, pinned as tests.
 #[cfg(test)]

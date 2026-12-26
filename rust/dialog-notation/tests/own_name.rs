@@ -194,3 +194,39 @@ async fn it_saves_what_ran_before() -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// A concept that reads the member it concludes makes no value deeper: it is
+/// saved and answers what the relation of its name holds, whatever the type
+/// that is claimed for it, and no rule is set aside.
+#[dialog_common::test]
+async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
+    let concept = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
+    for (kind, value) in [
+        ("any", "3"),
+        ("any", "{:left 3}"),
+        ("{:left integer}", "{:left 3}"),
+        ("{:left any}", "{:left 3}"),
+    ] {
+        for together in [false, true] {
+            let claim = format!("(claim (:k/n {kind}) :app.k/n)");
+            let mut notebook = Notebook::open().await?;
+            // The fact is written before the name is a concept's, which
+            // nothing writes.
+            notebook.submit(&claim).await?;
+            let fact = format!("(assert (t:1 :k/n {value}))");
+            notebook.submit(&fact).await?;
+            let saved = match together {
+                true => format!("{claim}\n{concept}"),
+                false => concept.to_string(),
+            };
+            notebook.submit(&saved).await?;
+            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
+            assert_eq!(rows, [format!("(t:1 :k/n {value})")], "{claim} {together}");
+            let errors = "(claim (:rule/error* text) :dialog.rule/error)";
+            notebook.submit(errors).await?;
+            let (errors, _) = notebook.submit("(select (?r :rule/error* ?e))").await?;
+            assert!(errors.is_empty(), "{claim} {together}: {errors:?}");
+        }
+    }
+    Ok(())
+}

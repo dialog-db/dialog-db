@@ -401,6 +401,13 @@
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
+            # The library tests of dialog-repository are the largest
+            # compile of the workspace (12 GB) and the longest. Left to
+            # cargo it starts late and meets the next two, the notation
+            # suite and dialog-query's tests, which together want more
+            # memory than a runner has (#1488). So the library tests come
+            # first, without dialog-query's: those wait for the rest.
+            first = "--release --features integration-tests --lib --workspace --exclude dialog-query";
           };
 
           tests-web-debug = buildTestArchive {

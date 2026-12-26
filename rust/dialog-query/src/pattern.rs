@@ -29,6 +29,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -438,14 +439,36 @@ impl Pattern {
         }
     }
 
-    /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// Whether this pattern, a member of a map, is a variable or a blank of
+    /// a kind that may be absent: a member the map may not hold. A rule that
+    /// uses the variable once holds a blank in its place.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
+        }
+    }
+
+    /// Collect into `found` the variable of every optional member of a
+    /// map in this pattern, at any depth.
+    pub(crate) fn optional_members(&self, found: &mut HashSet<String>) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part.optional_member().and_then(Term::name) {
+                        Some(name) => {
+                            found.insert(name.to_string());
+                        }
+                        None => part.optional_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in &list.items {
+                    part.optional_members(found);
+                }
+            }
         }
     }
 

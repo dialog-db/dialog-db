@@ -659,7 +659,7 @@ const GRAPHS: usize = 2;
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit installing it, as of a branch head. Keyed by the
+    /// of the commit it is installed since, as of a branch head. Keyed by the
     /// attribute's `on:` entity and tagged with the head it was scanned
     /// at, so a head advance (commit/pull) re-scans it.
     derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
