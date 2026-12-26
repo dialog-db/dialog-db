@@ -11,8 +11,7 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
 use dialog_notation::syntax_rules::{
-    Approvals, Eval, Rules, StoredRules, check, check_forms, check_trees, expand_stored, stored,
-    told,
+    Approvals, Rules, StoredRules, check, check_forms, check_trees, expand_stored, stored, told,
 };
 use dialog_notation::{
     Analyzer, Applied, ApplyError, Checked, Declaration, Diagnostic, Did, Error, Segment, Step,
@@ -1081,8 +1080,6 @@ async fn it_tests_the_kind_of_a_part_by_a_stored_rule() -> Result<()> {
 /// named parts so, one that gathers
 /// what others conclude in the premise that reads it, and one that names a
 /// part by the word of a type, each written in one text and used from another.
-/// The engine alone has no pattern for a key that is a variable (gap 9 of
-/// `design/macros/engine-gaps.md`), and refuses the text that defines them.
 #[dialog_common::test]
 async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() -> Result<()> {
     let origin = Origin::new().await?;
@@ -1109,23 +1106,13 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
           :when   #{(?f :syntax/form `(app/say {:text ?text :to ?who}))}
           :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})",
     ];
-    let defined = run(
+    run(
         &mut author,
         &origin.branch,
         &defines.join("\n"),
         &origin.writer,
     )
-    .await;
-    if Eval::chosen() == Eval::Engine {
-        let Some(ApplyError::Refused(why)) = defined.err().and_then(|why| why.downcast().ok())
-        else {
-            anyhow::bail!("the text is not refused");
-        };
-        let why = why.message;
-        assert!(why.contains("not yet supported on the engine"), "{why}");
-        return Ok(());
-    }
-    defined?;
+    .await?;
 
     let (reader, branch) = origin.replica().await?;
     let mut user = Analyzer::new()?;
@@ -1144,10 +1131,7 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
         checked.diagnostics()
     );
     for (the, values) in [
-        (
-            "demo.app/name",
-            vec!["person:1 String(\"A\")", "person:3 String(\"C\")"],
-        ),
+        ("demo.app/name", vec!["person:1 String(\"A\")"]),
         (
             "demo.app/greeting",
             vec!["person:1 String(\"hey\")", "person:2 String(\"hi\")"],

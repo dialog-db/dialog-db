@@ -939,3 +939,60 @@ fn text(value: &Value) -> Option<String> {
         || matches!(read(&written).as_deref(), Ok([form]) if data(form).as_ref() == Ok(value));
     same.then_some(written)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// A rule as a peer may store it: not asked whether the driver reads it.
+    fn peers(text: &str) -> Result<SyntaxRule, Error> {
+        let read = lower::read(&one(text)?, &phase::Words::new())?;
+        defined(&read.core, &attributes(&[]))
+    }
+
+    /// Each thing a rule may say that the engine does not take yet, one of
+    /// `design/macros/engine-gaps.md`: refused where a rule that says it is
+    /// written, and one a peer stored is left out by itself, with why, where
+    /// the other rules are read.
+    #[dialog_common::test]
+    fn it_leaves_out_a_peers_rule_that_the_engine_cannot_say() -> Result<(), Error> {
+        let good = "(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
+                             :assert #{(?f :syntax/expansion* `(app/met ?who))}})";
+        for (when, assert) in [
+            ("(app/two (in {:a (option [?a ?b])}))", "(app/out)"),
+            (
+                "(app/any 1 {?key ?value ... ?rest})",
+                "(app/out ?key ?value {... ?rest})",
+            ),
+            ("(app/quoted '?x)", "(app/out ?x)"),
+            (
+                "(app/set #{... (in #{... ?a}) ... ?rest})",
+                "(app/out #{... ?rest})",
+            ),
+        ] {
+            let text = format!(
+                "(deduce {{:when #{{(?f :syntax/form `{when})}}
+                          :assert #{{(?f :syntax/expansion* `{assert})}}}})"
+            );
+            let refused = stored(&one(&text)?, &[]).map(|_| ());
+            assert!(
+                matches!(&refused, Err(Error::Refused(why)) if why.contains("not yet supported on the engine")),
+                "{when}: {refused:?}"
+            );
+            let (good, odd) = (peers(good)?, peers(&text)?);
+            let mut alone = BTreeMap::new();
+            let (rules, beside) = together(vec![&good, &odd], &mut alone)?;
+            assert!(beside.is_empty(), "{when}: {beside:?}");
+            assert!(
+                matches!(alone.get(odd.entity()), Some(Some(why)) if why.contains("not yet supported on the engine")),
+                "{when}: {alone:?}"
+            );
+            assert_eq!(alone.get(good.entity()), Some(&None), "{when}");
+            assert_eq!(rules.told(), [good.entity().clone()], "{when}");
+        }
+        Ok(())
+    }
+}

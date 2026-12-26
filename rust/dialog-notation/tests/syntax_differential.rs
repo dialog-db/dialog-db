@@ -530,6 +530,121 @@ const OWN: &[(&str, &str, &[&str])] = &[
         &["(app/pairs #{1 2})"],
     ),
     (
+        "set/gathered-among-members",
+        "(claim (:t/member* any) :app.t/member)
+         (deduce (?f :t/member* ?m)
+           (?f :syntax/form `(app/set #{... ?members}))
+           (?members collection/member ?m))
+         (deduce (?f :syntax/expansion* `(app/both #{:more ... ?all} [:first ... ?all]))
+           (?f :syntax/form `(app/set ?any))
+           (?f :t/member* (distinct ?all)))",
+        &["(app/set #{1 (two) 3})", "(app/set #{})"],
+    ),
+    // Keys a form may leave out, more than a rule for each choice of them
+    // could be made for: one written back under a key, one whose members a
+    // template spreads, and one of a form inside.
+    (
+        "keys/many-left-out",
+        "(deduce (?f :syntax/expansion* `(assert (?p {:app/name ?name :app/a (option ?a)
+             :app/b (option ?b) :app/c (option ?c) :app/d (option ?d) :app/e (option ?e)})))
+           (?f :syntax/form `(app/person ?p {:name ?name :a (option ?a) :b (option ?b)
+             :c (option ?c) :d (option ?d) :e (option ?e)})))",
+        &[
+            "(app/person p:1 {:name \"x\" :a 1 :b 2 :c 3 :d 4 :e 5})",
+            "(app/person p:1 {:name \"x\" :b 2 :e (f 5)})",
+            "(app/person p:1 {:name \"x\"})",
+            "(app/person p:1 {:a 1})",
+        ],
+    ),
+    (
+        "keys/many-sets-left-out",
+        "(deduce (?f :syntax/expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] #{... (is ?d)}))
+           (?f :syntax/form `(app/sets {:a (option #{... ?a}) :b (option #{... ?b})
+             :c (option #{... ?c}) :d (option #{... ?d})})))",
+        &[
+            "(app/sets {:a #{1 2} :c #{3} :d #{4 5}})",
+            "(app/sets {:b #{1}})",
+        ],
+    ),
+    (
+        "keys/left-out-of-a-form-inside",
+        "(deduce (?f :syntax/expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+           (?f :syntax/form `(app/add (person ?p {:name ?name :nick (option ?nick)}))))",
+        &[
+            "(app/add (person p:1 {:name \"x\" :nick \"y\"}))",
+            "(app/add (person p:1 {:name \"x\"}))",
+        ],
+    ),
+    (
+        "keys/sets-left-out-of-a-map",
+        "(deduce (?f :syntax/expansion* `(app/all #{(p) ... ?a} [... ?b] [... ?c] {:z 1 ... ?rest}))
+           (?f :syntax/form `(app/sets 1 {:a (option #{... ?a}) :b (option #{... ?b})
+             :c (option [... ?c]) :d _ ... ?rest})))",
+        &[
+            "(app/sets 1 {:a #{1 2} :c [3] :d 4 :e 5})",
+            "(app/sets 1 {:b #{1} :d 4})",
+            "(app/sets 1 {:b #{1}})",
+            "(app/sets 1 {:b 1 :d 4})",
+        ],
+    ),
+    // The keyword pairs of a form one at a time, and the entry of a map
+    // whatever its key.
+    (
+        "pairs/apart",
+        "(deduce (?f :syntax/expansion* `(app/do {:effect #{... (assert (?who ?key ?value))}
+             :keys [... ?key]}))
+           (?f :syntax/form `(app/put ?who ... {?key ?value})))
+         (deduce (?f :syntax/expansion* `(app/do {:with [... ?value] ... {?key ?value}}))
+           (?f :syntax/form `(app/both ... {?key ?value} ... ?last)))",
+        &[
+            "(app/put person:1 :app/name \"A\" :app/age 3)",
+            "(app/put person:1)",
+            "(app/put person:1 2 :app/age 3)",
+            "(app/both :b 1 :a (f 2) 3)",
+        ],
+    ),
+    (
+        "map/any-key",
+        "(deduce (?f :syntax/expansion* `(assert (?who ?key ?value)))
+           (?f :syntax/form `(app/each ?who {?key ?value})))",
+        &[
+            "(app/each person:1 {:app/name \"C\"})",
+            "(app/each person:1 {:app/name \"C\" :b 1})",
+            "(app/each person:1 {})",
+            "(app/each person:1 #{1})",
+        ],
+    ),
+    (
+        "map/any-key-beside-one",
+        "(deduce (?f :syntax/expansion* `(app/is ?key ?value ?a))
+           (?f :syntax/form `(app/beside 1 {:a ?a ?key ?value})))",
+        &[
+            "(app/beside 1 {:a 1 :b 2})",
+            "(app/beside 1 {:a 1})",
+            "(app/beside 1 {:a 1 :b 2 :c 3})",
+        ],
+    ),
+    (
+        "map/each-key-as-a-fact",
+        "(claim (:t/key* any) :app.t/key)
+         (deduce (?f :t/key* [?key ?value]) (?f :syntax/form `(app/every 1 {?key ?value ... _})))
+         (deduce (?f :syntax/expansion* `(app/list ... ?all))
+           (?f :syntax/form `(app/every ... _)) (?f :t/key* (distinct ?all)))",
+        &["(app/every 1 {:a 1 :b 2})", "(app/every 1 {:a 1})"],
+    ),
+    (
+        "keys/left-out-and-asked-for",
+        "(deduce (?f :syntax/expansion* `(app/is ?a))
+           (?f :syntax/form `(app/ask {:a (option ?a) :b (option ?b)})) (keyword ?a))
+         (deduce (?f :syntax/expansion* `(app/none (is {:b (option ?b)})))
+           (?f :syntax/form `(app/ask {:b (option ?b)})))",
+        &[
+            "(app/ask {:a :k})",
+            "(app/ask {:b 1})",
+            "(app/ask {:a :k :b 1})",
+        ],
+    ),
+    (
         "members/expansion-of-each",
         "(deduce (?f :syntax/expansion* `(app/one ?m))
            (?f :syntax/form `(app/any #{... ?members}))
@@ -547,6 +662,41 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(deduce (?f :syntax/expansion* `(app/twice ?x))
            (?f :syntax/form `(app/same ?x ?x)))",
         &["(app/same #{1 2} #{2 1})", "(app/same #{1 2} #{1 3})"],
+    ),
+    (
+        "same/maps",
+        "(deduce (?f :syntax/expansion* `(app/twice ?x))
+           (?f :syntax/form `(app/same ?x ?x)))",
+        &[
+            "(app/same {:a 1 :b 2} {:b 2 :a 1})",
+            "(app/same {:a 1 :b 2} {:b 1 :a 2})",
+            "(app/same [1 {:a #{1 2}}] [1.0 {:a #{2.0 1}}])",
+        ],
+    ),
+    // A number in a pattern is that number however either is written.
+    (
+        "same/numbers",
+        "(deduce (?f :syntax/expansion* `(app/one ?x))
+           (?f :syntax/form `(app/n 1 ?x)))
+         (deduce (?f :syntax/expansion* `(app/one-too ?x))
+           (?f :syntax/form `(app/m 1.0 ?x)))
+         (deduce (?f :syntax/expansion* `(app/inside ?x))
+           (?f :syntax/form `(app/in [1.0 ?x] #{2.0 3})))
+         (deduce (?f :syntax/expansion* `(app/twice ?x))
+           (?f :syntax/form `(app/same ?x ?x)))",
+        &[
+            "(app/n 1 :a)",
+            "(app/n 1.0 :a)",
+            "(app/n 1.5 :a)",
+            "(app/m 1 :a)",
+            "(app/m 1.0 :a)",
+            "(app/m -1 :a)",
+            "(app/in [1 :a] #{3.0 2})",
+            "(app/in [1.0 :a] #{2 4})",
+            "(app/same 1 1.0)",
+            "(app/same 1 1.5)",
+            "(app/same 1 \"1\")",
+        ],
     ),
     (
         "template/repeated-part",
@@ -700,36 +850,18 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// A key a form may leave out: more than three of them in one rule,
-/// what took its members read by a premise, or one of a form inside the
-/// form read. Nothing says "this field, or nothing where the record has
-/// none".
-const KEY_LEFT_OUT: &str = "6. a key a form may leave out";
+/// What took the members of a set read as one value by a premise that is
+/// not about its members: the engine holds it as the list of them.
+const READ_AS_ONE: &str = "6. what took the members of a set, read as one value";
 
-/// The set a premise gathers, written as the parts of a call or a
-/// list: nothing gives the members of a set as a list.
-const GATHERED_AS_PARTS: &str = "7. a gathered set written as parts in order";
-
-/// The keys, or the values, of the keyword pairs of a form written
-/// apart from each other: `... {?key ?value}` among the parts of the
-/// form a rule reads is read from the form kept with its pairs as named
-/// parts, where the two variables hold the pairs together as a record,
-/// and a template that writes `[... ?key]` wants the keys alone, in the
-/// order written. The same inside a form inside the one read, which is
-/// not kept with its pairs read out.
-const KEYWORD_PAIRS: &str = "4. the keys or the values of keyword pairs, apart";
-
-/// A key of a map that is a variable.
-const MAP_KEY_VARIABLE: &str = "9. a map key that is a variable";
+/// A variable for the key of a map beside other entries, `{:a ?a ?key ?value}`
+/// and `{?key ?value ... _}`: the notation's matcher takes it in a map of
+/// that entry alone, and the engine reads it.
+const ANY_KEY: &str = "9. a map key that is a variable, beside other entries";
 
 /// A quote inside a pattern, which the matcher reads as the form it
 /// quotes.
 const QUOTE_IN_PATTERN: &str = "10. a quote inside a pattern";
-
-/// A variable named twice is the same value both times on the engine,
-/// so two sets written in different orders are the same; the matcher
-/// compares the trees as written, and they are not.
-const SAME_BY_VALUE: &str = "11. a repeated variable compares by value";
 
 /// A form's keyword pairs are read out once where the form is kept,
 /// from its first keyword on, and the notation's matcher reads them
@@ -764,11 +896,11 @@ const GAPS: &[(&str, &str)] = &[
     ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
-    ("own/same/sets/0", SAME_BY_VALUE),
+    ("own/map/any-key-beside-one/0", ANY_KEY),
+    ("own/map/each-key-as-a-fact/0", ANY_KEY),
+    ("own/map/each-key-as-a-fact/1", ANY_KEY),
     ("own/parted/map-of-both", PART_HOLDS_A_MAP),
     ("own/accepted/run-inside-a-run", ONE_WAY_ACCEPTS),
-    ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
-    ("own/members/each-pair", GATHERED_AS_PARTS),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
         WORDING,
@@ -801,11 +933,7 @@ const GAPS: &[(&str, &str)] = &[
         "what_a_rule_may_not_mean_is_refused_by_name#9/rules",
         WORDING,
     ),
-    ("what_the_engine_could_not_say_is_said#1", KEYWORD_PAIRS),
-    ("what_the_engine_could_not_say_is_said#12", KEY_LEFT_OUT),
-    ("what_the_engine_could_not_say_is_said#6", MAP_KEY_VARIABLE),
-    ("what_the_engine_could_not_say_is_said#7", KEY_LEFT_OUT),
-    ("what_the_engine_could_not_say_is_said#8", KEY_LEFT_OUT),
+    ("what_the_engine_could_not_say_is_said#12", READ_AS_ONE),
     ("what_the_engine_could_not_say_is_said#9", QUOTE_IN_PATTERN),
 ];
 

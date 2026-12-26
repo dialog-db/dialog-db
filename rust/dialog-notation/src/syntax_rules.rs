@@ -157,23 +157,25 @@ mod stored;
 /// How the rules about syntax of a text are evaluated.
 ///
 /// What a rule about syntax means is what the engine gives for the rule
-/// its author wrote ([`Eval::Engine`]). Matching a form before the
-/// engine is asked ([`Eval::Inverted`]) is a way to get the same answer
-/// sooner, and gives nothing the engine alone does not: where the two
-/// differ, the difference is listed in `design/macros/engine-gaps.md`
-/// and held by `tests/syntax_differential.rs`.
+/// its author wrote ([`Eval::Engine`]), and that is how one is evaluated.
+/// Matching a form before the engine is asked ([`Eval::Inverted`]) is to
+/// be a way to get the same answer sooner. It does not give the same
+/// answer yet: where the two differ is listed in
+/// `design/macros/engine-gaps.md` and held by
+/// `tests/syntax_differential.rs`. Until that list is empty it is chosen
+/// by nothing but a test or [`Eval::VARIABLE`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Eval {
     /// Each form is matched against each pattern of its word by the
     /// notation's matcher before the engine is asked, what the rules
     /// read of it is kept as facts, and the driver fills the templates
     /// of the notation's own relations ([`lower`]).
-    #[default]
     Inverted,
     /// The engine evaluates the rule whole: a form is kept as the value
     /// it is, the pattern is the engine's own patterns over that value,
     /// and the engine builds what a template concludes
     /// ([`lower::whole`]).
+    #[default]
     Engine,
 }
 
@@ -183,12 +185,12 @@ impl Eval {
     pub const VARIABLE: &'static str = "SYNTAX_EVAL";
 
     /// The way the environment chooses ([`Eval::VARIABLE`]), read once;
-    /// [`Eval::Inverted`] where it says nothing or names no way.
+    /// [`Eval::Engine`] where it says nothing or names no way.
     pub fn chosen() -> Eval {
         static CHOSEN: std::sync::OnceLock<Eval> = std::sync::OnceLock::new();
         *CHOSEN.get_or_init(|| match std::env::var(Eval::VARIABLE).as_deref() {
-            Ok("engine") => Eval::Engine,
-            _ => Eval::Inverted,
+            Ok("inverted") => Eval::Inverted,
+            _ => Eval::default(),
         })
     }
 }

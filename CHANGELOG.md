@@ -37,13 +37,26 @@ What this changes for you:
   Such a name was refused as one of Dialog's rules.
 - A rule about syntax with `:on` is refused, `Error::Untriggerable`, and one
   with a key nothing reads, `Error::Unread`. The engine's side ignored both.
-- Refusals of `concept`, `effect` and `deduce` read as they did.
+- Refusals of `concept`, `effect` and `deduce` read as they did, but for a few that changed their words or place: a key said twice now quotes the form its author wrote.
 - A refusal of what a rule about syntax made of a form is said at the part of
   the form its author wrote, where that part can be told. It was said at the
   whole form.
 - A template that names what only the notation writes, `:dialog.n/x`, refuses
   its rule where it is written. It was accepted, and each use refused.
 - An expansion written with no backtick is refused saying to write one.
+- The engine evaluates each rule as its author wrote it. A way that matches
+  each form before the engine is asked is still there, `Eval::Inverted`, and is
+  chosen by nothing but `SYNTAX_EVAL=inverted`: it does not give the same
+  answers yet. `design/macros/engine-gaps.md` lists where the two differ.
+- A variable written twice in a pattern, and a number written in one, compare by
+  value: `1.0` fits `1`, and `#{1 2}` fits `#{2 1}`.
+- A pattern takes the entry of a map whatever its key, `{?key ?value}`, beside
+  other entries too.
+- What a rule may not say yet is refused where the rule is written, "not yet
+  supported on the engine": a quote inside a pattern, a part of a set pattern
+  that itself holds a set, and `(option PATTERN)` of several variables under a
+  key of a form inside the form. A stored rule of a peer that says one is left
+  out and reported, and the others are read.
 - Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching
   written rules. `phase::Words` holds Dialog's words and the built-in macros,
   and `Words::with_macro` adds one, as `Analyzer::with_macro` still does.

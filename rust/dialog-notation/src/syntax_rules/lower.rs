@@ -544,6 +544,25 @@ impl Conclusion {
 /// reads the value back names it apart for the use it stands in.
 pub const FRESH: &str = "fresh";
 
+/// The type of the node a template builds where it writes `(option ?name)`
+/// of a variable that may hold nothing: under `value` what the variable
+/// holds, and no `value` where it holds nothing; or under `values` the list
+/// of it, or of nothing. It stands in what the engine gives alone: read back, it is the value, or the key it is under is
+/// left out.
+pub const LEFT_OUT: &str = "left-out";
+
+/// The type of the node a template builds where it spreads the set a
+/// premise gathered among the parts of a call, a list or a set: under
+/// `members` that set. Read back, it is each member in its place. It spreads
+/// the parts of a template written once for each part too, where one form
+/// stands in each: under [`BESIDE`] the list of those forms.
+pub const SPREAD: &str = "spread";
+
+/// The type of the node that stands for one form in each part a template
+/// writes: under `at` its place in the list of them beside the parts
+/// ([`SPREAD`]).
+pub const BESIDE: &str = "beside";
+
 /// The relation of an expansion written with no star. A form may have
 /// several expansions, which is what the star says, so a rule that says
 /// it has the one is refused where it is written ([`starless`]).
