@@ -1927,6 +1927,38 @@ Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
 
+### Breaking: an `=` holds where both of its values are missing
+
+[#1821](https://github.com/dialog-db/dialog-db/pull/1821), for [#1584](https://github.com/dialog-db/dialog-db/issues/1584) and [#1094](https://github.com/dialog-db/dialog-db/issues/1094).
+
+`(?v = ?w)` says what one name in both places says: both are the same value,
+or both are missing. A select, a concept and a short `deduce` answered so
+already. A `deduce` with `:when` did not.
+
+What this changes for you:
+
+- `(?p :a/n (option ?v)) (?p :a/m (option ?w)) (?v = ?w)` in a `deduce` with
+  `:when` also answers a subject that has neither. To have only those that hold
+  a value, read one of the two without `option`.
+- Two optional reads with no type in common, a natural and a boolean, may be
+  tied by `=`, and answer where both are missing. That was refused, or accepted
+  by some forms. A select of them begins with a plain read: one that begins with
+  an optional read or with the `=` is refused, as before.
+- `(unless (?v = ?w))` leaves out the subjects that have neither, as before.
+- A rule's head writes of such a variable what it writes of the one it is tied
+  to: `{:x ?w}` leaves the member out, `(count ?w)` counts none.
+
+Why: a rule contradicted itself. A subject with neither value passed neither
+`(?v = ?w)` nor `(unless (?v = ?w))`, and one body answered differently in a
+select and in a rule.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity changes, and there is
+  nothing to run. A stored rule that ties two values that may both be missing
+  derives more once this release opens the branch: the subjects where both are.
+  An older release beside it, on the same data, does not derive them.
+
 ### Breaking: a rule saved again keeps its place in the order of installs
 
 [#1715](https://github.com/dialog-db/dialog-db/pull/1715), for [#1372](https://github.com/dialog-db/dialog-db/issues/1372).
