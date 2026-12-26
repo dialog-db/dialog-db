@@ -238,7 +238,8 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
 /// gather names none.
 #[dialog_common::test]
 fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
-    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)";
+    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
+        (claim (:k/board entity) :app.k/board)";
     let refusal = |head: &str, premises: &str| -> Result<String> {
         let text = format!(
             "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
@@ -259,6 +260,11 @@ fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
             "{both}"
         );
     }
+    let row = refusal(
+        "[:ul ... #{[:li (count ?v)]}]",
+        "(?x :k/on _) (?t :k/board ?x) (?t :k/m* ?v)",
+    )?;
+    assert!(!row.contains("name/each"), "{row}");
     Ok(())
 }
 
