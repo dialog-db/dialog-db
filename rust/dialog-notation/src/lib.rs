@@ -469,6 +469,7 @@ impl Error {
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
@@ -835,8 +836,9 @@ impl Unlisted {
         match &self.claim {
             Some(claim) => format!(
                 "no claim says the type of the concept {} is read through: write one before it, \
-                 `{claim}`",
-                self.variable
+                 `{claim}`{}",
+                self.variable,
+                crate::phase::claim::used_by(claim)
             ),
             None => read_listed(&self.variable, &self.listing),
         }
@@ -1389,6 +1391,16 @@ pub enum Error {
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
+    /// A concept of a name no claim declares: the form, the name, and the
+    /// type its body gives the relation, for the claim to write. The claim
+    /// says where facts of the relation are kept; the concept only adds
+    /// what it concludes.
+    #[error(
+        "{0} concludes `:{1}`, a relation no claim declares: declare it, `{claim}`{used}",
+        claim = crate::phase::claim::to_declare(.1, .2),
+        used = crate::phase::claim::used_by(&crate::phase::claim::to_declare(.1, .2))
+    )]
+    ClaimlessConcept(String, String, String),
     /// A claim that would take the place of a claim of its name and value
     /// naming another attribute, declared by an earlier document or
     /// earlier in this one, or inferred by a concept: the claim as

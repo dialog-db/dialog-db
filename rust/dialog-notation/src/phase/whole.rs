@@ -167,7 +167,10 @@ impl Write<'_> {
             let claim = known
                 .filter(|_| misfit.is_none())
                 .and_then(|known| written_claim(concept, &known, read))
-                .map(|claim| format!("write a claim for the concept before it, `{claim}`"));
+                .map(|claim| {
+                    let used = super::claim::used_by(&claim);
+                    format!("write a claim for the concept before it, `{claim}`{used}")
+                });
             let ways: Vec<String> = way.into_iter().chain(claim).collect();
             if !ways.is_empty() {
                 why = format!("{why}; {}", ways.join(", or "));
