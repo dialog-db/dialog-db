@@ -264,12 +264,24 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         false => std::collections::BTreeMap::new(),
     };
     let negated: Vec<Member> = core.unless.iter().flatten().cloned().collect();
+    // Which premise of `unless` each of them is of: a use names that, and a
+    // fact of several relations is one.
+    let premise_of: Vec<usize> = core
+        .unless
+        .iter()
+        .enumerate()
+        .flat_map(|(at, fact)| fact.iter().map(move |_| at))
+        .collect();
     let mut resolved_negated = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
         ("unless", &negated, &mut resolved_negated),
     ] {
         for (at, member) in members.iter().enumerate() {
+            let at = match set {
+                "unless" => premise_of[at],
+                _ => at,
+            };
             let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
                 form,
                 ..member.clone()
@@ -4134,16 +4146,7 @@ pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<
 /// Whether `one` and `two` are one value, a number whatever type it is
 /// written in.
 fn same_value(one: &Value, two: &Value) -> bool {
-    let number = |value: &Value| match value {
-        Value::UnsignedInt(number) => Some(*number as f64),
-        Value::SignedInt(number) => Some(*number as f64),
-        Value::Float(number) => Some(*number),
-        _ => None,
-    };
-    match (number(one), number(two)) {
-        (Some(one), Some(two)) => one == two,
-        _ => one == two,
-    }
+    super::closure::one_number(one, two).unwrap_or(one == two)
 }
 
 /// The first positive `=` tying a variable, directly or through other

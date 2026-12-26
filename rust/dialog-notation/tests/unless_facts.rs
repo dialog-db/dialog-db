@@ -343,6 +343,25 @@ async fn it_refuses_two_values_of_a_relation_that_holds_one() -> Result<()> {
 }
 
 #[dialog_common::test]
+async fn it_tells_two_large_whole_numbers_apart() -> Result<()> {
+    // One float is nearest to both of the first two.
+    for unless in [
+        "(?x :m/n 9007199254740992 :m/n 9007199254740993)",
+        "(?x :m/n 9007199254740993 :m/n 9007199254740992)",
+    ] {
+        for (form, answer) in answered(unless).await? {
+            let error = answer.err().map(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&error, Some(Ok(Error::Refused(why)))
+                    if why.starts_with("9007199254740992 and 9007199254740993 are both read")),
+                "{form}: {unless}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
 async fn it_refuses_what_is_no_one_fact() -> Result<()> {
     for unless in [
         "(?x :m/a* 5 :m/c* (distinct #{3}))",

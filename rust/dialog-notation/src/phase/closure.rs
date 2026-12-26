@@ -467,7 +467,7 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
 /// Whether `a` and `b`, two numbers, are one number, whichever of
 /// natural, integer or float each was written as; `None` where either
 /// is no number.
-fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
+pub(crate) fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
     use dialog_corpus::Value;
     /// A number as the whole number it is, below zero or not, or as a
     /// float where it is no whole number.

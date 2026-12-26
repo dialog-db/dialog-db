@@ -726,6 +726,36 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     Ok(())
 }
 
+/// A use under `unless` names the premise it is of, counted as they are
+/// written: a fact of several relations is one.
+#[dialog_common::test]
+fn it_numbers_a_use_under_unless_by_its_premise() -> Result<()> {
+    const RULE: &str = r#"
+        (claim (:m/go text) :xyz.m/go)
+        (claim (:m/a* any) :xyz.m/a)
+        (claim (:m/c* any) :xyz.m/c)
+        (claim (:m/d* any) :xyz.m/d)
+        (claim (:out/r* any) :xyz.out/r)
+        (deduce (?x :out/r* ?g)
+          (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)) (unless (?x :m/d* 1)))"#;
+    let core = phase::expand(&form(RULE, "deduce")?)
+        .map_err(|(_, e)| e)?
+        .expect("a core form");
+    let resolved = phase::resolve(&core, &relations(RULE)?).map_err(|(_, e)| e)?;
+    let mut under: Vec<_> = resolved
+        .uses
+        .iter()
+        .filter(|used| used.produced.0 == "unless")
+        .map(|used| (used.name.to_string(), used.produced.1))
+        .collect();
+    under.sort();
+    assert_eq!(
+        under,
+        [(":m/a*", 0), (":m/c*", 0), (":m/d*", 1)].map(|(name, at)| (name.to_string(), at))
+    );
+    Ok(())
+}
+
 /// Resolving the toggle gives the primitive `induce` (listing R1, with
 /// the record of the command and of `item` each one value), and a use
 /// for each short name, with the part it produced (listing U).
