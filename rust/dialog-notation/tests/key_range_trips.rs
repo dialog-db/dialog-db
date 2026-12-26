@@ -15,6 +15,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
+use dialog_notation::syntax_rules::StoredRules;
 use dialog_notation::{Analyzer, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
@@ -26,10 +27,6 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
-use tokio::sync::Mutex;
-
-/// Held by each test while it counts: the counts are the process's.
-static REMOTE: Mutex<()> = Mutex::const_new(());
 
 /// The entries of each log, over every layer.
 const ENTRIES: usize = 6_000;
@@ -80,12 +77,12 @@ const WINDOWS: [(&str, &[&str]); 9] = [
         &[
             "(?p :p/log ?c)",
             "(?p :p/at ?n)",
-            "({:of ?n :with 1000000} math/sum ?i)",
-            "({:of ?n :with 1000050} math/sum ?j)",
-            "({:value ?i} text/from ?s)",
-            "({:value ?j} text/from ?t)",
-            "({:first \"n\" :second ?s} text/concatenate ?a)",
-            "({:first \"n\" :second ?t} text/concatenate ?b)",
+            "({:of ?n :with 1000000} math-sum ?i)",
+            "({:of ?n :with 1000050} math-sum ?j)",
+            "({:value ?i} text-from ?s)",
+            "({:value ?j} text-from ?t)",
+            "({:first \"n\" :second ?s} text-concatenate ?a)",
+            "({:first \"n\" :second ?t} text-concatenate ?b)",
             ENTRY,
             "(?k >= ?a)",
             "(?k < ?b)",
@@ -130,9 +127,17 @@ fn layer(at: usize) -> Result<Entity> {
 }
 
 /// The rule of the window `at`, its premises as listed or from the last.
+/// Each layer holds a part of a window, so each read is of every layer.
 fn rule(at: usize, reversed: bool) -> String {
     let (name, premises) = WINDOWS[at];
-    let mut premises = premises.to_vec();
+    let reads = [" :l/", " :p/", " :q/", " :m/"];
+    let mut premises: Vec<String> = premises
+        .iter()
+        .map(|premise| match premise.strip_suffix(')') {
+            Some(read) if reads.iter().any(|of| read.contains(of)) => format!("{read} :in _)"),
+            _ => premise.to_string(),
+        })
+        .collect();
     if reversed {
         premises.reverse();
     }
@@ -231,7 +236,7 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
                       :p/from \"n1003000\" :p/to \"n1003050\"))\n"
         ));
     }
-    let checked = check(&author, &document);
+    let checked = check(&author, &upstream, &document, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
@@ -341,16 +346,22 @@ async fn cost(
     ensure!(stack.layers().len() >= layers, "{:?}", stack.layers());
 
     let mut analyzer = Analyzer::new()?;
-    let told = check(&analyzer, &(CLAIMS.to_string() + &rules()));
+    // The document writes no rule about syntax, and a look for one would read
+    // blocks the select is to be counted for.
+    let document = CLAIMS.to_string() + &rules();
+    let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];
     let checked = check(
         &analyzer,
+        StoredRules::None,
         &format!(
             "(select (?m :q/{name}{}* ?v :in _))",
             if reversed { "-reversed" } else { "" }
         ),
-    );
+        &session,
+    )
+    .await?;
     assert_eq!(checked.refusals().next(), None);
     let mut costs = Vec::new();
     for _ in 0..2 {
@@ -465,7 +476,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
 /// Where they fail too, a read costs more.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
-    let _counted = REMOTE.lock().await;
+    let _counted = simulation::counting().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
         let (few, many) = (
@@ -497,7 +508,7 @@ async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
 /// Reads every window of each of [`CONTENTS`] once, of the site with the
 /// pages of `:q/log`, and holds the sums to [`together`].
 async fn reads_any_content(layers: usize) -> Result<()> {
-    let _counted = REMOTE.lock().await;
+    let _counted = simulation::counting().await;
     let mut over = Vec::new();
     let mut sums = [(0, 0); WINDOWS.len()];
     for content in CONTENTS {

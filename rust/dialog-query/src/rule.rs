@@ -16,7 +16,6 @@
 //! reporting is uniform across both kinds.
 
 use crate::Constraint;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -42,6 +41,8 @@ use std::sync::Arc;
 pub mod analyzer;
 pub mod body;
 pub mod canonical;
+/// What a rule may do with what a set's part collected.
+pub mod collected;
 /// Deductive rule definitions for deriving new facts.
 pub mod deductive;
 /// Inductive rule definitions (a.k.a. effects).
@@ -439,20 +440,6 @@ pub(crate) fn compile_concept<T: Compile>(
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
 }
 
-/// [`compile_concept`] for a rule rewritten within a layer
-/// ([`DeductiveRule::within_layer`](deductive::DeductiveRule::within_layer)):
-/// its head, the writes of the rule it was rewritten from where it has
-/// them, is kept, so a head split from it concludes what the source's
-/// did. It takes its canonical spelling on first ask, and runs as it was
-/// written.
-pub(crate) fn compile_within<T: Compile>(
-    conclusion: ConceptDescriptor,
-    premises: Vec<Premise>,
-    head: Option<(Writes, bool)>,
-) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
-}
-
 #[cfg(test)]
 use std::cell::Cell;
 
@@ -528,10 +515,6 @@ fn compile_rule_as<T: Compile>(
     spelling: Spelling,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
-    let premises = match T::KIND {
-        RuleKind::Inductive => unlayered(premises),
-        RuleKind::Deductive => premises,
-    };
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
     // A rule the engine writes for itself (no `head`) is a concept's head,
     // whose writes are its fields'; they are spelled out only where its
@@ -651,6 +634,13 @@ fn compile_rule_as<T: Compile>(
             ),
         });
     }
+    // What a set's part collected has an order no set has, and is read
+    // nowhere but under a run of a set in the head. Asked of every rule
+    // its writer compiles, one a peer stored among them, and of none the
+    // engine rebuilds of one, whose patterns may be lowered.
+    if spelling == Spelling::Stored {
+        collected::check(&premises, writes.as_ref(), &reduce)?;
+    }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
     // A write's lowering names what it adds apart from a premise's: a
@@ -700,7 +690,17 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
+            .and_then(|analysis| {
+                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
+                let negated = authored.then(|| {
+                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
+                });
+                match negated.flatten() {
+                    Some(error) => Err(error),
+                    None => Ok(analysis),
+                }
+            }) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
@@ -910,11 +910,10 @@ fn compile_rule_as<T: Compile>(
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
             reduce: authored_reduce.clone(),
-            ..canonical::canonicalize_writes(T::KIND, writes, spelled)?
+            ..canonical::canonicalize_writes(writes, spelled)?
         },
-        Some(writes) => canonical::canonicalize_writes(T::KIND, writes, spelled)?,
+        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
-            T::KIND,
             &Writes::of_concept(&conclusion, Polarity::Assert),
             spelled,
         )?,

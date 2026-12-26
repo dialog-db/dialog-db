@@ -7,8 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -34,7 +35,7 @@ const FACTS: &str = r#"
 const MADE: [(&str, &[&str]); 3] = [
     ("count", &["(?c :c/s* (count %))"]),
     ("greatest", &["(?c :c/m* (max %))"]),
-    ("length", &["(?c :c/x ?w)", "(?w text/length %)"]),
+    ("length", &["(?c :c/x ?w)", "(?w text-length %)"]),
 ];
 
 /// The relation of each number type a stored number is read through.
@@ -378,7 +379,7 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     let claims = check(&analyzer, &format!("{FACTS} {CLAIMED}"));
     analyzer.applied(&claims);
     for beside in ["(?c :c/z ?n)", ""] {
-        let new = format!("(deduce (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text/length ?n))");
+        let new = format!("(deduce (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text-length ?n))");
         let refused = check(&analyzer, &new);
         let refused = refused
             .refusals()
@@ -416,7 +417,7 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         .collect();
                     premises.push(format!("(?c :c/{read} {value})"));
                     if divides {
-                        premises.push("({:of 6 :by ?n} math/quotient ?q)".to_string());
+                        premises.push("({:of 6 :by ?n} math-quotient ?q)".to_string());
                     }
                     let refused = if made != "count" && optional && matches!(read, "i" | "f") {
                         Some("may be missing")

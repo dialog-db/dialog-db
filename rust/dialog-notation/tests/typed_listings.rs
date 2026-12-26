@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -621,7 +622,9 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
                 1,
             ),
             (
-                format!("(?t :c/text* _) (?t :c/r* {{:n ([:{case} :huge] ?v)}})"),
+                format!(
+                    "(?t :c/text* _) (?t :c/r* {{:n (option ([:{case} :huge] ?v))}}) (entity ?v)"
+                ),
                 1,
             ),
             (

@@ -30,7 +30,7 @@ use std::str::FromStr;
 
 use std::cmp::Ordering;
 
-use dialog_corpus::{Composite, CompositeError, Entity, Relation, Value};
+use dialog_corpus::{Composite, CompositeError, Relation, Value};
 
 use crate::Error;
 
@@ -72,7 +72,7 @@ pub fn spelled(value: &Value) -> Option<String> {
 
 /// The entity a URI is.
 pub fn entity(uri: &str) -> Result<Value, Error> {
-    Entity::from_str(uri)
+    dialog_corpus::Entity::from_str(uri)
         .map(Value::Entity)
         .map_err(|error| refused("not an entity", error))
 }
@@ -82,6 +82,15 @@ pub fn entity(uri: &str) -> Result<Value, Error> {
 /// depth.
 pub fn tuple(items: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
     Composite::tuple(items)
+        .map(Value::from)
+        .map_err(|error| Error::Refused(error.to_string()))
+}
+
+/// The set of `members`, each once, in the order a stored set keeps
+/// them. Refused only for what a composite cannot hold.
+#[cfg(feature = "repository")]
+pub fn set(members: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
+    Composite::set(members)
         .map(Value::from)
         .map_err(|error| Error::Refused(error.to_string()))
 }
