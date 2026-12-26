@@ -14,6 +14,73 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a range of the values of a one-valued relation waits for no more than it has to
+
+[#1831](https://github.com/dialog-db/dialog-db/pull/1831), for
+[#1694](https://github.com/dialog-db/dialog-db/issues/1694).
+
+A read of the values in a range, `(?p :v/size ?v) (?v < 100)`, finds its rows
+by their values and then looks up each row's cell for its winner. On a replica
+that holds none of the database each of those lookups can be another block, and
+they were asked for a few at a time: 3,000 of 6,000 rows took 12 round trips
+and 125 blocks where the whole relation takes 3 and 18. The same held for one
+value that many entities have, `(?p :v/state "open")`.
+
+What this changes for you:
+
+- Where something has to be fetched, the index over the range and the index
+  over the relation are read first, side by side. A range that covers a quarter
+  of the relation's blocks or more is then read as the relation is, its blocks
+  asked for together: those 3,000 rows take 3 round trips and 18 blocks. 10,000
+  entities of 20,000 that hold one text take 3 and 59, where they took 39 and
+  369.
+- A smaller range looks its cells up beside the relation's others and asks for
+  many at once. 300 rows of 20,000, scattered over the relation, take 6 round
+  trips and 58 blocks, where they took 8 and 212. Scattered rows can fetch up
+  to one and a quarter times the blocks of the relation.
+- A reader that stops at its first rows does not fetch the relation: past the
+  first eight blocks, the rest is asked for once it has taken a row. The first
+  of those 10,000 entities takes 2 round trips and 2 blocks.
+- A relation of eight blocks or fewer, over all layers, is read whole for any
+  range of it, so a range of one row in such a relation may fetch up to eight
+  blocks where it fetched three, in a round trip less. In several layers, where
+  a range touches a block of each, one row may read a larger relation whole: in
+  three layers of 2,000 facts, 21 blocks where it read 4.
+- Where a relation was read whole, a subscription to the range looks at each
+  change of the relation, and re-derives the entities that changed, in the range
+  or not.
+- Where the query goes on to read more of each entity it found, as
+  `(?p :v/name ?n)` beside the range, each cell is looked up beside what else
+  its entity has. Those are the blocks that are read next, so none is fetched
+  that was not before. 3,000 rows with three more fields take 11 round trips,
+  where they took 17.
+- A relation read by a value that an earlier part of the query bound,
+  `(?p :v/size ?v) (?v < 1200) (?q :v/other ?v)`, asks for the cells of many of
+  those values at once: 1,200 take 8 round trips, where they took 10.
+- The lookups a query holds rows for wait in a queue that kept 1,024 of them
+  and dropped the oldest, so a query of several relations lost the ones it
+  needed next, each then a round trip of its own. It now keeps 2,048 of each
+  relation and 8,192 of all. With short names that is about 5.5 MB for one
+  query while it runs, and with longer ones more.
+- In a join, the part that finds the rows looks further ahead once more rows
+  were taken from it than the parts after it hold. They said how many they
+  would hold at most, not how many they do, which could keep it at 16. A fifth
+  of 1,000 documents joined with their notes in three layers takes 5 round
+  trips, where it took 8.
+- The answers are the same. Their order may differ: a range read as the whole
+  relation gives its rows by entity, not by value. Neither order was promised.
+- Nothing is measured or asked for ahead where no remote is read from.
+- An environment of your own that queries are evaluated in (`dialog_query::Scope`)
+  provides `dialog_corpus::Measure` and `dialog_corpus::Fetches` too. One that
+  fetches nothing answers `Ok(None)` and `false`.
+
+Why: a comparison added to a query made it wait many times as long as the query
+without it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a number is retracted through its claim's type
 
 [#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).

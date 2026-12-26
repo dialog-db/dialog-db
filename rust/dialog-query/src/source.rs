@@ -231,6 +231,8 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        /// How often it was asked what a range holds or whether it is held.
+        measured: AtomicUsize,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
     }
@@ -262,6 +264,7 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                measured: AtomicUsize::new(0),
                 at_hand: true,
             }
         }
@@ -270,6 +273,12 @@ pub(crate) mod test {
         pub fn holding_nothing(mut self) -> Self {
             self.at_hand = false;
             self
+        }
+
+        /// How often evaluation asked this env what a range holds, or
+        /// whether it is held, since it was made.
+        pub fn measured(&self) -> usize {
+            self.measured.load(Ordering::SeqCst)
         }
 
         /// How many facts the selects made through this env have streamed
@@ -384,10 +393,29 @@ pub(crate) mod test {
             &self,
             input: Selector<Constrained>,
         ) -> Result<Option<u64>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.branch
                 .claims()
                 .select(input)
                 .estimate_perform(self.operator)
+                .await
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Measure> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: dialog_corpus::Measuring,
+        ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
+            if self.at_hand {
+                return Ok(None);
+            }
+            self.branch
+                .claims()
+                .select(input.selector)
+                .extent_perform(input.nodes, self.operator)
                 .await
         }
     }
@@ -397,7 +425,15 @@ pub(crate) mod test {
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> bool {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.at_hand
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Fetches> for TestEnv<'_> {
+        async fn execute(&self, _: ()) -> bool {
+            !self.at_hand
         }
     }
 

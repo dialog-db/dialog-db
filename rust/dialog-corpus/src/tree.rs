@@ -388,6 +388,27 @@ fn prefix_upper(prefix: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// The keys `selector` reads of `tree`, as the half-open range `[lower,
+/// upper)` an estimate takes: under the manifest the facts were written with,
+/// the same requirement a scan has. The selector's own range is inclusive, so
+/// the upper bound is its last key and one byte more, which sorts below any
+/// other key after it.
+async fn half_open<S>(
+    tree: &Corpus,
+    store: &S,
+    selector: Selector<Constrained>,
+) -> Result<(Vec<u8>, Vec<u8>), DialogCorpusError>
+where
+    S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
+{
+    let manifest = tree.manifest(store).await?;
+    let selector = selector.for_manifest(&manifest);
+    let range = selector_range(&selector, &manifest);
+    let mut upper = range.end().as_ref().to_vec();
+    upper.push(0);
+    Ok((range.start().as_ref().to_vec(), upper))
+}
+
 /// The lower range edge for a value bound: its full order-preserving
 /// encoding, with two widenings that keep the scanned range a superset of the
 /// true matches (the per-entry check keeps the result exact):
@@ -872,6 +893,37 @@ pub trait CorpusExt {
             + ConditionalSync
             + Clone;
 
+    /// Read the edge paths [`estimate`](Self::estimate) reads, and count
+    /// nothing (see `PersistentTree::read_range_edges`).
+    async fn read_edges<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
+
+    /// How many facts and leaves the range of what is `asked` spans, no leaf
+    /// being read (see `PersistentTree::range_extent`). Returns `None` for
+    /// an empty tree.
+    async fn extent<S>(
+        self,
+        store: S,
+        asked: crate::Measuring,
+    ) -> Result<Option<crate::Extent>, DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
+
     /// Read the nodes that a scan of `one` and a scan of `other` both begin
     /// with, so that the two can then run at once and find them in the node
     /// cache (see `PersistentTree::read_shared_route`).
@@ -1107,20 +1159,44 @@ impl CorpusExt for Corpus {
             + Clone,
     {
         let tree = self;
-        let storage = store;
-        // The range must be built under the manifest the facts were written
-        // with, the same requirement `scan` has.
-        let manifest = tree.manifest(&storage).await?;
-        let selector = selector.for_manifest(&manifest);
-        let range = selector_range(&selector, &manifest);
-        // `range_scale` intersects half-open `[lower, upper)`; the selector's
-        // range is inclusive, so the upper bound is the successor of the last
-        // key. A single extra trailing byte is below any real successor key
-        // and keeps the estimate an upper bound.
-        let lower = range.start().as_ref();
-        let mut upper = range.end().as_ref().to_vec();
-        upper.push(0);
-        Ok(tree.range_estimate(lower, &upper, &storage).await?)
+        let (lower, upper) = half_open(&tree, &store, selector).await?;
+        Ok(tree.range_estimate(&lower, &upper, &store).await?)
+    }
+
+    async fn read_edges<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let tree = self;
+        let (lower, upper) = half_open(&tree, &store, selector).await?;
+        Ok(tree.read_range_edges(&lower, &upper, &store).await?)
+    }
+
+    async fn extent<S>(
+        self,
+        store: S,
+        asked: crate::Measuring,
+    ) -> Result<Option<crate::Extent>, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let tree = self;
+        let (lower, upper) = half_open(&tree, &store, asked.selector).await?;
+        Ok(tree
+            .range_extent(&lower, &upper, asked.nodes, &store)
+            .await?)
     }
 
     async fn read_shared_route<S>(
@@ -1646,14 +1722,16 @@ pub fn selector_range(
         );
         Key::from(varkey::build_key(&parts))
     };
-    let by_entity = selector.entity().is_some()
-        || (selector.entity_prefix().is_some()
+    let by_entity = (selector.entity().is_some() && !selector.is_by_attribute())
+        || (selector.entity().is_none()
+            && selector.entity_prefix().is_some()
             && selector.value().is_none()
             && selector.attribute().is_none()
             && selector.attribute_prefix().is_none()
             && selector.attribute_lower().is_none()
             && selector.attribute_upper().is_none());
     if !by_entity
+        && !selector.is_by_attribute()
         && (selector.value().is_some()
             || selector.value_prefix().is_some()
             || selector.value_lower().is_some()
@@ -3550,6 +3628,38 @@ mod attribute_range_tests {
         )
         .await?;
         assert!(crossed.is_empty());
+        Ok(())
+    }
+
+    /// The facts of one attribute of one entity are the same looked for
+    /// beside the attribute's other facts, and the scan visits them alone. A
+    /// selector that names no entity, or no attribute, is what it was.
+    #[dialog_common::test]
+    async fn it_finds_a_cell_beside_the_attributes_other_facts() -> anyhow::Result<()> {
+        use crate::{ATTRIBUTE_KEY_TAG, ENTITY_KEY_TAG};
+        let (tree, store) = chat().await?;
+        let cell = Selector::new().of(channel()).the(entry(4950).parse()?);
+        let beside = cell.clone().by_attribute();
+        assert_eq!(
+            scanned(&tree, &store, beside.clone()).await?,
+            scanned(&tree, &store, cell.clone()).await?
+        );
+        assert_eq!(visited(&tree, &store, &beside).await, 1);
+        let range = |selector: &Selector<Constrained>| {
+            let range = selector_range(selector, &Manifest::default());
+            (range.start().tag(), range.end().tag())
+        };
+        assert_eq!(range(&cell), (ENTITY_KEY_TAG, ENTITY_KEY_TAG));
+        assert_eq!(range(&beside), (ATTRIBUTE_KEY_TAG, ATTRIBUTE_KEY_TAG));
+        assert_ne!(cell, beside, "a queue of preloads keeps both");
+
+        for open in [
+            Selector::new().of(channel()),
+            Selector::new().the(entry(4950).parse()?),
+        ] {
+            let asked = selector_range(&open.clone().by_attribute(), &Manifest::default());
+            assert_eq!(asked, selector_range(&open, &Manifest::default()));
+        }
         Ok(())
     }
 

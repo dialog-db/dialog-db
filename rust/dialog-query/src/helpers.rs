@@ -635,11 +635,29 @@ where
     }
 }
 
+// The bench env fetches nothing, so there is no read to choose.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Measure> for JoinEnv<'_, Env> {
+    async fn execute(
+        &self,
+        _: dialog_corpus::Measuring,
+    ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+        Ok(None)
+    }
+}
+
 // The bench env fetches nothing: all it reads is at hand.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {
     async fn execute(&self, _: Selector<Constrained>) -> bool {
         true
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Fetches> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: ()) -> bool {
+        false
     }
 }
 

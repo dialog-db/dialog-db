@@ -402,6 +402,8 @@ mod typed_listings;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "value_range_trips.rs"]
+mod value_range_trips;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

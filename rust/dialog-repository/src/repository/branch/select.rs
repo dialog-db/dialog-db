@@ -5,7 +5,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusExt;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::selector_range;
-use dialog_corpus::{DialogCorpusError, Fact, FactStream, FactView, Selector};
+use dialog_corpus::{DialogCorpusError, Extent, Fact, FactStream, FactView, Measuring, Selector};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -275,6 +275,28 @@ impl Select<'_> {
         self.estimate(erased(env)).await
     }
 
+    /// The extent of this selector's range, picking a store the same way
+    /// [`perform`](Self::perform) does. See [`extent`](Self::extent).
+    pub async fn extent_perform<Env>(
+        self,
+        nodes: usize,
+        env: &Env,
+    ) -> Result<Option<Extent>, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        self.extent(nodes, erased(env)).await
+    }
+
     /// An advisory upper-bound estimate of how many facts this selector's
     /// range spans, read from the range's edge paths (see
     /// [`CorpusExt::estimate`](dialog_corpus::tree::CorpusExt::estimate)).
@@ -306,6 +328,35 @@ impl Select<'_> {
         tree.estimate(store, self.selector).await
     }
 
+    /// How many facts and leaves this selector's range spans, no leaf being
+    /// read (see [`CorpusExt::extent`](dialog_corpus::tree::CorpusExt::extent)).
+    /// Of the line's tree only, as [`estimate`](Self::estimate) is.
+    pub async fn extent<S>(
+        self,
+        nodes: usize,
+        store: S,
+    ) -> Result<Option<Extent>, DialogCorpusError>
+    where
+        S: Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(None);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        let selector = self.selector;
+        tree.extent(store, Measuring { selector, nodes }).await
+    }
+
     /// Whether this replica holds the edge paths of this selector's range,
     /// which [`estimate`](Self::estimate) reads. Nothing is fetched.
     pub(crate) async fn at_hand<S>(self, store: S) -> bool
@@ -322,7 +373,9 @@ impl Select<'_> {
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash)).locally();
         // A node the replica lacks is an error to a local read, and one it
         // cannot read is no more at hand.
-        tree.estimate(store, self.selector).await.is_ok()
+        CorpusExt::read_edges(tree, store, self.selector)
+            .await
+            .is_ok()
     }
 
     /// Reads every node on the way to this select's range and in it, where

@@ -1,11 +1,11 @@
 mod transient;
 pub use transient::*;
 
-use std::{marker::PhantomData, ops::RangeBounds};
+use std::{marker::PhantomData, mem::take, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
-use futures_util::future::try_join;
+use futures_util::future::{try_join, try_join_all};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -18,15 +18,90 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, IndexView, Key, Manifest,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult,
+    TreeDifference, TreeWalker, Value, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
 /// A node on a range estimate's edge path, with the range's bound on each
 /// side it cuts through (`None` where the range runs past the node's edge).
 type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
+
+/// What the index over a key range says of it, its leaves unread (see
+/// [`PersistentTree::range_extent`]). Advisory, as a [`Scale`](crate::Scale)
+/// is: for choosing what to read, and never for deciding what is there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extent {
+    /// The entries of every leaf the range touches: no fewer than the range
+    /// holds.
+    pub entries: u64,
+    /// The entries of the leaves the range covers whole.
+    pub within: u64,
+    /// The leaves the range touches.
+    pub leaves: u64,
+}
+
+impl Extent {
+    /// Both ranges together, read from two trees.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            entries: self.entries.saturating_add(other.entries),
+            within: self.within.saturating_add(other.within),
+            leaves: self.leaves.saturating_add(other.leaves),
+        }
+    }
+}
+
+/// How many entries of the leaf `node` fall within the bounds.
+fn entries_within<Key, Value>(
+    node: &PersistentNode<Key, Value>,
+    lower: Option<&[u8]>,
+    upper: Option<&[u8]>,
+) -> Result<u64, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let segment = node.as_segment()?;
+    let mut keys = segment.keys::<Key>()?;
+    let mut entries = 0;
+    while let Some((_, key)) = keys.next_key()? {
+        if upper.is_some_and(|upper| key >= upper) {
+            break;
+        }
+        if lower.is_none_or(|lower| key >= lower) {
+            entries += 1;
+        }
+    }
+    Ok(entries)
+}
+
+/// A child of an index node that a range touches, and the range's bounds that
+/// cut through it.
+type ChildCut<'a> = (usize, Option<&'a [u8]>, Option<&'a [u8]>);
+
+/// The children of `index` that a range touches, each with the bounds that
+/// cut through it: none for a child the range covers whole.
+fn children_cut<'a, Value: rkyv::Archive>(
+    index: &IndexView<'_, Value>,
+    lower: Option<&'a [u8]>,
+    upper: Option<&'a [u8]>,
+) -> Result<impl Iterator<Item = ChildCut<'a>> + use<'a, Value>, DialogSearchTreeError> {
+    let start = index.route(lower.unwrap_or(&[]))?;
+    let end = match upper {
+        Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
+        None => index.len(),
+    };
+    Ok((start..end).map(move |at| {
+        let lower = lower.filter(|_| at == start);
+        let upper = upper.filter(|_| at + 1 == end);
+        (at, lower, upper)
+    }))
+}
 
 /// A key-value store backed by a ranked probabilistic search tree with content-addressed
 /// storage.
@@ -376,6 +451,41 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
+        self.walk_edges(lower, upper, true, storage).await
+    }
+
+    /// Read the two edge paths of the key range `[lower, upper)`, the blocks
+    /// [`range_estimate`](Self::range_estimate) reads, and count nothing: for
+    /// a reader asking whether they are held.
+    pub async fn read_range_edges<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        self.walk_edges(lower, upper, false, storage).await?;
+        Ok(())
+    }
+
+    /// Walk the edge paths of a range. The entries of the leaves at their
+    /// ends are counted where `count` says so, which reads each of their keys.
+    async fn walk_edges<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        count: bool,
+        storage: &Env,
+    ) -> Result<Option<u64>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
         let Some(root) = self.stored_root() else {
             return Ok(None);
         };
@@ -397,12 +507,12 @@ where
                         self.reading.node(storage, beside),
                     )
                     .await?;
-                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), count, &mut next)?;
                     total = total.saturating_add(counted);
                     node
                 }
             };
-            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
+            let counted = Self::estimate_node(&node, (lower, upper), count, &mut next)?;
             total = total.saturating_add(counted);
             level = next;
         }
@@ -410,46 +520,130 @@ where
     }
 
     /// How many entries of `node` between `lower` and `upper` can be told
-    /// from the node alone: each of a leaf, and of an index node the scales
+    /// from the node alone: each of a leaf, where `count` asks for them, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
     /// are added to `next`, a single one with both cuts.
     fn estimate_node<'k>(
         node: &PersistentNode<Key, Value>,
         (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
+        count: bool,
         next: &mut Vec<Cut<'k>>,
     ) -> Result<u64, DialogSearchTreeError> {
+        let Ok(index) = node.as_index() else {
+            return match count {
+                true => entries_within(node, lower, upper),
+                false => node.as_segment().map(|_| 0),
+            };
+        };
         let mut total = 0u64;
-        let index = match node.as_index() {
-            Ok(index) => index,
-            Err(_) => {
-                let segment = node.as_segment()?;
-                let mut keys = segment.keys::<Key>()?;
-                while let Some((_, key)) = keys.next_key()? {
-                    if upper.is_some_and(|upper| key >= upper) {
-                        break;
-                    }
-                    if lower.is_none_or(|lower| key >= lower) {
-                        total += 1;
-                    }
-                }
-                return Ok(total);
-            }
-        };
-        let start = index.route(lower.unwrap_or(&[]))?;
-        let end = match upper {
-            Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
-            None => index.len(),
-        };
-        for at in start..end {
-            let cut_lower = if at == start { lower } else { None };
-            let cut_upper = if at + 1 == end { upper } else { None };
-            if cut_lower.is_none() && cut_upper.is_none() {
+        for (at, lower, upper) in children_cut(&index, lower, upper)? {
+            if lower.is_none() && upper.is_none() {
                 total = total.saturating_add(index.scale_at(at)?.estimate());
             } else {
-                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
+                next.push((index.hash_at(at)?.clone(), lower, upper));
             }
         }
         Ok(total)
+    }
+
+    /// How many entries and how many leaves the key range `[lower, upper)`
+    /// spans, as the index nodes over its two edges say, no leaf being read.
+    ///
+    /// A scan of the range reads those nodes before it reads a leaf, so
+    /// asking this first adds no read and no wait to it, where
+    /// [`range_estimate`](Self::range_estimate) reads the leaves at the
+    /// range's edges as well. For a reader choosing between two ranges by
+    /// how many blocks each takes.
+    ///
+    /// A node does not say how high it stands, so whether its children are
+    /// leaves is told by their [`Scale`](crate::Scale): no leaf holds more
+    /// entries than [`Manifest::leaf_capacity`]. Children wrongly taken for
+    /// leaves make the count of leaves too low and nothing else wrong. The
+    /// leaves under a child that is not one are counted at the mean size of
+    /// those seen.
+    ///
+    /// `nodes` index nodes that the range covers whole are read as well,
+    /// those of a level side by side with its edges, where a level has no
+    /// more than are left. A reader that will look up keys anywhere in the
+    /// range then has the whole index over it.
+    ///
+    /// Returns `None` for an empty tree that was never persisted.
+    pub async fn range_extent<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        nodes: usize,
+        storage: &Env,
+    ) -> Result<Option<Extent>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(None);
+        };
+        let mut pending: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        let mut extent = Extent::default();
+        // What the leaves seen hold between them, and what is under the
+        // whole children that are no leaves.
+        let (mut seen, mut under) = (0u64, 0u64);
+        let mut spare = nodes;
+        while !pending.is_empty() {
+            let level = take(&mut pending);
+            let nodes = try_join_all(
+                level
+                    .iter()
+                    .map(|(hash, ..)| self.reading.node(storage, hash)),
+            )
+            .await?;
+            for ((_, lower, upper), node) in level.into_iter().zip(nodes) {
+                let node: PersistentNode<Key, Value> = node;
+                let Ok(index) = node.as_index() else {
+                    let entries = entries_within(&node, lower, upper)?;
+                    extent.entries = extent.entries.saturating_add(entries);
+                    extent.within = extent.within.saturating_add(entries);
+                    extent.leaves += 1;
+                    seen = seen.saturating_add(entries);
+                    continue;
+                };
+                let capacity = node.manifest()?.leaf_capacity();
+                let mut over_leaves = true;
+                for at in 0..index.len() {
+                    over_leaves &= index.scale_at(at)?.estimate() <= capacity;
+                }
+                let children: Vec<_> = children_cut(&index, lower, upper)?.collect();
+                let whole = |(_, lower, upper): &(usize, Option<&[u8]>, Option<&[u8]>)| {
+                    lower.is_none() && upper.is_none()
+                };
+                let covered = children.iter().filter(|child| whole(child)).count();
+                let read_whole = !over_leaves && covered <= spare;
+                if read_whole {
+                    spare -= covered;
+                }
+                for (at, lower, upper) in children {
+                    let entries = index.scale_at(at)?.estimate();
+                    let whole = lower.is_none() && upper.is_none();
+                    if !over_leaves && (read_whole || !whole) {
+                        pending.push((index.hash_at(at)?.clone(), lower, upper));
+                        continue;
+                    }
+                    extent.entries = extent.entries.saturating_add(entries);
+                    if whole {
+                        extent.within = extent.within.saturating_add(entries);
+                    }
+                    if over_leaves {
+                        extent.leaves += 1;
+                        seen = seen.saturating_add(entries);
+                    } else {
+                        under = under.saturating_add(entries);
+                    }
+                }
+            }
+        }
+        let mean = (seen / extent.leaves.max(1)).max(1);
+        extent.leaves = extent.leaves.saturating_add(under / mean);
+        Ok(Some(extent))
     }
 
     /// Read the nodes that the route to `one` and the route to `other` have
@@ -1153,6 +1347,81 @@ mod tests {
                 .await?
                 .expect("a populated tree estimates");
             assert_eq!(straddling, 40, "forty keys from {start} count as forty");
+        }
+        Ok(())
+    }
+
+    /// The extent of a range is its leaves and what they hold, as a walk of
+    /// the tree counts them, and no leaf is read for it. Asked to, it also
+    /// reads the index nodes that the range covers.
+    #[dialog_common::test]
+    async fn it_measures_a_range_without_reading_a_leaf() -> Result<()> {
+        use crate::Manifest;
+        const COUNT: u32 = 40_000;
+        // Leaves of some sixteen entries, and of 48 at most.
+        let manifest = Manifest {
+            fanout_n: 4,
+            max_segment: 1_024,
+            ..Manifest::default()
+        };
+        assert_eq!(manifest.leaf_capacity(), 48);
+        let storage = Blocks::new();
+        let mut delta = Delta::zero();
+        let mut edit = PersistentTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            manifest,
+        )
+        .edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        let tree = edit.persist(&mut delta)?;
+        // The leaves by their last key, with how many entries each holds.
+        let mut leaves: Vec<(u32, u64)> = Vec::new();
+        let mut indexes = 0;
+        for (_, node) in delta.flush() {
+            let block = node.buffer().expect("a node built from its block has one");
+            storage.store(block.clone());
+            let Ok(segment) = node.as_segment() else {
+                indexes += 1;
+                continue;
+            };
+            let mut keys = segment.keys::<[u8; 4]>()?;
+            let (mut last, mut entries) = (0, 0);
+            while let Some((_, key)) = keys.next_key()? {
+                last = u32::from_be_bytes(key.try_into()?);
+                entries += 1;
+            }
+            leaves.push((last, entries));
+        }
+        leaves.sort();
+        assert!(indexes > 3, "a tree of three levels: {indexes}");
+
+        for (from, to) in [(0, COUNT), (0, 1), (17_000, 17_001), (9_000, 31_000)] {
+            let from_leaf = leaves.partition_point(|(last, _)| *last < from);
+            let to_leaf = leaves.partition_point(|(last, _)| *last < to - 1);
+            let touched = &leaves[from_leaf..=to_leaf.min(leaves.len() - 1)];
+            // Every node read: with the index nodes the range covers, the
+            // count of leaves is exact.
+            let extent = tree
+                .range_extent(&from.to_be_bytes(), &to.to_be_bytes(), indexes, &storage)
+                .await?
+                .expect("a populated tree has an extent");
+            assert_eq!(extent.leaves, touched.len() as u64, "{from}..{to}");
+            let entries = touched.iter().map(|(_, entries)| entries).sum::<u64>();
+            assert!(extent.entries >= entries, "{from}..{to}: {extent:?}");
+            assert!(extent.within <= extent.entries, "{from}..{to}: {extent:?}");
+            // The edges alone tell the leaves within a third.
+            let edges = tree
+                .range_extent(&from.to_be_bytes(), &to.to_be_bytes(), 0, &storage)
+                .await?
+                .expect("a populated tree has an extent");
+            assert!(
+                edges.leaves.abs_diff(extent.leaves) <= extent.leaves / 3,
+                "{from}..{to}: {edges:?} of {extent:?}"
+            );
         }
         Ok(())
     }
