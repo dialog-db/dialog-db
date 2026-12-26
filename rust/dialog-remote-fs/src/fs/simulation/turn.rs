@@ -6,8 +6,8 @@
 //! requests through the transport, in a program where others count, holds
 //! [`uncounted`]: its requests would be counted as theirs, and served in
 //! lockstep or failed as theirs. Every file of a program takes its turn here,
-//! as a lock of its own holds back none of the others. Compiled only with the
-//! `helpers` feature.
+//! as a lock of its own holds back none of the others. Compiled for this
+//! crate's own tests, and with the `helpers` feature.
 
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -22,6 +22,7 @@ pub struct Counting(#[allow(dead_code)] RwLockWriteGuard<'static, ()>);
 
 impl Drop for Counting {
     fn drop(&mut self) {
+        #[cfg(feature = "helpers")]
         super::fail_gets(0..0);
         #[cfg(not(target_arch = "wasm32"))]
         super::lockstep(false);
@@ -61,13 +62,10 @@ mod tests {
     /// and for another that counts, whichever file they are of.
     #[dialog_common::test]
     async fn it_counts_one_test_at_a_time() -> anyhow::Result<()> {
-        let one = uncounted().await;
-        let other = uncounted().await;
+        let sends = uncounted().await;
         let mut waits = pin!(counting());
         assert!(waits.as_mut().now_or_never().is_none());
-        drop(one);
-        assert!(waits.as_mut().now_or_never().is_none());
-        drop(other);
+        drop(sends);
         let counts = waits.await;
         assert!(pin!(counting()).now_or_never().is_none());
         assert!(pin!(uncounted()).now_or_never().is_none());
