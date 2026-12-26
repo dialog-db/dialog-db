@@ -100,6 +100,8 @@ pub struct SyntaxRules {
     read: BTreeSet<Entity>,
     /// The operators whose rules are all read.
     whole: BTreeSet<String>,
+    /// The operators a host expands itself ([`except`](Self::except)).
+    kept: BTreeSet<String>,
 }
 
 impl Branch {
@@ -236,7 +238,15 @@ impl SyntaxRules {
             found: BTreeMap::new(),
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
+            kept: BTreeSet::new(),
         }
+    }
+
+    /// These rules, but none for a form of one of `operators`: a host expands
+    /// those itself, and a rule stored for one is for the hosts that do not.
+    pub fn except<'o>(mut self, operators: impl IntoIterator<Item = &'o str>) -> Self {
+        self.kept.extend(operators.into_iter().map(str::to_string));
+        self
     }
 
     /// Reads the rules that take part in expanding a form of one of
@@ -263,7 +273,8 @@ impl SyntaxRules {
             + ConditionalSync,
     {
         let new: BTreeSet<String> = (operators.into_iter())
-            .filter(|operator| !is_dialog_operator(operator) && !self.whole.contains(*operator))
+            .filter(|operator| !is_dialog_operator(operator) && !self.kept.contains(*operator))
+            .filter(|operator| !self.whole.contains(*operator))
             .map(str::to_string)
             .collect();
         if new.is_empty() {
@@ -445,6 +456,7 @@ impl SyntaxRules {
         ordered
             .into_iter()
             .filter_map(|entity| self.rules.get(&entity))
+            .filter(|rule| rule.operators().is_disjoint(&self.kept))
     }
 
     /// What was found and takes no part, with why.
