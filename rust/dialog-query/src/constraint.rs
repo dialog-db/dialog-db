@@ -97,6 +97,7 @@ impl Constraint {
             Constraint::AtMost(_) => "<=",
             Constraint::GreaterThan(_) => ">",
             Constraint::AtLeast(_) => ">=",
+            Constraint::Partition(_) => "collection/partition",
         }
     }
 

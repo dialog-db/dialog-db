@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
+use dialog_query::constraint::Constraint;
 use dialog_query::rule::TypeEnv;
-use dialog_query::{Conjunction, Environment, Plan, Planner, Premise};
+use dialog_query::{Conjunction, Environment, Plan, Planner, Premise, Proposition};
 
 #[path = "support/session.rs"]
 mod session;
@@ -97,6 +99,107 @@ fn it_plans_a_rule_alike_in_every_order_of_its_premises() -> Result<()> {
     }
     for name in ["chat", "haiku-todo", "layered-todo"] {
         assert!(planned.contains(name), "{name} has a rule of some premises");
+    }
+    Ok(())
+}
+
+/// Every order of `count` premises.
+fn every_order(count: usize) -> Vec<Vec<usize>> {
+    (0..count).fold(vec![Vec::new()], |orders, last| {
+        let mut longer = Vec::new();
+        for order in orders {
+            for at in 0..=order.len() {
+                let mut order: Vec<usize> = order.clone();
+                order.insert(at, last);
+                longer.push(order);
+            }
+        }
+        longer
+    })
+}
+
+/// What a step reads or parts by, and nothing of what its variables are
+/// called: the relation of a read, the pattern of a partition.
+fn read_by(premise: &Premise) -> Option<String> {
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => Some(format!("{:?}", query.the())),
+        Premise::Assert(Proposition::Constraint(Constraint::Partition(partition))) => {
+            Some(format!("{:?}", partition.by()))
+        }
+        _ => None,
+    }
+}
+
+/// A rule that parts the forms of a syntax by patterns has one plan, in
+/// every order of its premises and whatever its variables are called. Two of
+/// the partitions here part the same forms and cost the same, so it is by
+/// their patterns that one runs before the other. Each runs as soon as what
+/// it parts is bound: it reads nothing and gives a row for one.
+#[dialog_common::test]
+fn it_plans_partitions_of_syntax_alike_however_written() -> Result<()> {
+    let names = [
+        [
+            "m", "forms", "asserts", "rest", "retracts", "others", "note",
+        ],
+        ["a", "b", "c", "d", "e", "f", "g"],
+        ["g", "f", "e", "d", "c", "b", "a"],
+        ["z", "a", "y", "b", "x", "c", "w"],
+        // The variable a pattern writes twice is kept as `0`.
+        ["2", "1", "0", "4", "3", "6", "5"],
+    ];
+    let claims = "(claim (:s/forms any) :app.s/forms) (claim (:s/note* any) :app.s/note) \
+                  (claim (:s/parted any) :app.s/parted)";
+    let mut first = None;
+    for [m, forms, asserts, rest, retracts, others, note] in names {
+        let rule = format!(
+            "{claims} (deduce {{:when #{{\
+               (?{m} :s/forms ?{forms}) \
+               ({{:of ?{forms} :by ['assert _]}} collection/partition \
+                 {{:match ?{asserts} :rest ?{rest}}}) \
+               ({{:of ?{rest} :by ['retract [?same ?same]]}} collection/partition \
+                 {{:match ?{retracts} :rest ?{others}}}) \
+               ({{:of ?{forms} :by ['retract _]}} collection/partition {{:match _ :rest ?{note}}}) \
+               (?{m} :s/note* ?{note})}} \
+             :assert #{{(?{m} :s/parted [?{asserts} ?{retracts} ?{others}])}}}})"
+        );
+        let checked = check(&Analyzer::new()?, &rule);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{rule}: {}", refused.message);
+        }
+        let steps_of = checked.steps().iter();
+        let analysis = steps_of
+            .filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.analysis()),
+                _ => None,
+            })
+            .next()
+            .context("a rule")?;
+        let mut whole = None;
+        for order in every_order(analysis.premises.len()) {
+            let plan =
+                listed(&analysis.premises, &order, &analysis.types).plan(&Environment::new())?;
+            let found = steps(&plan);
+            let whole = whole.get_or_insert_with(|| found.clone());
+            assert_eq!(&found, whole, "{rule}, listed {order:?}");
+
+            let premises: Vec<Premise> = plan.steps.iter().map(Plan::as_premise).collect();
+            let costs = plan.steps.iter().map(Plan::cost);
+            let read: Vec<_> = premises.iter().map(read_by).zip(costs).collect();
+            let first = first.get_or_insert_with(|| read.clone());
+            assert_eq!(&read, first, "{rule}, listed {order:?}");
+
+            let parts = |premise: &Premise| {
+                matches!(
+                    premise,
+                    Premise::Assert(Proposition::Constraint(Constraint::Partition(_)))
+                )
+            };
+            let parted = premises.iter().map(parts).collect::<Vec<_>>();
+            assert!(
+                parted.starts_with(&[false, true, true, true]),
+                "{premises:?}"
+            );
+        }
     }
     Ok(())
 }
