@@ -52,9 +52,10 @@ where
         + ConditionalSync,
 {
     /// A space name resolves to the repository the peer recorded under
-    /// it, loaded from where it was recorded. A name the peer has no
-    /// record of is looked for in its base directory, and recorded when
-    /// found there.
+    /// it, loaded from the peer's base directory when it is there, and
+    /// from where it was recorded otherwise. A name the peer has no record
+    /// of is looked for in its base directory, and recorded when found
+    /// there.
     async fn execute(
         &self,
         input: Capability<space_fx::Load>,
@@ -69,13 +70,7 @@ where
 
         let name = &space_fx::Space::of(&input).name;
         if let Some((repository, location)) = self.recorded_space(name).await? {
-            let credential = self.load_at(location).await?;
-            if credential.did() != repository {
-                return Err(storage_fx::StorageError::Storage(format!(
-                    "space {name} is recorded as {repository}, but its location holds {}",
-                    credential.did()
-                )));
-            }
+            let credential = self.load_recorded(name, repository, location).await?;
             return Ok(handed::<M>(credential));
         }
 
@@ -95,15 +90,9 @@ where
         // is not reached this way: every load goes through where it is
         // recorded, and proves the storage's grant there.
         if let Ok(repository) = name.parse::<Did>()
-            && let Some(location) = self.located(&repository).await?
+            && let Some((name, location)) = self.located(&repository).await?
         {
-            let credential = self.load_at(location).await?;
-            if credential.did() != repository {
-                return Err(storage_fx::StorageError::Storage(format!(
-                    "{repository} is recorded at a location that holds {}",
-                    credential.did()
-                )));
-            }
+            let credential = self.load_recorded(&name, repository, location).await?;
             return Ok(handed::<M>(credential));
         }
 
@@ -113,6 +102,61 @@ where
         // name left unrecorded is found here again the next time.
         let _ = self.record_space(&credential.did(), name, &location).await;
         Ok(handed::<M>(credential))
+    }
+}
+
+impl<S, M: Mode> Peer<S, M>
+where
+    S: PeerSpace,
+    Storage<S>: Provider<storage_fx::Load>,
+    Self: RegistryEnv + Provider<Prove<Ucan>>,
+{
+    /// The credential of the repository recorded as `name` at `location`.
+    ///
+    /// A location names a path, and the directory a peer keeps its spaces
+    /// in can be moved, restored elsewhere or copied (#1810). So the base
+    /// directory this peer was opened with is asked first, and what it
+    /// holds under the name is taken when it is the repository recorded: a
+    /// copy that asked the recorded place first would write into the
+    /// original. A space recorded elsewhere on purpose is not in the base
+    /// directory, and is loaded from where it was recorded.
+    async fn load_recorded(
+        &self,
+        name: &str,
+        repository: Did,
+        location: storage_fx::Location,
+    ) -> Result<Credential, storage_fx::StorageError> {
+        let base = storage_fx::Location::new(self.directory().clone(), name);
+        let mut passed = None;
+        if base.uri() != location.uri() {
+            match self.load_at(base.clone()).await {
+                Ok(credential) if credential.did() == repository => {
+                    // Best-effort: it is found here again without it.
+                    let _ = self.record_space(&repository, name, &base).await;
+                    return Ok(credential);
+                }
+                Ok(other) => passed = Some(format!("{} holds {}", base.uri(), other.did())),
+                Err(storage_fx::StorageError::NotFound(_)) => {}
+                // Something is there, and it may be a copy of the recorded
+                // one: the original is not to be written in its stead.
+                Err(error) => return Err(error),
+            }
+        }
+        let held = match self.load_at(location.clone()).await {
+            Ok(credential) if credential.did() == repository => return Ok(credential),
+            Ok(other) => other.did().to_string(),
+            Err(storage_fx::StorageError::NotFound(_)) => "nothing".into(),
+            Err(error) => return Err(error),
+        };
+        let mut reason = format!("{} holds {held}", location.uri());
+        if let Some(passed) = passed {
+            reason = format!("{reason}, and {passed}");
+        }
+        Err(storage_fx::StorageError::Missing {
+            name: name.into(),
+            repository,
+            reason,
+        })
     }
 }
 
@@ -145,16 +189,16 @@ where
         }
     }
 
-    /// Where this peer recorded the repository `repository` is stored,
-    /// under any name.
+    /// A name this peer recorded the repository `repository` under, and
+    /// where it is stored.
     async fn located(
         &self,
         repository: &Did,
-    ) -> Result<Option<storage_fx::Location>, storage_fx::StorageError> {
+    ) -> Result<Option<(String, storage_fx::Location)>, storage_fx::StorageError> {
         let found = spaces::locate(self.state(), &self.holder(), repository, self)
             .await
             .map_err(|error| storage_fx::StorageError::Storage(error.to_string()))?;
-        Ok(found.into_iter().next().map(|(_, location)| location))
+        Ok(found.into_iter().next())
     }
 
     /// Record that the repository `repository` is known as `name` and
@@ -444,6 +488,9 @@ where
         Ok(Credential::Signer(SignerCredential::from(signer)))
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod moved_tests;
 
 #[cfg(test)]
 mod tests {
