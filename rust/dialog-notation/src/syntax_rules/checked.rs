@@ -46,7 +46,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 ///
 /// 1. The rules about syntax of the text are told from its other forms.
 ///    A `concept` is the `deduce` it stands for. A `deduce` is one where
-///    it names one of the notation's relations of syntax, `:syntax/…`, and where
+///    it names one of the notation's relations of syntax, `:syntax-…`, and where
 ///    it concludes a relation that such a rule reads. A `claim` is
 ///    theirs where it claims a relation that one of them concludes.
 /// 2. The rules are lowered, checked and compiled ([`Rules`]), with
@@ -61,7 +61,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 /// warns of a form is a warning said at the form. What the compiler says
 /// of a form the rules made is said at the form it was made of.
 ///
-/// Beside what the text compiles to, the rows of `:syntax/origin*` of
+/// Beside what the text compiles to, the rows of `:syntax-origin*` of
 /// the compile are given ([`Checked::origin`]): for each conclusion a
 /// rule reached about a form of the text, about a form it was expanded
 /// to or about a form inside one, what was concluded and the entity of
@@ -73,7 +73,7 @@ fn claimed(claim: &Syntax) -> Option<&str> {
 ///
 /// Two rules that conclude different forms of one form are not warned of
 /// where the text approves them together, `(assert (rule:A
-/// :syntax/approved-with* rule:B))`. A form a rule makes that approves two
+/// :syntax-approved-with* rule:B))`. A form a rule makes that approves two
 /// is refused, [`Error::Approves`], unless the author asserts the same two
 /// in the form the rule takes.
 ///
@@ -424,6 +424,10 @@ struct Own {
     written_any: bool,
 }
 
+/// Why no rule of a text is for a word a host's display macro expands.
+const OF_A_HOST: &str = "a display expands this word itself, and would take every form of it \
+                         before the rule: write the rule for a word of your own";
+
 impl Own {
     /// Those of `trees`, read as if the forms `gone` were not written.
     fn of(analyzer: &Analyzer, trees: &[Syntax], gone: &BTreeSet<usize>) -> Own {
@@ -498,7 +502,15 @@ impl Own {
                 continue;
             }
             match stored_by(&trees[at], &claims, &known) {
-                Ok(rule) => own.rules.push((at, rule)),
+                Ok(rule) => {
+                    let taken = (analyzer.words().builtins())
+                        .find(|word| rule.operators().contains(*word))
+                        .map(|word| Error::Builtin(word.to_string(), OF_A_HOST.into()));
+                    match taken {
+                        Some(error) => own.refused.push(refusal(at, error)),
+                        None => own.rules.push((at, rule)),
+                    }
+                }
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
@@ -528,7 +540,7 @@ impl Expansion {
         from_branch: StoredRules<'_>,
         env: &E,
     ) -> Result<Expansion, Error> {
-        let mut rules = from_branch.rules();
+        let mut rules = from_branch.rules().except(analyzer.words().builtins());
         rules
             .lay(own.iter().map(|(_, rule)| rule.clone()), env)
             .await

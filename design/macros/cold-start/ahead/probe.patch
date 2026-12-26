@@ -1,0 +1,208 @@
+diff --git a/rust/dialog-remote-fs/src/fs/provider/archive.rs b/rust/dialog-remote-fs/src/fs/provider/archive.rs
+index 7df098f2..7ad088e5 100644
+--- a/rust/dialog-remote-fs/src/fs/provider/archive.rs
++++ b/rust/dialog-remote-fs/src/fs/provider/archive.rs
+@@ -43,13 +43,24 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
+                         (tokio::time::Instant::now() - *EPOCH).as_millis()
+                     );
+                 }
++                let at = tokio::time::Instant::now();
+                 let flight = simulation::begin(Traffic::ArchiveGet).await;
++                let depth = flight.depth();
+                 let result =
+                     simulation::serve(Provider::<Get>::execute(&filesystem, capability)).await;
+                 let bytes = match &result {
+                     Ok(Some(block)) => block.len(),
+                     _ => 0,
+                 };
++                if std::env::var("TRACE").is_ok() && let Ok(Some(block)) = &result {
++                    let mut runs: Vec<String> = Vec::new();
++                    for run in block.split(|b| !(33..127).contains(b)) {
++                        if run.len() > 6 { runs.push(String::from_utf8_lossy(&run[..run.len().min(60)]).into()); }
++                    }
++                    let n = runs.len();
++                    let pick = [0, 1, n / 2, n.saturating_sub(1)].iter().filter_map(|i| runs.get(*i).cloned()).collect::<Vec<_>>();
++                    eprintln!("@@ d{depth} {bytes}B {:.6} runs {n} {pick:?} t+{}", digest.to_string(), (tokio::time::Instant::now() - at).as_millis());
++                }
+                 simulation::record_get(
+                     digest.to_string(),
+                     match &result {
+diff --git a/rust/dialog-remote-fs/src/fs/simulation.rs b/rust/dialog-remote-fs/src/fs/simulation.rs
+index 8a896973..e9c6674a 100644
+--- a/rust/dialog-remote-fs/src/fs/simulation.rs
++++ b/rust/dialog-remote-fs/src/fs/simulation.rs
+@@ -530,6 +530,7 @@ pub(crate) struct InFlight {
+ }
+ 
+ impl InFlight {
++    pub(crate) fn depth(&self) -> u64 { self.depth }
+     /// Record `bytes` of payload for this request and, when shaping is
+     /// configured, await the payload's serialization slot on the shared
+     /// link.
+diff --git a/rust/dialog-soak/src/cold_probe_tests.rs b/rust/dialog-soak/src/cold_probe_tests.rs
+new file mode 100644
+index 00000000..09a76b77
+--- /dev/null
++++ b/rust/dialog-soak/src/cold_probe_tests.rs
+@@ -0,0 +1,148 @@
++//! Trial: the first load of a page on a cold replica, with regions of the
++//! tree brought before the count starts (`FREE`), which bounds what any
++//! layout of them could save.
++#![allow(deprecated)]
++use anyhow::{Context as _, Result};
++use dialog_common::helpers::entropy;
++use dialog_query::rule::DeductiveRuleDescriptor;
++use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Output as _, Parameters, Term, Query};
++use dialog_remote_fs::simulation::{self, NetworkShape};
++use dialog_repository::Download;
++use serde_json::json;
++use crate::scenario::{DEFAULT_SEED, Kind, Scenario, Site, measured};
++
++fn other(at: usize) -> Result<DeductiveRule> {
++    let d: DeductiveRuleDescriptor = serde_json::from_value(json!({
++        "deduce": { "with": { "title": { "the": format!("app.t{at}/title"), "as": "text:" }, "rank": { "the": format!("app.t{at}/rank"), "as": "text:" } } },
++        "when": [{ "assert": { "with": { "title": { "the": format!("raw.t{at}/title"), "as": "text:" }, "rank": { "the": format!("raw.t{at}/rank"), "as": "text:" }, "status": { "the": format!("raw.t{at}/status"), "as": "text:" } } },
++          "where": { "this": { "?": { "name": "this" } }, "title": { "?": { "name": "title" } }, "rank": { "?": { "name": "rank" } }, "status": "open" } }]
++    }))?;
++    Ok(d.compile()?)
++}
++
++#[tokio::test(start_paused = true)]
++async fn first_load() -> Result<()> {
++    let list = |n: &str, d: &str| -> Vec<usize> { std::env::var(n).unwrap_or(d.into()).split(',').map(|v| v.parse().unwrap()).collect() };
++    for entities in list("ENTITIES", "1000,8000") { for others in list("RULES", "135,1500") { for macros in list("MACROS", MACROS) {
++    for net in std::env::var("NETS").unwrap_or("none,broadband,mobile".into()).split(',') {
++        let network: Option<NetworkShape> = match net { "none" => None, name => shape(name) };
++        let scenario = Scenario { kind: Kind::Join, entities, commits: 8, members: 5, network, network_label: net.to_string(),
++            vault_dir: std::env::temp_dir().join("first-load"), seed: DEFAULT_SEED };
++        let _entropy = entropy::seed(scenario.seed);
++        let site = Site::seed(&scenario).await?;
++        let mut t = site.branch.transaction().assert(other(0)?);
++        for at in 1..others { t = t.assert(other(at)?); }
++        t.commit().publish().perform(&site.operator).await?;
++        seed_macros(&site, macros).await?;
++        site.branch.push().perform(&site.operator).await?.context("pushed")?;
++        simulation::configure(network);
++        simulation::lockstep(network.is_none());
++        simulation::reset_tally();
++        let mut phases = Vec::new();
++        for way in WAYS {
++            let (client, operator) = site.mount(&way.replace('+', "-")).await?;
++            client.pull(Download::MinimalRanges).perform(&operator).await?;
++            let free = std::env::var("FREE").unwrap_or_default();
++            if !free.is_empty() { client.download(Download::Ranges(regions(&free))).perform(&operator).await?; }
++            eprintln!("@@ == {way} from {}", simulation::longest_chain());
++            measured(way, &mut phases, async {
++                before(way, &client, &operator).await?;
++                if way.contains("cards") {
++                    let cards: Vec<crate::join::Card> = client.query().select(Query::<crate::join::Card> { this: Term::var("this"), title: Term::var("title"), status: Term::var("status"), rank: Term::var("rank"), reporter: Term::var("reporter"), created: Term::var("created") }).perform(&operator).try_vec().await?;
++                    anyhow::ensure!(cards.len() == entities);
++                }
++                if way.contains("open") {
++                    let mut terms = Parameters::new();
++                    for n in ["this", "title", "rank"] { terms.insert(n.into(), Term::var(n)); }
++                    let query = ConceptQuery { predicate: crate::join::open_card_descriptor()?, terms };
++                    let rows: Vec<ConceptConclusion> = client.query().select(query).perform(&operator).try_vec().await?;
++                    anyhow::ensure!(!rows.is_empty());
++                }
++                Ok(())
++            }).await?;
++        }
++        simulation::configure(None);
++        simulation::lockstep(false);
++        let _ = std::fs::remove_dir_all(&site.run_dir);
++        println!("%% refused {}", REFUSED.swap(0, std::sync::atomic::Ordering::Relaxed));
++        for p in phases {
++            println!("%% e{entities} r{others} m{macros} {net:9} {:22} trips {:3} blocks {:4} kB {:6} ms {:6}", p.name, p.round_trips.unwrap(), p.unique_blocks, p.traffic.bytes / 1024, p.virtual_ms);
++        }
++    } } } }
++    Ok(())
++}
++fn shape(name: &str) -> Option<NetworkShape> {
++    Some(NetworkShape::parse(match name { "broadband" => "latency=30ms,auth=50ms,bandwidth=100mbps", _ => "latency=80ms,auth=120ms,bandwidth=20mbps" }).unwrap())
++}
++const MACROS: &str = "0,30,300";
++const WAYS: [&str; 8] = ["cards", "open", "check", "check+cards", "check+open", "check.deep+open", "check.nest+cards", "check.nest+open"];
++type Operator = dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
++fn macros_text(at: usize) -> Vec<String> {
++    let ns = format!("app{}/w{at}", at % 5);
++    vec![format!("(deduce {{:when #{{(?f :syntax/form `({ns} {{:title ?t :rank ?r}}))}} :assert #{{(?f :syntax/expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})")]
++}
++async fn seed_macros(site: &Site, count: usize) -> Result<()> {
++    use dialog_notation::syntax_rules::stored;
++    let tree = |t: &str| -> Result<dialog_notation::Syntax> { Ok(dialog_notation::Syntax::try_from(&dialog_notation::read(t)?[0])?) };
++    let mut t = site.branch.transaction();
++    let mut rules = Vec::new();
++    if count > 0 {
++        let claims = [tree("(claim (:deep/part* any) :app.deep/part)")?];
++        rules.push(stored(&tree("(deduce {:when #{(?f :syntax/form `(app/deep ?t))} :assert #{(?f :deep/part* ?t)}})")?, &claims)?);
++        rules.push(stored(&tree("(deduce {:when #{(?f :syntax/form `(app/deep ?t)) (?f :deep/part* ?p)} :assert #{(?f :syntax/expansion* `(claim (:open/x text) :demo.open/x))}})")?, &claims)?);
++    }
++    if count > 0 {
++        for at in 0..4 {
++            let to = if at == 3 { "`(claim (:open/y text) :demo.open/y)".to_string() } else { format!("`(nest{}/w ?t)", at + 1) };
++            rules.push(stored(&tree(&format!("(deduce {{:when #{{(?f :syntax/form `(nest{at}/w ?t))}} :assert #{{(?f :syntax/expansion* {to})}}}})"))?, &[])?);
++        }
++    }
++    for at in 0..count { for text in macros_text(at) { rules.push(stored(&tree(&text)?, &[])?); } }
++    let mut bytes = 0;
++    for rule in rules { bytes += format!("{:?}", rule.value()).len(); t = t.assert(rule); }
++    println!("%% {count} macros, {bytes} bytes as debug text");
++    t.commit().publish().perform(&site.operator).await?;
++    Ok(())
++}
++static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++async fn before(way: &str, branch: &dialog_repository::Branch, operator: &Operator) -> Result<()> {
++    if way.contains("check") {
++        let text = if way.contains("nest") { "(nest0/w \"a\")" } else if way.contains("deep") { "(app/deep \"a\")" } else { "(app2/w7 {:title \"a\" :rank \"b\"})" };
++        let analyzer = dialog_notation::Analyzer::new()?;
++        dialog_notation::syntax_rules::check(&analyzer, branch, text, operator).await?.refusals().for_each(|said| { REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if std::env::var("SAY").is_ok() { println!("%% refused {way}: {said:?}"); } });
++    }
++    Ok(())
++}
++
++/// `root`: the root alone. `syntax`: every index entry and body of a rule
++/// about syntax. `rules`: those of every rule.
++fn regions(free: &str) -> Vec<std::ops::RangeInclusive<Vec<u8>>> {
++    use dialog_corpus::Selector;
++    let manifest = dialog_search_tree::Manifest::default();
++    let selectors = match free {
++        "root" => vec![Selector::new().the_starting_with("zzzz/")],
++        "rules" => vec![
++            Selector::new().the_starting_with("dialog.rule/"),
++            Selector::new().of_starting_with("deduce:"),
++            Selector::new().of_starting_with("rule:"),
++        ],
++        other => panic!("{other}"),
++    };
++    let mut ranges: Vec<_> = selectors.iter().map(|s| {
++        let range = dialog_corpus::tree::selector_range(s, &manifest);
++        range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()
++    }).collect();
++    if free == "rules" {
++        // The index by value: the attribute stands first in its keys.
++        let at = |the: &str, upper: bool| {
++            let edge: dialog_corpus::Entity = if upper { "z:zzzz" } else { "a:a" }.parse().unwrap();
++            let s = Selector::new().the(the.parse().unwrap()).is(dialog_corpus::Value::Entity(edge));
++            let range = dialog_corpus::tree::selector_range(&s, &manifest);
++            if upper { range.end().as_ref().to_vec() } else { range.start().as_ref().to_vec() }
++        };
++        for the in ["dialog.rule/conclusion", "dialog.rule/derives", "dialog.rule/operator", "dialog.rule/reads", "dialog.concept/transient"] {
++            ranges.push(at(the, false)..=at(the, true));
++        }
++    }
++    ranges
++}
+diff --git a/rust/dialog-soak/src/lib.rs b/rust/dialog-soak/src/lib.rs
+index 5e548820..63f6eb2e 100644
+--- a/rust/dialog-soak/src/lib.rs
++++ b/rust/dialog-soak/src/lib.rs
+@@ -53,6 +53,8 @@ pub mod compare;
+ pub mod documents;
+ #[cfg(test)]
+ mod first_load_tests;
++#[cfg(test)]
++mod cold_probe_tests;
+ pub mod join;
+ pub mod layers;
+ pub mod merge;

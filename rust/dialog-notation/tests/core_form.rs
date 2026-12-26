@@ -93,7 +93,7 @@ async fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
 
 /// How many rules about syntax a fixture holds.
 fn definitions(fixture: &str) -> usize {
-    fixture.matches(":syntax/form ").count()
+    fixture.matches(":syntax-form ").count()
 }
 
 /// How many times `part` stands in `forms`.
@@ -232,8 +232,8 @@ async fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Res
         .split_once("; A form over `do` writes")
         .context("the forms over it")?;
     let keeps = format!(
-        "(deduce {{:when   #{{(?f :syntax/form `(app/do {{:assert (option #{{... ?assert}}) :when (option #{{... ?premise}}) ... ?keys}}))}}
-         :assert #{{(?f :syntax/expansion* `(induce {{:assert #{{(x:1 :item/made {{... ?keys}})}}}}))}}}})
+        "(deduce {{:when   #{{(?f :syntax-form `(app/do {{:assert (option #{{... ?assert}}) :when (option #{{... ?premise}}) ... ?keys}}))}}
+         :assert #{{(?f :syntax-expansion* `(induce {{:assert #{{(x:1 :item/made {{... ?keys}})}}}}))}}}})
 ; A form over `do` writes{over}"
     );
     let rules = expanded(
