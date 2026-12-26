@@ -1,8 +1,8 @@
 diff --git a/rust/dialog-remote-fs/src/fs/provider/archive.rs b/rust/dialog-remote-fs/src/fs/provider/archive.rs
-index 7df098f2..7ad088e5 100644
+index eddb80de..a3eb76c3 100644
 --- a/rust/dialog-remote-fs/src/fs/provider/archive.rs
 +++ b/rust/dialog-remote-fs/src/fs/provider/archive.rs
-@@ -43,13 +43,24 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
+@@ -43,7 +43,9 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                          (tokio::time::Instant::now() - *EPOCH).as_millis()
                      );
                  }
@@ -11,7 +11,8 @@ index 7df098f2..7ad088e5 100644
 +                let depth = flight.depth();
                  let result =
                      simulation::serve(Provider::<Get>::execute(&filesystem, capability)).await;
-                 let bytes = match &result {
+                 #[cfg(feature = "helpers")]
+@@ -55,6 +57,15 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                      Ok(Some(block)) => block.len(),
                      _ => 0,
                  };
@@ -28,10 +29,10 @@ index 7df098f2..7ad088e5 100644
                      digest.to_string(),
                      match &result {
 diff --git a/rust/dialog-remote-fs/src/fs/simulation.rs b/rust/dialog-remote-fs/src/fs/simulation.rs
-index 8a896973..e9c6674a 100644
+index 5394bf17..1ed44007 100644
 --- a/rust/dialog-remote-fs/src/fs/simulation.rs
 +++ b/rust/dialog-remote-fs/src/fs/simulation.rs
-@@ -530,6 +530,7 @@ pub(crate) struct InFlight {
+@@ -549,6 +549,7 @@ pub(crate) struct InFlight {
  }
  
  impl InFlight {
@@ -41,7 +42,7 @@ index 8a896973..e9c6674a 100644
      /// link.
 diff --git a/rust/dialog-soak/src/cold_probe_tests.rs b/rust/dialog-soak/src/cold_probe_tests.rs
 new file mode 100644
-index 00000000..09a76b77
+index 00000000..b6ea8ba4
 --- /dev/null
 +++ b/rust/dialog-soak/src/cold_probe_tests.rs
 @@ -0,0 +1,148 @@
@@ -119,14 +120,14 @@ index 00000000..09a76b77
 +    Ok(())
 +}
 +fn shape(name: &str) -> Option<NetworkShape> {
-+    Some(NetworkShape::parse(match name { "broadband" => "latency=30ms,auth=50ms,bandwidth=100mbps", _ => "latency=80ms,auth=120ms,bandwidth=20mbps" }).unwrap())
++    Some(NetworkShape::parse(match name { "broadband" => "latency=30ms,auth=50ms,bandwidth=100mbps", "3g" => "latency=300ms,auth=0ms,bandwidth=1600kbps", _ => "latency=80ms,auth=120ms,bandwidth=20mbps" }).unwrap())
 +}
 +const MACROS: &str = "0,30,300";
 +const WAYS: [&str; 8] = ["cards", "open", "check", "check+cards", "check+open", "check.deep+open", "check.nest+cards", "check.nest+open"];
 +type Operator = dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
 +fn macros_text(at: usize) -> Vec<String> {
 +    let ns = format!("app{}/w{at}", at % 5);
-+    vec![format!("(deduce {{:when #{{(?f :syntax/form `({ns} {{:title ?t :rank ?r}}))}} :assert #{{(?f :syntax/expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})")]
++    vec![format!("(deduce {{:when #{{(?f :syntax-form `({ns} {{:title ?t :rank ?r}}))}} :assert #{{(?f :syntax-expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})")]
 +}
 +async fn seed_macros(site: &Site, count: usize) -> Result<()> {
 +    use dialog_notation::syntax_rules::stored;
@@ -135,13 +136,13 @@ index 00000000..09a76b77
 +    let mut rules = Vec::new();
 +    if count > 0 {
 +        let claims = [tree("(claim (:deep/part* any) :app.deep/part)")?];
-+        rules.push(stored(&tree("(deduce {:when #{(?f :syntax/form `(app/deep ?t))} :assert #{(?f :deep/part* ?t)}})")?, &claims)?);
-+        rules.push(stored(&tree("(deduce {:when #{(?f :syntax/form `(app/deep ?t)) (?f :deep/part* ?p)} :assert #{(?f :syntax/expansion* `(claim (:open/x text) :demo.open/x))}})")?, &claims)?);
++        rules.push(stored(&tree("(deduce {:when #{(?f :syntax-form `(app/deep ?t))} :assert #{(?f :deep/part* ?t)}})")?, &claims)?);
++        rules.push(stored(&tree("(deduce {:when #{(?f :syntax-form `(app/deep ?t)) (?f :deep/part* ?p)} :assert #{(?f :syntax-expansion* `(claim (:open/x text) :demo.open/x))}})")?, &claims)?);
 +    }
 +    if count > 0 {
 +        for at in 0..4 {
 +            let to = if at == 3 { "`(claim (:open/y text) :demo.open/y)".to_string() } else { format!("`(nest{}/w ?t)", at + 1) };
-+            rules.push(stored(&tree(&format!("(deduce {{:when #{{(?f :syntax/form `(nest{at}/w ?t))}} :assert #{{(?f :syntax/expansion* {to})}}}})"))?, &[])?);
++            rules.push(stored(&tree(&format!("(deduce {{:when #{{(?f :syntax-form `(nest{at}/w ?t))}} :assert #{{(?f :syntax-expansion* {to})}}}})"))?, &[])?);
 +        }
 +    }
 +    for at in 0..count { for text in macros_text(at) { rules.push(stored(&tree(&text)?, &[])?); } }
@@ -194,7 +195,7 @@ index 00000000..09a76b77
 +    ranges
 +}
 diff --git a/rust/dialog-soak/src/lib.rs b/rust/dialog-soak/src/lib.rs
-index 5e548820..63f6eb2e 100644
+index 07ca0583..bcfbb7ad 100644
 --- a/rust/dialog-soak/src/lib.rs
 +++ b/rust/dialog-soak/src/lib.rs
 @@ -53,6 +53,8 @@ pub mod compare;

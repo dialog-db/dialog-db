@@ -281,7 +281,10 @@ What this changes for you:
   ahead, and more of them less where a chain of rules answers it among hundreds
   of others. A check of a document whose macros the branch stores takes one
   less, or up to four where macros expand to other macros.
-- A check alone can fetch a few blocks more than the rules it uses.
+- A check alone can fetch a few blocks more than the rules it uses, and waits
+  for them. On a slow network (1.6 Mbps) a first check with no page after it took
+  up to 1.3 s longer. A first page load took no longer there, a check before it
+  included.
 - A commit of a rule on a branch that was read before can take a round trip or
   two more: 5 of 30 did, right after a peer's commit was merged.
 - No API changes.
