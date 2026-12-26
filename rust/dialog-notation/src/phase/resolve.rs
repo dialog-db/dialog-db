@@ -3331,12 +3331,24 @@ fn unelected(member: &Member) -> Option<Member> {
 /// says of a variable was found when its document was read, so it is not
 /// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
-    let super::claim::Defined { head, when, value } = definition;
+    defined_as(
+        definition,
+        &super::view::types_read(&definition.when, relations),
+    )
+}
+
+/// [`defined_type`] of `definition`, whose premises bind `types`.
+pub(crate) fn defined_as(
+    definition: &super::claim::Defined,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Type {
+    let super::claim::Defined {
+        head, when, value, ..
+    } = definition;
     let Some((_, _, concluded)) = fact_parts(head) else {
         return value.clone();
     };
-    let types = super::view::types_read(when, relations);
-    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
+    concluded_type(&concluded, value, &|name| bound_to(name, when, types))
 }
 
 /// The type of `concluded`, a head's value or a member of it, where the
@@ -4425,12 +4437,12 @@ fn claimed(
     }
     let mut known = Vec::new();
     for member in written {
-        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+        let Some((Some(_), relation, value)) = fact_parts(&member.form) else {
             continue;
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .and_then(|name| relations.fits(name, &value))
         else {
             continue;
         };

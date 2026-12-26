@@ -58,6 +58,10 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// The names macros wrote in what they made of each form, of a document
+    /// read as one on a branch ([`landed`](crate::landed())).
+    #[cfg(feature = "repository")]
+    pub(crate) expands: Vec<BTreeSet<String>>,
     /// What was in force in the analyzer it was checked by
     /// ([`Analyzer::is_current`]).
     pub(crate) edition: Edition,
@@ -149,6 +153,8 @@ impl Checked {
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
                 landing: Landing::default(),
+                #[cfg(feature = "repository")]
+                expands: Vec::new(),
                 edition: analyzer.edition(),
             },
             parsed.trees,
@@ -1103,6 +1109,24 @@ pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
     checked
 }
 
+/// [`check_forms`], of a document already on the branch, by an analyzer
+/// that reads it so ([`Analyzer::landed`]). Every form of it is read, one
+/// that a later form retracts too: the branch says which rules stand.
+#[cfg(feature = "repository")]
+pub(crate) fn check_landed(reading: &Analyzer, text: &str) -> Checked {
+    let mut checked = check_forms_without(reading, text, BTreeSet::new());
+    let shapes = checked
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .collect();
+    checked.landing = std::mem::take(&mut checked.landing).shaping(shapes);
+    checked
+}
+
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
 ///
@@ -1114,6 +1138,8 @@ fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usi
     loop {
         match read_forms(analyzer, text, &passed) {
             Ok(mut checked) => {
+                let refused = late.iter().flatten().map(|(at, _)| *at);
+                checked.landing.uncompiled = refused.collect();
                 for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
                     checked.say(diagnostic, at);
@@ -1138,12 +1164,18 @@ fn read_forms(
     let mut trial = before.clone();
     let analyzer = &mut trial;
     let (mut checked, trees, mut relations) = Checked::of(before, parse_document(text));
-    relations.retain(|at, _| !passed.contains(at));
+    // What is said of a form of a document on the branch is on it already.
+    let landed = before.reads_landed();
+    relations.retain(|at, _| !landed && !passed.contains(at));
     checked.whole = false;
     analyzer.retract_first(&trees, passed);
     let retracted = analyzer.retracts().then(|| analyzer.clone());
     analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
+    #[cfg(feature = "repository")]
+    {
+        checked.expands = analyzer.expands();
+    }
     checked
         .diagnostics
         .extend(analysis.diagnostics.iter().cloned());
@@ -1774,6 +1806,8 @@ mod tests {
             Error::Endless(..) => "endless",
             Error::Cardinality(..) => "cardinality",
             Error::Uncardinal(..) => "uncardinal",
+            Error::Unheld(..) => "unheld",
+            Error::Unfounded(..) => "unfounded",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",

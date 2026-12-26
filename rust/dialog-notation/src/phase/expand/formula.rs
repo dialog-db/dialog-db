@@ -492,6 +492,16 @@ fn min_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
     elected_field(input, "min")
 }
 
+/// The name the candidates of a record elected by `elector` are kept under
+/// beside the relation's: the least and the greatest apart.
+pub(crate) fn election(elector: &str) -> Option<&'static str> {
+    match elector {
+        "max" => Some("record election"),
+        "min" => Some("record election by least"),
+        _ => None,
+    }
+}
+
 /// The field of `input`'s head record that elects its record by
 /// `elector`, `max` or `min`, split as [`max_field`] says; nothing where
 /// the record elects by no field or by the other elector. Two electing
@@ -541,9 +551,8 @@ fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error>
         })?;
     // The least and the greatest are kept apart, so two definitions of
     // one relation electing by each add to no one set.
-    let election = match elector {
-        "max" => "record election",
-        _ => "record election by least",
+    let Some(election) = election(elector) else {
+        return Ok(None);
     };
     let domain = crate::syntax::derived(election, name)?;
     Ok(Some(Syntax::Tuple(vec![

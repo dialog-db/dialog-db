@@ -582,6 +582,77 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A host tells an analyzer every document a branch holds, whoever wrote them
+
+[#1605](https://github.com/dialog-db/dialog-db/pull/1605), for [#1385](https://github.com/dialog-db/dialog-db/issues/1385).
+
+Two replicas may each land a document that claims one name, neither knowing
+the other. A host that opened the branch again and checked the documents one
+after the other had the second refused, `Error::Supplants`, though both were
+on the branch and in force for a host that was open. `landed` reads the
+documents together:
+
+```rust
+let mut analyzer = Analyzer::new()?;
+let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
+```
+
+What this changes for you:
+
+- Call `landed` where you opened a branch by checking its documents and
+  calling `applied` for each, and for documents that arrive with a pull.
+  `applied` stays for a document you commit.
+- No document is refused for what another defines, and the order of the
+  texts tells nothing, but for a word of the notation or a view's shape that
+  two documents define: the later in `texts` stands.
+- A form that uses a name several claims or concepts define is read by each,
+  and is in force as the one whose rule the branch holds. So a document reads
+  as it did where it was written, though its author claimed or defined the
+  name again later. Where the branch holds the rule of none of them, or of
+  several, the form is set aside and is among the refusals of its document,
+  and the rest of the document is in force. Its rules answer as before.
+- Forms that may each have come to the same rules, as where a peer claims your
+  names crosswise, are told together: they are in force where each of the
+  rules can be of one of them. Where there are more rules than forms, one of
+  them came of a form retracted since, and none is guessed.
+- A document that only writes facts or asks is never set aside.
+- A form that reads what a form set aside defines is set aside with it, and
+  names the form it began with and why, `Error::Unfounded`, which is new,
+  however many are between them.
+- A form can come to a rule the branch holds by more than one reading, where
+  several authors wrote it over definitions of their own. Any of those may be
+  taken, and nothing is reported.
+- An effect that writes a relation a concept came to derive after it was
+  committed is in force, as it is on the branch.
+- A concept one replica defines for a name another wrote a claim for derives
+  into that claim, whichever document is told first.
+- A rule is taken to stand where the branch holds it, not where a text says
+  so. A form whose rules the branch does not hold defines nothing,
+  `Error::Unheld`, which is new. Rules an earlier release stored are held
+  under other identities: run `Branch::upgrade_rules` first.
+- `landed` asks the branch whether it holds the rules the documents come to,
+  and what the effects among them are called, so that a revoke by a name finds
+  them. Where a form writes a name with several claims, up to 8 of each name,
+  it asks in the same round about the rule each claim would make of it, and
+  waits no longer where the branch holds one. Of a name with more it asks which
+  rules the form may have come to, and in one more round for those rules. A
+  round is one trip for each level of the tree not fetched yet, and one where
+  the branch's stack is open.
+- What a peer claims takes no form of yours out of force, however many claims
+  of one name it writes: a form is read by the claims that rules on the branch
+  stand on, and a claim no rule stands on is not tried. This does not hold of
+  a form the branch keeps no rule of, a view or a concept whose record folds a
+  member: where a peer claims a name it reads, it is set aside and reported,
+  unless its own document claims the name.
+- An author who writes a second claim knowing the first is refused as before.
+
+Why: a document accepted on one replica has to be usable on every one that
+holds it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: `landed` reads the branch and writes nothing.
+
 ### A number looked up by its value answers in the layer that holds it
 
 [#1815](https://github.com/dialog-db/dialog-db/pull/1815), for [#1806](https://github.com/dialog-db/dialog-db/issues/1806).
@@ -2217,9 +2288,8 @@ What this changes for you:
   `analyzer.is_current(&checked)` tells before applying.
 - `apply` holds the analyzer until it is done. To answer several selects at
   once, use `answer`, which does not take it.
-- Opening a branch that already holds a document, check the document and
-  call `applied` without applying it. The analyzer does not read the branch:
-  what it is told is there must be.
+- Opening a branch that already holds documents, tell the analyzer with
+  `landed` ([#1385](https://github.com/dialog-db/dialog-db/issues/1385)).
 - `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
   analyzer by shared reference. A clone made to preview a document can go.
   To define something from trees, call `check_trees` and then `applied`;

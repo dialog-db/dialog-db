@@ -503,6 +503,12 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
         needs.push(needed);
     }
     relations.forget_reads();
+    // What the premises of a definition bind, which many may share, each a
+    // read of a name with many claims. It is found again once a concept they
+    // read binds otherwise.
+    let mut bound: BTreeMap<&str, (usize, BTreeMap<String, super::view::Bound>)> = BTreeMap::new();
+    let mut otherwise: Vec<usize> = vec![0; concepts.len()];
+    let mut turn = 0;
     for group in super::closure::groups(&reads) {
         let within: BTreeSet<usize> = group.iter().copied().collect();
         let mut typed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
@@ -521,10 +527,16 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 let (concept, definition) = definitions[index];
                 let known = |need: &usize| !within.contains(need) || found.contains_key(need);
                 if needs[index].iter().all(known) {
-                    typed.insert(
-                        index,
-                        Arc::new(resolve::defined_type(definition, relations).bounded()),
-                    );
+                    let reads = &*definition.reads;
+                    let since = |(at, _): &&(usize, _)| {
+                        needs[index].iter().all(|need| otherwise[*need] <= *at)
+                    };
+                    if bound.get(reads).filter(since).is_none() {
+                        let types = super::view::types_read(&definition.when, relations);
+                        bound.insert(reads, (turn, types));
+                    }
+                    let kind = resolve::defined_as(definition, &bound[reads].1);
+                    typed.insert(index, Arc::new(kind.bounded()));
                     told.insert(concept);
                 }
             }
@@ -556,8 +568,11 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                     changed.insert(concept, read);
                 }
             }
+            turn += 1;
             for (concept, read) in &changed {
-                relations.read_as_found(concepts[*concept], read);
+                if relations.read_as_found(concepts[*concept], read) {
+                    otherwise[*concept] = turn;
+                }
             }
             due = within
                 .iter()
@@ -628,9 +643,13 @@ fn infer(
             }
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
+                let when: Vec<Syntax> =
+                    core.when.iter().map(|member| member.form.clone()).collect();
+                let reads: Vec<String> = when.iter().map(Syntax::to_string).collect();
                 let definition = Defined {
                     head: head.form.clone(),
-                    when: core.when.iter().map(|member| member.form.clone()).collect(),
+                    when,
+                    reads: reads.join(" ").into(),
                     value: claim.value.clone(),
                 };
                 defined.push((at, concept, Arc::new(definition)));
