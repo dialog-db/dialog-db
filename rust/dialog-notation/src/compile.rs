@@ -2426,6 +2426,9 @@ fn shape_as(
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
                     ([form], true) => form.value()?.into(),
+                    // A quote of nothing is the empty name, which no text
+                    // writes: what a set keeps each member under.
+                    ([], true) => Syntax::Reference(String::new()).value()?.into(),
                     _ => {
                         return Err(Error::Refused(format!(
                             "{node} quotes more than one form: a quote holds one form, and a \

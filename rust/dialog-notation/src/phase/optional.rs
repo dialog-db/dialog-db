@@ -23,6 +23,8 @@
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
+use std::collections::BTreeSet;
+
 use super::claim::{Claim, Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
@@ -42,8 +44,9 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Option<(usi
 /// parts of what is asked that give a variable a value. It is asked of
 /// premises that are refused for nothing else, which says more of them.
 pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize, Error)> {
+    let said = said(premises, bound);
     let mut each = premises.iter().enumerate();
-    each.find_map(|(at, premise)| Some((at, alone(at, premise, premises, bound)?)))
+    each.find_map(|(at, premise)| Some((at, alone(premise, &said)?)))
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
@@ -87,14 +90,9 @@ fn only_present(claim: &Claim) -> Option<String> {
     claim.value().word().map(str::to_string)
 }
 
-/// The refusal of `premise`, at `at` of `premises`, where it reads what may
-/// be missing of a variable that no other premise and none of `bound` names.
-///
-/// Another optional premise says which subject this one is of where it reads
-/// it as its value, `(?p :app/pal (option ?q))` for `?q`: a subject is asked
-/// for, as by any premise that reads `?q` plainly, so a row with no `?q` is
-/// left out.
-fn alone(at: usize, premise: &Syntax, premises: &[&Syntax], bound: &[&Syntax]) -> Option<Error> {
+/// The refusal of `premise` where it reads what may be missing of a variable
+/// that is none of `said`.
+fn alone(premise: &Syntax, said: &BTreeSet<String>) -> Option<Error> {
     let (subject, _, value) = fact_parts(premise)?;
     option(&value)?;
     let name = match subject? {
@@ -103,25 +101,43 @@ fn alone(at: usize, premise: &Syntax, premises: &[&Syntax], bound: &[&Syntax]) -
         Syntax::Blank => return Some(Error::OnlyOptional(premise.to_string(), "_".into())),
         _ => return None,
     };
+    (!said.contains(name)).then(|| Error::OnlyOptional(premise.to_string(), format!("?{name}")))
+}
+
+/// The variables that `premises` and `bound` give a value: those named by
+/// what always holds something, and then those an optional premise reads as
+/// the value of a subject already said, `(?p :app/pal (option ?q))` for `?q`.
+/// A subject is asked for, as by any premise that reads `?q` plainly, so a
+/// row with no `?q` is left out. Two that name only each other say neither.
+fn said(premises: &[&Syntax], bound: &[&Syntax]) -> BTreeSet<String> {
     let names = |node: &Syntax| {
         let mut named = Vec::new();
         node.variables(&mut named);
-        named.contains(name)
+        named
     };
-    let says = |premise: &Syntax| match fact_parts(premise) {
-        // Another that reads what may be missing of the same subject says no
-        // more of which there are.
-        Some((Some(Syntax::Variable(of)), _, value)) if of == name && option(&value).is_some() => {
-            names(&value)
+    let mut said: BTreeSet<String> = bound.iter().flat_map(|node| names(node)).collect();
+    let mut optional = Vec::new();
+    for premise in premises {
+        match fact_parts(premise) {
+            Some((Some(Syntax::Variable(of)), _, value)) if option(&value).is_some() => {
+                optional.push((of.clone(), names(&value)));
+            }
+            _ => said.extend(names(premise)),
         }
-        _ => names(premise),
-    };
-    let mut others = premises
-        .iter()
-        .enumerate()
-        .filter(|(other, _)| *other != at);
-    let said = others.any(|(_, other)| says(other)) || bound.iter().any(|node| names(node));
-    (!said).then(|| Error::OnlyOptional(premise.to_string(), format!("?{name}")))
+    }
+    loop {
+        let before = said.len();
+        optional.retain(|(of, named)| {
+            let known = said.contains(of);
+            if known {
+                said.extend(named.iter().cloned());
+            }
+            !known
+        });
+        if said.len() == before {
+            return said;
+        }
+    }
 }
 
 /// The refusal of the first fact `core` writes that gives `(option …)` to

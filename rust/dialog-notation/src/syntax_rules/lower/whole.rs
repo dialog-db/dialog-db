@@ -300,24 +300,52 @@ fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
     )
 }
 
-/// `pattern` with the empty map where a variable of `names` stands:
-/// the named parts of a call that has none.
-fn termless(pattern: &Syntax, names: &BTreeSet<String>) -> Syntax {
+/// The key each member of a set is kept under, the empty name, which is no
+/// key of a map. No text writes that name, and a quote of nothing is it.
+fn no_key() -> Syntax {
+    phase::apply(QUOTE, Vec::new())
+}
+
+/// What the entries of any set are: a set keeps at least one, the empty set
+/// one of a blank member.
+fn entries_of_a_set() -> Syntax {
+    list(
+        vec![list(vec![no_key(), Syntax::Blank], None)],
+        Some(Syntax::Blank),
+    )
+}
+
+/// What each part is where `node`, in a pattern each part matches, says what
+/// the parts are, however deep it is.
+fn each_part(node: &Syntax) -> &Syntax {
+    match node {
+        Syntax::Tuple(items) => match items.as_slice() {
+            [only] => rest_of(only).map_or(node, each_part),
+            _ => node,
+        },
+        _ => node,
+    }
+}
+
+/// `pattern` with what `shapes` says a variable is where one stands: the
+/// empty map for the named parts of a call that has none, and the shape
+/// of a set's entries for those of a set.
+fn shaped(pattern: &Syntax, shapes: &BTreeMap<String, Syntax>) -> Syntax {
     match pattern {
-        Syntax::Variable(name) if names.contains(name) => Syntax::Map(Vec::new()),
+        Syntax::Variable(name) if shapes.contains_key(name) => shapes[name].clone(),
         Syntax::Application(..) if pattern.applies() == Some(QUOTE) => pattern.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(termless(operator, names)),
+            Box::new(shaped(operator, shapes)),
             Parameters {
                 items: operand
                     .items
                     .iter()
-                    .map(|item| termless(item, names))
+                    .map(|item| shaped(item, shapes))
                     .collect(),
                 terms: operand
                     .terms
                     .iter()
-                    .map(|(label, term)| (label.clone(), termless(term, names)))
+                    .map(|(label, term)| (label.clone(), shaped(term, shapes)))
                     .collect(),
             },
         ),
@@ -326,13 +354,14 @@ fn termless(pattern: &Syntax, names: &BTreeSet<String>) -> Syntax {
             entries
                 .iter()
                 .filter(|(key, value)| {
-                    !(dots(key) && matches!(value, Syntax::Variable(name) if names.contains(name)))
+                    !(dots(key)
+                        && matches!(value, Syntax::Variable(name) if shapes.contains_key(name)))
                 })
-                .map(|(key, value)| (termless(key, names), termless(value, names)))
+                .map(|(key, value)| (shaped(key, shapes), shaped(value, shapes)))
                 .collect(),
         ),
         Syntax::Tuple(items) => {
-            Syntax::Tuple(items.iter().map(|item| termless(item, names)).collect())
+            Syntax::Tuple(items.iter().map(|item| shaped(item, shapes)).collect())
         }
         _ => pattern.clone(),
     }
@@ -865,6 +894,22 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                         member.form
                     )));
                 }
+                // The rest of the pattern the key is taken from may name
+                // it too, and it took nothing there either.
+                if let Some(operand) = under(&mut core, *at) {
+                    let left = Syntax::Application(Box::new(Syntax::Blank), operand.clone());
+                    let left = emptied(&left, rest);
+                    if names(&left, rest) {
+                        return Err(unsupported(format!(
+                            "{}: ?{rest}, the members of a key a form may leave out, read \
+                             where it is not under `...`",
+                            rule.when[*at].form
+                        )));
+                    }
+                    if let Syntax::Application(_, emptied) = left {
+                        *operand = emptied;
+                    }
+                }
                 for member in &mut core.assert {
                     member.form = emptied(&member.form, rest);
                     if names(&member.form, rest) {
@@ -1065,6 +1110,8 @@ struct Lowering {
     taken: BTreeSet<String>,
     /// How often the rule names each variable.
     uses: BTreeMap<String, usize>,
+    /// How often the patterns of its premises name each variable.
+    patterned: BTreeMap<String, usize>,
     /// How often the templates of its conclusions name each variable.
     templated: BTreeMap<String, usize>,
     holds: BTreeMap<String, Holds>,
@@ -1110,6 +1157,18 @@ impl Lowering {
         for name in &named {
             *uses.entry(name.clone()).or_default() += 1;
         }
+        let mut patterned: BTreeMap<String, usize> = BTreeMap::new();
+        for member in &rule.when {
+            let mut inside = Vec::new();
+            match (form_premise(&member.form), taken_apart(&member.form)) {
+                (Some((_, value)), _) => value.variables(&mut inside),
+                (None, Some((_, pattern))) => pattern.variables(&mut inside),
+                _ => {}
+            }
+            for name in inside {
+                *patterned.entry(name).or_default() += 1;
+            }
+        }
         let mut templated: BTreeMap<String, usize> = BTreeMap::new();
         for member in &rule.assert {
             let mut inside = Vec::new();
@@ -1128,6 +1187,7 @@ impl Lowering {
         Lowering {
             taken: named.into_iter().collect(),
             uses,
+            patterned,
             templated,
             holds: BTreeMap::new(),
             depth: 0,
@@ -1142,6 +1202,42 @@ impl Lowering {
             words: Vec::new(),
             concludes: Vec::new(),
         }
+    }
+
+    /// Whether the rule's patterns name `name` more than once.
+    fn shared(&self, name: &str) -> bool {
+        self.patterned.get(name).copied().unwrap_or(0) > 1
+    }
+
+    /// Say that `entries` are those of a set, or of one a part inside a
+    /// pattern each part matches.
+    fn of_a_set(&mut self, entries: &Syntax) {
+        let mut shape = entries_of_a_set();
+        for _ in 0..self.depth {
+            shape = list(Vec::new(), Some(shape));
+        }
+        self.added
+            .push(phase::apply_parts(entries.clone(), "=", shape));
+    }
+
+    /// Say that `entries`, which `of` takes, are those of a map: none is
+    /// kept as a member of a set is.
+    fn of_a_map(&mut self, entries: &Syntax, of: &Syntax) -> Result<(), Error> {
+        let by = match self.depth {
+            0 => list(vec![no_key(), Syntax::Blank], None),
+            1 => entries_of_a_set(),
+            _ => {
+                return Err(unsupported(format!(
+                    "{of}: what takes the entries of a map, two patterns each part matches deep"
+                )));
+            }
+        };
+        let (members, others) = (self.fresh("members"), self.fresh("entries"));
+        self.added
+            .push(partition(entries.clone(), by, members.clone(), others));
+        self.added
+            .push(phase::apply_parts(members, "=", list(Vec::new(), None)));
+        Ok(())
     }
 
     /// A variable the rule does not name, called after `what` it holds.
@@ -1857,7 +1953,7 @@ impl Lowering {
                 vec![(
                     "entries",
                     list(
-                        vec![list(vec![Syntax::Blank, quote(&Syntax::Blank)], None)],
+                        vec![list(vec![no_key(), quote(&Syntax::Blank)], None)],
                         None,
                     ),
                 )],
@@ -1882,7 +1978,7 @@ impl Lowering {
                     // empty set is kept as one of a blank member.
                     [only] if !only.run => {
                         let member = self.member(only.pattern)?;
-                        list(vec![list(vec![Syntax::Blank, member], None)], None)
+                        list(vec![list(vec![no_key(), member], None)], None)
                     }
                     // Every member, as the value keeps them. One a
                     // template writes the members of one at a time is
@@ -1891,18 +1987,29 @@ impl Lowering {
                     [only]
                         if match only.pattern {
                             Syntax::Variable(name) => {
-                                self.depth > 0 || !self.membered.contains(name)
+                                self.depth > 0
+                                    || !(self.membered.contains(name) || self.shared(name))
                             }
                             other => matches!(other, Syntax::Blank),
                         } =>
                     {
-                        match only.pattern {
+                        let entries = match only.pattern {
                             rest @ Syntax::Variable(name) => {
+                                // The empty set is kept with a blank, which
+                                // is no part of what a set leaves.
+                                if self.shared(name) {
+                                    return Err(unsupported(format!(
+                                        "{node}: ?{name}, read by another pattern too, inside a \
+                                         pattern each part matches"
+                                    )));
+                                }
                                 self.hold(name, Holds::Entries, rest)?;
                                 rest.clone()
                             }
-                            _ => Syntax::Blank,
-                        }
+                            _ => self.fresh("members"),
+                        };
+                        self.of_a_set(&entries);
+                        entries
                     }
                     // Several parts, or members that each fit a pattern:
                     // each part takes, of what the more specific parts
@@ -1935,6 +2042,7 @@ impl Lowering {
                                     && matches!(part.pattern, Syntax::Variable(_) | Syntax::Blank))
                             })
                             .collect();
+                        reads.push(phase::apply_parts(entries.clone(), "=", entries_of_a_set()));
                         // The empty set is kept as one blank member,
                         // which is no member of it.
                         let mut left = match (told.is_empty(), &others) {
@@ -1960,10 +2068,11 @@ impl Lowering {
                             // What tells the members of a part is one
                             // pattern. A call in it says its named
                             // parts are none by a premise beside it,
-                            // which the pattern says by an empty map;
+                            // which the pattern says by an empty map, and
+                            // a set that its entries are of one;
                             // a member whose pattern needs any other
                             // premise cannot be told by it.
-                            let mut nothing = BTreeSet::new();
+                            let mut shapes = BTreeMap::new();
                             for premise in &self.added[before..] {
                                 match phase::formula_parts(premise) {
                                     Some((Syntax::Variable(name), "=", none))
@@ -1973,7 +2082,7 @@ impl Lowering {
                                             held.is_empty()
                                         } =>
                                     {
-                                        nothing.insert(name.clone());
+                                        shapes.insert(name.clone(), each_part(none).clone());
                                     }
                                     _ => {
                                         return Err(unsupported(format!(
@@ -1985,7 +2094,7 @@ impl Lowering {
                                     }
                                 }
                             }
-                            let by = unnamed(&termless(&member, &nothing));
+                            let by = unnamed(&shaped(&member, &shapes));
                             let taken = self.fresh("members");
                             let next = match (place + 1 == told.len(), &others) {
                                 (true, Some((_, others))) => others.clone(),
@@ -2102,15 +2211,28 @@ impl Lowering {
                     Some(rest) if keyed.is_empty() => match rest {
                         Syntax::Variable(name) => {
                             self.hold(name, Holds::Entries, rest)?;
+                            self.of_a_map(rest, node)?;
                             rest.clone()
                         }
-                        Syntax::Blank => Syntax::Blank,
+                        Syntax::Blank => {
+                            let entries = self.fresh("entries");
+                            self.of_a_map(&entries, node)?;
+                            entries
+                        }
                         other => {
                             return Err(unsupported(format!(
                                 "{node}: `... {other}`, a pattern each entry is to match,"
                             )));
                         }
                     },
+                    // Which entry of each part has the key is no pattern
+                    // over them all.
+                    Some(_) if self.depth > 0 => {
+                        return Err(unsupported(format!(
+                            "{node}: a map with `...` beside a key, inside a pattern each part \
+                             matches"
+                        )));
+                    }
                     Some(rest) => {
                         self.unread(rest, node)?;
                         let entries = self.fresh("entries");
@@ -2192,6 +2314,11 @@ impl Lowering {
             )));
         }
         let entries = self.fresh("entries");
+        // A set has none of the keys, which fits where none has to be there.
+        if any.is_none() && rest.is_some() && keyed.iter().all(|(_, held)| phase::under_key(held).0)
+        {
+            self.of_a_map(&entries, of)?;
+        }
         let mut left = entries.clone();
         for (key, value) in keyed {
             let (taken, next) = (self.fresh("entries"), self.fresh("entries"));

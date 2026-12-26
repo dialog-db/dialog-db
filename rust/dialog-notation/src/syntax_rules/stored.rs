@@ -967,6 +967,8 @@ mod tests {
                 "(app/any 1 {?key ?value ... ?rest})",
                 "(app/out ?key ?value {... ?rest})",
             ),
+            ("(app/each ?x ... {:a ?a ... _})", "(app/out ?x [... ?a])"),
+            ("(app/set #{... {:a ?a ... _}})", "(app/out #{... ?a})"),
             (
                 "(app/set #{... (in #{... ?a}) ... ?rest})",
                 "(app/out #{... ?rest})",

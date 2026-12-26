@@ -25,7 +25,11 @@ Refused by the engine and in no compared case: an `(option PATTERN)` whose
 pattern is neither one variable nor all after `...`, for a key of a map or of a
 form inside the form, or more than three of them in one form
 (`(option [?a ?b])`); two entries of a map whose keys are both variables;
-what is left of a map beside such an entry, read elsewhere.
+what is left of a map beside such an entry, read elsewhere; a map with a key
+and `...`, inside a pattern written after `...` or in a part of a set
+(`... {:a ?a ... _}`, `#{... {:a ?a ... _}}`); what takes the entries of a map two
+such patterns deep; and what one `...` of a set inside such a pattern took, read
+by another pattern too.
 
 What the engine is right about and the inversion is not:
 
@@ -33,8 +37,14 @@ What the engine is right about and the inversion is not:
 |---|---|
 | 9 | a variable for a map key beside other entries, `{:a ?a ?key ?value}` and `{?key ?value ... _}`: the inversion takes it in a map of that entry alone |
 | 13 | keyword pairs are the pairs from the first keyword of a form on, whatever place a pattern names; the inversion counts from where the pattern says |
-| 15 | `...` inside a pattern written after `...`, which the inversion refuses |
-| | a form with a named part the pattern says nothing of fits no pattern of its positional parts; the inversion drops the part |
+| 15 | `...` inside a list or a set inside a pattern written after `...`, which the inversion refuses |
+| | one map after `...`, `?x ... {:a ?a}`, which the inversion never matches |
+
+Not settled, the maintainer's to say: whether a pattern of positional parts
+alone fits a call with named parts. `(app/p ... _)` does not fit `(app/p {:a 1})`
+on the engine, since the call has a named part the pattern says nothing of; the
+inversion takes the form and drops the part. But `(app/p ... _)` is what an
+author writes for any use of the word.
 
 Difference of words alone: 12, eight rules both ways refuse.
 
@@ -50,6 +60,11 @@ Also filled, found by running the whole notation suite with the engine as the
 default: a quoted form inside a pattern (10); the named parts of a call spread
 into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection/member
 _))` for what a key that may be left out holds.
+
+Found by the second review of #1776 and put right: a set is told from a map, by
+the key its members are kept under; what one `...` took under two keys that may
+be left out is nothing where either is; and the empty set leaves no member
+beside another set that shares what `...` took.
 
 How: an `(option …)` of one variable, or of parts all after `...`, is one rule
 whichever way the form is, by a record field that may be absent and `coalesce`,
