@@ -8,6 +8,7 @@ use anyhow::Result;
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Relation, Statement as _, Update as _, Value,
 };
+use dialog_peer::helpers::Seed;
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::attribute::declaration::revoked_attr;
 use dialog_query::query::{PremiseQuery, PremiseRow};
@@ -17,7 +18,7 @@ use dialog_query::{AttributeQuery, DeductiveRule, InductiveRule, Premise, Propos
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
-use super::cold_lookup_tests::{Env, replica_in};
+use super::cold_lookup_tests::{Env, REPLICA, replica_in};
 use super::syntax_rule_tests::expands;
 use crate::helpers::{Order, arrive};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
@@ -154,43 +155,46 @@ fn revoked(layers: usize, groups: usize) -> Result<Changes> {
 /// and what the branch that wrote them reports, in the order of [`REPORTS`].
 async fn replica(layers: usize, groups: usize) -> Result<(Env, Branch, Vec<Vec<String>>)> {
     let mut written = Vec::new();
-    let (env, branch) = replica_in(async |repository, upstream, operator| {
-        let mut primary = revoked(layers, groups)?;
-        for at in 0..groups {
-            group(0, at, &mut primary)?;
-        }
-        for layer in 1..=layers {
-            let donor = repository
-                .branch(format!("donor-{layer}"))
-                .open()
-                .perform(operator)
-                .await?;
-            let mut changes = Changes::new();
+    let (env, branch) = replica_in(
+        &Seed::new(REPLICA),
+        async |repository, upstream, operator| {
+            let mut primary = revoked(layers, groups)?;
             for at in 0..groups {
-                group(layer, at, &mut changes)?;
+                group(0, at, &mut primary)?;
             }
-            arrive(&donor, operator, changes).await?;
-            donor.refresh(operator).await?;
-            let held = donor.revision().expect("the donor's revision");
-            let name: Entity = format!("memory:l{layer}").parse()?;
-            LayerDeclaration::new(name.clone(), LayerType::Branch).assert(&mut primary);
-            for (the, is) in [
-                (branch_revision_attr(), revision_entity(&held)),
-                (branch_tree_attr(), tree_value(&held.tree)),
-            ] {
-                primary.associate(the, name.clone(), is, Cardinality::One);
+            for layer in 1..=layers {
+                let donor = repository
+                    .branch(format!("donor-{layer}"))
+                    .open()
+                    .perform(operator)
+                    .await?;
+                let mut changes = Changes::new();
+                for at in 0..groups {
+                    group(layer, at, &mut changes)?;
+                }
+                arrive(&donor, operator, changes).await?;
+                donor.refresh(operator).await?;
+                let held = donor.revision().expect("the donor's revision");
+                let name: Entity = format!("memory:l{layer}").parse()?;
+                LayerDeclaration::new(name.clone(), LayerType::Branch).assert(&mut primary);
+                for (the, is) in [
+                    (branch_revision_attr(), revision_entity(&held)),
+                    (branch_tree_attr(), tree_value(&held.tree)),
+                ] {
+                    primary.associate(the, name.clone(), is, Cardinality::One);
+                }
             }
-        }
-        arrive(upstream, operator, primary).await?;
-        upstream.refresh(operator).await?;
-        let stack = upstream.stack().perform(operator).await?;
-        for (the, _) in REPORTS {
-            let source = stack.query();
-            let rows = source.select(report_of(the)?).perform(operator);
-            written.push(rows_of(rows.try_collect().await?));
-        }
-        Ok(())
-    })
+            arrive(upstream, operator, primary).await?;
+            upstream.refresh(operator).await?;
+            let stack = upstream.stack().perform(operator).await?;
+            for (the, _) in REPORTS {
+                let source = stack.query();
+                let rows = source.select(report_of(the)?).perform(operator);
+                written.push(rows_of(rows.try_collect().await?));
+            }
+            Ok(())
+        },
+    )
     .await?;
     Ok((env, branch, written))
 }
