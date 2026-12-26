@@ -73,11 +73,11 @@ const DO_CLAIMS: &str = r#"
 const DO_PARTS: &str = r#"
 (deduce (?f :app.do/assert* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
 (deduce (?f :app.do/retract* ?fact) :name :app.do/retract
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
 "#;
 
@@ -85,19 +85,19 @@ const DO_PARTS: &str = r#"
 /// and the rest of the keys of a record.
 const SET: &str = r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
 
 /// The same under another name, with other names for its variables.
 const SET_RESPELLED: &str = r#"(deduce (?form :app.do/assert* ?asserted) :name :app.do/asserted
   (?form :syntax/form `(app/do {:effect #{... ?all} ... ?more}))
-  (?all collection/member ?one)
+  (?all collection-member ?one)
   (?one = `(assert ?asserted)))"#;
 
 /// The same under no name.
 const SET_NO_NAME: &str = r#"(deduce (?f :app.do/assert* ?fact)
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
 
 /// A rule with a set and a rest and three premises: the rest of a set
@@ -216,15 +216,15 @@ fn the_entity_of_a_rule_does_not_change() -> Result<()> {
     let known = [
         (
             SMALLEST,
-            "deduce:1:Asng9YLBy79odBU4DcneuzXbAhnQh92Ei1eTSpX3gzhd",
+            "deduce:1:4ZnBEAkAUQdzyhsgEQ1Zp9b9d6BfkhfMVKgy5YwrRgHg",
         ),
         (
             NARROWED,
-            "deduce:1:GaYLcoWdhBCTU77WF2yL7swPCWeXDACM31t7oVzjipqb",
+            "deduce:1:DTSAP1ZAwaYW1WyyFaqVAjUArekbdzb7PGoZd9QJrwmi",
         ),
         (
             LISTED,
-            "deduce:1:RsXZuYX2FzVtP5GS3hfpxG8CrUryXkuoerypCBuYxe8",
+            "deduce:1:EXACSyE1cHLQxp5ysZkCrSTGWttdT6S3wLuNCN5WLofL",
         ),
         (QUOTED, "rule:FH235FqXuT5P85322mPbviVjuwGUfAR4apuk5UsUL9CL"),
     ];
@@ -250,7 +250,7 @@ fn the_premises_of_a_rule_are_in_no_order() -> Result<()> {
 fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<()> {
     let retract = r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#;
     let set = one_entity(DO_CLAIMS, &[SET, SET_RESPELLED, SET_NO_NAME], retract)?;
     assert!(set.to_string().starts_with("deduce:1:"), "{set}");

@@ -874,8 +874,8 @@ async fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result
         (r#"(?m = "x") (?n = ?m)"#, "text"),
         ("(?n = 5)", "natural"),
         ("(?n = true)", "boolean"),
-        ("(?t text/upper-case ?n)", "text"),
-        ("(?t text/length ?n)", "natural"),
+        ("(?t text-upper-case ?n)", "text"),
+        ("(?t text-length ?n)", "natural"),
     ] {
         let refusals = refusals_of(&format!(
             "(view/html (?p :app/page [:h1 {{:onclick (:app/open! {{:page ?n}})}} ?t]) \
@@ -913,9 +913,9 @@ fn sending(send: &str, binds: &str) -> String {
 }
 
 /// What a handler sends is typed by whatever binds it, as the post
-/// types it: an entity or a keyword written out, the entity `entity/from`
+/// types it: an entity or a keyword written out, the entity `entity-from`
 /// derives, what a count makes, the value an election elects, what
-/// `math/sum` makes, the set `distinct` gathers, and a list written out.
+/// `math-sum` makes, the set `distinct` gathers, and a list written out.
 /// Sent where the command's field holds none of it, each is refused at
 /// check, `Error::Mistyped`, naming what it is bound as, and nothing is
 /// kept (`track-concept.md` C35 item 1, R1): accepted, the page would
@@ -930,7 +930,7 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
         (natural, "(?n = :foo)", "natural", "keyword"),
         (
             say,
-            "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+            "({:relation :demo.app/title :payload ?t} entity-from ?n)",
             "text",
             "entity",
         ),
@@ -939,7 +939,7 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
         (say, "(?p :board/num* (min ?n))", "text", "natural"),
         (
             say,
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
             "text",
             "natural",
         ),
@@ -991,8 +991,8 @@ async fn it_types_a_sent_list_or_record_holding_a_variable() -> Result<()> {
 /// A send typed by what binds it is accepted where the command's field
 /// holds it: a count and a sum of naturals sent as a natural, a number
 /// and a length as an integer, a keyword as an entity, the text
-/// `text/like` matched as text, and a set where the field holds any
-/// value. What `math/floor` makes is an integer, as Dialog-DB computes
+/// `text-like` matched as text, and a set where the field holds any
+/// value. What `math-floor` makes is an integer, as Dialog-DB computes
 /// it, and a natural field's annotation disagrees with it: refused,
 /// `Error::Mistyped` (the maintainer, 2026-12-14: "We share one number
 /// band but if two type annotations disagree that should be a compile
@@ -1004,20 +1004,20 @@ async fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
         ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))", None),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) (?x math/floor ?n)",
+            "(?p :board/num* (max ?x)) (?x math-floor ?n)",
             Some(("natural", "integer")),
         ),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
             None,
         ),
         ("(:app/i! {:n ?n})", "(?n = 5)", None),
-        ("(:app/i! {:n ?n})", "(?t text/length ?n)", None),
+        ("(:app/i! {:n ?n})", "(?t text-length ?n)", None),
         ("(:app/open! {:page ?n})", "(?n = :foo)", None),
         (
             "(:app/say! {:t ?n})",
-            r#"({:text ?t :pattern "H*"} text/like ?n)"#,
+            r#"({:text ?t :pattern "H*"} text-like ?n)"#,
             None,
         ),
         ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))", None),
@@ -1045,7 +1045,7 @@ async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Re
     for binds in [
         "(?n = x:1)",
         "(?n = :foo)",
-        "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+        "({:relation :demo.app/title :payload ?t} entity-from ?n)",
         "(?p :board/score* (count ?n))",
         "(?p :board/num* (max ?n))",
     ] {

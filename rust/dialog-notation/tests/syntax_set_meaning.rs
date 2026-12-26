@@ -133,7 +133,7 @@ fn a_part_without_dots_that_holds_a_variable_is_refused() -> Result<()> {
         );
         let said = why.to_string();
         assert!(said.contains("Write `... "), "{said}");
-        assert!(said.contains("collection/member"), "{said}");
+        assert!(said.contains("collection-member"), "{said}");
     }
     Ok(())
 }
@@ -199,7 +199,7 @@ async fn a_rest_of_a_set_spreads_in_the_sets_own_order() -> Result<()> {
     .await
 }
 
-/// A row for each member is asked for by `collection/member` over the
+/// A row for each member is asked for by `collection-member` over the
 /// rest, and the member is taken apart by an equality.
 #[dialog_common::test]
 async fn a_row_for_each_member_is_asked_for() -> Result<()> {
@@ -207,7 +207,7 @@ async fn a_row_for_each_member_is_asked_for() -> Result<()> {
         "(claim (:t/asserted* any) :app.t/asserted)
          (deduce (?f :t/asserted* ?a)
            (?f :syntax/form `(app/in #{... ?effects}))
-           (?effects collection/member ?effect)
+           (?effects collection-member ?effect)
            (?effect = `(assert ?a)))
          (deduce (?f :syntax/expansion* `(app/out #{... ?all}))
            (?f :syntax/form `(app/in ?any))
@@ -257,7 +257,7 @@ async fn what_a_part_of_a_list_took_keeps_its_order() -> Result<()> {
 fn a_collected_variable_is_used_only_under_dots() -> Result<()> {
     // By a premise.
     for premise in [
-        "(?a collection/member ?m)",
+        "(?a collection-member ?m)",
         "(?a = [?first ... _])",
         "(unless (?a = 1))",
     ] {
@@ -1000,7 +1000,7 @@ async fn a_member_read_by_a_premise_is_taken_apart_with_dots() -> Result<()> {
         let rules = format!(
             "(deduce (?f :syntax/expansion* `(app/out {template}))\n  \
              (?f :syntax/form `(app/in #{{... ?s}}))\n  \
-             (?s collection/member ?m)\n  (?m = `{pattern}))"
+             (?s collection-member ?m)\n  (?m = `{pattern}))"
         );
         comes_to(&rules, &[(given, Some(expected)), ("#{5}", None)]).await?;
     }

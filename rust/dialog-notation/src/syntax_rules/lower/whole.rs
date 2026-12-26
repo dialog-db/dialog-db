@@ -14,7 +14,7 @@
 //! - the parts of the form are a pattern over the value, a record for a
 //!   node, a list for its parts in order;
 //! - a member of a set, and an entry of a map, is a premise of the
-//!   engine's `collection/member` over the entries the value keeps;
+//!   engine's `collection-member` over the entries the value keeps;
 //! - a template is the value its form is kept as, built by the engine
 //!   from what the premises bind, whatever relation concludes it; a
 //!   variable only the templates name is the node of a variable that
@@ -572,9 +572,9 @@ fn membered(rule: &Core) -> BTreeSet<String> {
         listed(&member.form, &mut out);
     }
     // A premise that reads the members of what a variable took,
-    // `(?members collection/member ?member)`, reads the forms too.
+    // `(?members collection-member ?member)`, reads the forms too.
     for member in rule.when.iter().chain(&rule.unless) {
-        if let Some((Syntax::Variable(name), "collection/member", _)) =
+        if let Some((Syntax::Variable(name), "collection-member", _)) =
             phase::formula_parts(&member.form)
         {
             out.insert(name.clone());
@@ -874,7 +874,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
                     index != *at
                         && matches!(
                             phase::formula_parts(&member.form),
-                            Some((Syntax::Variable(name), "collection/member", _)) if name == rest
+                            Some((Syntax::Variable(name), "collection-member", _)) if name == rest
                         )
                 }) {
                     continue 'choices;
@@ -2257,7 +2257,7 @@ impl Lowering {
                                 at,
                                 phase::apply_parts(
                                     entries.clone(),
-                                    "collection/member",
+                                    "collection-member",
                                     list(vec![quote(key), value], None),
                                 ),
                             );

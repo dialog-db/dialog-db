@@ -25,7 +25,7 @@
 ; Adding a to-do opens it. Its entity is the one its list and its text
 ; identify, so the same list and text make one to-do on every device.
 (induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
-                   ({:list ?l :text ?x} entity/from ?t)}
+                   ({:list ?l :text ?x} entity-from ?t)}
          :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
 
 ; Completing one changes its state alone.
