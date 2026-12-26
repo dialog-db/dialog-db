@@ -273,22 +273,6 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
     let forms = |members: &[Member]| -> Vec<Syntax> {
         members.iter().map(|member| member.form.clone()).collect()
     };
-    // A read of no declared type whose variable a number written out is
-    // tied to is read through the type the variable's other reads give
-    // it (#1071), as Dialog-DB reads it where no number is tied.
-    let lensed: Vec<Member> = core
-        .when
-        .iter()
-        .zip(hole_lenses(&forms(&core.when), relations))
-        .map(|(member, form)| Member {
-            form,
-            ..member.clone()
-        })
-        .collect();
-    let core = &Core {
-        when: lensed,
-        ..core.clone()
-    };
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
         || super::view::compares_a_number(&forms(&core.unless))
@@ -3170,25 +3154,17 @@ fn resolved(
 }
 
 /// `written`, the value a write gives a field of `kind`, said to be of
-/// the field's type where that is a sized number type, `(float32 ?k)` or
-/// `(natural8 ?k)`: the rule's head then declares the type (`as`), and
-/// the engine keeps the value the head concludes or writes as the type
-/// reads it, whatever bound it (`dialog_query`'s write view, at run
-/// time): a sized float's nearest, and nothing past a sized natural's or
-/// integer's range, as the guide's Numbers section says writes go
-/// through the lens reads do. A read, and a write into any other type,
-/// is as `annotate` left it.
+/// the field's type where that is a sized number type, `(natural8 ?k)`: the
+/// rule's head then declares the type (`as`), and the engine keeps the value
+/// the head concludes or writes as the type reads it, whatever bound it
+/// (`dialog_query`'s write view, at run time): nothing past the size's
+/// range, as the guide's Numbers section says writes go through the lens
+/// reads do. A read, and a write into any other type, is as `annotate` left
+/// it.
 fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
     let sized = kind.word().filter(|word| sized_number(word));
     match (role, sized, &written) {
         (Role::Write | Role::Conclude, Some(word), Syntax::Variable(_)) => {
-            super::apply(word, vec![written])
-        }
-        // A number written out is checked to fit the field where it is
-        // written, so only a sized float's nearest value is said of it.
-        (Role::Write | Role::Conclude, Some(word), Syntax::Constant(constant))
-            if constant.data_type().is_number() && sized_float(word) =>
-        {
             super::apply(word, vec![written])
         }
         _ => written,
@@ -3235,9 +3211,8 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                             .and_then(|name| members.iter().find(|(known, _)| known == name))
                             .map(|(_, field)| field.kind.clone())
                             .unwrap_or(Type::Any);
-                        // A member is written as the field it is in is:
-                        // of a sized float type, the type's nearest value
-                        // of whatever binds it ([`declared`]).
+                        // A member is written as the field it is in is
+                        // ([`declared`]).
                         let written = annotate(member_value, &field, role);
                         let written = match written {
                             Syntax::Variable(_) => declared(written, &field, role),
@@ -3269,21 +3244,8 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         .unwrap_or(Type::Any);
                     match (rest(key), member_value) {
                         (true, _) => (key.clone(), member_value.clone()),
-                        // A number read in a member is typed by it, as a
-                        // fact's value is: of a sized float type it reads
-                        // the stored numbers that read as its nearest
-                        // value of the type (a pin), of any other the
-                        // number it is.
-                        (false, Syntax::Constant(constant)) => {
-                            let near = nearest(member_value, &field);
-                            match field.word() {
-                                Some(word)
-                                    if sized_float(word) && constant.data_type().is_number() =>
-                                {
-                                    (key.clone(), super::apply(word, vec![near]))
-                                }
-                                _ => (key.clone(), near),
-                            }
+                        (false, Syntax::Constant(_)) => {
+                            (key.clone(), nearest(member_value, &field))
                         }
                         (false, _) => (key.clone(), annotate(member_value, &field, role)),
                     }
@@ -3297,40 +3259,19 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
             }
             Syntax::Map(typed)
         }
-        // A number read where a sized float stands is typed by it, as a
-        // variable is: the engine finds the stored numbers that read as
-        // the value, which a value of no type would find only stored as
-        // it (`dialog_query`'s pinned scan).
-        (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
-            match kind.word() {
-                Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
-                _ => nearest(value, kind),
-            }
-        }
         _ => nearest(value, kind),
     }
 }
 
-/// Whether `word` is a sized float type, `float32` or `float64`: a type
-/// reading many numbers as one of its own.
-pub(crate) fn sized_float(word: &str) -> bool {
-    matches!(crate::primitive::sized(word), ("float", Some(_)))
-}
-
-/// Whether `word` is a sized number type: a sized float, or a sized
-/// natural or integer, `natural8` to `integer128`.
+/// Whether `word` is a sized number type, `natural8` to `integer128`.
 pub(crate) fn sized_number(word: &str) -> bool {
-    matches!(
-        crate::primitive::sized(word),
-        ("float" | "natural" | "integer", Some(_))
-    )
+    crate::primitive::sized(word).1.is_some()
 }
 
 /// `value`, a number written out where a value of `kind` stands, as the
-/// value of `kind` nearest it, where `kind` is a float type and the number
-/// is no value of it: `16777217` and `0.1` where a `float32` stands are
-/// `16777216.0` and `0.10000000149011612` (the maintainer, 2026-12-15: a
-/// literal flowing into a float type takes the nearest value of that
+/// value of `kind` nearest it, where `kind` is `float` and the number is no
+/// value of it: `9007199254740993` where a `float` stands is
+/// `9007199254740992.0` (the maintainer, 2026-12-15: a literal flowing into a float type takes the nearest value of that
 /// type). So what a write keeps, what a rule concludes, what a command's
 /// payload derives its invocation from and what a read's pattern matches
 /// are the one value of the type, however the number was written. A
@@ -3340,8 +3281,8 @@ pub(crate) fn sized_number(word: &str) -> bool {
 /// ([`super::claim::as_number`]).
 pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
     match (value, kind.word()) {
-        (Syntax::Constant(constant), Some(word)) if crate::primitive::sized(word).0 == "float" => {
-            match super::claim::as_number(word, constant) {
+        (Syntax::Constant(constant), Some("float")) => {
+            match super::claim::as_number("float", constant) {
                 Some(near) if !near.same_number(constant) => Syntax::Constant(near),
                 _ => value.clone(),
             }
@@ -3588,7 +3529,7 @@ pub(crate) fn number_reads(
 
 /// The variables a read of a relation claimed as `any` reads among
 /// `premises` as a fact's own value, `(?p :a/any ?v)` or one already
-/// written through a type, `(?p :a/any (float32 ?v))`: holes Dialog-DB
+/// written through a type, `(?p :a/any (natural8 ?v))`: holes Dialog-DB
 /// reads through the type the variable's other reads give it. A hole
 /// read as a record's member or a concept's field is not among them.
 pub(crate) fn plain_holes(
@@ -3657,11 +3598,7 @@ pub(crate) fn float_reads(
     claimed(&written, relations, typed_by)
         .into_iter()
         .map(|(name, kind, _)| (name, kind))
-        .filter(|(_, kind)| {
-            matches!(kind, Type::Word(word)
-                if super::claim::number(word)
-                    && crate::primitive::sized(word).0 == "float")
-        })
+        .filter(|(_, kind)| matches!(kind, Type::Word(word) if word == "float"))
         .collect()
 }
 
@@ -3721,139 +3658,6 @@ fn narrowest_numbers(mut kinds: Vec<Type>) -> Vec<Type> {
     kinds
 }
 
-/// `premises` with each read of a relation claimed as `any` whose value
-/// is a variable tied, by positive `=` alone or along a chain of them, to
-/// a number written out, and which the other reads of `premises` read as
-/// one sized float type, written as a read through that type:
-/// `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` reads `(?p :a/any (float32
-/// ?v))`. The undeclared read is a hole the other reads fill (#1071):
-/// Dialog-DB reads it through the inferred type where the variable stays
-/// a variable, but a variable tied to a number is that number in every
-/// read of it ([`crate::phase::closure`]), which a read of `any` would
-/// compare exactly. Every other premise is as it is.
-pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
-    let numeric = |value: &Syntax| {
-        matches!(
-            value,
-            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
-        )
-    };
-    let mut root: std::collections::BTreeMap<String, String> = Default::default();
-    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
-        let mut at = name.to_string();
-        while let Some(up) = root.get(&at).filter(|up| **up != at) {
-            at = up.clone();
-        }
-        at
-    }
-    let mut constants: Vec<String> = Vec::new();
-    for premise in premises {
-        match formula_parts(premise) {
-            Some((Syntax::Variable(a), "=", Syntax::Variable(b))) => {
-                let (a, b) = (find(&root, a), find(&root, b));
-                if a != b {
-                    root.insert(a, b);
-                }
-            }
-            Some(
-                (Syntax::Variable(this), "=", constant) | (constant, "=", Syntax::Variable(this)),
-            ) if numeric(constant) => {
-                constants.push(this.clone());
-            }
-            _ => {}
-        }
-    }
-    if constants.is_empty() {
-        return premises.to_vec();
-    }
-    let tied: std::collections::BTreeSet<String> =
-        constants.iter().map(|name| find(&root, name)).collect();
-    // What must hold types the variable; a read under `unless` does not.
-    let written: Vec<Member> = premises
-        .iter()
-        .filter(|premise| premise.applies() != Some("unless"))
-        .map(|premise| Member::at(premise.clone(), Vec::new()))
-        .collect();
-    let reads = number_reads(&written, relations);
-    // The one declared number type each class of tied variables is read as.
-    let mut lens: std::collections::BTreeMap<String, Option<String>> = Default::default();
-    for (name, kinds) in &reads {
-        let class = find(&root, name);
-        if !tied.contains(&class) {
-            continue;
-        }
-        for kind in kinds {
-            let Type::Word(word) = kind else {
-                continue;
-            };
-            lens.entry(class.clone())
-                .and_modify(|held| {
-                    if held.as_deref() != Some(word.as_str()) {
-                        *held = None;
-                    }
-                })
-                .or_insert_with(|| Some(word.clone()));
-        }
-    }
-    premises
-        .iter()
-        .map(|premise| lensed(premise, &lens, &root, relations))
-        .collect()
-}
-
-/// `premise` with a read of a relation claimed as `any` whose variable's
-/// class `lens` names a sized float type written as a read through it
-/// ([`hole_lenses`]). A read under `unless` is left as it is: Dialog-DB
-/// does not narrow what must not hold, so a number tied to such a hole is
-/// refused instead ([`tied_across_number_types`]).
-fn lensed(
-    premise: &Syntax,
-    lens: &std::collections::BTreeMap<String, Option<String>>,
-    root: &std::collections::BTreeMap<String, String>,
-    relations: &Relations,
-) -> Syntax {
-    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
-        let mut at = name.to_string();
-        while let Some(up) = root.get(&at).filter(|up| **up != at) {
-            at = up.clone();
-        }
-        at
-    }
-    let Some((Some(subject), relation, value)) = fact_parts(premise) else {
-        return premise.clone();
-    };
-    let Syntax::Variable(name) = &value else {
-        return premise.clone();
-    };
-    // Only a sized float has a lens a number written out can be read
-    // through, `(float32 0.1)` (`super::typed_number`); a natural or an
-    // integer holds a whole number as it is written.
-    let Some(Some(word)) = lens.get(&find(root, name)) else {
-        return premise.clone();
-    };
-    if !sized_float(word) {
-        return premise.clone();
-    }
-    let hole = relation
-        .as_label()
-        .and_then(|label| relations.fitting(label, subject, &value, false).ok())
-        .is_some_and(|claim| matches!(claim.value, Type::Any));
-    match premise {
-        Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
-            let mut operand = operand.clone();
-            operand.items[1] = Syntax::Application(
-                Box::new(Syntax::Reference(word.as_str().into())),
-                crate::syntax::Parameters {
-                    items: vec![value.clone()],
-                    terms: Default::default(),
-                },
-            );
-            Syntax::Application(operator.clone(), operand)
-        }
-        _ => premise.clone(),
-    }
-}
-
 /// The variables a read of a relation claimed as `any` reads under
 /// `unless`, among `premises` (each `(unless …)` looked into) and
 /// `unless` (what must not hold, given apart): holes Dialog-DB does not
@@ -3897,8 +3701,9 @@ pub(crate) fn any_reads(
 
 /// The first equality of `premises` that must hold and ties a number
 /// written out to a variable that facts of claims of two number types
-/// read, `any` counted as one, with the refusal of it: `(?p :a/any ?x)
-/// (?p :a/f32 ?x) (?x = 0.1)`. A variable tied to a constant is that
+/// read, `any` counted as one, with the refusal of it: `(?p :a/n ?x)
+/// (?p :a/f ?x) (?x = 1)`. `any` beside `float` is not counted: a number is
+/// found by its value in both (#1081). A variable tied to a constant is that
 /// constant in every read of it (`crate::phase::closure`), and each read
 /// matches the constant as its own claim holds it, while the reads joined
 /// through the variable compare in the type they share
@@ -3948,62 +3753,17 @@ pub(crate) fn tied_across_number_types(
         .filter(|(_, kind, _)| matches!(kind, Type::Any))
         .map(|(name, _, _)| name)
         .collect();
-    // The holes a tied number can be read through: a fact's value read as
-    // a bare variable, which `hole_lenses` writes through the narrowed
-    // type. One read as a record's member or a concept's field, or read
-    // under `unless`, which Dialog-DB does not narrow, cannot be: a number
-    // tied to it is refused as before (#1071).
-    let hole_value = |premise: &Syntax| -> Option<String> {
-        let (Some(subject), relation, value) = fact_parts(premise)? else {
-            return None;
-        };
-        // A read `hole_lenses` already wrote through its type is one too.
-        let name = match written_type(&value) {
-            Some((_, Syntax::Variable(name))) => name.clone(),
-            _ => match &value {
-                Syntax::Variable(name) => name.clone(),
-                _ => return None,
-            },
-        };
-        relation
-            .as_label()
-            .and_then(|label| relations.fitting(label, subject, &value, false).ok())
-            .filter(|claim| matches!(claim.value, Type::Any))
-            .map(|_| name)
-    };
-    let plain: std::collections::BTreeSet<String> =
-        premises.iter().filter_map(&hole_value).collect();
-    // Decided read by read: a variable some read takes as a member or a
-    // concept's field is such a hole, though another reads it plainly.
-    let members_of: std::collections::BTreeSet<String> = premises
-        .iter()
-        .filter(|premise| premise.applies() != Some("unless"))
-        .flat_map(|premise| {
-            let read = [Member::at(premise.clone(), Vec::new())];
-            let as_plain: Option<String> = hole_value(premise);
+    // A hole a record's member or a concept's field reads, or `unless`
+    // beside a read that must hold.
+    let mut kept = unless_holes(premises, &[], relations);
+    for premise in premises {
+        let plain = plain_holes(std::slice::from_ref(premise), relations);
+        let read = [Member::at(premise.clone(), Vec::new())];
+        kept.extend(
             any_reads(&read, relations)
                 .into_iter()
-                .filter(move |name| as_plain.as_deref() != Some(name.as_str()))
-        })
-        .collect();
-    let mut unlensed: std::collections::BTreeSet<String> = Default::default();
-    for premise in premises {
-        if premise.applies() != Some("unless") {
-            continue;
-        }
-        if let Syntax::Application(_, operand) = premise {
-            let inner: Vec<Member> = operand
-                .items
-                .iter()
-                .map(|item| Member::at(item.clone(), Vec::new()))
-                .collect();
-            unlensed.extend(
-                claimed(&inner, relations, Claim::value)
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, Type::Any))
-                    .map(|(name, _, _)| name),
-            );
-        }
+                .filter(|name| !plain.contains(name)),
+        );
     }
     let any = Type::Any;
     // The classes the equalities of two variables tie, each by a root.
@@ -4070,20 +3830,12 @@ pub(crate) fn tied_across_number_types(
                 )),
             ));
         }
-        // A tied number is read through the narrowed type only where the
-        // check can write every hole read through it: plain reads of a
-        // fact's value, none under `unless` beside one that must hold
-        // (Dialog-DB narrows neither a concept's field nor what must not
-        // hold), and a sized float type, `float32` or `float64`, which
-        // `hole_lenses` writes the hole through; through `integer` or
-        // `natural` a stored fraction reads rounded down while the number
-        // matches it exactly, and through an unsized `float` a rule or a
-        // concept compares the number exactly with the hole.
-        // Any other is refused as before.
-        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if sized_float(word));
-        let member_hole = in_class(&members_of);
-        let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
-        if lensable {
+        // A read of `any` gives each number as it is stored (#1081), so a
+        // number tied to a hole beside a `float` is found by its exact
+        // value in both reads. Beside another type, or where the hole is no
+        // fact's own value, the tied number is of two types.
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if word == "float");
+        if in_class(&holes) && float && !in_class(&kept) {
             read = narrowed;
         } else if in_class(&holes)
             && !read.iter().any(|kind| matches!(kind, Type::Any))
@@ -4118,8 +3870,8 @@ pub(crate) fn tied_across_number_types(
 /// a fact that must be there or a `=` tying it, a missing value matches
 /// nothing, so what the fact holds where it is there must agree with that
 /// read. Reads that all may be missing and have no type in common are not
-/// refused: they match where every one is missing. A sized number, `float32`
-/// among them, reads every number, so it narrows nothing, while a natural
+/// refused: they match where every one is missing. A sized number, a
+/// `natural8` among them, reads every number, so it narrows nothing, while a natural
 /// and an integer read beside it still contradict.
 /// Two number types meet as the numbers both hold ([`meet_values`]):
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
@@ -4498,14 +4250,12 @@ fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
 /// The kinds of value a claim of the type `word` reads, one bit each, as
 /// Dialog-DB's inference holds them: `natural`, `integer`, `float`,
 /// `text`, `boolean`, `entity`, `symbol` and `bytes` each its own, and a
-/// sized number (`natural8`, `float32`, `float64`) every number, which it
-/// reads through its size. `None` for a type word whose reads are not one
+/// sized number (`natural8`) every number, which it reads through its size.
+/// `None` for a type word whose reads are not one
 /// of these, which takes nothing away ([`read_as_disjoint_types`]).
 fn primitives(word: &str) -> Option<u8> {
     const NUMBERS: u8 = 0b111;
-    if let (base, Some(_)) = crate::primitive::sized(word)
-        && matches!(base, "natural" | "integer" | "float")
-    {
+    if sized_number(word) {
         return Some(NUMBERS);
     }
     Some(match word {
@@ -4709,7 +4459,7 @@ fn claimed(
                 }
             }
             // A member of a value of no type said is of the type written on
-            // it, `{:m (float32 ?v)}`; one with none written is of none.
+            // it, `{:m (natural8 ?v)}`; one with none written is of none.
             (Syntax::Map(entries), Type::Any) => {
                 for (_, value) in entries {
                     let written = option(value).unwrap_or(value);

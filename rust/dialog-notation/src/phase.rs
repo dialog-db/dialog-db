@@ -434,24 +434,6 @@ pub(crate) fn without_any(written: &Syntax, record: bool) -> Syntax {
     }
 }
 
-/// `(float32 0.1)`: a number read where a sized float stands, typed by
-/// it ([`resolve`](self::resolve)), as its type word and the number.
-pub(crate) fn typed_number(written: &Syntax) -> Option<(&str, &Syntax)> {
-    match written {
-        Syntax::Application(operator, operand) if operand.terms.is_empty() => {
-            match (&**operator, operand.items.as_slice()) {
-                (Syntax::Reference(word), [inner @ Syntax::Constant(constant)])
-                    if resolve::sized_float(word) && constant.data_type().is_number() =>
-                {
-                    Some((word, inner))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// The name of a member of a record a key names: `:title`, read as the
 /// name `title`, or a member named as a type word, `:text`, read as the
 /// keyword. A bare type word, `text`, is a dictionary's key type and no
