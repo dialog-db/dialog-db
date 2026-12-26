@@ -141,6 +141,170 @@ async fn ended<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>
     Ok(())
 }
 
+/// How a commit that ends before its watermark is made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    Stack,
+    Alone,
+    /// Two commits published at once.
+    Chain,
+    /// One that runs no rules.
+    Raw,
+}
+
+/// Commit `changes` on the branch `name` as `how` says, by a process that
+/// ends once the head moved and before the watermark does. A raw commit moves
+/// no watermark, and so runs through.
+async fn end<S: PeerSpace + 'static>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+    how: How,
+    changes: Changes,
+) -> Result<()> {
+    let cells = Cells::new(operator.clone());
+    let branch = repo.branch(name).open().perform(&cells).await?;
+    if how == How::Raw {
+        arrive(&branch, &cells, changes).await?;
+        HeldCaches::of(operator).clear();
+        return Ok(());
+    }
+    let (stop, stopped) = oneshot::channel();
+    cells.before("induction", move |_| {
+        Box::pin(async move {
+            let _ = stop.send(());
+            pending::<()>().await
+        })
+    });
+    let commit = async {
+        if how == How::Stack {
+            let stack = branch.stack().perform(&cells).await?;
+            stack.assert(changes).perform(&cells).await?;
+            return Ok(());
+        }
+        let commit = branch.transaction().assert(changes).commit();
+        if how == How::Alone {
+            commit.publish().perform(&cells).await?;
+            return Ok(());
+        }
+        let batch = commit.perform(&cells).await?.assert(note("doc:7")?);
+        let batch = batch.commit().perform(&cells).await?;
+        batch.publish().perform(&cells).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let ran = select(Box::pin(commit), stopped).await;
+    anyhow::ensure!(
+        matches!(ran, Either::Right(_)),
+        "{name}: the commit was not stopped"
+    );
+    HeldCaches::of(operator).clear();
+    Ok(())
+}
+
+/// Processes that end one after another, each once it moved the head and
+/// before the watermark: the first woke the effect and the later ones, which
+/// went on from its head, wake nothing. The effect does not run again.
+async fn ended_after_another<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    for (layer, on) in PLACES {
+        for first in [How::Stack, How::Alone, How::Chain] {
+            // On the branch alone nothing is dispatched into a layer.
+            if on.is_some() && first != How::Stack {
+                continue;
+            }
+            for then in [How::Stack, How::Alone, How::Chain, How::Raw] {
+                let case = format!("{layer} {first:?}, then {then:?}");
+                let name = format!("{}-{first:?}-{then:?}", layer.replace(':', "-"));
+                effected(&repo, &operator, &name, on).await?;
+                let done = write(layer, "cmd/done", "doc:1", "a")?;
+                end(&repo, &operator, &name, first, done).await?;
+                for of in ["doc:8", "doc:9"] {
+                    end(&repo, &operator, &name, then, note(of)?).await?;
+                }
+
+                let branch = repo.branch(&name).open().perform(&operator).await?;
+                let fires = fired(&branch, &operator).await?;
+                assert_eq!(fires, [row("doc:1", "a")], "{case}");
+                assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: once");
+                let done = write(layer, "cmd/done", "doc:2", "a")?;
+                stacked!(branch, &operator, done);
+                let fires = fired(&branch, &operator).await?;
+                assert_eq!(fires, [row("doc:2", "a")], "{case}: then on what is new");
+                assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: once");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A handle opened after a writer moved the head and before it moved the
+/// watermark, which goes on, by a raw commit or a pull, only once others have
+/// landed more: it leaves the watermark where those put it, and the effect
+/// does not run again on what came between.
+async fn behind_the_others<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+) -> Result<()> {
+    let repo = Arc::new(test_repo(&operator, &peer).await);
+    minted_as(&repo, &operator, "peer").await?;
+    for pulls in [false, true] {
+        let name = format!("pulls-{pulls}");
+        let branch = effected(&repo, &operator, &name, None).await?;
+        let cells = Cells::new(operator.clone());
+        let first = repo.branch(&name).open().perform(&cells).await?;
+        let opened: Arc<Mutex<Option<Branch>>> = Arc::default();
+        let (there, put, called) = (Arc::clone(&repo), Arc::clone(&opened), name.clone());
+        cells.before("induction", move |operator| {
+            Box::pin(async move {
+                // One of another process, which shares nothing in memory.
+                HeldCaches::of(operator).clear();
+                let handle = there.branch(&called).open().perform(operator).await;
+                *put.lock() = handle.ok();
+                HeldCaches::of(operator).clear();
+            })
+        });
+        stacked!(first, &cells, write(PRIMARY, "cmd/done", "doc:1", "a")?);
+        let handle = opened.lock().take().expect("the handle was opened");
+        stacked!(branch, &operator, write(PRIMARY, "cmd/done", "doc:2", "a")?);
+        let fires = fired(&branch, &operator).await?;
+        assert_eq!(fires, [row("doc:1", "a"), row("doc:2", "a")], "{name}");
+        stacked!(branch, &operator, note("doc:5")?);
+
+        let mark = async || -> Result<_> {
+            let mark = branch.induction_cell();
+            mark.resolve().perform(&operator).await?;
+            Ok(mark.read(|mark| mark.edition))
+        };
+        let stood = mark().await?;
+        assert!(
+            stood > handle.revision().map(|head| head.edition),
+            "{name}: the handle is behind"
+        );
+        if pulls {
+            let donor = repo.branch("peer").open().perform(&operator).await?;
+            let pull = handle.pull(Download::MinimalRanges).from(&donor);
+            let refused = pull.perform(&operator).await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(PullError::Publish(PublishError::VersionMismatch { .. }))
+                ),
+                "{name}: {refused:?}"
+            );
+        } else {
+            arrive(&handle, &operator, note("doc:8")?).await?;
+        }
+        assert_eq!(mark().await?, stood, "{name}: the watermark stands");
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+        stacked!(branch, &operator, note("doc:9")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+    }
+    Ok(())
+}
+
 /// A branch `name` with a fact nothing here reads.
 async fn minted_as<S: PeerSpace>(
     repo: &Repository<Credential>,
@@ -302,6 +466,12 @@ on_both_providers! {
     ended:
         it_fires_once_where_a_writer_ended_before_its_watermark_on_a_volatile_replica,
         it_fires_once_where_a_writer_ended_before_its_watermark_on_a_filesystem_replica;
+    ended_after_another:
+        it_fires_once_where_writers_ended_one_after_another_on_a_volatile_replica,
+        it_fires_once_where_writers_ended_one_after_another_on_a_filesystem_replica;
+    behind_the_others:
+        it_leaves_the_watermark_where_others_moved_it_on_a_volatile_replica,
+        it_leaves_the_watermark_where_others_moved_it_on_a_filesystem_replica;
     meanwhile:
         it_fires_once_where_another_writer_comes_before_the_watermark_on_a_volatile_replica,
         it_fires_once_where_another_writer_comes_before_the_watermark_on_a_filesystem_replica;

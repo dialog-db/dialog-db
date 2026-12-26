@@ -332,7 +332,7 @@ where
                 merge,
                 rebuild: rebuild.clone(),
             };
-            match attempt.attempt_on_branch(branch, env).await {
+            match Box::pin(attempt.attempt_on_branch(branch, env)).await {
                 Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
                     if attempts < RETRIES =>
                 {
@@ -427,22 +427,29 @@ where
             })
         };
 
-        let minted = Mint {
-            view: View::at(Live::Branch(branch), base_revision.as_ref()),
-            changes,
-            entries: self.entries,
-            machinery: Vec::new(),
-            scope: self.scope,
-            allow_empty: self.allow_empty,
-            canonicalize: self.canonicalize,
-            amend: None,
-            told: None,
-            rebuild: self.rebuild,
-            entry: None,
-        }
-        .perform(env, |profile, issuer| {
-            branch.commit_identity(profile, issuer)
-        })
+        // Beside the mint: which head it builds on is known, and what is said
+        // of that one holds whether or not this commit lands.
+        let owed = branch.owed();
+        let (minted, ()) = try_join(
+            Mint {
+                view: View::at(Live::Branch(branch), base_revision.as_ref()),
+                changes,
+                entries: self.entries,
+                machinery: Vec::new(),
+                scope: self.scope,
+                allow_empty: self.allow_empty,
+                canonicalize: self.canonicalize,
+                amend: None,
+                told: None,
+                rebuild: self.rebuild,
+                entry: None,
+            }
+            .perform(env, |profile, issuer| {
+                branch.commit_identity(profile, issuer)
+            }),
+            owed.settle(branch.induction_cell(), built_on.as_ref(), env)
+                .map_err(CommitError::from),
+        )
         .await?;
 
         let Minted {
@@ -474,12 +481,7 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
-        let owed = branch.owed();
-        try_join(branch.save_dropped::<_, CommitError>(env), async {
-            let settled = owed.settle(branch.induction_cell(), built_on.as_ref(), env);
-            settled.await.map_err(CommitError::from)
-        })
-        .await?;
+        branch.save_dropped::<_, CommitError>(env).await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {

@@ -24,7 +24,8 @@
 //! ended there, finds a mark behind a head whose rules did run. So a commit
 //! that woke a rule writes here, before it moves the head, what is owed at the
 //! revision it is about to land, even where that is nothing: a head named here
-//! is one the rules ran up to, wherever the mark stands.
+//! is one the rules ran up to, wherever the mark stands. So does one that goes
+//! on from such a head, whether or not it wakes a rule.
 //!
 //! An effect a commit on the branch alone installs has met no layer. That is
 //! kept apart, in the `alone` cell, which only a commit that installs or saves
@@ -306,7 +307,9 @@ pub(crate) struct Outstanding {
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
     /// Whether what the commit writes or what arrived before it touched a
-    /// rule: one that did not leaves nothing that could fire twice.
+    /// rule, or it goes on from a head named ahead of the mark
+    /// ([`OwedCell::goes_on`]): any other leaves nothing that could fire
+    /// twice.
     pub(crate) woke: bool,
     pub(crate) alone: Alone,
 }
@@ -582,6 +585,9 @@ impl OwedCell {
         Env: Provider<Publish> + Provider<Resolve>,
     {
         loop {
+            if did.installed.is_empty() && did.met.is_empty() {
+                return Ok(());
+            }
             let held = self.0.alone.content().unwrap_or_default();
             let mut alone = held.clone();
             alone.retain(|rule| !did.met.contains(rule));
@@ -714,8 +720,13 @@ impl OwedCell {
             return Ok(());
         }
         match self.beside(mark, Some(head), env).await? {
-            Some((at, _)) if at == *head && mark.content().as_ref() != Some(head) => {}
+            Some((at, _)) if at == *head => {}
             _ => return Ok(()),
+        }
+        // At the head already, or past it: this handle read a head others
+        // have gone on from since, and the mark went with them.
+        if mark.read(|mark| mark.edition >= head.edition) == Some(true) {
+            return Ok(());
         }
         // Lost to another writer, the mark is where that one left it.
         match mark.publish(head.clone()).perform(env).await {
@@ -756,9 +767,24 @@ impl OwedCell {
 
     /// What the cell says is owed at `mark`, where it names it.
     fn named(&self, mark: &Revision) -> Option<Owes> {
-        let marks = self.0.cell.content()?.marks;
-        let named = marks.into_iter().find(|owed| owed.at == *mark);
-        named.map(|owed| owed.owes)
+        self.naming(mark, Owes::clone)
+    }
+
+    /// `read` of what the cell says is owed at `mark`, where it names it.
+    fn naming<R>(&self, mark: &Revision, read: impl FnOnce(&Owes) -> R) -> Option<R> {
+        let named = self.0.cell.read(|owed| {
+            let named = owed.marks.iter().find(|owed| owed.at == *mark);
+            named.map(|owed| read(&owed.owes))
+        });
+        named.flatten()
+    }
+
+    /// Whether `mark`, as last read, is behind a `head` the cell names. A
+    /// commit that goes on from one names its own, though it wakes no rule:
+    /// nobody finds the name of a head another stands on.
+    pub(crate) fn goes_on(&self, mark: &Cell<Revision>, head: &Revision) -> bool {
+        mark.read(|mark| mark.tree == head.tree) != Some(true)
+            && self.naming(head, |_| ()).is_some()
     }
 
     /// Record that `owes` is owed at `tip`, the revision the mark, last
@@ -781,17 +807,19 @@ impl OwedCell {
     {
         let name = name || !owes.is_empty();
         // Written unread it would be refused where another handle wrote it.
-        let unread = name && self.0.cell.content().is_none();
+        let unread = name && self.0.cell.read(|_| ()).is_none();
         let readable = !unread || self.resolve(env).await?;
-        let due = || match self.named(tip) {
-            Some(named) => named != owes,
-            None => name,
-        };
+        let due = || self.naming(tip, |named| *named != owes).unwrap_or(name);
         while readable && due() {
-            let mut owed = self.0.cell.content().unwrap_or_default();
-            owed.marks.retain(|owed| {
-                owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
+            let kept = self.0.cell.read(|owed| {
+                let kept = owed.marks.iter().filter(|owed| {
+                    owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
+                });
+                kept.cloned().collect()
             });
+            let mut owed = Owed {
+                marks: kept.unwrap_or_default(),
+            };
             if name {
                 owed.marks.push(OwedAt {
                     at: tip.clone(),

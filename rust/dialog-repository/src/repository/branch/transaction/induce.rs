@@ -365,6 +365,9 @@ where
         mut owing,
         dated,
     } = arrivals(view, reads, changes, env).await?;
+    if let Some((branch, head)) = view.branch().zip(view.revision()) {
+        owing.woke |= branch.owed().goes_on(branch.induction_cell(), head);
+    }
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
         true => owing.asleep(),

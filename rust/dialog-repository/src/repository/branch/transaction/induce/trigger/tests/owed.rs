@@ -23,7 +23,7 @@ use super::*;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
-use crate::{CommitError, Download, HeldCaches, PublishError};
+use crate::{CommitError, Download, HeldCaches, PublishError, PullError};
 
 const OTHER: &str = "memory:other";
 
