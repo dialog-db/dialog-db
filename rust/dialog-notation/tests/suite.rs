@@ -28,6 +28,8 @@ mod answers;
 mod answers_kept;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]

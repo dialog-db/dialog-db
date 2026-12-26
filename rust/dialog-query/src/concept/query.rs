@@ -36,6 +36,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
+use crate::session::FactDetail;
 use crate::source::SelectRules;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
@@ -1950,8 +1951,7 @@ impl ConceptQuery {
     {
         let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
         if rules.recursion().is_some() {
-            let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
-            if asks {
+            if self.asks(ranking.as_ref(), Reader::Outside).is_some() {
                 let relation = self
                     .predicate
                     .attribute_field()
@@ -2091,6 +2091,26 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// What this query, a read of a relation's attribute concept elected by
+    /// `ranking`, asks of a fact that the rows of a cycle do not keep, where
+    /// the relation is on a cycle and `reader` reads it: the first of what it
+    /// asks. `None` where the rows answer it.
+    ///
+    /// Outside its cycle a pick is made among the rows of the finished cycle.
+    /// A rule of the cycle joins the rows as they are derived, so it may pick
+    /// none.
+    pub(crate) fn asks(&self, ranking: Option<&Ranking>, reader: Reader) -> Option<FactDetail> {
+        if self.terms.get(CAUSE).is_some() {
+            return Some(FactDetail::Cause);
+        }
+        if self.terms.get(DEDUCED).is_some() {
+            return Some(FactDetail::Deduced);
+        }
+        ranking
+            .filter(|_| reader == Reader::Within)
+            .map(|_| FactDetail::Pick)
     }
 
     /// Whether this query reads its attribute in one layer a constant
@@ -2884,6 +2904,15 @@ struct Candidate {
     /// read asks for one ([`written_out`]).
     met: bool,
     source: Source,
+}
+
+/// Where a read of a relation on a cycle of rules stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// In a rule of the cycle.
+    Within,
+    /// Anywhere else.
+    Outside,
 }
 
 /// The parameter an attribute read binds whether a fact was deduced to,

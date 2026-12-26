@@ -26,7 +26,11 @@
 //! rule derives concludes, [`may_be_refused`] says so. So it does of a
 //! cycle that makes a value deeper each time round
 //! ([`ProgramAnalysis::deepening`]), as one of its rules builds a map or a
-//! list. It draws every read
+//! list, and of one a rule asks of what its rows do not keep
+//! ([`RuleNames::asks`]), whether the rule is one of the cycle's or one the
+//! commit puts in force. A rule held already that asks it of a cycle the
+//! commit makes is on no name the commit's rules lead to: it is found by who
+//! reads the cycle (`QueryEnv::asking`). It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
@@ -434,6 +438,11 @@ impl RuleGraph {
             || self.unlisted(name, |lists| lists.reads.as_ref())
     }
 
+    /// Whether every rule reading `name` is held, as the line listed none.
+    pub(crate) fn unread_by_any(&self, name: &str) -> bool {
+        self.unlisted(name, |lists| lists.reads.as_ref())
+    }
+
     /// Whether the line's indexes were asked what they list.
     pub(crate) fn is_listed(&self) -> bool {
         self.lists.is_some()
@@ -507,6 +516,11 @@ impl RuleGraph {
     /// The rules held that conclude `name`, with what they lead to.
     pub(crate) fn concluding(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
         self.listed_rules(move |names| names.from.get(name))
+    }
+
+    /// The rules held that read `name`.
+    pub(crate) fn reading(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
+        self.listed_rules(move |names| names.to.get(name))
     }
 
     /// The rules held that wait for `name`.
@@ -694,6 +708,12 @@ pub(crate) fn builtin() -> &'static RuleGraph {
 struct Program<'g>(Vec<&'g RuleGraph>);
 
 impl<'g> Program<'g> {
+    /// The rules `held`, those built in, and `own`.
+    fn of(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Self {
+        let held = held.iter().map(|graph| &**graph);
+        Self(held.chain([builtin(), own]).collect())
+    }
+
     fn listed(
         &self,
         index: impl Fn(&'g Names) -> Option<&'g Listed> + Copy,
@@ -723,15 +743,13 @@ impl<'g> Program<'g> {
         })
     }
 
-    /// Whether a rule concluding one of `names`, which hold every rule of a
-    /// cycle through them alone, puts a value in a map or a list: a cycle
-    /// that makes one deeper has such a rule.
-    fn builds(&self, names: &HashSet<&'g str>) -> bool {
+    /// Whether `is` holds of a rule concluding one of `names`, which hold
+    /// every rule of a cycle through them alone: that it puts a value in a
+    /// map or a list, as one rule of a cycle that makes one deeper does, or
+    /// asks what the cycle's rows do not keep.
+    fn any_concluding(&self, names: &HashSet<&'g str>, is: impl Fn(&RuleNames) -> bool) -> bool {
         let mut names = names.iter();
-        names.any(|name| {
-            self.listed(|held| held.from.get(*name))
-                .any(RuleNames::builds)
-        })
+        names.any(|name| self.listed(|held| held.from.get(*name)).any(&is))
     }
 
     /// Leave the names `name` leads to in `to`, alone.
@@ -786,34 +804,38 @@ impl<'g> Program<'g> {
 /// deeper each time round, or write a rule into one: see the module. `true`
 /// too where a body held does not read as a rule here, whose names are not
 /// known.
-pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
-    match recurring(held, own) {
-        Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names) || program.builds(&names),
-    }
+///
+/// Beside it, the names on the cycles the commit may make or write a rule
+/// into, and some others: those of which a rule held elsewhere may ask what
+/// the rows of a cycle do not keep.
+pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> (bool, Vec<Arc<str>>) {
+    let program = Program::of(held, own);
+    let coming = coming(&program, own);
+    let asked = asked(&program, &coming);
+    let names = cyclic(&program, coming);
+    let refused = held.iter().any(|graph| !graph.unread.is_empty())
+        || program.types_twice(&names)
+        || program.any_concluding(&names, |rule| rule.builds() || rule.asks())
+        || !cyclic(&program, asked).is_empty();
+    (refused, names.into_iter().map(Arc::from).collect())
 }
 
-/// The cycles of rules a commit may make or write a rule into.
-enum Recurring<'g> {
-    /// Not known: a body held does not read as a rule here.
-    Unknown,
-    /// Those through these names, none where there are none, and some that
-    /// hold them.
-    On(Program<'g>, HashSet<&'g str>),
+/// What each rule that concludes one of the names `coming` reads, of those
+/// that ask of a relation what the rows of a cycle do not keep.
+fn asked<'g>(program: &Program<'g>, coming: &HashSet<&'g str>) -> HashSet<&'g str> {
+    let mut asked = HashSet::new();
+    for name in coming {
+        let rules = program.listed(|names| names.from.get(*name));
+        for rule in rules.filter(|rule| rule.asks()) {
+            asked.extend(rule.reads().map(|name| &**name));
+        }
+    }
+    asked
 }
 
-/// The cycles a commit writing the rules `own` holds beside those `held`
-/// may make, or write a rule into.
-fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g> {
-    if held.iter().any(|graph| !graph.unread.is_empty()) {
-        return Recurring::Unknown;
-    }
-    let program = Program(
-        held.iter()
-            .map(|graph| &**graph)
-            .chain([builtin(), own])
-            .collect(),
-    );
+/// The names the rules `own` conclude, and those concluded by the rules
+/// that may be in force once they are.
+fn coming<'g>(program: &Program<'g>, own: &'g RuleGraph) -> HashSet<&'g str> {
     let mut derived: Vec<&Arc<str>> = own.concluded().collect();
     let mut starts: HashSet<&str> = derived.iter().map(|name| &***name).collect();
     // A rule waiting for what one of these concludes may be in force once
@@ -828,11 +850,17 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
             derived.extend(waiting.concludes());
         }
     }
+    starts
+}
+
+/// The names on the cycles of `program` through one of `starts`, none where
+/// there are none, and some that hold them.
+fn cyclic<'g>(program: &Program<'g>, mut starts: HashSet<&'g str>) -> HashSet<&'g str> {
     // Of the names around, those no other leads to and those that lead to
     // no other are on no cycle, and so on until each left is both.
     starts.retain(|name| program.leads_to(name));
     if starts.is_empty() {
-        return Recurring::On(program, starts);
+        return starts;
     }
     let around = program.around(&starts);
     let mut to: HashMap<&str, Vec<&str>> = HashMap::with_capacity(around.len());
@@ -878,7 +906,7 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
     if !starts.iter().any(|name| left.contains(name)) {
         left.clear();
     }
-    Recurring::On(program, left)
+    left
 }
 
 #[cfg(test)]
@@ -921,10 +949,9 @@ mod tests {
     }
 
     fn may_recur(held: &[Arc<RuleGraph>], rules: &[DeductiveRule]) -> bool {
-        match recurring(held, &RuleGraph::written(rules)) {
-            Recurring::Unknown => true,
-            Recurring::On(_, names) => !names.is_empty(),
-        }
+        let own = RuleGraph::written(rules);
+        let unread = held.iter().any(|graph| !graph.unread.is_empty());
+        unread || !may_be_refused(held, &own).1.is_empty()
     }
 
     fn graph(rules: &[&DeductiveRule]) -> Arc<RuleGraph> {

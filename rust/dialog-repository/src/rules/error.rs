@@ -25,7 +25,7 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -216,6 +216,26 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
+    /// The rule compiles, and reads a relation that the rules the branch
+    /// holds put on a cycle, asking of its facts what the rows of a cycle do
+    /// not keep: their cause, one of them picked, or whether
+    /// they were deduced. No read of what it concludes could answer, so it is
+    /// set aside; the relation answers without it.
+    Unkept {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation it reads.
+        relation: Entity,
+        /// What it asks of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+        /// Of a rule refused for making the cycle, the identities the rule
+        /// that asks is held under, sorted: one, unless rules held apart
+        /// have one head. None where the rule refused or set aside is the
+        /// one that asks.
+        by: Vec<Entity>,
+    },
 }
 
 impl RuleError {
@@ -261,6 +281,7 @@ impl RuleError {
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::Unkept { .. } => "unkept",
         }
     }
 
@@ -278,6 +299,7 @@ impl RuleError {
                 | RuleError::Deepens { .. }
                 | RuleError::ReadsItself { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
         )
@@ -287,7 +309,8 @@ impl RuleError {
     /// causes.
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
-        | QuarantineReason::TypedRecursion { cycle, .. }) = &reason;
+        | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unkept { cycle, .. }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
             held: vec![rule.this()],
@@ -305,6 +328,21 @@ impl RuleError {
             concept,
             cycle,
         }
+    }
+
+    /// Why `rule`, written, is refused: over it `aside` is set aside, for
+    /// asking of a relation on a cycle what no row of it keeps.
+    pub(crate) fn unkept(rule: &DeductiveRule, aside: &Quarantine) -> Self {
+        let mut refused = RuleError::from(aside);
+        if let RuleError::Unkept {
+            concept, cycle, by, ..
+        } = &mut refused
+            && !aside.held.contains(&rule.this())
+        {
+            *by = aside.held.clone();
+            *concept = Self::concluded_on(rule, cycle);
+        }
+        refused
     }
 
     /// The relation `rule` concludes that is on `cycle`, or the least it
@@ -340,7 +378,8 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`).
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
-            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
         };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
@@ -388,6 +427,7 @@ impl RuleError {
             | RuleError::Deepens { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -398,6 +438,17 @@ impl RuleError {
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
+            QuarantineReason::Unkept {
+                relation,
+                asked,
+                cycle,
+            } => RuleError::Unkept {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                asked: *asked,
+                cycle: cycle.clone(),
+                by: Vec::new(),
+            },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
@@ -475,6 +526,36 @@ impl Display for RuleError {
                     write!(f, " {concept}")?;
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
+            }
+            RuleError::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+                ..
+            } => {
+                let who = match by.is_empty() {
+                    true => "the rule",
+                    false => "a rule stored here",
+                };
+                write!(
+                    f,
+                    "{who} asks of {relation} {asked}, and {relation} is derived on a cycle of \
+                     rules, whose rows do not keep it, so nothing that rule concludes could \
+                     answer: read {relation} without asking, or "
+                )?;
+                if !by.is_empty() {
+                    f.write_str("withdraw the rule that asks,")?;
+                    for held in by {
+                        write!(f, " (retract {held})")?;
+                    }
+                    f.write_str(", or ")?;
+                }
+                f.write_str("break the cycle, which goes through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                Ok(())
             }
             RuleError::Deepens {
                 concept,
