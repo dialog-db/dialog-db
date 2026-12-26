@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::concept::query::growth::{largest, outgrown, weight};
 use crate::corpus::Type as ValueType;
 use crate::error::EvaluationError;
 use crate::formula::bindings::Bindings;
@@ -167,6 +168,8 @@ define_formulas! {
     "text/upper-case"         => Uppercase(Uppercase, super::string::UppercaseQuery),
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
+
+    "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
@@ -352,6 +355,21 @@ impl FormulaQuery {
             // row is a non-match.
             return Ok(vec![]);
         };
+        // One that makes text makes no more than a few times what it reads.
+        let writes = matches!(
+            self,
+            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
+        );
+        if writes {
+            let names = parameters.leaves().filter_map(|term| term.name());
+            let reads = names.filter_map(|name| matched.value_of(name));
+            if reads.map(weight).sum::<usize>() > largest(matched.is_bounded()) {
+                return match matched.is_bounded() {
+                    true => Err(outgrown()),
+                    false => Ok(vec![]),
+                };
+            }
+        }
         let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
         match self.resolve_with(&mut bindings, cache) {
             Ok(output) => Ok(output),

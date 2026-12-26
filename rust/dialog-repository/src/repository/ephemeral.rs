@@ -40,7 +40,7 @@
 use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -51,8 +51,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
-    order_bytes, selector_admits_key, sort_key,
+    KeyViewConstruct, Relation, Selector, Settled, SortKey, Standing, Statement, Update, Value,
+    ValueDataType, fact_index_keys, order_bytes, selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -137,15 +137,15 @@ impl Row {
     }
 }
 
-/// The row a read of `rows`, all of one cell, returns, by index: the
-/// newest.
-fn newest(rows: &[Row]) -> Option<usize> {
+/// What a write of `asserted` under cardinality one, through the number type
+/// `lens` if any, does to `rows`, all of its cell.
+fn settle(rows: &[Row], asserted: &Value, lens: Option<ValueDataType>) -> Settled {
     let standings: Vec<Standing> = rows.iter().map(Row::standing).collect();
-    Cardinality::One.elect(
-        rows.iter()
-            .zip(&standings)
-            .map(|(row, standing)| (&row.fact.is, Some(standing))),
-    )
+    let claims = rows
+        .iter()
+        .zip(&standings)
+        .map(|(row, standing)| (&row.fact.is, Some(standing)));
+    Cardinality::settle(claims, asserted, lens)
 }
 
 /// How a line holds one fact: stored in it, hidden beneath it by a
@@ -831,20 +831,23 @@ impl Frozen {
     }
 
     fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
+        let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
             // A write under cardinality one: the row a read of its type
             // returns gives way to the value, as in the tree.
-            Instruction::Assert(fact, Cardinality::One) => {
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let rivals = self.facts.rivals(&fact);
-                if let Some(newest) = newest(&rivals).map(|index| &rivals[index].fact) {
+                match settle(&rivals, &fact.is, lens) {
                     // The cell reads as the value already, as an integer 4
                     // written over a held 4.3: nothing is written, as in the
                     // tree, and the row keeps its number.
-                    if newest.is.reads_as(&fact.is) {
-                        return;
+                    Settled::Held(_) => return,
+                    Settled::Succeeds(newest) => {
+                        if let Some(newest) = newest {
+                            self.remove(&rivals[newest].fact, delta);
+                        }
                     }
-                    self.remove(newest, delta);
                 }
                 self.write(fact, delta);
             }
@@ -1269,6 +1272,38 @@ impl Ephemeral {
                     .collect(),
             ),
         }
+    }
+
+    /// Whether this line hides no fact beneath it.
+    pub(crate) fn hides_nothing(&self) -> bool {
+        self.state.read().now.tombstones.is_empty()
+    }
+
+    /// Whether this line may have changed a fact of one of `relations` since
+    /// it was at `before`: also where that is no revision it went through, or
+    /// one it no longer remembers.
+    pub(crate) fn touched_since(
+        &self,
+        before: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        let state = self.state.read();
+        if state.now.revision() == *before {
+            return false;
+        }
+        let started = EphemeralRevision {
+            sequence: 0,
+            hash: Blake3Hash::from([0; 32]),
+        };
+        let mut log = state.log.iter();
+        // The instants after `before`, which the log holds or began with.
+        let known = (*before == started && log.clone().next().is_some_and(|at| at.sequence == 1))
+            || log.any(|at| at.sequence == before.sequence && at.hash == before.hash);
+        !known
+            || log.any(|instant| {
+                let moved = instant.asserted.iter().chain(&instant.retracted);
+                moved.into_iter().any(|fact| relations.contains(&fact.the))
+            })
     }
 
     /// Sort keys of every fact this line hides beneath it, keyed under

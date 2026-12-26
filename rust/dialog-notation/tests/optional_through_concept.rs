@@ -7,7 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step, compiler};
 
 #[path = "support/session.rs"]
 mod session;
@@ -306,7 +306,7 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
         (DIRECT, "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK"),
     ] {
         let analyzer = Analyzer::new()?;
-        let checked = check(&analyzer, &format!("{DEFINED}\n{concept}"));
+        let checked = compiler::check(&analyzer, &format!("{DEFINED}\n{concept}"));
         let last = checked
             .steps()
             .iter()
