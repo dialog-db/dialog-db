@@ -672,18 +672,20 @@ impl Statement for ConceptStatement {
         // the cell already reads as the written value.
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => update.associate_in(
+                Some(layer) => update.associate_through_in(
                     layer,
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
-                None => update.associate(
+                None => update.associate_through(
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
             }
         }
