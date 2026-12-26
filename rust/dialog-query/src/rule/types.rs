@@ -444,7 +444,7 @@ impl TypeEnv {
         // these are settled first.
         if !made.is_empty() {
             let waiting: Vec<_> = equalities.read.iter().copied().chain(made).collect();
-            settle(&mut ctx, &waiting)?;
+            settle(&mut ctx, &waiting);
         }
         if !equalities.read.is_empty() {
             settle(&mut ctx, &equalities.read);
