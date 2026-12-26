@@ -1654,6 +1654,31 @@ mod tests {
         }
     }
 
+    /// A read that asked for a block first and is dropped, as one read ahead
+    /// for nothing is, leaves no other reader of it waiting or without its
+    /// answer, whether it was the last to ask how far the request is or not.
+    #[dialog_common::test]
+    async fn it_answers_a_reader_beside_one_that_left() {
+        for left_polled_last in [false, true] {
+            let scheduler = Answering::new(64);
+            let one = Answer::default();
+            let mut left = Box::pin(scheduler.join("site", 1, Priority::Demand, || one.work()));
+            assert!(poll_once(&mut left).is_pending());
+            let mut reader =
+                Box::pin(scheduler.join("site", 1, Priority::Demand, || async { Ok(2) }));
+            let comes = async {
+                if left_polled_last {
+                    assert!(poll_once(&mut left).is_pending());
+                }
+                drop(left);
+                one.come(Ok(1));
+            };
+            // The reader is polled again only if it is woken.
+            let (answered, ()) = futures_util::future::join(&mut reader, comes).await;
+            assert_eq!(answered, Ok(1));
+        }
+    }
+
     /// The keeper keeps no request alive: one whose every reader is dropped
     /// ends there and then, woken or not, with the keeper waiting.
     #[dialog_common::test]
