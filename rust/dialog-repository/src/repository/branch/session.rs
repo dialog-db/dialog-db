@@ -5492,14 +5492,13 @@ impl<'a> QueryEnv<'a> {
                 && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
-                && let Some(covering) = source
-                    .covering(&canonical)
-                    .map_err(|error| EvaluationError::Store(format!("covering rule: {error}")))?
+                && let Some(covering) = source.covering(&canonical)
             {
                 return Ok((
                     bundle.with_exact(Exact {
                         rule: covering,
                         attributes: vec![attribute],
+                        source: source.compiled_identity().into_iter().collect(),
                     }),
                     every,
                 ));
@@ -5645,12 +5644,13 @@ impl<'a> QueryEnv<'a> {
                         }
                     };
                     let exact = match sole {
-                        Some((source, attributes)) => source
-                            .covering(descriptor)
-                            .map_err(|error| {
-                                EvaluationError::Store(format!("covering rule: {error}"))
-                            })?
-                            .map(|rule| Exact { rule, attributes }),
+                        Some((source, attributes)) => {
+                            source.covering(descriptor).map(|rule| Exact {
+                                rule,
+                                attributes,
+                                source: source.compiled_identity().into_iter().collect(),
+                            })
+                        }
                         None => None,
                     };
                     let selecting = Selecting {

@@ -700,7 +700,17 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
+            .and_then(|analysis| {
+                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
+                let negated = authored.then(|| {
+                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
+                });
+                match negated.flatten() {
+                    Some(error) => Err(error),
+                    None => Ok(analysis),
+                }
+            }) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
