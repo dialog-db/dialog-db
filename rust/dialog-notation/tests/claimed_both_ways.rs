@@ -52,9 +52,12 @@ async fn values(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 
 /// The first refusal of `text`.
 fn refusal(text: &str) -> Result<Option<Error>> {
-    Ok(check(&Analyzer::new()?, text)
-        .refusals()
-        .find_map(|diagnostic| diagnostic.refusal.clone()))
+    Ok(check(
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+        text,
+    )
+    .refusals()
+    .find_map(|diagnostic| diagnostic.refusal.clone()))
 }
 
 /// Both claims are declared in either order, in one document or in two, and
