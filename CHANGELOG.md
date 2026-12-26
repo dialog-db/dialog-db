@@ -6653,9 +6653,8 @@ What this changes for you:
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
   narrower type, where it was of none: that is the type of the claim to
   write for it ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
-- Writes from such a concept that were accepted are refused: a retraction,
-  an assertion under a key and a view's send into a listing without one of
-  the cases. The retraction did work for a case the claim lists,
+- Writes from such a concept that were accepted are refused: a retraction
+  from a listing without one of the cases, and a view's send into one. The retraction did work for a case the claim lists,
   `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]` for
   `:done`. To keep that, claim the narrower listing over the attribute that
   is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add `(?x :c/done ?v)`
@@ -16773,18 +16772,19 @@ Why: the same text was refused or taken depending on what the session had read.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
 
-### A value read through a claim of `any` is refused into a listing however it is written
+### A value read through a claim of `any` is refused where it is retracted from a listing or sent into one
 
 [#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1368](https://github.com/dialog-db/dialog-db/issues/1368).
 
-A value read through a claim of `any` was refused where a rule or an effect
-asserted it into a listing, `[:done]`, and taken where one retracted it,
-wrote it under a key, or sent it from a view.
+A value read through a claim of `any` was taken where an effect retracted it
+from a listing, `[:done]`, or a view sent it into one.
 
 What this changes for you:
 
-- Those are `Error::Unlisted` at the check too. Read the value through a
-  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
+- Those are `Error::Unlisted` at the check. Read the value by the cases,
+  `([:done] ?v)`, or tie it to a listed case, `(?v = :done)`. One that is
+  asserted, under a key too, is read by the cases instead
+  ([#1932](https://github.com/dialog-db/dialog-db/pull/1932)).
 
 Why: an unlisted case was stored under a claim that does not list it.
 
