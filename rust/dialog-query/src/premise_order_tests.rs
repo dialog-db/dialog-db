@@ -2,7 +2,7 @@
 //! premises (#1718).
 //!
 //! What types a formula's operands is the reads of them, wherever they
-//! are written: a natural times `-1` is refused before and after the read
+//! are written: a natural times `1.5` is refused before and after the read
 //! that says it is a natural, and the length of a text joined with a read
 //! of an integer is accepted before and after it.
 
