@@ -26,7 +26,16 @@ use dialog_query::definition::syntax::is_dialog_operator;
 use crate::phase;
 use crate::select::{empty_set, is_empty_set, is_set};
 use crate::syntax::{Parameters, Syntax};
-use crate::syntax_rules::lower::of_syntax;
+
+/// What the name of a relation of syntax begins with, as an author writes it:
+/// with no slash, as a name of Dialog's is.
+pub(crate) const WRITTEN: &str = "syntax-";
+
+/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
+/// with a slash is the driver's own, `syntax-rule/origin`.
+pub(crate) fn of_syntax(relation: &str) -> bool {
+    relation.starts_with(WRITTEN) && !relation.contains('/')
+}
 
 /// The variable a mark `(option ?name)` names.
 pub(crate) fn marked(node: &Syntax) -> Option<&str> {

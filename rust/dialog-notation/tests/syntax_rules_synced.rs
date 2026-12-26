@@ -3,6 +3,7 @@
 //! first does.
 
 use anyhow::{Context as _, Result, bail};
+use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
@@ -22,7 +23,7 @@ use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
-use dialog_remote_fs::FsAddress;
+use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Failing, Order};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
@@ -34,6 +35,7 @@ use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did as Principal;
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -193,6 +195,9 @@ type Env = Peer<VolatileSpace, Session>;
 
 /// A branch that a second replica can follow through a folder.
 struct Origin {
+    /// Held by both replicas for as long as either is: no other test counts
+    /// the requests of this one as its own.
+    uncounted: Held,
     writer: Env,
     repository: Repository<SignerCredential>,
     address: SiteAddress,
@@ -201,7 +206,9 @@ struct Origin {
 
 impl Origin {
     async fn new() -> Result<Origin> {
+        let uncounted: Held = Arc::new(simulation::uncounted().await);
         let (writer, profile) = test_session_with_peer().await;
+        writer.hold("uncounted".into(), uncounted.clone());
         let repository = (profile.space(unique_name("syntax-rules")).create())
             .perform(&writer)
             .await?;
@@ -217,6 +224,7 @@ impl Origin {
         let served = remote.branch("main").open().perform(&writer).await?;
         branch.set_upstream(served).perform(&writer).await?;
         Ok(Origin {
+            uncounted,
             writer,
             repository,
             address,
@@ -229,6 +237,7 @@ impl Origin {
         let writer = &self.writer;
         (self.branch.push().perform(writer).await?).context("push")?;
         let (reader, peer) = test_session_with_peer().await;
+        reader.hold("uncounted".into(), self.uncounted.clone());
         let access = self.repository.access();
         let granted = access.claim(&self.repository).delegate(peer.did());
         peer.access()

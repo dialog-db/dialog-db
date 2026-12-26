@@ -77,6 +77,7 @@ use super::mark::{Mark, marks};
 use super::names;
 use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
+use crate::pattern::optional::of_syntax;
 use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
@@ -90,16 +91,6 @@ pub mod whole;
 
 /// The relation an author reads the form a rule is about by.
 pub const FORM: &str = "syntax-form";
-
-/// What the name of a relation of syntax begins with, as an author writes it:
-/// with no slash, as a name of Dialog's is.
-pub const WRITTEN: &str = "syntax-";
-
-/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
-/// with a slash is the driver's own, `syntax-rule/origin`.
-pub fn of_syntax(relation: &str) -> bool {
-    relation.starts_with(WRITTEN) && !relation.contains('/')
-}
 
 /// The layer the facts of a form are held in while the rules are asked
 /// about it: a store in memory, read as the session's own layer.
