@@ -27,12 +27,11 @@
 use dialog_capability::history::Origin;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
-use dialog_corpus::{Change, Changes, Entity, Instruction, Selector, Value};
+use dialog_corpus::{Change, Changes, Entity, Instruction, Relation, Selector, Value};
 use dialog_query::rule::statement::{Reach, on_entity};
 use futures_util::future::join_all;
 use futures_util::{StreamExt as _, join, stream};
 use std::collections::{BTreeMap, BTreeSet};
-use std::iter::once;
 
 use super::DurableLayer;
 use super::batch::{elected_keys, written_keys};
@@ -103,7 +102,8 @@ impl Ahead<'_> {
             Change::Assert(Value::Bytes(body), _) if *the == source => Some((rule, body)),
             _ => None,
         });
-        stands(once(&self.view), saved, env).await;
+        let read = premised(&self.view, saved);
+        stands(vec![self.view.clone()], read, env).await;
     }
 
     /// What the rules look up of the facts that arrived, if any did.
@@ -242,7 +242,7 @@ async fn foretell_arrivals<Env: RuleEnv>(
         let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = row;
         touched.insert(Reach::Relation(fact.the.clone()));
         if fact.the == index {
-            arrived.insert(&fact.of);
+            arrived.insert(fact.of.clone());
         }
         if let Instruction::Assert(fact, _) = row
             && fact.the == source
@@ -257,33 +257,31 @@ async fn foretell_arrivals<Env: RuleEnv>(
     let overlay = OverlayTriggers::default();
     let looking = async {
         for rule in arrived {
-            if let Ok(Some(body)) = dispatch.deductive(rule, &Named::new(), &overlay, env).await {
+            if let Ok(Some(body)) = dispatch
+                .deductive(&rule, &Named::new(), &overlay, env)
+                .await
+            {
                 let concluded = body.conclusion().with().iter();
                 touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
             }
         }
         watching(dispatch, touched, &overlay, env).await
     };
-    let lines = dispatch.lines().map(|line| &line.view);
+    let read = premised(&dispatch.view, bodies.into_iter());
+    let lines = dispatch.lines().map(|line| line.view.clone()).collect();
     let _ = join!(
         dispatch.where_watched(Box::pin(looking), env),
-        stands(lines, bodies.into_iter(), env),
+        stands(lines, read, env),
     );
 }
 
-/// Read where the facts begin, at each of `lines`, that the effects among
-/// `rules` read, each with its body, and which rules derive them: an effect
-/// that is new runs over both. No more than the first fact of each relation,
-/// however many there are, and of [`PREMISES`] relations.
-async fn stands<'v, Env: RuleEnv>(
-    lines: impl Iterator<Item = &'v View<'v>>,
-    rules: impl Iterator<Item = (&'v Entity, &'v Vec<u8>)>,
-    env: &Env,
-) {
-    let mut lines = lines.peekable();
-    let Some(cache) = lines.peek().map(|line| line.rule_cache()) else {
-        return;
-    };
+/// The relations the effects among `rules` read, each with its body: at most
+/// [`PREMISES`].
+fn premised<'r>(
+    view: &View<'_>,
+    rules: impl Iterator<Item = (&'r Entity, &'r Vec<u8>)>,
+) -> Vec<Relation> {
+    let cache = view.rule_cache();
     let mut read = BTreeSet::new();
     for (rule, body) in rules {
         if let Ok(Hydrated::Inductive(rule)) = cache.stored(rule, body) {
@@ -293,26 +291,37 @@ async fn stands<'v, Env: RuleEnv>(
             break;
         }
     }
-    let read: Vec<_> = read.into_iter().take(PREMISES).collect();
+    read.into_iter().take(PREMISES).collect()
+}
+
+/// Read where the facts of each of `read` begin, at each of `lines`, and which
+/// rules derive them: an effect that is new runs over both. No more than the
+/// first fact of each, however many there are.
+async fn stands<Env: RuleEnv>(lines: Vec<View<'_>>, read: Vec<Relation>, env: &Env) {
     if read.is_empty() {
         return;
     }
+    let mut asked = Vec::with_capacity(lines.len());
+    for line in lines {
+        asked.push(Box::pin(stands_at(line, read.clone(), env)));
+    }
+    join_all(asked).await;
+}
+
+/// [`stands`], at one line.
+async fn stands_at<Env: RuleEnv>(line: View<'_>, read: Vec<Relation>, env: &Env) {
     let keys: Vec<Entity> = read.iter().filter_map(on_entity).collect();
-    let (read, keys) = (&read, &keys);
-    join_all(lines.map(async |line| {
-        let mut begins = stream::iter(read)
-            .map(async |relation| {
-                let facts = Selector::new().the(relation.clone());
-                let facts = Select::from_view(line.clone(), facts);
-                if let Ok(facts) = facts.perform(env).await {
-                    let _ = Box::pin(facts).next().await;
-                }
-            })
-            .buffer_unordered(LOOKUPS);
-        let begins = async { while begins.next().await.is_some() {} };
-        join!(begins, derives(line, keys, env));
-    }))
-    .await;
+    let mut begins = stream::iter(read)
+        .map(async |relation| {
+            let facts = Selector::new().the(relation);
+            let facts = Select::from_view(line.clone(), facts);
+            if let Ok(facts) = facts.perform(env).await {
+                let _ = Box::pin(facts).next().await;
+            }
+        })
+        .buffer_unordered(LOOKUPS);
+    let begins = async { while begins.next().await.is_some() {} };
+    join!(begins, derives(&line, &keys, env));
 }
 
 /// What every dispatch that closes a sync looks up, whatever the sync
