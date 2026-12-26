@@ -25,12 +25,15 @@ upgrade's commit was judged as one whose author installs the rules it moves.
 
 What this changes for you:
 
-- The upgrade moves every rule. One whose firings do not settle is set aside
-  as a rule a branch already holds is: nothing it derived in the upgrade
-  lands, what the other rules derived does, and `session:` says why under
-  `dialog.rule/set-aside` of the rule.
+- The upgrade moves every rule. Each that still derives in the last of the 16
+  rounds is set aside, as in any commit: nothing it derived in the upgrade
+  lands, and `session:` says why under `dialog.rule/set-aside` of the rule.
 - `RulesUpgraded::unsettled` names each rule set aside so, by its identity
-  now. It can be a rule the upgrade did not move, which a moved one feeds.
+  now. A rule named need not be at fault: one that only reads what a loop
+  writes is named too, and so is the 16th link of a chain that would settle.
+  It can be a rule the upgrade did not move.
+- Withdrawing the rule at fault does not bring back what the others missed: a
+  second upgrade finds nothing to do, and they fire for new facts only.
 - `RulesUpgraded` is `#[non_exhaustive]`: read its fields, and match it with
   `..`. A list added to it later breaks no caller.
 - A commit handed a report (`Transaction::reporting`) names there each rule it

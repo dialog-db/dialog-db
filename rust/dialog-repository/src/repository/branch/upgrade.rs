@@ -318,14 +318,20 @@ pub struct RulesUpgraded {
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
-    /// The rules whose firings the upgrade set aside, by their identity now,
-    /// because they did not settle within the rounds a commit runs: a rule
-    /// that feeds itself, or one of several that feed each other. The rule
-    /// is moved as any other, and nothing it derived in the upgrade landed;
-    /// what the others derived did. It may be a rule the upgrade did not
-    /// move, which one it moved feeds. The branch says why under
-    /// `dialog.rule/set-aside` of the rule, and a later commit the rule
-    /// fires in without settling sets it aside again.
+    /// The rules whose firings the upgrade set aside, by their identity now:
+    /// each rule that still derived in the last of the rounds a commit runs.
+    /// One feeds itself, or is of several that feed each other. One only
+    /// reads what such a rule writes, or ends a chain longer than the
+    /// rounds, and nothing is wrong with it: do not withdraw a rule for
+    /// being named here. Nothing such a rule derived in the upgrade landed.
+    /// It is moved as any other, or was no rule the upgrade had to move.
+    ///
+    /// It says what one upgrade did on one replica. Once the rule at fault is
+    /// withdrawn, a second upgrade finds nothing to do, so a rule that only
+    /// read what it wrote fires for new facts and stays without what it
+    /// missed. The branch says why under `dialog.rule/set-aside` of the rule,
+    /// and a later commit it still derives in at the last round sets it aside
+    /// again.
     pub unsettled: Vec<Entity>,
     /// The revision the upgrade committed, or `None` when there was
     /// nothing to re-install.
