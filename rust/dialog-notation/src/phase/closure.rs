@@ -167,8 +167,7 @@ enum Keep {
     Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
-    /// a comparison with a sized float read compares that type's nearest
-    /// value.
+    /// a comparison with a float read compares the float nearest it.
     ReadNumbers,
 }
 

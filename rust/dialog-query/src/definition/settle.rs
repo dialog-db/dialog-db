@@ -4,6 +4,7 @@
 
 use super::canonical::blanked;
 use super::once::once;
+use super::tie::untied;
 use super::write::shape;
 use super::{
     Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Premise, Shape,
@@ -21,9 +22,14 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
+    untied(when, &mut writes)?;
+    for held in when.iter_mut() {
+        terms(premise_of(held), &mut near);
+    }
     let mut written = BTreeSet::new();
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         if let Written::Each(is) = &mut write.is {
+            terms_of(is, &mut near);
             settle(is);
         }
         names_of_write(write, &mut written);
@@ -50,6 +56,16 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         settle_premise(premise_of(held))?;
     }
     Ok(definition)
+}
+
+/// Says a number with a type as the one the type has for it. One that it has
+/// none for is left for `write` to refuse.
+fn near(term: &mut Term) {
+    if let Term::Number { kind, value } = term
+        && let Some(held) = kind.held(value)
+    {
+        *value = held;
+    }
 }
 
 pub(super) fn premise_of(member: &mut Member) -> &mut Premise {
@@ -193,7 +209,8 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
         Comparison::GreaterOrEqual => Comparison::LessOrEqual,
         Comparison::StartsWith => return Ok(()),
     };
-    let constant = |side: &Shape| matches!(side, Shape::Term(Term::Constant(_)));
+    let constant =
+        |side: &Shape| matches!(side, Shape::Term(Term::Constant(_) | Term::Number { .. }));
     let (left, right) = (constant(&constraint.left), constant(&constraint.right));
     let turns = match constraint.is {
         _ if left != right => left,
