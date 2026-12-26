@@ -208,6 +208,30 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### A cold read of what the rules report takes a few round trips
+
+[#1902](https://github.com/dialog-db/dialog-db/pull/1902), for [#1822](https://github.com/dialog-db/dialog-db/issues/1822).
+
+`dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
+`dialog.rule/dormant` and `dialog.source/invalid` read the layers together.
+The rules of a layer are read whole, once, and not looked up one by one. They
+were read one after another, so a replica that held none of it waited longer with
+each layer and each rule.
+
+What this changes for you:
+
+- A cold read of `dialog.rule/error` over ten layers of 300 rules takes 3
+  round trips, where it took 103, and fetches 53 blocks, where it fetched
+  135. It answers the same rows. The other reports take 1 to 4, whatever the
+  layers.
+
+Why: an application asks whether anything is wrong with its rules as it opens
+a space, which is when the replica holds the least.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a relation named in a macro means what the macro's author claims
 
 [#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.

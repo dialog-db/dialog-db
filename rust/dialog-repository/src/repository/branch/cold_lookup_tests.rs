@@ -10,7 +10,7 @@ use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Relation as CorpusRelation,
     Speculation, Statement as _, Value,
 };
-use dialog_credentials::Credential;
+use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, unique_name};
@@ -30,8 +30,8 @@ use serde_json::json;
 use crate::helpers::{Counting, Order, connect};
 use crate::layer::held_ahead;
 use crate::{
-    Branch, CommitError, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
-    memory_layer,
+    Branch, CommitError, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _,
+    SiteAddress, memory_layer,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -160,6 +160,22 @@ pub(super) async fn replica_of(
     keys: &Seed,
     write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
 ) -> Result<(Env, Branch)> {
+    replica_in(keys, async |_, upstream, operator| {
+        write(upstream, operator).await
+    })
+    .await
+}
+
+/// As [`replica_of`], of an upstream that `write` writes from other branches
+/// of its repository too.
+pub(super) async fn replica_in(
+    keys: &Seed,
+    write: impl AsyncFnOnce(
+        &Repository<SignerCredential>,
+        &Branch,
+        &Peer<VolatileSpace, Session>,
+    ) -> Result<()>,
+) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -183,7 +199,7 @@ pub(super) async fn replica_of(
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    write(&upstream, &operator).await?;
+    write(&repository, &upstream, &operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
     let (session, peer) = keys.session_with_peer().await;
