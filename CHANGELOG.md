@@ -128,6 +128,45 @@ What this changes for you:
 
 Why: what a replica sets aside is reported, to a standing read too.
 
+### Breaking: a loop of some entries of a keyed collection says nothing of the others
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for
+[#1693](https://github.com/dialog-db/dialog-db/issues/1693).
+
+Rules among the entries of one keyed collection now answer as the same rules
+among relations of their own do. Where the rules of an entry form a loop,
+that loop is evaluated by itself. An entry it reads is settled before it, and
+one that reads it after it.
+
+What this changes for you:
+
+- A wrong answer is gone. With `:k/s {"x" ?t}` inherited from a parent and
+  `(deduce (?p :k/s {"w" "yes"}) (?p :k/s {"x" "open"}))`, a subject whose own
+  `"x"` is `"shut"` over an inherited `"open"` had a `"w"` of `"yes"`. It has
+  none.
+- A rule on other keys of a collection is no longer set aside for a loop it is
+  not on: one that concludes the entry at `"c"` unless a fact read of the entry
+  at `"b"`, beside a rule that reads the entry at `"a"` into itself.
+- A rule that decides on one entry to conclude another, on a loop of the two,
+  is now set aside and reported in `dialog.rule/quarantined`, as the same rule
+  between two relations is. It was taken for a rule that rewrites the entry it
+  concludes, and answered by a value no read gives.
+- `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
+  every loop a standing query rests on, where it took the one table.
+
+Why: a collection with a loop in it was analysed and evaluated as one relation,
+so every rule of it ran inside the loop. There a read sees each value the loop
+derives, the ones a later value displaces among them, and a rule that decides
+on one answered for a value no reader is given.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. Which rules
+  are set aside is judged anew by each replica from the rules it holds, so a
+  replica on an older release may set aside others than one on this does.
+  An induction that read a wrong entry may have stored what it concluded: that
+  stays until it is retracted.
+
 ### A live query over a keyed collection answers as a fresh one does
 
 [#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).

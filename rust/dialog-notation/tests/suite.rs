@@ -86,6 +86,8 @@ mod election;
 mod elector;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_loops.rs"]
+mod entry_loops;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "every_place.rs"]

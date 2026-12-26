@@ -1549,19 +1549,18 @@ async fn it_reads_an_electing_entry_from_a_cycle() -> Result<()> {
     Ok(())
 }
 
-/// An entry that elects over what its collection's cycle derives is on
-/// that cycle's side: a third entry reading it is set aside, though it is
-/// on no cycle itself, since the entries of a collection on a cycle are
-/// evaluated together. The entries it read answer.
+/// An entry that elects over what a cycle of another entry derives is on no
+/// cycle, and neither is a third entry that reads it: each is evaluated
+/// after what it reads, and all answer.
 #[dialog_common::test]
-async fn it_sets_aside_a_reader_of_an_entry_electing_over_the_cycle() -> Result<()> {
+async fn it_keeps_a_reader_of_an_entry_electing_over_the_cycle() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let text = |key: &str| json!({ "text:": key });
     let next = json!({
         "assert": { "the": { "symbol:": "p/next" }, "cardinality": "many" },
         "where": { "of": variable("q"), "is": variable("p") }
     });
-    for (elect, set, c) in [(None, 0, first(5)), (Some("max"), 1, Vec::new())] {
+    for elect in [None, Some("max")] {
         let repo = test_repo(&session, &peer).await;
         let branch = repo.branch("main").open().perform(&session).await?;
         arriving(
@@ -1576,7 +1575,7 @@ async fn it_sets_aside_a_reader_of_an_entry_electing_over_the_cycle() -> Result<
         )
         .await?;
         write(&branch, &session, &[("e/at", 5)]).await?;
-        assert_eq!(set_aside(&branch, &session).await?, set, "{elect:?}");
+        assert_eq!(set_aside(&branch, &session).await?, 0, "{elect:?}");
         assert_eq!(
             entries(&branch, &session, "a").await?,
             first(5),
@@ -1587,7 +1586,11 @@ async fn it_sets_aside_a_reader_of_an_entry_electing_over_the_cycle() -> Result<
             first(5),
             "{elect:?}"
         );
-        assert_eq!(entries(&branch, &session, "c").await?, c, "{elect:?}");
+        assert_eq!(
+            entries(&branch, &session, "c").await?,
+            first(5),
+            "{elect:?}"
+        );
     }
     Ok(())
 }
@@ -1639,18 +1642,18 @@ async fn it_elects_by_two_electors_of_an_entry() -> Result<()> {
     Ok(())
 }
 
-/// Which rule goes when a peer's elector of `b` reaches the cycle and `c`
-/// reads `b`: the one of the two installed last, by revision and not by
-/// arrival. The elector, where it is the newer, and `c` answers as it did.
+/// A peer's elector of `b` over the cycle of `a` stands beside the rule that
+/// reads `b`, whichever of the two was installed first: neither is on the
+/// cycle.
 #[dialog_common::test]
-async fn it_sets_aside_the_last_of_an_elector_over_the_cycle_and_its_reader() -> Result<()> {
+async fn it_keeps_a_peers_elector_over_the_cycle_and_its_reader() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let text = |key: &str| json!({ "text:": key });
     let next = json!({
         "assert": { "the": { "symbol:": "p/next" }, "cardinality": "many" },
         "where": { "of": variable("q"), "is": variable("p") }
     });
-    for (peer_first, c) in [(false, first(5)), (true, Vec::new())] {
+    for peer_first in [false, true] {
         let repo = test_repo(&session, &peer).await;
         let mine = repo.branch("mine").open().perform(&session).await?;
         let theirs = repo.branch("theirs").open().perform(&session).await?;
@@ -1679,10 +1682,10 @@ async fn it_sets_aside_the_last_of_an_elector_over_the_cycle_and_its_reader() ->
         }
         pull(&mine, &theirs, &session).await?;
         let why = format!("the peer's first: {peer_first}");
-        assert_eq!(set_aside(&mine, &session).await?, 1, "{why}");
+        assert_eq!(set_aside(&mine, &session).await?, 0, "{why}");
         assert_eq!(entries(&mine, &session, "a").await?, first(5), "{why}");
         assert_eq!(entries(&mine, &session, "b").await?, first(5), "{why}");
-        assert_eq!(entries(&mine, &session, "c").await?, c, "{why}");
+        assert_eq!(entries(&mine, &session, "c").await?, first(5), "{why}");
     }
     Ok(())
 }
@@ -1773,12 +1776,11 @@ async fn it_sets_aside_no_rule_of_another_entry_for_an_elector_reading_itself() 
     Ok(())
 }
 
-/// An elector over a recursion of its collection and a reader of what it
-/// elects cannot both be evaluated: the later of the two goes, and the
-/// recursion, which neither elects nor reads that entry, answers whenever
-/// it was installed.
+/// An elector over a recursion of another entry of its collection, and a
+/// reader of what it elects, both answer beside the recursion, in whatever
+/// order the three were installed.
 #[dialog_common::test]
-async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<()> {
+async fn it_evaluates_an_elector_over_a_recursion_and_its_reader() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let text = |key: &str| json!({ "text:": key });
     let elector = entry(text("b"), Some("max"), vec![best_of("p", "a")])?;
@@ -1787,16 +1789,19 @@ async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<
     let mut rules = vec![elector, reader];
     rules.extend(ascent()?);
     let reversed: Vec<_> = rules.iter().rev().cloned().collect();
-    for (rules, electing) in [(rules, true), (reversed, false)] {
+    for (order, rules) in [("installed", rules), ("reversed", reversed)] {
         let repo = test_repo(&session, &peer).await;
         let branch = repo.branch("main").open().perform(&session).await?;
         ascending(&branch, &session).await?;
         arriving(&branch, &session, &rules).await?;
-        assert_eq!(set_aside(&branch, &session).await?, 1, "{electing}");
-        assert_eq!(entries(&branch, &session, "a").await?, sevens);
-        let b = if electing { sevens.clone() } else { Vec::new() };
-        assert_eq!(entries(&branch, &session, "b").await?, b);
-        assert_eq!(entries(&branch, &session, "c").await?, Vec::new());
+        assert_eq!(set_aside(&branch, &session).await?, 0, "{order}");
+        for key in ["a", "b", "c"] {
+            assert_eq!(
+                entries(&branch, &session, key).await?,
+                sevens,
+                "{order}, {key}"
+            );
+        }
     }
     Ok(())
 }

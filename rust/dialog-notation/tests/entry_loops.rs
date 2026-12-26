@@ -1,0 +1,363 @@
+//! Rules among the entries of one keyed collection answer as the same rules
+//! among relations of their own do, wherever a loop of them is. An entry a
+//! loop reads, one read from a loop and one between two loops are each read
+//! once what they read is settled, and a loop of some entries says nothing
+//! of the others.
+
+use anyhow::{Result, ensure};
+use dialog_repository::Download;
+use std::collections::BTreeSet;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// The names the entries, or the relations, of a program go by.
+const KEYS: [&str; 5] = ["a", "b", "c", "d", "e"];
+
+/// How a program spells what it reads and concludes: `(?p @a ?t)` is the
+/// entry at `"a"`, or the relation `a`, and `(?p @? ?t)` the entry at `?k`,
+/// or each relation in turn with its name for `?k`.
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    /// As the entries of one keyed collection.
+    Entries,
+    /// As a relation each.
+    Relations,
+}
+
+/// A program: what its entries hold, and its forms, submitted in turn.
+struct Program {
+    /// `"*"` where an entry holds many values, and nothing where it holds one.
+    star: &'static str,
+    forms: &'static [&'static str],
+}
+
+impl Program {
+    fn claims(&self, spelling: Spelling) -> String {
+        let star = self.star;
+        let own = match spelling {
+            Spelling::Entries => format!("(claim (:k/s{star} {{text text}}) :app.ks)"),
+            Spelling::Relations => KEYS
+                .map(|key| format!("(claim (:n/{key}{star} text) :app.n/{key})"))
+                .join(" "),
+        };
+        format!(
+            "{own} (claim (:r/up entity) :app.r/up) (claim (:r/from text) :app.r/from)
+             (claim (:r/key* text) :app.r/key)"
+        )
+    }
+
+    /// `text` spelled so.
+    fn spelled(&self, spelling: Spelling, text: &str) -> String {
+        if text.contains("@?") && matches!(spelling, Spelling::Relations) {
+            let each = KEYS.map(|key| {
+                let named = text.replace("@?", &format!("@{key}"));
+                self.spelled(spelling, &named.replace("?k", &format!("\"{key}\"")))
+            });
+            return each.join(" ");
+        }
+        let star = self.star;
+        let mut spelled = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('@') {
+            let (key, value) = rest[at + 1..].split_at(1);
+            let end = value.find(')').expect("a pattern is closed");
+            let (value, after) = value.split_at(end);
+            spelled.push_str(&rest[..at]);
+            spelled.push_str(&match (spelling, key) {
+                (Spelling::Entries, "?") => format!(":k/s{star} {{?k{value}}}"),
+                (Spelling::Entries, key) => format!(":k/s{star} {{\"{key}\"{value}}}"),
+                (Spelling::Relations, key) => format!(":n/{key}{star}{value}"),
+            });
+            rest = after;
+        }
+        spelled + rest
+    }
+
+    /// What `notebook` answers of each key, then of the collection whole.
+    async fn answers(&self, spelling: Spelling, notebook: &mut Notebook) -> Result<Vec<Rows>> {
+        let (mut named, mut whole) = (Rows::new(), Rows::new());
+        for who in ["p:1", "p:2", "p:3"] {
+            for key in KEYS {
+                let select = self.spelled(spelling, &format!("(select ({who} @{key} ?t))"));
+                for row in notebook.submit(&select).await?.0 {
+                    let value = texts(&row).pop().unwrap_or_default();
+                    named.insert(format!("{who} {key} {value}"));
+                }
+            }
+            if matches!(spelling, Spelling::Entries) {
+                let select = self.spelled(spelling, &format!("(select ({who} @? ?t))"));
+                for row in notebook.submit(&select).await?.0 {
+                    whole.insert(format!("{who} {}", texts(&row).join(" ")));
+                }
+            }
+        }
+        Ok(match spelling {
+            Spelling::Entries => vec![named, whole],
+            Spelling::Relations => vec![named.clone(), named],
+        })
+    }
+
+    /// The program answers alike in both spellings after each of its forms;
+    /// a query kept over the entries holds what one asked afresh does; and a
+    /// peer that pulls the program answers it as its author does. Gives what
+    /// the last form leaves.
+    async fn agrees(&self) -> Result<Rows> {
+        let (mut entries, mut pulled) = Notebook::open_two().await?;
+        let mut relations = Notebook::open().await?;
+        entries.submit(&self.claims(Spelling::Entries)).await?;
+        relations.submit(&self.claims(Spelling::Relations)).await?;
+        let mut queries =
+            vec![entries.select(&self.spelled(Spelling::Entries, "(select (?p @? ?t))"))?];
+        for key in KEYS {
+            let select = format!("(select (?p @{key} ?t))");
+            queries.push(entries.select(&self.spelled(Spelling::Entries, &select))?);
+        }
+        let mut kept = Vec::new();
+        for query in &queries {
+            let mut subscription = entries.branch.subscribe(query.select.clone());
+            subscription.poll(&entries.operator).await?;
+            kept.push(subscription);
+        }
+        let mut last = Rows::new();
+        for form in self.forms {
+            for (notebook, spelling) in [
+                (&mut entries, Spelling::Entries),
+                (&mut relations, Spelling::Relations),
+            ] {
+                let (_, said) = notebook.submit(&self.spelled(spelling, form)).await?;
+                ensure!(said.is_empty(), "{form}, {spelling:?}: {said:?}");
+            }
+            let expected = self.answers(Spelling::Relations, &mut relations).await?;
+            let answered = self.answers(Spelling::Entries, &mut entries).await?;
+            assert_eq!(answered, expected, "after {form}");
+            for (query, kept) in queries.iter().zip(&mut kept) {
+                kept.poll(&entries.operator).await?;
+                let mut afresh = entries.branch.subscribe(query.select.clone());
+                afresh.poll(&entries.operator).await?;
+                let rows = |rows: Vec<String>| rows.into_iter().collect::<BTreeSet<_>>();
+                assert_eq!(
+                    rows(
+                        kept.results()
+                            .iter()
+                            .map(|row| format!("{row:?}"))
+                            .collect()
+                    ),
+                    rows(
+                        afresh
+                            .results()
+                            .iter()
+                            .map(|row| format!("{row:?}"))
+                            .collect()
+                    ),
+                    "a kept query, after {form}"
+                );
+            }
+            last = answered.into_iter().next().unwrap_or_default();
+        }
+        pulled.submit(&self.claims(Spelling::Entries)).await?;
+        pulled
+            .branch
+            .set_upstream(&entries.branch)
+            .perform(&pulled.operator)
+            .await?;
+        pulled
+            .branch
+            .pull(Download::MinimalRanges)
+            .perform(&pulled.operator)
+            .await?;
+        assert_eq!(
+            self.answers(Spelling::Entries, &mut pulled).await?,
+            self.answers(Spelling::Entries, &mut entries).await?,
+            "a peer's replica"
+        );
+        Ok(last)
+    }
+}
+
+type Rows = BTreeSet<String>;
+
+/// The texts `row` writes: a key, where it is of the collection, and a value.
+fn texts(row: &str) -> Vec<String> {
+    let written = row.split('"').skip(1).step_by(2);
+    written.map(str::to_string).collect()
+}
+
+fn rows<const N: usize>(rows: [&str; N]) -> Rows {
+    rows.map(str::to_string).into()
+}
+
+/// `"d"` is decided by what the loop of `"a"` settles on, not by a value
+/// inherited into it that its own later one displaces.
+#[dialog_common::test]
+async fn it_reads_a_loop_once_it_is_settled() -> Result<()> {
+    let program = Program {
+        star: "",
+        forms: &[
+            "(deduce (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(deduce (?p @d \"yes\") (?p @a \"open\"))",
+            "(assert (p:2 @a \"open\"))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:1 @a \"shut\"))",
+            "(assert (p:3 :r/up p:2))",
+            "(retract (p:1 @a \"shut\"))",
+            "(assert (p:1 @a \"shut\"))",
+        ],
+    };
+    assert_eq!(
+        program.agrees().await?,
+        rows([
+            "p:1 a shut",
+            "p:2 a open",
+            "p:2 d yes",
+            "p:3 a open",
+            "p:3 d yes"
+        ])
+    );
+    Ok(())
+}
+
+/// The entry a loop starts from is settled before the loop runs.
+#[dialog_common::test]
+async fn it_settles_what_a_loop_starts_from() -> Result<()> {
+    let program = Program {
+        star: "",
+        forms: &[
+            "(deduce (?p @b ?t) (?p :r/from ?t))",
+            "(deduce (?p @a \"yes\") (?p @b \"open\"))",
+            "(deduce (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:2 :r/from \"open\"))",
+            "(assert (p:2 @b \"shut\"))",
+            "(assert (p:3 :r/up p:1))",
+            "(assert (p:3 :r/from \"open\"))",
+        ],
+    };
+    assert_eq!(
+        program.agrees().await?,
+        rows(["p:2 b shut", "p:3 a yes", "p:3 b open"])
+    );
+    Ok(())
+}
+
+/// `"b"` is between the loops of `"a"` and `"c"`, and on neither.
+#[dialog_common::test]
+async fn it_settles_an_entry_between_two_loops() -> Result<()> {
+    let program = Program {
+        star: "",
+        forms: &[
+            "(deduce (?p @c ?t) (?p :r/up ?u) (?u @c ?t))",
+            "(deduce (?p @c ?t) (?p @b ?t))",
+            "(deduce (?p @b \"yes\") (?p @a \"open\"))",
+            "(deduce (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(assert (p:2 @a \"open\"))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:1 @a \"shut\"))",
+            "(assert (p:3 :r/up p:1))",
+            "(retract (p:1 @a \"shut\"))",
+        ],
+    };
+    program.agrees().await?;
+    Ok(())
+}
+
+/// Two entries that read each other are on one loop, and a third that reads
+/// itself is on another.
+#[dialog_common::test]
+async fn it_runs_the_loops_of_a_collection_apart() -> Result<()> {
+    let program = Program {
+        star: "",
+        forms: &[
+            "(deduce (?p @a ?t) (?p :r/up ?u) (?u @b ?t))",
+            "(deduce (?p @b ?t) (?p @a ?t))",
+            "(deduce (?p @c ?t) (?p :r/up ?u) (?u @c ?t))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:3 :r/up p:1))",
+            "(assert (p:2 @b \"open\"))",
+            "(assert (p:2 @c \"shut\"))",
+            "(assert (p:1 @c \"open\"))",
+            "(retract (p:2 @b \"open\"))",
+        ],
+    };
+    program.agrees().await?;
+    Ok(())
+}
+
+/// A rule concluding entries at a key it binds stands beside a loop, and
+/// feeds it.
+#[dialog_common::test]
+async fn it_reads_entries_concluded_at_any_key_beside_a_loop() -> Result<()> {
+    let program = Program {
+        star: "",
+        forms: &[
+            "(deduce (?p @? ?t) (?p :r/key* ?k) (?p :r/from ?t))",
+            "(deduce (?p @a ?t) (?p :r/up ?u) (?u @a ?t))",
+            "(deduce (?p @d \"yes\") (?p @a \"open\"))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:2 :r/key* \"a\"))",
+            "(assert (p:2 :r/key* \"c\"))",
+            "(assert (p:2 :r/from \"open\"))",
+            "(assert (p:1 @a \"shut\"))",
+            "(assert (p:3 :r/up p:2))",
+        ],
+    };
+    program.agrees().await?;
+    Ok(())
+}
+
+/// A collection of many values read at every key by a rule that concludes
+/// at every key is one loop, which the entries at text keys feed.
+#[dialog_common::test]
+async fn it_runs_a_loop_over_every_key() -> Result<()> {
+    let program = Program {
+        star: "*",
+        forms: &[
+            "(deduce (?p @? ?t) (?p :r/up ?u) (?u @? ?t))",
+            "(deduce (?p @b ?t) (?p @a ?t))",
+            "(deduce (?p @c ?t) (?p :r/from ?t))",
+            "(assert (p:1 :r/up p:2))",
+            "(assert (p:3 :r/up p:1))",
+            "(assert (p:2 @a \"open\"))",
+            "(assert (p:2 @a \"shut\"))",
+            "(assert (p:1 :r/from \"yes\"))",
+            "(retract (p:2 @a \"open\"))",
+        ],
+    };
+    program.agrees().await?;
+    Ok(())
+}
+
+/// A rule deciding `"d"` by a value of `"a"` that rests on `"d"` is on a loop
+/// of the two, and no rewrite of the entry it concludes: it is set aside, as
+/// one between two relations is, and the rest answers.
+#[dialog_common::test]
+async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> {
+    let mut left = Vec::new();
+    for spelling in [Spelling::Entries, Spelling::Relations] {
+        let program = Program {
+            star: "",
+            forms: &[],
+        };
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&program.claims(spelling)).await?;
+        for form in [
+            "(assert (p:1 @a \"open\"))",
+            "(assert (p:1 @c \"shut\"))",
+            "(deduce (?p @a ?t) (?p @d ?t))",
+            "(deduce (?p @d \"yes\") (?p @a \"open\"))",
+        ] {
+            notebook.submit(&program.spelled(spelling, form)).await?;
+        }
+        let aside = "(claim (:rule/quarantined* entity) :dialog.rule/quarantined)
+                     (select (?r :rule/quarantined* ?c))";
+        assert_eq!(notebook.submit(aside).await?.0.len(), 1, "{spelling:?}");
+        left.push(program.answers(spelling, &mut notebook).await?);
+    }
+    assert_eq!(left[0], left[1]);
+    assert_eq!(left[0][0], rows(["p:1 a open", "p:1 c shut"]));
+    Ok(())
+}
