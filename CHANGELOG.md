@@ -4494,7 +4494,8 @@ What this changes for you:
 - A rule concluding an optional field no premise names is refused as it
   compiles, with `TypeError::UnboundVariable`, and at the commit. It was taken,
   and every read of a relation it concludes then failed. So is any deduction one
-  of whose relations cannot be made of it by itself.
+  of whose relations cannot be made of it by itself, as one that concludes `-4`
+  for a natural.
 
 Why: which fact is written first says what a select shows, and never whether it
 is answered.

@@ -152,6 +152,8 @@ async fn it_reads_beside_a_field_always_absent_on_a_volatile_branch() -> Result<
     Ok(())
 }
 
+/// A browser has no filesystem: `it_reads_beside_a_field_always_absent_on_a_volatile_branch`
+/// runs the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_reads_beside_a_field_always_absent_on_a_filesystem_branch() -> Result<()> {
@@ -189,7 +191,20 @@ async fn unnamed_field_scenario<S: PeerSpace>(
     // Its body as a writer that does not refuse it stores it.
     let rule: Entity = "rule:unnamed".parse()?;
     let mut changes = Changes::new();
-    let body = serde_ipld_dagcbor::to_vec(&json!({ "format": WRITES_FORMAT, "rule": unnamed }))?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let stored = json!({
+        "deduce": [
+            { "attribute": text("out/text"), "of": var("this"), "is": var("text") },
+            {
+                "attribute": text("out/v"),
+                "of": var("this"),
+                "is": var("v"),
+                "optional": true
+            }
+        ],
+        "when": titled
+    });
+    let body = serde_ipld_dagcbor::to_vec(&json!({ "format": WRITES_FORMAT, "rule": stored }))?;
     let mut fact = |the: &str, is: Value| -> Result<()> {
         changes.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
         Ok(())
@@ -265,6 +280,8 @@ async fn it_sets_aside_a_rule_of_a_field_no_premise_names_on_a_volatile_branch()
     unnamed_field_scenario(&session, &peer).await
 }
 
+/// A browser has no filesystem: `it_sets_aside_a_rule_of_a_field_no_premise_names_on_a_volatile_branch`
+/// runs the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_of_a_field_no_premise_names_on_a_filesystem_branch() -> Result<()> {
