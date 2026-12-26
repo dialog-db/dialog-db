@@ -367,12 +367,10 @@ fn it_reads_numbers_through_the_unsized_views() {
 /// S6: a sized view sees only the numbers inside its range, and sees a
 /// number inside it at its precision: an integer view floors a fraction,
 /// so `max + 0.5` is seen as `max` while `max + 1` and `min - 1` are not
-/// seen at all; `float:32` rounds through `f32` and does not see a finite
-/// number past its range; `float:64` keeps the number as it is. Every
-/// width's exact edges are pinned, as values of each number type.
+/// seen at all. Every width's exact edges are pinned, as values of each number type.
 #[dialog_common::test]
 fn it_reads_the_edges_of_every_sized_view() {
-    use ValueDataType::{F32, F64, I8, I16, I32, I64, I128, U8, U16, U32, U64, U128};
+    use ValueDataType::{Float, I8, I16, I32, I64, I128, U8, U16, U32, U64, U128};
     let natural = |n: u128| Value::UnsignedInt(n);
     let integer = |n: i128| Value::SignedInt(n);
     let float = |f: f64| Value::Float(f);
@@ -474,46 +472,26 @@ fn it_reads_the_edges_of_every_sized_view() {
         (float(f64::NEG_INFINITY), I128, None),
     ]);
 
-    // Float views.
-    let past_f32 = f64::from(f32::MAX) * (1.0 + f64::EPSILON);
+    // A float keeps the number as it is, a whole one as its nearest.
     cases.extend([
+        (float(f64::MAX), Float, Some(float(f64::MAX))),
+        (float(-f64::MAX), Float, Some(float(-f64::MAX))),
+        (float(1e39), Float, Some(float(1e39))),
+        (float(0.1), Float, Some(float(0.1))),
+        (float(5e-324), Float, Some(float(5e-324))),
+        (float(f64::INFINITY), Float, Some(float(f64::INFINITY))),
+        (natural(TWO_POW_53), Float, Some(float(TWO_POW_53 as f64))),
         (
-            float(f64::from(f32::MAX)),
-            F32,
-            Some(float(f64::from(f32::MAX))),
+            natural(TWO_POW_53 + 1),
+            Float,
+            Some(float(TWO_POW_53 as f64)),
         ),
         (
-            float(-f64::from(f32::MAX)),
-            F32,
-            Some(float(-f64::from(f32::MAX))),
+            integer(i64::MIN as i128),
+            Float,
+            Some(float(i64::MIN as f64)),
         ),
-        (float(past_f32), F32, None),
-        (float(-past_f32), F32, None),
-        (float(1e39), F32, None),
-        (float(f64::MAX), F32, None),
-        (float(f64::INFINITY), F32, Some(float(f64::INFINITY))),
-        (
-            float(f64::NEG_INFINITY),
-            F32,
-            Some(float(f64::NEG_INFINITY)),
-        ),
-        (float(0.1), F32, Some(float(f64::from(0.1f32)))),
-        (float(2.5), F32, Some(float(2.5))),
-        (natural(16_777_216), F32, Some(float(16_777_216.0))),
-        (natural(16_777_217), F32, Some(float(16_777_216.0))),
-        (integer(-3), F32, Some(float(-3.0))),
-        (float(f64::MIN_POSITIVE), F32, Some(float(0.0))),
-        (float(5e-324), F32, Some(float(0.0))),
-        (float(f64::MAX), F64, Some(float(f64::MAX))),
-        (float(-f64::MAX), F64, Some(float(-f64::MAX))),
-        (float(1e39), F64, Some(float(1e39))),
-        (float(0.1), F64, Some(float(0.1))),
-        (float(5e-324), F64, Some(float(5e-324))),
-        (float(f64::INFINITY), F64, Some(float(f64::INFINITY))),
-        (natural(TWO_POW_53), F64, Some(float(TWO_POW_53 as f64))),
-        (natural(TWO_POW_53 + 1), F64, Some(float(TWO_POW_53 as f64))),
-        (integer(i64::MIN as i128), F64, Some(float(i64::MIN as f64))),
-        (natural(u128::MAX), F64, Some(float(u128::MAX as f64))),
+        (natural(u128::MAX), Float, Some(float(u128::MAX as f64))),
     ]);
 
     for (value, view, expected) in cases {
@@ -529,7 +507,7 @@ fn it_reads_the_edges_of_every_sized_view() {
 /// that depend on float rounding are pinned as exact bits.
 #[dialog_common::test]
 fn it_rounds_through_views_identically_on_every_target() {
-    use ValueDataType::{F32, F64, SignedInt, UnsignedInt};
+    use ValueDataType::{Float, SignedInt, UnsignedInt};
     fn bits(value: Option<Value>) -> String {
         match value {
             Some(Value::Float(float)) => format!("f{:016x}", float.to_bits()),
@@ -539,15 +517,14 @@ fn it_rounds_through_views_identically_on_every_target() {
             None => "none".into(),
         }
     }
-    let cases: [(Value, ValueDataType, &str); 12] = [
-        (Value::Float(0.1), F32, "f3fb99999a0000000"),
-        (Value::Float(5e-324), F32, "f0000000000000000"),
-        (Value::Float(f64::MIN_POSITIVE), F32, "f0000000000000000"),
-        (Value::Float(f64::from(f32::MAX)), F32, "f47efffffe0000000"),
-        (Value::UnsignedInt(16_777_217), F32, "f4170000000000000"),
-        (Value::UnsignedInt(TWO_POW_53 + 1), F64, "f4340000000000000"),
-        (Value::UnsignedInt(u128::MAX), F64, "f47f0000000000000"),
-        (Value::SignedInt(i128::MIN), F64, "fc7e0000000000000"),
+    let cases: [(Value, ValueDataType, &str); 7] = [
+        (
+            Value::UnsignedInt(TWO_POW_53 + 1),
+            Float,
+            "f4340000000000000",
+        ),
+        (Value::UnsignedInt(u128::MAX), Float, "f47f0000000000000"),
+        (Value::SignedInt(i128::MIN), Float, "fc7e0000000000000"),
         (Value::Float(1e39), UnsignedInt, "none"),
         (
             Value::Float(-1e30),
@@ -573,13 +550,10 @@ fn it_rounds_through_views_identically_on_every_target() {
 /// S6: `holds` is strict. `natural:8` holds 255, the integer 255 and the
 /// float 255.0, and not 254.5, 256 or -1; every sized view holds exactly
 /// the numbers it reads unchanged; `number:` holds every number, an
-/// infinity included; an unsized type holds values of its own type only,
-/// so `float:` does not hold the natural 3 while `float:64` does.
+/// infinity included.
 #[dialog_common::test]
 fn it_holds_what_a_view_reads_unchanged() {
-    use ValueDataType::{
-        F32, F64, Float, I8, I64, I128, Number, SignedInt, U8, U64, U128, UnsignedInt,
-    };
+    use ValueDataType::{Float, I8, I64, I128, Number, SignedInt, U8, U64, U128, UnsignedInt};
     let cases: Vec<(ValueDataType, Value, bool)> = vec![
         (U8, Value::UnsignedInt(255), true),
         (U8, Value::SignedInt(255), true),
@@ -606,24 +580,18 @@ fn it_holds_what_a_view_reads_unchanged() {
         (U128, Value::SignedInt(-1), false),
         (I128, Value::SignedInt(i128::MIN), true),
         (I128, Value::UnsignedInt(u128::MAX), false),
-        (F32, Value::Float(2.5), true),
-        (F32, Value::Float(0.1), false),
-        (F32, Value::UnsignedInt(16_777_216), true),
-        (F32, Value::UnsignedInt(16_777_217), false),
-        (F32, Value::Float(1e39), false),
-        (F32, Value::Float(f64::INFINITY), true),
-        (F64, Value::Float(0.1), true),
-        (F64, Value::Float(f64::MAX), true),
-        (F64, Value::Float(5e-324), true),
-        (F64, Value::Float(f64::NEG_INFINITY), true),
-        (F64, Value::UnsignedInt(3), true),
-        (F64, Value::UnsignedInt(TWO_POW_53), true),
-        (F64, Value::UnsignedInt(TWO_POW_53 + 1), false),
-        (F64, Value::UnsignedInt(u128::MAX), false),
-        // `-2^127` as a float prints as another decimal, so `float:64`
+        (Float, Value::Float(0.1), true),
+        (Float, Value::Float(f64::MAX), true),
+        (Float, Value::Float(5e-324), true),
+        (Float, Value::Float(f64::NEG_INFINITY), true),
+        (Float, Value::UnsignedInt(3), true),
+        (Float, Value::UnsignedInt(TWO_POW_53), true),
+        (Float, Value::UnsignedInt(TWO_POW_53 + 1), false),
+        (Float, Value::UnsignedInt(u128::MAX), false),
+        // `-2^127` as a float prints as another decimal, so `float:`
         // reads it changed; `-10^30` it reads as it is.
-        (F64, Value::SignedInt(i128::MIN), false),
-        (F64, Value::SignedInt(-(TEN_POW_30 as i128)), true),
+        (Float, Value::SignedInt(i128::MIN), false),
+        (Float, Value::SignedInt(-(TEN_POW_30 as i128)), true),
         (Number, Value::UnsignedInt(u128::MAX), true),
         (Number, Value::SignedInt(i128::MIN), true),
         (Number, Value::Float(2.5), true),
@@ -715,8 +683,7 @@ fn it_tells_the_same_number_across_types() {
 #[dialog_common::test]
 fn it_bands_every_number_type_together() {
     use ValueDataType::{
-        F32, F64, Float, I8, I16, I32, I64, I128, Number, SignedInt, U8, U16, U32, U64, U128,
-        UnsignedInt,
+        Float, I8, I16, I32, I64, I128, Number, SignedInt, U8, U16, U32, U64, U128, UnsignedInt,
     };
     for view in [U8, U16, U32, U64, U128] {
         assert!(view.is_view());
@@ -729,12 +696,6 @@ fn it_bands_every_number_type_together() {
         assert_eq!(view.storage(), SignedInt);
         assert_eq!(view.band(NUMBER_BAND), Number);
         assert_eq!(view.band(0), SignedInt);
-    }
-    for view in [F32, F64] {
-        assert!(view.is_view());
-        assert_eq!(view.storage(), Float);
-        assert_eq!(view.band(NUMBER_BAND), Number);
-        assert_eq!(view.band(0), Float);
     }
     for kind in [UnsignedInt, SignedInt, Float, Number] {
         assert!(!kind.is_view());
