@@ -4045,6 +4045,24 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A refusal of reads that disagree says the same words in every order
+
+[#1892](https://github.com/dialog-db/dialog-db/pull/1892), for [#1585](https://github.com/dialog-db/dialog-db/issues/1585).
+
+`(?p :w/n ?x) (?q :w/n ?x) (?r :w/t ?x)` is refused, since `?x` is read as a
+number and as text. Which of the two number reads the refusal named went by the
+order the premises were written in, or by what `?p` and `?q` were called. It
+goes by what the premises say now, so one body has one message.
+
+What this changes for you:
+
+- The verdicts and the error variants are as before. The two reads a message
+  names, and the order it lists types in, can differ from what it said until now.
+- A `_` is said as you wrote it, where a select could say `?_`.
+
+Why: the order of the premises and the names of variables mean nothing, so they
+decide nothing an author reads.
+
 ### A cold read waits for fewer round trips: its scans set out at once
 
 [#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
