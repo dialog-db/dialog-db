@@ -23,6 +23,7 @@ use dialog_query::{
     Proposition, Term, Type,
 };
 use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -255,11 +256,25 @@ fn answered(
         .collect()
 }
 
+/// The read that binds `value` to the number `doc:2` holds.
+fn ask() -> Result<AttributeQuery> {
+    Ok(AttributeQuery::new(
+        Term::<Relation>::from(Relation::from(
+            "ask/value".parse::<dialog_corpus::Relation>()?,
+        )),
+        Term::from(entity("doc:2")),
+        Term::var("value"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    ))
+}
+
 /// A number an earlier read binds, met in a free layer, in each layer named
 /// and across them all, by a read of a type that rounds (`natural`), one of a
 /// type that does not (`any`) and a concept's field: a row for each layer that
 /// holds what the read reads as it, under that layer (#1806). The earlier read
 /// names its entity, so it runs first and the other is looked up by the number.
+/// A third read in the same free layer then finds what that layer holds.
 async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let mut wrong = Vec::new();
@@ -275,6 +290,13 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
             .is(1u32)
             .at(entity("memory:"))
             .assert(&mut changes);
+        for layer in LAYERS {
+            dialog_query::the!("side/value")
+                .of(entity("doc:1"))
+                .is(format!("held in {layer}"))
+                .at(entity(layer))
+                .assert(&mut changes);
+        }
         stack.assert(changes).perform(env).await?;
         stack.settle(env).await?;
         for (cardinality, spelled) in [(Cardinality::One, "one"), (Cardinality::Many, "many")] {
@@ -338,17 +360,48 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
                     ));
                 }
             }
-            for (what, read, layer, expected) in reads {
-                let ask = AttributeQuery::new(
+            for (kind, value, typed) in [("natural", &natural, true), ("any", &any, false)] {
+                let side = AttributeQuery::new(
                     Term::<Relation>::from(Relation::from(
-                        "ask/value".parse::<dialog_corpus::Relation>()?,
+                        "side/value".parse::<dialog_corpus::Relation>()?,
                     )),
-                    Term::from(entity("doc:2")),
-                    Term::var("value"),
+                    Term::var("this"),
+                    Term::<Any>::var("side"),
                     Term::blank(),
                     Some(Cardinality::Many),
-                );
-                let premises = vec![Proposition::from(ask), read];
+                )
+                .with_layer(Term::var("layer"));
+                let premises = vec![
+                    Proposition::from(ask()?),
+                    attribute(cardinality, value, Term::var("layer"))?,
+                    Proposition::from(side),
+                ];
+                let query = PremiseQuery::new(
+                    premises
+                        .into_iter()
+                        .map(Premise::Assert)
+                        .collect::<Vec<_>>(),
+                    ["this", "side"],
+                )?;
+                let found: Vec<PremiseRow> =
+                    stack.query().select(query).perform(env).try_vec().await?;
+                let found: BTreeSet<String> = found
+                    .iter()
+                    .map(|row| format!("{:?}", row.get("side")))
+                    .collect();
+                let expected: BTreeSet<String> = LAYERS
+                    .iter()
+                    .filter(|layer| !met(&within(layer), layer, typed).is_empty())
+                    .map(|layer| format!("{:?}", Some(Value::String(format!("held in {layer}")))))
+                    .collect();
+                if found != expected {
+                    wrong.push(format!(
+                        "{claims:?} {spelled}, a read after {kind}: {found:?}, not {expected:?}"
+                    ));
+                }
+            }
+            for (what, read, layer, expected) in reads {
+                let premises = vec![Proposition::from(ask()?), read];
                 let selected: &[&str] = match layer {
                     "" => &["value", "layer"],
                     _ => &["value"],
