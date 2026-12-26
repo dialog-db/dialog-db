@@ -136,6 +136,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
@@ -940,12 +941,6 @@ where
             // for: whether one is, which the arrivals of a stack asked already,
             // is asked beside it.
             let asked = round == 1 && asked && installed.is_empty() && overlay.on.is_empty();
-            let filed = async {
-                match asked {
-                    true => dispatch.where_watched(looking, env).await,
-                    false => looking.await,
-                }
-            };
             // Beside it, whether each rule the round saves was in force where
             // it is filed: one that was not is installed.
             embodied.retain(|(_, rule)| !installed.contains(rule));
@@ -982,7 +977,17 @@ where
             };
             // A layer the round's own lookups do not read in is left out, so
             // what they failed with is said first.
-            let (filed, saves) = join(filed, saves).await;
+            let (filed, saves) = {
+                // Pinned here, so that no wrapper holds a copy of its own.
+                let mut looking = pin!(looking);
+                let filed = async {
+                    match asked {
+                        true => dispatch.where_watched(looking.as_mut(), env).await,
+                        false => looking.as_mut().await,
+                    }
+                };
+                join(filed, saves).await
+            };
             let filed = filed?;
             let (saves, alone, whole) = saves?;
             installed.extend(whole.into_iter().flatten().cloned());
@@ -1419,7 +1424,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// layers and the lines' session overlays hold is scanned once per run,
 /// in memory, as [`held`](Self::held).
 pub(super) struct Dispatch<'a> {
-    view: View<'a>,
+    pub(super) view: View<'a>,
     /// The line's rules root, or `None` for a line that holds no rule
     /// fact because it had no tree when its last rule fact changed.
     rules: Option<[u8; 32]>,
@@ -1916,7 +1921,7 @@ impl<'a> Dispatch<'a> {
 
     /// The lines rules run from, the primary's first and each layer's after
     /// it, in their order.
-    fn lines(&self) -> impl Iterator<Item = &Dispatch<'a>> {
+    pub(super) fn lines(&self) -> impl Iterator<Item = &Dispatch<'a>> {
         once(self).chain(self.layers.iter().map(|(_, line)| line))
     }
 
@@ -1948,11 +1953,11 @@ impl<'a> Dispatch<'a> {
     /// as soon as nothing could fire on what it finds.
     pub(super) async fn where_watched<Env: RuleEnv>(
         &self,
-        looking: impl Future<Output = Result<BTreeMap<Entity, Named>, Halted>>,
+        looking: impl Future<Output = Result<BTreeMap<Entity, Named>, Halted>> + Unpin,
         env: &Env,
     ) -> Result<BTreeMap<Entity, Named>, Halted> {
         let watches = Box::pin(self.watches(env));
-        match either(watches, Box::pin(looking)).await {
+        match either(watches, looking).await {
             Either::Left((false, _)) => Ok(BTreeMap::new()),
             Either::Left((true, looking)) => looking.await,
             Either::Right((Ok(found), _)) => Ok(found),

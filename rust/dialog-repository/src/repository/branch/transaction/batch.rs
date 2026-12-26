@@ -1245,6 +1245,9 @@ impl TransactionCommit<&Branch> {
             changes: self.changes.clone(),
             transients: self.transients.clone(),
             origin,
+            through: stack
+                .as_ref()
+                .map(|stack| (stack.composite.clone(), stack.durables.clone())),
         });
         let minting = async {
             // A durable layer whose tree does not read where this commit's own

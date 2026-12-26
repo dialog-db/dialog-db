@@ -8,6 +8,10 @@
 //! tree each is a round trip, so [`Ahead`] asks for them at once and the
 //! commit finds them held, or joins the request under way.
 //!
+//! Where facts arrived since the rules last ran, the commit runs them over
+//! those too, and what that looks up is known once the facts are read
+//! ([`foretell_arrivals`]).
+//!
 //! It reads nothing the commit does not read itself, with two exceptions. A
 //! commit that writes what is there already ends before it reads the record,
 //! and one refused may end before any of it. And an effect the commit saves
@@ -25,9 +29,12 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
 use dialog_corpus::{Change, Changes, Entity, Instruction, Selector, Value};
 use dialog_query::rule::statement::{Reach, on_entity};
+use futures_util::future::join_all;
 use futures_util::{StreamExt as _, join, stream};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 
+use super::DurableLayer;
 use super::batch::{elected_keys, written_keys};
 use super::induce::lag::arrivals;
 use super::induce::{
@@ -36,6 +43,7 @@ use super::induce::{
 use crate::placement::{branch_revision_attr, is_channel, is_session};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::Composite;
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
@@ -60,6 +68,9 @@ pub(super) struct Ahead<'a> {
     pub transients: Changes,
     /// The origin the commit's revision is minted under.
     pub origin: Origin,
+    /// The layers the commit reads, the durable ones among them, where it is
+    /// made through a stack.
+    pub through: Option<(Composite, Vec<DurableLayer>)>,
 }
 
 impl Ahead<'_> {
@@ -84,41 +95,37 @@ impl Ahead<'_> {
         once_asked(&Routes::of(env), commit, reads).await
     }
 
-    /// Read where the facts begin that the effects the commit saves read, and
-    /// which rules derive them: one that is new runs over both. No more than
-    /// the first fact of each, however many there are.
+    /// What the effects the commit saves run over, where they are new.
     async fn stands<Env: RuleEnv>(&self, env: &Env) {
         let source = source_attr();
-        let cache = self.view.rule_cache();
         let logged = self.changes.log().iter();
         let saved = logged.filter_map(|(the, rule, change)| match change {
-            Change::Assert(Value::Bytes(body), _) if *the == source => {
-                cache.stored(rule, body).ok()
-            }
+            Change::Assert(Value::Bytes(body), _) if *the == source => Some((rule, body)),
             _ => None,
         });
-        let mut read = BTreeSet::new();
-        for rule in saved {
-            if let Hydrated::Inductive(rule) = rule {
-                read.extend(premises(&rule));
+        stands(once(&self.view), saved, env).await;
+    }
+
+    /// What the rules look up of the facts that arrived, if any did.
+    async fn arrived<Env: RuleEnv>(&self, env: &Env) {
+        let alone;
+        let (composite, durables) = match &self.through {
+            Some((composite, durables)) => (composite, &durables[..]),
+            None => {
+                alone = Composite::of(self.view.to_source());
+                (&alone, &[][..])
             }
-            if read.len() >= PREMISES {
-                break;
-            }
-        }
-        let read: Vec<_> = read.into_iter().take(PREMISES).collect();
-        let keys: Vec<Entity> = read.iter().filter_map(on_entity).collect();
-        let mut begins = stream::iter(read)
-            .map(async |relation| {
-                let facts = Selector::new().the(relation);
-                let facts = Select::from_view(self.view.clone(), facts);
-                if let Ok(facts) = facts.perform(env).await {
-                    let _ = Box::pin(facts).next().await;
-                }
-            })
-            .buffer_unordered(LOOKUPS);
-        let begins = async { while begins.next().await.is_some() {} };
-        join!(begins, derives(&self.view, &keys, env));
+        };
+        let reads = Reads {
+            composite,
+            durables,
+            stacked: self.through.is_some(),
+            asleep: &[],
+            declarations: &Declarations::none(),
+            restates: false,
+        };
+        let dispatch = Dispatch::over(self.view.clone(), composite);
+        foretell_arrivals(&dispatch, reads, None, env).await;
     }
 
     async fn read<Env: RuleEnv>(&self, env: &Env) {
@@ -180,7 +187,14 @@ impl Ahead<'_> {
                 .buffer_unordered(LOOKUPS);
             while cells.next().await.is_some() {}
         };
-        let _ = join!(rules, record, count, cells, self.stands(env));
+        let _ = join!(
+            rules,
+            record,
+            count,
+            cells,
+            self.stands(env),
+            Box::pin(self.arrived(env)),
+        );
     }
 }
 
@@ -193,8 +207,7 @@ impl Ahead<'_> {
 /// For the blocks alone, so what fails is dropped: the dispatch reads it
 /// again and answers for it.
 pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads<'_>, env: &Env) {
-    let dispatch = Dispatch::over(view.clone(), reads.composite);
-    let written = Changes::new();
+    let dispatch = Dispatch::over(view, reads.composite);
     let overlay = OverlayTriggers::default();
     let moved = Reach::Relation(branch_revision_attr());
     // Whatever is stored, since the commit that writes the pointer looks it
@@ -202,33 +215,104 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
     let pointer = async {
         let _ = watching(&dispatch, BTreeSet::from([moved.clone()]), &overlay, env).await;
     };
-    let entered = async {
-        let Ok(arrivals) = arrivals(&view, reads, &written, env).await else {
-            return;
-        };
-        let rows = arrivals.rows.iter().flat_map(|(_, rows)| rows);
-        let mut touched = BTreeSet::from([moved.clone()]);
-        let mut arrived = BTreeSet::new();
-        for row in rows {
-            let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = row;
-            touched.insert(Reach::Relation(fact.the.clone()));
-            if fact.the == reads_attr() {
-                arrived.insert(&fact.of);
+    let entered = foretell_arrivals(&dispatch, reads, Some(moved.clone()), env);
+    join!(pointer, entered);
+}
+
+/// What the rules look up of the facts that arrived in the layers of `reads`
+/// since they last ran, and beside those of the relation `written`, if one is:
+/// the rules that watch them, and what an effect that arrived runs over.
+///
+/// For the blocks alone, as [`foretell_dispatch`] is.
+async fn foretell_arrivals<Env: RuleEnv>(
+    dispatch: &Dispatch<'_>,
+    reads: Reads<'_>,
+    written: Option<Reach>,
+    env: &Env,
+) {
+    let changes = Changes::new();
+    let Ok(arrivals) = arrivals(&dispatch.view, reads, &changes, env).await else {
+        return;
+    };
+    let mut touched: BTreeSet<Reach> = written.into_iter().collect();
+    let mut arrived = BTreeSet::new();
+    let mut bodies = Vec::new();
+    let (index, source) = (reads_attr(), source_attr());
+    for row in arrivals.rows.iter().flat_map(|(_, rows)| rows) {
+        let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = row;
+        touched.insert(Reach::Relation(fact.the.clone()));
+        if fact.the == index {
+            arrived.insert(&fact.of);
+        }
+        if let Instruction::Assert(fact, _) = row
+            && fact.the == source
+            && let Value::Bytes(body) = &fact.is
+        {
+            bodies.push((&fact.of, body));
+        }
+    }
+    if touched.is_empty() {
+        return;
+    }
+    let overlay = OverlayTriggers::default();
+    let looking = async {
+        for rule in arrived {
+            if let Ok(Some(body)) = dispatch.deductive(rule, &Named::new(), &overlay, env).await {
+                let concluded = body.conclusion().with().iter();
+                touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
             }
         }
-        let looking = async {
-            for rule in arrived {
-                if let Ok(Some(body)) = dispatch.deductive(rule, &Named::new(), &overlay, env).await
-                {
-                    let concluded = body.conclusion().with().iter();
-                    touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
-                }
-            }
-            watching(&dispatch, touched, &overlay, env).await
-        };
-        let _ = dispatch.where_watched(looking, env).await;
+        watching(dispatch, touched, &overlay, env).await
     };
-    join!(pointer, entered);
+    let lines = dispatch.lines().map(|line| &line.view);
+    let _ = join!(
+        dispatch.where_watched(Box::pin(looking), env),
+        stands(lines, bodies.into_iter(), env),
+    );
+}
+
+/// Read where the facts begin, at each of `lines`, that the effects among
+/// `rules` read, each with its body, and which rules derive them: an effect
+/// that is new runs over both. No more than the first fact of each relation,
+/// however many there are, and of [`PREMISES`] relations.
+async fn stands<'v, Env: RuleEnv>(
+    lines: impl Iterator<Item = &'v View<'v>>,
+    rules: impl Iterator<Item = (&'v Entity, &'v Vec<u8>)>,
+    env: &Env,
+) {
+    let mut lines = lines.peekable();
+    let Some(cache) = lines.peek().map(|line| line.rule_cache()) else {
+        return;
+    };
+    let mut read = BTreeSet::new();
+    for (rule, body) in rules {
+        if let Ok(Hydrated::Inductive(rule)) = cache.stored(rule, body) {
+            read.extend(premises(&rule));
+        }
+        if read.len() >= PREMISES {
+            break;
+        }
+    }
+    let read: Vec<_> = read.into_iter().take(PREMISES).collect();
+    if read.is_empty() {
+        return;
+    }
+    let keys: Vec<Entity> = read.iter().filter_map(on_entity).collect();
+    let (read, keys) = (&read, &keys);
+    join_all(lines.map(async |line| {
+        let mut begins = stream::iter(read)
+            .map(async |relation| {
+                let facts = Selector::new().the(relation.clone());
+                let facts = Select::from_view(line.clone(), facts);
+                if let Ok(facts) = facts.perform(env).await {
+                    let _ = Box::pin(facts).next().await;
+                }
+            })
+            .buffer_unordered(LOOKUPS);
+        let begins = async { while begins.next().await.is_some() {} };
+        join!(begins, derives(line, keys, env));
+    }))
+    .await;
 }
 
 /// What every dispatch that closes a sync looks up, whatever the sync
