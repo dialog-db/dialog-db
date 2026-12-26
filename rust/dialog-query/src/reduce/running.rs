@@ -52,6 +52,9 @@ pub struct Running {
     key: Option<Vec<Option<Value>>>,
     /// How many rows the value folds.
     rows: usize,
+    /// How many of them are one row, by what tells them apart
+    /// ([`Reduce::apart_by`]).
+    repeats: HashMap<Vec<u8>, usize>,
     /// What each entry keeps, in the order of the entries.
     entries: Vec<Accumulator>,
 }
@@ -131,6 +134,7 @@ impl Running {
         Some(Self {
             key: None,
             rows: 0,
+            repeats: HashMap::new(),
             entries,
         })
     }
@@ -177,7 +181,26 @@ impl Running {
                 None => return false,
             },
         };
+        // A row beside another that is the same moves no `count` or `sum`.
+        let repeated = match Reduce::row_identity(reduce.apart.as_deref(), row) {
+            None => false,
+            Some(identity) => {
+                let held = self.repeats.entry(identity).or_insert(0);
+                match step {
+                    Step::Add => *held += 1,
+                    Step::Remove if *held == 0 => return false,
+                    Step::Remove => *held -= 1,
+                }
+                match step {
+                    Step::Add => *held > 1,
+                    Step::Remove => *held > 0,
+                }
+            }
+        };
         for (entry, accumulator) in reduce.entries.iter().zip(&mut self.entries) {
+            if repeated && entry.computes() {
+                continue;
+            }
             let input = match row.lookup(&entry.input) {
                 Ok(Binding::Present(value)) => {
                     let standing = entry

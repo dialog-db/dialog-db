@@ -1884,3 +1884,101 @@ async fn a_standing_fold_takes_the_write_creating_a_layer_once() -> anyhow::Resu
     }
     Ok(())
 }
+
+/// `the` of `of`, `is` a variable or a blank, whatever number it holds.
+fn paid(the: &str, kind: &str, of: &str, is: Option<&str>) -> anyhow::Result<Premise> {
+    let is = match is {
+        Some(name) => serde_json::json!({ "?": { "name": name } }),
+        None => serde_json::json!({ "?": {} }),
+    };
+    let proposition: Proposition = serde_json::from_value(serde_json::json!({
+        "assert": { "with": { "value": { "the": the, "as": kind, "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": of } }, "value": is }
+    }))?;
+    Ok(Premise::Assert(proposition.conformed()))
+}
+
+/// The third table of #1716: three items paid 100, 100 and 200, beside up
+/// to two relations of two values read by a blank, folded from Rust. A row
+/// is one assignment of what the query selects, so one that names the item
+/// adds both that are paid the same, and one that does not adds them once.
+#[dialog_common::test]
+async fn it_sums_the_same_whatever_a_blank_reads() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let page: Entity = "id:page".parse()?;
+    let mut writes = branch.transaction();
+    for (item, pay) in [("id:m1", 100u128), ("id:m2", 100), ("id:m3", 200)] {
+        let item: Entity = item.parse()?;
+        writes = writes
+            .assert(the!("z/item").of(page.clone()).is(item.clone()))
+            .assert(the!("z/pay").of(item).is(pay));
+    }
+    for value in ["x1", "x2"] {
+        writes = writes
+            .assert(the!("z/a").of(page.clone()).is(value.to_string()))
+            .assert(the!("z/b").of(page.clone()).is(value.to_string()));
+    }
+    writes.commit().publish().perform(&operator).await?;
+
+    let mut table = Vec::new();
+    for select in [&["page", "item", "pay"][..], &["page", "pay"][..]] {
+        for blanks in [&[][..], &["z/a"][..], &["z/a", "z/b"][..]] {
+            let mut premises = vec![
+                paid("z/item", "entity:", "page", Some("item"))?,
+                paid("z/pay", "natural:", "item", Some("pay"))?,
+            ];
+            for the in blanks {
+                premises.push(paid(the, "text:", "page", None)?);
+            }
+            let query = PremiseQuery::new(premises, select.iter().copied())?;
+            let fold = Fold::new(
+                query.clone(),
+                query,
+                Reduce::new(
+                    vec!["page".into()],
+                    [
+                        ("count", Aggregator::Count),
+                        ("sum", Aggregator::Sum),
+                        ("avg", Aggregator::Avg),
+                        ("kinds", Aggregator::CountDistinct),
+                    ]
+                    .map(|(field, with)| ReduceEntry::new(field, with, Term::var("pay")))
+                    .to_vec(),
+                ),
+            );
+            let anew = branch
+                .query()
+                .select(fold.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            let mut live = branch.subscribe_fold(fold);
+            let live = live
+                .poll(&operator)
+                .await?
+                .expect("the first poll")
+                .asserted;
+            let said = |rows: &[FoldConclusion]| -> Vec<String> {
+                rows.iter()
+                    .map(|row| {
+                        ["count", "sum", "avg", "kinds"]
+                            .map(|field| format!("{:?}", row.get(field)))
+                            .join(" ")
+                    })
+                    .collect()
+            };
+            table.push((select.len(), blanks.len(), said(&anew), said(&live)));
+        }
+    }
+    for row in &table {
+        println!("TABLE {row:?}");
+    }
+    for (select, blanks, anew, live) in &table {
+        assert_eq!(anew, live, "{select} selected, {blanks} blanks");
+    }
+    assert_eq!(table[0].2, table[1].2);
+    assert_eq!(table[0].2, table[2].2);
+    assert_eq!(table[3].2, table[4].2);
+    assert_eq!(table[3].2, table[5].2);
+    Ok(())
+}

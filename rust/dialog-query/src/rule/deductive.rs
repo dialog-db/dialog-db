@@ -153,6 +153,28 @@ impl Compile for DeductiveRule {
     }
 }
 
+/// The variables a binding of `premises` is an assignment of. A blank, and so
+/// a variable named once, which the rule's canonical spelling has a blank
+/// for, is none. Nor is what stands for a whole value read by a pattern that
+/// holds a blank, and for nothing else: it tells apart what the blank meets.
+fn told_apart_by(premises: &[Premise]) -> BTreeSet<String> {
+    let mut names = rename::variables(premises);
+    for premise in premises {
+        if let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
+            && tie.is.has_blank()
+            && let Some(whole) = tie.this.as_term().and_then(Term::name)
+        {
+            let named = |premise: &&Premise| {
+                rename::variables(std::slice::from_ref(*premise)).contains(whole)
+            };
+            if premises.iter().filter(named).count() == 2 {
+                names.remove(whole);
+            }
+        }
+    }
+    names
+}
+
 impl DeductiveRule {
     /// Analyze a rule from a conclusion and premises into a verified,
     /// plannable rule. Runs type inference + narrowing, validates that
@@ -451,7 +473,8 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
-        Some(Reduce::new(groups, self.analysis.reduce.clone()))
+        let reduce = Reduce::new(groups, self.analysis.reduce.clone());
+        Some(reduce.apart_by(told_apart_by(&self.analysis.premises)))
     }
 
     /// Returns the conclusion predicate for this rule.

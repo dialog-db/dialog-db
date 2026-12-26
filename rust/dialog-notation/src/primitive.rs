@@ -364,12 +364,14 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
-            let by = operand.terms.get("by");
-            let labelled = operand.terms.keys().all(|label| label == "by");
+            // `(count ?m with: ?k)`: one row for each `?k` beside `?m`.
+            let place = if apply == LIST { "by" } else { "with" };
+            let by = operand.terms.get(place);
+            let labelled = operand.terms.keys().all(|label| label == place);
             let (true, [of], true) = (
                 labelled,
                 operand.items.as_slice(),
-                by.is_some() == (apply == LIST),
+                by.is_some() == (apply == LIST) || apply == "count",
             ) else {
                 return Err(Error::Refused(format!(
                     "{node} folds one thing: `(count ?t)`, or `(list ?t by: ?position)`, the \

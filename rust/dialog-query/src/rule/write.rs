@@ -305,8 +305,11 @@ impl Write {
                 return refuse("a retraction cannot: it takes back what a cell holds");
             }
             match (fold.apply, &fold.by) {
-                (Aggregator::Count, None) => {}
-                (Aggregator::Count, Some(_)) => return refuse("a count orders by no position"),
+                // What tells two rows apart beside the value counted.
+                (Aggregator::Count, None | Some(Term::Variable { name: Some(_), .. })) => {}
+                (Aggregator::Count, Some(_)) => {
+                    return refuse("a count tells rows apart by a variable the body binds");
+                }
                 (Aggregator::List, Some(Term::Variable { name: Some(_), .. })) => {}
                 (Aggregator::List, _) => {
                     return refuse("a list orders by a position, a variable the body binds");

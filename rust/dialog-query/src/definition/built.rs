@@ -660,7 +660,7 @@ impl Body {
         };
         let of = named(of)?;
         Ok(match (with, by) {
-            (Aggregator::Count, _) => Fold::Count(of),
+            (Aggregator::Count, None) => Fold::Count(of),
             (Aggregator::Distinct, _) => Fold::Distinct(of),
             (Aggregator::List, Some(by)) => Fold::List { of, by: named(by)? },
             _ => return Err(refused()),

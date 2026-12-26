@@ -348,7 +348,8 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
         };
         let mut folded = super::apply(apply, vec![is]);
         if let (Some(by), Syntax::Application(_, operand)) = (fold.get("by"), &mut folded) {
-            operand.terms.insert("by".into(), term(by)?);
+            let place = if apply == "count" { "with" } else { "by" };
+            operand.terms.insert(place.into(), term(by)?);
         }
         is = folded;
     }

@@ -88,7 +88,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -454,6 +454,23 @@ impl ReduceEntry {
         )
     }
 
+    /// The term a `list` reads its order from. A `count` keeps in the same
+    /// place what tells its rows apart, which orders nothing.
+    fn position(&self) -> Option<&Term<Any>> {
+        self.by
+            .as_ref()
+            .filter(|_| matches!(self.aggregator, Aggregator::List))
+    }
+
+    /// Whether the fold gives another value for a row held twice: `count`,
+    /// `sum` and the averages.
+    pub fn computes(&self) -> bool {
+        matches!(
+            self.aggregator,
+            Aggregator::Count | Aggregator::Sum | Aggregator::Avg | Aggregator::DecimalAvg { .. }
+        )
+    }
+
     /// Checked construction against the declared or inferred type of
     /// the input — the valid-by-construction path (the
     /// `NamedAttributes::try_new` precedent).
@@ -556,6 +573,12 @@ pub struct Reduce {
     pub groups: Vec<String>,
     /// The folds computed per group.
     pub entries: Vec<ReduceEntry>,
+    /// The variables that tell one row from another, for the folds that
+    /// compute a value of a row's own ([`ReduceEntry::computes`]): rows that
+    /// agree on them are one row, however many ways the premises hold.
+    /// `None` takes every row for one of its own.
+    #[serde(skip)]
+    apart: Option<Vec<Term<Any>>>,
 }
 
 /// A present input of a fold: the value, the standing of the fact it was
@@ -571,6 +594,8 @@ struct Group {
     /// position of each input of its column, at the input's index; empty
     /// for every other entry.
     positions: Vec<Vec<Value>>,
+    /// The rows folded so far, by what tells them apart.
+    rows: HashSet<Vec<u8>>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -578,6 +603,8 @@ struct Group {
 struct Table {
     group_terms: Vec<Term<Any>>,
     entries: Vec<ReduceEntry>,
+    /// What tells the rows of a group apart ([`Reduce::apart_by`]).
+    apart: Option<Vec<Term<Any>>>,
     /// The type each entry's inputs are chosen among through, where they
     /// are held as stored ([`Reduce::fold_held`]).
     read: Vec<Option<Type>>,
@@ -586,11 +613,16 @@ struct Table {
 
 impl Table {
     fn new(reduce: Reduce) -> Self {
-        let Reduce { groups, entries } = reduce;
+        let Reduce {
+            groups,
+            entries,
+            apart,
+        } = reduce;
         Self {
             group_terms: groups.iter().map(|name| Term::var(name.as_str())).collect(),
             read: vec![None; entries.len()],
             entries,
+            apart,
             groups: BTreeMap::new(),
         }
     }
@@ -613,6 +645,7 @@ impl Table {
                 key,
                 columns: vec![Vec::new(); entries.len()],
                 positions: vec![Vec::new(); entries.len()],
+                rows: HashSet::new(),
             }),
             // One number held as two types is one group, whose key reads
             // as the narrowest of them, whatever order its rows arrive in.
@@ -628,14 +661,19 @@ impl Table {
                 group
             }
         };
+        let repeated = Reduce::row_identity(self.apart.as_deref(), row)
+            .is_some_and(|identity| !group.rows.insert(identity));
         for ((column, positions), entry) in group
             .columns
             .iter_mut()
             .zip(group.positions.iter_mut())
             .zip(entries)
         {
+            if repeated && entry.computes() {
+                continue;
+            }
             // An input with no position has no place in the list.
-            if let Some(by) = &entry.by {
+            if let Some(by) = entry.position() {
                 if let (Binding::Present(value), Binding::Present(position)) =
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
@@ -665,6 +703,7 @@ impl Table {
             entries,
             read,
             groups,
+            ..
         } = self;
         let mut output = Vec::with_capacity(groups.len());
         for group in groups.into_values() {
@@ -682,7 +721,7 @@ impl Table {
                 .zip(group.positions)
             {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                let folded = if entry.by.is_some() {
+                let folded = if entry.position().is_some() {
                     fold_positioned(entry, column, positions)?
                         .map(|value| (value, None, Layers::default()))
                 } else {
@@ -711,7 +750,38 @@ impl Reduce {
     /// Create a reduce over the given grouping field names and
     /// entries.
     pub fn new(groups: Vec<String>, entries: Vec<ReduceEntry>) -> Self {
-        Self { groups, entries }
+        Self {
+            groups,
+            entries,
+            apart: None,
+        }
+    }
+
+    /// This fold, taking rows that agree on `names` for one: what a premise
+    /// holds of a blank is set aside, and repeats no `count` or `sum` (#1716).
+    pub fn apart_by<N: AsRef<str>>(mut self, names: impl IntoIterator<Item = N>) -> Self {
+        // A fold that chooses, or that takes a value once, gives the same
+        // over a row and its repeats, so nothing is kept to tell them by.
+        self.apart = self.entries.iter().any(ReduceEntry::computes).then(|| {
+            names
+                .into_iter()
+                .map(|name| Term::var(name.as_ref()))
+                .collect()
+        });
+        self
+    }
+
+    /// The identity of `row` among the rows of its group, by what tells them
+    /// apart ([`apart_by`](Self::apart_by)): `None` where each is its own.
+    fn row_identity(apart: Option<&[Term<Any>]>, row: &Match) -> Option<Vec<u8>> {
+        let values: Vec<Option<Value>> = apart?
+            .iter()
+            .map(|term| match row.lookup(term) {
+                Ok(Binding::Present(value)) => Some(value),
+                Ok(Binding::Absent) | Err(_) => None,
+            })
+            .collect();
+        Some(group_key(&values))
     }
 
     /// Consume the selection, group its rows, and fold each group
