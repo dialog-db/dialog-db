@@ -6,8 +6,8 @@
 //!
 //! ```clj
 //! (deduce (?f :app.do/assert* ?fact)
-//!   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-//!   (?effects collection/member ?effect)
+//!   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+//!   (?effects collection-member ?effect)
 //!   (?effect = `(assert ?fact)))
 //! ```
 //!
@@ -48,7 +48,7 @@
 //! of the rule it compiles in its place ([`origin`]).
 //!
 //! A run the rule reads only member by member,
-//! `(?facts collection/member ?fact)`, is kept as a fact a member and
+//! `(?facts collection-member ?fact)`, is kept as a fact a member and
 //! not as a list, and that premise is a read of those facts
 //! ([`Pattern::members`]): the matcher has the members in hand, and the
 //! engine takes no list apart.
@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
+use dialog_query::formula::name::engine;
 
 use super::mark::{Mark, marks};
 use super::names;
@@ -78,6 +79,7 @@ use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
 use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
+use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -87,14 +89,24 @@ pub(super) mod tested;
 pub mod whole;
 
 /// The relation an author reads the form a rule is about by.
-pub const FORM: &str = "syntax/form";
+pub const FORM: &str = "syntax-form";
+
+/// What the name of a relation of syntax begins with, as an author writes it:
+/// with no slash, as a name of Dialog's is.
+pub const WRITTEN: &str = "syntax-";
+
+/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
+/// with a slash is the driver's own, `syntax-rule/origin`.
+pub fn of_syntax(relation: &str) -> bool {
+    relation.starts_with(WRITTEN) && !relation.contains('/')
+}
 
 /// The layer the facts of a form are held in while the rules are asked
 /// about it: a store in memory, read as the session's own layer.
 pub const LAYER: &str = "session";
 
 /// The relation a form is said to fit a pattern by, the pattern as text:
-/// what a rule that leaves a shape to another, `(unless (?f :syntax/form
+/// what a rule that leaves a shape to another, `(unless (?f :syntax-form
 /// `pattern))`, reads under its `unless`. A pattern over a form is
 /// several premises and the engine negates one, so the pattern is a rule
 /// of its own that concludes this, and the rule negates the one fact.
@@ -201,7 +213,7 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
 /// relation, and which rule it is.
 pub const ORIGIN: &str = "syntax-rule/origin*";
 
-/// The relation the copy of a rule that reads `:syntax/origin*` concludes
+/// The relation the copy of a rule that reads `:syntax-origin*` concludes
 /// in the place of [`ORIGIN`]: such a rule is asked after the others,
 /// with what they concluded given beside the forms ([`READ`]), so its
 /// copy answers a query of its own.
@@ -213,10 +225,10 @@ pub const LATER_CLAIMS: &str = "(claim (:syntax-rule/later* any) :syntax.rule/la
 
 /// The relation a rule about syntax reads which rule concluded what of
 /// a form by, as its author writes it:
-/// `(?f :syntax/origin* {:concluded ?what :rule ?rule})`. By which
+/// `(?f :syntax-origin* {:concluded ?what :rule ?rule})`. By which
 /// relation it was concluded is read from that relation, which is given
-/// beside it: `(?f :syntax/expansion* ?what)`.
-pub const READ: &str = "syntax/origin*";
+/// beside it: `(?f :syntax-expansion* ?what)`.
+pub const READ: &str = "syntax-origin*";
 
 /// The attribute the rows of [`READ`] are given under: the notation's
 /// own, which no document writes and no rule concludes.
@@ -226,13 +238,13 @@ pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
 /// rule concludes about a form ([`Conclusion::attribute`]), beside
 /// [`CLAIMS`] where a rule reads one of them.
 pub const READ_CLAIMS: &str = r#"
-(claim (:syntax/origin* any) :dialog.syntax/origin)
-(claim (:syntax/expansion* any) :dialog.syntax/expansion)
-(claim (:syntax/claim* any) :dialog.syntax/claim)
-(claim (:syntax/induction* any) :dialog.syntax/induction)
-(claim (:syntax/deduction* any) :dialog.syntax/deduction)
-(claim (:syntax/error* any) :dialog.syntax/error)
-(claim (:syntax/warning* any) :dialog.syntax/warning)
+(claim (:syntax-origin* any) :dialog.syntax/origin)
+(claim (:syntax-expansion* any) :dialog.syntax/expansion)
+(claim (:syntax-claim* any) :dialog.syntax/claim)
+(claim (:syntax-induction* any) :dialog.syntax/induction)
+(claim (:syntax-deduction* any) :dialog.syntax/deduction)
+(claim (:syntax-error* any) :dialog.syntax/error)
+(claim (:syntax-warning* any) :dialog.syntax/warning)
 "#;
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
@@ -439,18 +451,18 @@ impl Read {
 /// the notation's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Conclusion {
-    /// `(?f :syntax/expansion* `form)`: a form compiled in its place,
+    /// `(?f :syntax-expansion* `form)`: a form compiled in its place,
     /// which may be a form a rule takes again.
     Expansion,
-    /// `(?f :syntax/claim* `(claim …))`: a claim the form stands for.
+    /// `(?f :syntax-claim* `(claim …))`: a claim the form stands for.
     Claim,
-    /// `(?f :syntax/induction* `(induce …))`: an induction it stands for.
+    /// `(?f :syntax-induction* `(induce …))`: an induction it stands for.
     Induction,
-    /// `(?f :syntax/deduction* `(deduce …))`: a deduction it stands for.
+    /// `(?f :syntax-deduction* `(deduce …))`: a deduction it stands for.
     Deduction,
-    /// `(?f :syntax/error* "why")`: the form is refused.
+    /// `(?f :syntax-error* "why")`: the form is refused.
     Error,
-    /// `(?f :syntax/warning* "what")`: said of the form, which stands.
+    /// `(?f :syntax-warning* "what")`: said of the form, which stands.
     Warning,
 }
 
@@ -469,12 +481,12 @@ impl Conclusion {
     /// The relation an author concludes it by.
     pub fn written(self) -> &'static str {
         match self {
-            Conclusion::Expansion => "syntax/expansion*",
-            Conclusion::Claim => "syntax/claim*",
-            Conclusion::Induction => "syntax/induction*",
-            Conclusion::Deduction => "syntax/deduction*",
-            Conclusion::Error => "syntax/error*",
-            Conclusion::Warning => "syntax/warning*",
+            Conclusion::Expansion => "syntax-expansion*",
+            Conclusion::Claim => "syntax-claim*",
+            Conclusion::Induction => "syntax-induction*",
+            Conclusion::Deduction => "syntax-deduction*",
+            Conclusion::Error => "syntax-error*",
+            Conclusion::Warning => "syntax-warning*",
         }
     }
 
@@ -568,10 +580,10 @@ pub const BESIDE: &str = "beside";
 /// The relation of an expansion written with no star. A form may have
 /// several expansions, which is what the star says, so a rule that says
 /// it has the one is refused where it is written ([`starless`]).
-const STARLESS: &str = "syntax/expansion";
+const STARLESS: &str = "syntax-expansion";
 
 /// The formula that reads each member of a collection.
-const MEMBER: &str = "collection/member";
+const MEMBER: &str = "collection-member";
 
 /// The words a premise gathers the values of a relation by.
 pub(super) const FOLDS: [&str; 2] = ["distinct", "count"];
@@ -585,7 +597,7 @@ fn unsupported(what: impl std::fmt::Display) -> Error {
 fn refusal(conclusion: &Syntax) -> Error {
     unsupported(format!(
         "{conclusion}: a conclusion that is no fact of a form (a refusal is concluded as \
-         `(?f :syntax/error* \"why\")`)"
+         `(?f :syntax-error* \"why\")`)"
     ))
 }
 
@@ -605,7 +617,7 @@ fn refusal_parts(conclusion: &Syntax) -> Option<(&Syntax, &Syntax, Option<&Synta
 }
 
 /// `(refusal ?part "why" :code)` as the fact it is,
-/// `(?f :syntax/error* {:at ?part :reason "why" :code :code})`, of the form
+/// `(?f :syntax-error* {:at ?part :reason "why" :code :code})`, of the form
 /// `subject` that the rule reads.
 fn refusal_fact(conclusion: &Syntax, subject: Option<&Syntax>) -> Result<Syntax, Error> {
     let (part, why, code) = refusal_parts(conclusion).ok_or_else(|| refusal(conclusion))?;
@@ -696,7 +708,7 @@ impl Conclusion {
         }
         Err(Error::Refused(format!(
             "{written} is the form `:{label}` gives, and a template is syntax, written after a \
-             backtick: `(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))`"
+             backtick: `(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))`"
         )))
     }
 }
@@ -915,6 +927,13 @@ pub(super) struct Read {
 }
 
 impl Read {
+    /// The patterns it reads a form by, each as written after its backtick.
+    pub(super) fn patterns(&self) -> impl Iterator<Item = &Syntax> {
+        (self.core.when.iter())
+            .filter_map(|member| form_premise(&member.form))
+            .filter_map(|(_, value)| held(value))
+    }
+
     /// The keys it says may be missing in what it asserts.
     pub(super) fn marks(&self) -> Vec<Mark> {
         let said = self.core.assert.iter();
@@ -1121,6 +1140,17 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     if let Some(error) = phase::resolve::unread_by_syntax(&core) {
         return Err(error);
     }
+    // A formula there is none of is refused as one of any rule is. A rule of
+    // a newer release may have one, and is set aside by this.
+    for member in core.when.iter().chain(&core.unless) {
+        if let Some((_, name, _)) = phase::formula_parts(&member.form)
+            && !CONSTRAINTS.contains(&name)
+            && name != "count"
+            && engine(name).is_none()
+        {
+            return Err(Error::unknown_formula(&member.form.to_string(), name));
+        }
+    }
     // A set pattern whose parts do not say which of them holds a
     // member is refused here, where the rule is written.
     for member in core.when.iter().chain(&core.unless) {
@@ -1191,7 +1221,7 @@ pub(super) struct Said {
     /// them.
     pub(super) reads: Vec<String>,
     /// Whether it reads or concludes one of the notation's relations of
-    /// syntax, `:syntax/…`. A backtick alone does not make it one: it may
+    /// syntax, `:syntax-…`. A backtick alone does not make it one: it may
     /// be written over data, which the compiler takes or refuses.
     pub(super) syntax: bool,
 }
@@ -1229,7 +1259,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Words) -> Said {
         .concludes
         .iter()
         .chain(&said.reads)
-        .any(|relation| relation.starts_with("syntax/") && relation != APPROVED);
+        .any(|relation| of_syntax(relation) && relation != APPROVED);
     said
 }
 
@@ -1316,7 +1346,7 @@ pub struct Pattern {
     /// Those of [`Pattern::kept`] the rule reads only member by member:
     /// a run, named once in the pattern and elsewhere only as what a
     /// premise outside `unless` reads a member of,
-    /// `(?facts collection/member ?fact)`. The matcher holds its
+    /// `(?facts collection-member ?fact)`. The matcher holds its
     /// members already, so each is kept as a fact of its own under the
     /// variable's relation, the list is not kept, and the premise is
     /// lowered to a read of that relation: the engine is asked for no
@@ -1511,8 +1541,8 @@ pub(super) fn taken_apart(premise: &Syntax) -> Option<(&str, &Syntax)> {
 /// reading each, and taking it apart:
 ///
 /// ```text
-/// (?f :syntax/form `(app/do {:effect #{... ?effects}}))
-/// (?effects collection/member ?effect)
+/// (?f :syntax-form `(app/do {:effect #{... ?effects}}))
+/// (?effects collection-member ?effect)
 /// (?effect = `(assert ?fact))
 /// ```
 ///
@@ -1652,7 +1682,7 @@ fn member_run(node: &mut Syntax, set: &str, run: &Syntax) -> bool {
 }
 
 /// Whether `premise` reads a member of what the variable `name` holds:
-/// `(?name collection/member anything)`.
+/// `(?name collection-member anything)`.
 fn reads_member_of(premise: &Syntax, name: &str) -> bool {
     let Syntax::Application(input, operand) = premise else {
         return false;
@@ -1666,15 +1696,15 @@ fn reads_member_of(premise: &Syntax, name: &str) -> bool {
 }
 
 /// The variable a formula over a collection is asked of, `?xs` of
-/// `(?xs collection/member ?x)`.
+/// `(?xs collection-member ?x)`.
 fn over_collection(premise: &Syntax) -> Option<&String> {
     match phase::formula_parts(premise)? {
-        (Syntax::Variable(name), formula, _) if formula.starts_with("collection/") => Some(name),
+        (Syntax::Variable(name), formula, _) if formula.starts_with("collection-") => Some(name),
         _ => None,
     }
 }
 
-/// The pattern a premise reads a form by, `(?f :syntax/form `pattern)`,
+/// The pattern a premise reads a form by, `(?f :syntax-form `pattern)`,
 /// with the form's variable.
 fn form_premise(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let (subject, relation, _) = phase::fact_parts(premise)?;
@@ -1875,7 +1905,7 @@ impl Lowering {
                 None => {
                     return Err(Error::Refused(format!(
                         "{} reads the form {value}, and a pattern is syntax, written after a \
-                         backtick: `(?f :syntax/form `(app/greet ?who ?text))`",
+                         backtick: `(?f :syntax-form `(app/greet ?who ?text))`",
                         member.form
                     )));
                 }
@@ -2183,7 +2213,7 @@ impl Lowering {
         let Some(pattern) = held(value) else {
             return Err(Error::Refused(format!(
                 "{premise} reads the form {value}, and a pattern is syntax, written after a \
-                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+                 backtick: `(unless (?f :syntax-form `(app/greet :world)))`"
             )));
         };
         let mut inside = Vec::new();
@@ -2993,21 +3023,21 @@ mod tests {
     /// a premise under `unless`, a relation of the author's own and a run
     /// read member by member.
     const RULES: [&str; 6] = [
-        "(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
-           (?f :syntax/form `(app/overdue ?t))
-           (unless (?f :syntax/form `(app/overdue :never))))",
-        "(deduce (?f :syntax/claim* `(claim (?name text) ?the))
-           (?f :syntax/form `(app/text ?name ?the)))",
-        "(deduce {:when #{(?f :syntax/form `(app/when ?when ?then))}
-                  :assert #{(?f :syntax/induction* `(induce {:when #{?when} :assert #{?then}}))
-                            (?f :syntax/deduction* `(deduce {:when #{?when} :assert #{?then}}))}})",
-        r#"(deduce (?f :syntax/error* "app/no is refused")
-           (?f :syntax/form `(app/no ?x)))"#,
-        r#"(deduce (?f :syntax/warning* "app/old is old")
-           (?f :syntax/form `(app/old ?x)))"#,
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true))
+           (?f :syntax-form `(app/overdue ?t))
+           (unless (?f :syntax-form `(app/overdue :never))))",
+        "(deduce (?f :syntax-claim* `(claim (?name text) ?the))
+           (?f :syntax-form `(app/text ?name ?the)))",
+        "(deduce {:when #{(?f :syntax-form `(app/when ?when ?then))}
+                  :assert #{(?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
+                            (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}}))}})",
+        r#"(deduce (?f :syntax-error* "app/no is refused")
+           (?f :syntax-form `(app/no ?x)))"#,
+        r#"(deduce (?f :syntax-warning* "app/old is old")
+           (?f :syntax-form `(app/old ?x)))"#,
         "(deduce (?f :app.do/assert* ?fact)
-           (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-           (?effects collection/member ?effect)
+           (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+           (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))",
     ];
 
@@ -3100,15 +3130,15 @@ mod tests {
             ),
             // What a rule says in words names no relation.
             (
-                r#"(deduce (?f :syntax/error* "syntax-rule/ is mine") (?f :syntax/form `(a/c ?x)))"#,
+                r#"(deduce (?f :syntax-error* "syntax-rule/ is mine") (?f :syntax-form `(a/c ?x)))"#,
                 None,
             ),
             (
-                "(deduce (?f :syntax/expansion* `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
+                "(deduce (?f :syntax-expansion* `(a/b ?x)) (?f :syntax-form `(a/c ?x)))",
                 None,
             ),
             (
-                r#"(deduce (?f :syntax/error* "no syntax-rule/ here") (?f :syntax/form `(a/c ?x)))"#,
+                r#"(deduce (?f :syntax-error* "no syntax-rule/ here") (?f :syntax-form `(a/c ?x)))"#,
                 None,
             ),
         ] {

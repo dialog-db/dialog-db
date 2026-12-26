@@ -1468,8 +1468,8 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let (report, diagnostics) = notebook
         .submit(
             r#"(claim (:card/title text) :xyz.card/title)
-               (deduce {:when #{(?f :syntax/form `(app/view ?head ?premise))}
-                        :assert #{(?f :syntax/expansion* `(concept ?head ?premise))}
+               (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
+                        :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}
                         :name :app/view})
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
@@ -1806,8 +1806,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
         r#"(induce {:when   #{(todo:1 :todo/label* "home")}
-                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
-                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+                    :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
     )
     .await?;

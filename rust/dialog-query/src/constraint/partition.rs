@@ -1,7 +1,7 @@
 //! Partition constraint: a list or a set parted by a pattern.
 //!
 //! ```text
-//! ({:of ?effects :by ["assert" _]} collection/partition {:match ?asserts :rest ?others})
+//! ({:of ?effects :by ["assert" _]} collection-partition {:match ?asserts :rest ?others})
 //! ```
 //!
 //! `match` is the members of `of` that fit the pattern `by`, and

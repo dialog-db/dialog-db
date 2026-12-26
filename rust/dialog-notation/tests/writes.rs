@@ -194,8 +194,8 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
 async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
     let form = |attributes: &str| {
         format!(
-            "(deduce {{:when #{{(?form :syntax/form `(demo/copied ?t))}}
-               :assert #{{(?form :syntax/expansion* `(assert (?t :out/text* \"copied\")))}} {attributes}}})"
+            "(deduce {{:when #{{(?form :syntax-form `(demo/copied ?t))}}
+               :assert #{{(?form :syntax-expansion* `(assert (?t :out/text* \"copied\")))}} {attributes}}})"
         )
     };
     let read = async |text: &str| -> Result<Option<Error>> {
@@ -447,7 +447,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         ("(concept (?x :k/w ?v) (?x :c/v* (count ?v)))", 2),
         ("(concept (?x :k/w ?v) (?x :c/n ?v))", 4),
         (
-            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math/sum ?v))",
+            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
             5,
         ),
         (
