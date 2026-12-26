@@ -421,7 +421,7 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
         // The message says what to write instead.
         let said = error.to_string();
         assert!(said.contains("`... ?first`"), "{said}");
-        assert!(said.contains("collection/member"), "{said}");
+        assert!(said.contains("collection-member"), "{said}");
     }
     for open in [
         vec![SetPart::one(var("m"))],

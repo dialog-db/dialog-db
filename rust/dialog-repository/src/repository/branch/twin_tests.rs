@@ -22,8 +22,8 @@ use dialog_common::ConditionalSync;
 use dialog_common::helpers::entropy;
 use dialog_corpus::history::{Edition, Origin, Version, Watermark};
 use dialog_corpus::{
-    ArchiveDelta, Cardinality, Datum, Fact, Instruction, Selector, State, Value, context_entry,
-    history_key,
+    ArchiveDelta, Cardinality, Changes, Datum, Fact, Instruction, Selector, State, Update as _,
+    Value, context_entry, history_key,
 };
 use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
@@ -33,6 +33,8 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::test_owned;
 use dialog_peer::helpers::{Seed, onboard, test_grant, test_state, test_storage, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::rule::canonical::Label;
+use dialog_query::{InductiveRule, Statement as _};
 use dialog_remote_fs::FsAddress;
 #[cfg(not(target_arch = "wasm32"))]
 use dialog_storage::provider::storage::NativeSpace;
@@ -40,6 +42,7 @@ use dialog_storage::provider::{FileSystem, Storage, storage::VolatileSpace};
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
 use futures_util::{TryStreamExt as _, stream};
+use serde_json::json;
 
 use crate::helpers::{Counting, connect};
 use crate::repository::archive::{erased, persist};
@@ -202,6 +205,67 @@ impl<S: PeerSpace> Replica<S> {
             .perform(&self.session)
             .await?;
         Ok(())
+    }
+
+    /// Store an effect that copies each `cmd/done` into `log/seen`.
+    async fn save_an_effect(&self) -> Result<()> {
+        let text = |the: &str| json!({ "the": the, "as": "text:" });
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let effect: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": { "seen": text("log/seen") } },
+            "when": [{
+                "assert": { "with": { "done": text("cmd/done") } },
+                "where": { "this": var("this"), "done": var("seen") }
+            }]
+        }))?;
+        let trigger = Some("cmd/done".into());
+        let mut changes = Changes::new();
+        effect.labeled(Label { trigger })?.assert(&mut changes);
+        self.land(changes).await
+    }
+
+    /// Commit `cmd/done` of `of`, which runs the effect.
+    async fn dispatch(&self, of: &str) -> Result<()> {
+        let mut changes = Changes::new();
+        let done = Value::String("done".into());
+        changes.associate("cmd/done".parse()?, of.parse()?, done, Cardinality::Many);
+        self.land(changes).await
+    }
+
+    async fn land(&self, changes: Changes) -> Result<()> {
+        let transaction = self.branch.transaction().assert(changes);
+        transaction
+            .commit()
+            .publish()
+            .perform(&self.session)
+            .await?;
+        self.branch.refresh(&self.session).await?;
+        Ok(())
+    }
+
+    /// What the effect wrote since last asked, which this takes away.
+    async fn fired(&self) -> Result<Vec<String>> {
+        let seen: Vec<Fact> = self
+            .branch
+            .claims()
+            .select(Selector::new().the("log/seen".parse()?))
+            .to_owned()
+            .perform(&self.session)
+            .await?
+            .map_ok(|fact| Fact {
+                the: fact.the,
+                of: fact.of,
+                is: fact.is,
+            })
+            .try_collect()
+            .await?;
+        let fired = seen.iter().map(|fact| fact.of.to_string()).collect();
+        if !seen.is_empty() {
+            let taken: Vec<_> = seen.into_iter().map(Instruction::Retract).collect();
+            let commit = self.branch.commit(stream::iter(taken));
+            commit.perform(&self.session).await?;
+        }
+        Ok(fired)
     }
 
     /// What this replica reads.
@@ -712,6 +776,14 @@ async fn keeps_its_commits_after_a_stop<S: PeerSpace, F: AsyncFn() -> Result<Dis
                 writer.push(0).await?;
                 liar.pull(0).await?;
                 let mut expected = all(&[&writer.write_all("mine", 1).await?, &["theirs".into()]]);
+                // An effect ran, and the process ended before its watermark
+                // moved.
+                writer.save_an_effect().await?;
+                let mark = writer.branch.induction_cell();
+                let behind = mark.content().context("a watermark")?;
+                writer.dispatch("doc:1").await?;
+                assert_ne!(mark.content().as_ref(), Some(&behind), "{case}");
+                mark.publish(behind).perform(&writer.session).await?;
                 let own = writer.branch.revision().context("a head")?.origin();
                 liar.write("theirs").await?;
                 liar.tell(lie, own).await?;
@@ -740,8 +812,14 @@ async fn keeps_its_commits_after_a_stop<S: PeerSpace, F: AsyncFn() -> Result<Dis
                         .with_context(|| format!("{case}: pull {round}"))?;
                     assert_eq!(writer.notes().await?, expected, "{case}: pull {round}");
                 }
+                assert_eq!(writer.fired().await?, ["doc:1"], "{case}");
+                writer.dispatch("doc:2").await?;
+                assert_eq!(writer.fired().await?, ["doc:2"], "{case}: once each");
                 if landed {
-                    assert!(writes >= 4, "{case}: the doubts, the head, the base twice");
+                    assert!(
+                        writes >= 5,
+                        "{case}: the doubts, the watermark, the head, the base twice"
+                    );
                     break;
                 }
             }

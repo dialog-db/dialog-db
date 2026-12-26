@@ -361,7 +361,8 @@ impl Type {
     /// variable one of its type, a number one whose kind and size the
     /// type holds ([`number_holds`]); a constant fits by its own type, a
     /// number written out where it is a value of the type with nothing
-    /// lost ([`as_number`]).
+    /// lost ([`as_number`]). A tuple, a list and a map are values of no type a
+    /// word names.
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
@@ -434,7 +435,9 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
-            (_, Syntax::Map(_)) => Some(format!("{value} where {} stands", self.form())),
+            (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
             (kind, Syntax::Constant(constant)) => {
                 let fits = match (kind, constant) {
                     (Type::Word(word), Value::String(_)) => word == "text",
@@ -454,7 +457,14 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
-            _ => None,
+            // A quoted form, `'(1 2)`, is the form as data, a value of several
+            // parts, whatever kind of value a list is.
+            (_, quoted) if quoted.applies() == Some(crate::primitive::QUOTE) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
+            // No value written out: a name, or an application that is
+            // resolved or refused elsewhere.
+            (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
     }
 }
@@ -1131,6 +1141,15 @@ impl Claim {
                 format!("{tree} says no `:the`: the attribute its facts are kept under"),
             )
         })?;
+        // The one claim of a name of Dialog's is what Dialog says of it: the
+        // relations of syntax are kept under their own domain.
+        let is_dialogs = name
+            .trim_end_matches('*')
+            .strip_prefix("syntax-")
+            .is_some_and(|short| the.strip_prefix("dialog.syntax/") == Some(short));
+        if dialogs(name) && !is_dialogs {
+            return Err((name_at, Error::DialogName(format!(":{name}"))));
+        }
         let starred = name.ends_with('*');
         let cardinality = match (cardinality, starred) {
             (Some((Cardinality::One, at)), true) => {
@@ -1270,6 +1289,15 @@ impl Claim {
             read: None,
             ..self.clone()
         }
+    }
+}
+
+/// Whether the relation `name` is one Dialog names: with no namespace, short
+/// for the same name under `dialog/`, or under that one.
+pub(crate) fn dialogs(name: &str) -> bool {
+    match name.split_once('/') {
+        Some((namespace, _)) => namespace == "dialog",
+        None => !name.contains('.'),
     }
 }
 
@@ -1594,8 +1622,8 @@ pub(crate) struct Defined {
 }
 
 /// The relation a member approves two rules about syntax together by, as
-/// a document names it: `(assert (rule:A :syntax/approved-with* rule:B))`.
-pub(crate) const APPROVED: &str = "syntax/approved-with*";
+/// a document names it: `(assert (rule:A :syntax-approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax-approved-with*";
 
 /// The claim of [`APPROVED`], which every document has without writing it;
 /// none for any other name. The warning that asks for an approval says the
@@ -2387,8 +2415,8 @@ impl Relations {
 /// What the entity of a send, a fact of any claim written with no
 /// subject, a command's among them, is derived from, and by
 /// what: the record of its attribute, `:relation`, and its whole value,
-/// `:payload`, given to `entity/from` (the same derivation a rule asks
-/// for by `({:todo ?task} entity/from ?todo)`).
+/// `:payload`, given to `entity-from` (the same derivation a rule asks
+/// for by `({:todo ?task} entity-from ?todo)`).
 /// The payload is one value, nested, so no name a payload's member may
 /// have is taken by the derivation, and a record is the same value
 /// whatever order its members are written in, and whether it is written
@@ -2399,7 +2427,7 @@ impl Relations {
 /// ; its entity, ?invocation[0]:
 /// ({:relation :app.todo/create
 ///   :payload  {:list list:home :title "Buy milk" :position "a"}}
-///   entity/from ?invocation)
+///   entity-from ?invocation)
 /// ```
 ///
 /// A member that may be missing, `(option ?due)`, is left out of the
@@ -2421,7 +2449,7 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
             (Syntax::Reference("relation".into()), super::keyword(the)),
             (Syntax::Reference("payload".into()), value.clone()),
         ]),
-        name: "entity/from".into(),
+        name: "entity-from".into(),
         output: entity.clone(),
     }
 }
