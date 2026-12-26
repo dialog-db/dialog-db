@@ -3,7 +3,8 @@
 //! word names, in whatever way it is written.
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_repository::Download;
 
 #[path = "support/session.rs"]
