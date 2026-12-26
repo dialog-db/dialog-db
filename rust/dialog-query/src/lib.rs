@@ -153,6 +153,10 @@ mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// One verdict and one set of answers in every order of a rule's
+/// premises, pinned as tests.
+#[cfg(test)]
+mod premise_order_tests;
 /// A pattern in a rule's cell, and a read of a collection by key, pinned
 /// as tests.
 #[cfg(test)]
@@ -174,6 +178,10 @@ mod equality_number_tests;
 /// The range predicates over numbers of several types, pinned as tests.
 #[cfg(test)]
 mod range_order_tests;
+
+/// Two reads of one variable of different number types, pinned as tests.
+#[cfg(test)]
+mod read_apart_tests;
 
 /// A read of a deduced relation whose value is bound to a number
 /// constant, pinned as tests.

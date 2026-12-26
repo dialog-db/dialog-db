@@ -136,6 +136,16 @@ impl Primitive {
             | Self::bit_for(ValueType::Float),
     };
 
+    /// Every shape but the whole numbers, absence among them: what a
+    /// variable is of that reads another as a float, by an `=` of the two.
+    /// It takes the other's value and says nothing of the other's type, so
+    /// type inference does not tie the two: a quotient reads its operands
+    /// through one, and an operand is read as it is everywhere else.
+    pub const FRACTIONAL: Self = Self {
+        bits: Self::ANY.bits
+            & !(Self::bit_for(ValueType::UnsignedInt) | Self::bit_for(ValueType::SignedInt)),
+    };
+
     /// All stored numbers, including exact decimals. The machine
     /// arithmetic schemes keep their original NUMERIC bound.
     pub const NUMBERS: Self = Self {
@@ -1671,6 +1681,44 @@ impl Type {
         match self {
             Type::Primitive(_) => Type::Primitive(p),
             Type::Refined(_, r) => Type::Refined(p, r.clone()),
+        }
+    }
+
+    /// What this type reads a number as and nothing else of it: its number
+    /// types and the sized ones it reads through. `None` where it holds none.
+    pub(crate) fn number_reading(&self) -> Option<Type> {
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS)?;
+        let views = self.refinement().map(|refinement| &refinement.views);
+        Some(match views.filter(|views| !views.is_empty()) {
+            // A sized type reads a number the same whichever number types it
+            // is met with.
+            Some(views) => Type::Refined(
+                Primitive::NUMBERS,
+                Refinement {
+                    views: *views,
+                    ..Refinement::default()
+                },
+            ),
+            None => Type::Primitive(numbers),
+        })
+    }
+
+    /// This type with every number, each read as it is stored: its other
+    /// members and refinements stay, and what it reads a number through goes.
+    pub(crate) fn reading_every_number(&self) -> Type {
+        let primitive = self.primitive_part().union(Primitive::NUMBERS);
+        match self.refinement() {
+            Some(refinement) => {
+                let refinement = Refinement {
+                    views: Views::default(),
+                    ..refinement.clone()
+                };
+                match refinement.is_empty() {
+                    true => Type::Primitive(primitive),
+                    false => Type::Refined(primitive, refinement),
+                }
+            }
+            None => Type::Primitive(primitive),
         }
     }
 
