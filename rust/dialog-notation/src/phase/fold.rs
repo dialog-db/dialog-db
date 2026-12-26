@@ -561,7 +561,7 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
 /// Whether a premise among `premises` names `variable` where it could
 /// bind it: a read, either side of an equality, or a formula's output.
 /// Not a comparison, `(0 < ?v)`, which tests it, a formula's input,
-/// `({:of ?v :with 1} math/sum ?n)`, which reads it, or a premise under
+/// `({:of ?v :with 1} math-sum ?n)`, which reads it, or a premise under
 /// `unless`, which reads what holds no row.
 fn named_by_a_premise(variable: &str, premises: &[Syntax]) -> bool {
     let named = Syntax::Variable(variable.to_string());
@@ -603,7 +603,7 @@ const PLAIN: &str = "a read of one relation, naming no layer by `:in` and of no 
 /// value it may miss, a formula applied by name, or an equality of two
 /// variables or of a variable and a value written out in full. A head
 /// fold beside any other premise is refused (to confirm: widening the
-/// fold to it). A primitive resolver fact, `(_ claim/one {…})`, has a
+/// fold to it). A primitive resolver fact, `(_ claim-one {…})`, has a
 /// formula's shape and is plain too: both paths read it as a fact, and it
 /// binds nothing the fold counts ([`head_binds`]).
 fn plain(premise: &Syntax) -> bool {
@@ -763,7 +763,7 @@ fn mentions(tree: &Syntax, part: &Syntax) -> bool {
 }
 
 /// Whether `variable` is the output of a formula among `others`, `(?x
-/// math/floor ?n)`, which binds it: only a formula the engine computes
+/// math-floor ?n)`, which binds it: only a formula the engine computes
 /// makes a value. A comparison, `(?w > ?v)`, tests its sides and makes
 /// nothing, and a word a rule about syntax expands is not counted.
 fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {

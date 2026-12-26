@@ -11,8 +11,8 @@ use crate::corpus::Composite;
 /// `expansion`.
 fn rule(pattern: &str, expansion: &str) -> Value {
     value(&format!(
-        "(deduce {{:when #{{(_ claim/one {{:the :dialog.syntax/form :of ?f :is {pattern}}})}}
-                  :assert #{{(_ claim/many {{:the :dialog.syntax/expansion :of ?f
+        "(deduce {{:when #{{(_ dialog/claim-one {{:the :dialog.syntax/form :of ?f :is {pattern}}})}}
+                  :assert #{{(_ dialog/claim-many {{:the :dialog.syntax/expansion :of ?f
                                              :is {expansion}}})}}}})"
     ))
 }
@@ -58,7 +58,7 @@ fn it_reads_and_writes_what_stands_in_a_form() {
 fn reads(when: &str) -> Value {
     value(&format!(
         "(deduce {{:when #{{{when}}}
-                  :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y ?0 ?1)}})}}}})"
+                  :assert #{{(_ dialog/claim-many {{:the :a/b :of _ :is `(y ?0 ?1)}})}}}})"
     ))
 }
 
@@ -121,12 +121,12 @@ fn it_refuses_a_key_that_is_a_variable_where_none_can_stand() {
 /// What a form is, asked of a variable, and values gathered in a premise.
 #[dialog_common::test]
 fn it_reads_and_writes_premises_that_ask_a_kind_and_that_gather() {
-    let from = "(?0 claim/one {:the :a/of :of _ :is ?1})";
+    let from = "(?0 dialog/claim-one {:the :a/of :of _ :is ?1})";
     for when in [
         "(keyword ?0) (list ?1)",
         "(map ?0) (unless (set ?1))",
-        "(?0 claim/many {:the :a/tag :of ?1 :is (distinct ?2)})",
-        "(?0 claim/many {:the :a/tag :of ?1 :is (count ?2)})",
+        "(?0 dialog/claim-many {:the :a/tag :of ?1 :is (distinct ?2)})",
+        "(?0 dialog/claim-many {:the :a/tag :of ?1 :is (count ?2)})",
     ] {
         let written = reads(&format!("{from} {when}"));
         let found = read(&written);
@@ -146,15 +146,15 @@ fn it_refuses_a_premise_that_asks_or_gathers_what_nothing_does() {
         ("(tensor ?0)", Part::Premise),
         ("(keyword 1)", Part::Premise),
         (
-            "(?0 claim/many {:the :a/tag :of ?1 :is (median ?2)})",
+            "(?0 dialog/claim-many {:the :a/tag :of ?1 :is (median ?2)})",
             Part::Shape,
         ),
         (
-            "(?0 claim/many {:the :a/tag :of ?1 :is (count 1)})",
+            "(?0 dialog/claim-many {:the :a/tag :of ?1 :is (count 1)})",
             Part::Fold,
         ),
         (
-            "(?0 claim/many {:the :a/tag :of ?1 :is (list ?2 by ?0)})",
+            "(?0 dialog/claim-many {:the :a/tag :of ?1 :is (list ?2 by ?0)})",
             Part::Premise,
         ),
     ] {
@@ -299,13 +299,13 @@ fn it_numbers_what_stands_in_sets_inside_sets() {
     let with = |when: &str| {
         read(&value(&format!(
             "(deduce {{:when #{{{when}}}
-                      :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y #{{?0 ?1 ?2 ?3}})}})}}}})"
+                      :assert #{{(_ dialog/claim-many {{:the :a/b :of _ :is `(y #{{?0 ?1 ?2 ?3}})}})}}}})"
         )))
     };
     for when in [
-        "(_ claim/one {:the :a/c :of _ :is `(x #{#{?0 (q ?1)} #{?2 (q ?3)}} #{(r ?0) (r ?3)})})",
-        "(`(x #{?0 ?1} ?2) = `(x #{?2 ?3} ?0))",
-        "(unless (`(x #{?0 (p ?1)}) = `(x #{?2 (p ?3)})))",
+        "(_ dialog/claim-one {:the :a/c :of _ :is `(x #{#{?0 (q ?1)} #{?2 (q ?3)}} #{(r ?0) (r ?3)})})",
+        "(`(x #{?0 ?1} ?2) dialog/= `(x #{?2 ?3} ?0))",
+        "(unless (`(x #{?0 (p ?1)}) dialog/= `(x #{?2 (p ?3)})))",
     ] {
         let mut found = Vec::new();
         for order in permutations(["a", "b", "c", "d"]) {
@@ -344,10 +344,10 @@ fn it_keeps_the_names_of_a_set_where_they_stand_once() {
 /// its members are written in and whatever becomes `_` beside them.
 #[dialog_common::test]
 fn it_says_once_a_premise_with_a_set_and_one_that_gathers() {
-    let form = "(_ claim/one {:the :a/c :of ?e :is `(x #{?0 (p ?1)})})";
-    let turned = "(_ claim/one {:the :a/c :of ?e :is `(x #{(p ?1) ?0})})";
-    let gathers = "(_ claim/many {:the :a/d :of ?f :is (distinct ?all)})";
-    let all = "(_ claim/one {:the :a/e :of ?all :is ?g})";
+    let form = "(_ dialog/claim-one {:the :a/c :of ?e :is `(x #{?0 (p ?1)})})";
+    let turned = "(_ dialog/claim-one {:the :a/c :of ?e :is `(x #{(p ?1) ?0})})";
+    let gathers = "(_ dialog/claim-many {:the :a/d :of ?f :is (distinct ?all)})";
+    let all = "(_ dialog/claim-one {:the :a/e :of ?all :is ?g})";
     let of = |premises: &[&str]| {
         read(&reads(&premises.join(" ")))
             .canonical()
@@ -355,9 +355,9 @@ fn it_says_once_a_premise_with_a_set_and_one_that_gathers() {
     };
     let once = of(&[form, gathers, all]);
     assert_eq!(once, of(&[turned, gathers, all]));
-    let again = "(_ claim/one {:the :a/e :of ?all :is ?h})";
+    let again = "(_ dialog/claim-one {:the :a/e :of ?all :is ?h})";
     assert_eq!(once, of(&[form, gathers, all, again]));
-    let other = "(_ claim/many {:the :a/d :of ?f :is (count ?all)})";
+    let other = "(_ dialog/claim-many {:the :a/d :of ?f :is (count ?all)})";
     assert_ne!(once, of(&[form, other, all]));
     assert_eq!(read(&once).canonical().as_ref(), Ok(&once));
 }
@@ -367,7 +367,7 @@ fn rule_of_all(names: [&str; 4]) -> Value {
     let [a, b, c, d] = names;
     value(&format!(
         "(deduce {{:when #{{}}
-                  :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y #{{?{a} ?{b} ?{c} ?{d}}})}})}}}})"
+                  :assert #{{(_ dialog/claim-many {{:the :a/b :of _ :is `(y #{{?{a} ?{b} ?{c} ?{d}}})}})}}}})"
     ))
 }
 
@@ -491,11 +491,11 @@ fn it_names_a_definition_and_reads_only_what_its_entity_names() {
 fn it_indexes_a_rule_by_its_operators_and_its_relations() {
     let written = value(
         "(deduce
-           {:when   #{(_ claim/one {:the :dialog.syntax/form :of ?f :is `(app/do ?x ?y)})
-                      (unless (_ claim/one {:the :dialog.syntax/form :of ?f :is `(app/not ?y)}))
-                      (_ claim/many {:the :app.do/effect :of ?f :is ?x})}
-            :assert #{(_ claim/many {:the :app.do/assert :of ?f :is ?x})
-                      (_ claim/many {:the :dialog.syntax/warning :of ?f :is \"why\"})}})",
+           {:when   #{(_ dialog/claim-one {:the :dialog.syntax/form :of ?f :is `(app/do ?x ?y)})
+                      (unless (_ dialog/claim-one {:the :dialog.syntax/form :of ?f :is `(app/not ?y)}))
+                      (_ dialog/claim-many {:the :app.do/effect :of ?f :is ?x})}
+            :assert #{(_ dialog/claim-many {:the :app.do/assert :of ?f :is ?x})
+                      (_ dialog/claim-many {:the :dialog.syntax/warning :of ?f :is \"why\"})}})",
     );
     let rule = stored(&written);
     let on = |name: &str| Value::Entity(name.parse().expect("an entity"));
@@ -523,13 +523,13 @@ fn it_indexes_a_rule_by_its_operators_and_its_relations() {
 /// What a branch would not find, or may not run, is refused with its reason.
 #[dialog_common::test]
 fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
-    let about = "(_ claim/one {:the :dialog.syntax/form :of ?f :is `(app/x ?x)})";
+    let about = "(_ dialog/claim-one {:the :dialog.syntax/form :of ?f :is `(app/x ?x)})";
     let with = |when: &str, the: &str| {
         value(&format!(
-            "(deduce {{:when #{{{when}}} :assert #{{(_ claim/many {{:the {the} :of ?f :is ?x}})}}}})"
+            "(deduce {{:when #{{{when}}} :assert #{{(_ dialog/claim-many {{:the {the} :of ?f :is ?x}})}}}})"
         ))
     };
-    let data = "(:memory claim/one {:the :a/b :of ?f :is ?x})";
+    let data = "(:memory dialog/claim-one {:the :a/b :of ?f :is ?x})";
     assert_eq!(
         refused(&with(data, ":c/d")),
         SyntaxRuleError::NotAboutSyntax
@@ -557,10 +557,10 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
         "concept",
         "view/html",
         "view/tui",
-        "claim/many",
-        "collection/member",
-        "math/sum",
-        "text/length",
+        "dialog/claim-many",
+        "dialog/collection-member",
+        "dialog/math-sum",
+        "dialog/text-length",
         "syntax/form",
         "dialog/position",
         "dialog.rule/invalid",
@@ -574,13 +574,13 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
     }
     let unless = value(&format!(
         "(deduce {{:when #{{(unless {about})}}
-                  :assert #{{(_ claim/many {{:the :dialog.syntax/error :of ?f :is \"no\"}})}}}})"
+                  :assert #{{(_ dialog/claim-many {{:the :dialog.syntax/error :of ?f :is \"no\"}})}}}})"
     ));
     assert_eq!(refused(&unless), SyntaxRuleError::Unfound);
     let reads = |the: &str| {
         value(&format!(
-            "(deduce {{:when #{{(_ claim/many {{:the {the} :of ?f :is _}})}}
-                      :assert #{{(_ claim/many {{:the :dialog.syntax/warning :of ?f
+            "(deduce {{:when #{{(_ dialog/claim-many {{:the {the} :of ?f :is _}})}}
+                      :assert #{{(_ dialog/claim-many {{:the :dialog.syntax/warning :of ?f
                                                  :is \"seen\"}})}}}})"
         ))
     };
@@ -609,14 +609,14 @@ fn it_numbers_many_variables_that_nothing_tells_apart() {
         let member = |at: usize| {
             let name = name(at);
             format!(
-                "(_ claim/many {{:the :a/b :of ?f :is ?{name}}})
-                 (_ claim/many {{:the :c/d :of ?f :is ?{name}}})"
+                "(_ dialog/claim-many {{:the :a/b :of ?f :is ?{name}}})
+                 (_ dialog/claim-many {{:the :c/d :of ?f :is ?{name}}})"
             )
         };
         let members: String = (0..count).map(member).collect();
         read(&value(&format!(
             "(deduce {{:when #{{{members}}}
-                      :assert #{{(_ claim/many {{:the :dialog.syntax/warning :of ?f
+                      :assert #{{(_ dialog/claim-many {{:the :dialog.syntax/warning :of ?f
                                                  :is \"seen\"}})}}}})"
         )))
         .canonical()
@@ -637,4 +637,125 @@ fn it_refuses_a_definition_that_is_too_large() {
     let long = "x".repeat(SIZE);
     let large = read(&rule("`(app/x ?x)", &format!("\"{long}\"")));
     assert!(matches!(large.named(), Err(CanonicalError::Large { size }) if size > SIZE));
+}
+
+const GREET: &str = "`(app/greet ?who ?text)";
+const TOLD: &str = "`(assert (?who :app/greeting ?text))";
+
+/// The rule that comes to `expansion`, with `names` under `:names`.
+fn naming(expansion: &str, names: &str) -> Value {
+    let Value::Composite(form) = rule(GREET, expansion) else {
+        panic!("a rule");
+    };
+    let mut parts: Vec<Value> = form.items().collect();
+    let Some(Value::Composite(body)) = parts.pop() else {
+        panic!("a rule");
+    };
+    let names = (Value::String("names".into()), value(names));
+    let body = Composite::map(body.entries().chain([names])).expect("a map");
+    parts.push(Value::Composite(body));
+    Value::Composite(Composite::list(parts).expect("a list"))
+}
+
+/// A claim of `the`, of text.
+fn claim(the: &str, many: bool) -> String {
+    format!("{{:the {the} :many {many} :type \"text\"}}")
+}
+
+/// What the names of a template mean is in the value, and so in the entity.
+#[dialog_common::test]
+fn it_names_a_rule_by_what_its_names_mean() {
+    let names = |the: &str| format!("{{:app/greeting #{{{}}}}}", claim(the, false));
+    let one = naming(TOLD, &names("demo.app/greeting"));
+    assert_eq!(read(&one).write().as_ref(), Ok(&one));
+    let other = naming(TOLD, &names("other.app/salute"));
+    let entities: BTreeSet<_> = [&one, &other, &rule(GREET, TOLD)]
+        .map(|rule| stored(rule).entity().clone())
+        .into();
+    assert_eq!(entities.len(), 3);
+    let rule = stored(&one);
+    let back = SyntaxRule::read(rule.entity(), rule.value()).expect("as it is stored");
+    let Definition::Deduce(back) = back.definition() else {
+        panic!("a deduction");
+    };
+    let [greeting] = back.names["app/greeting"].as_slice() else {
+        panic!("one claim");
+    };
+    assert_eq!(greeting.the.as_str(), "demo.app/greeting");
+}
+
+/// A claim of a name that no template writes, with the star it is claimed
+/// with, is no part of the rule.
+#[dialog_common::test]
+fn it_leaves_out_the_claim_of_a_name_no_template_writes() {
+    let bare = stored(&rule(GREET, TOLD));
+    for names in [
+        format!("{{:app/other #{{{}}}}}", claim("demo.app/other", false)),
+        format!("{{:app/greeting #{{{}}}}}", claim("demo.app/all", true)),
+    ] {
+        let named = naming(TOLD, &names);
+        assert_eq!(stored(&named).entity(), bare.entity(), "{names}");
+        // Stored so, it would be a second rule that says the same.
+        assert_eq!(
+            Definition::read_canonical(&named),
+            Err(CanonicalError::Other)
+        );
+    }
+    // However deep it stands, and sent or starred.
+    for (told, name, many) in [
+        ("`(app/set ?who :app/greeting ?text)", "app/greeting", false),
+        ("`(x #{{:app/key ?text}})", "app/key", false),
+        ("'(x [:app/tag* {:k (:app/go!)}])", "app/tag", true),
+        ("'(x [:app/tag* {:k (:app/go!)}])", "app/go", false),
+    ] {
+        let told = told.replace("?text", "(y ?text ?who)");
+        let named = naming(
+            &told,
+            &format!("{{:{name} #{{{}}}}}", claim("demo.app/x", many)),
+        );
+        let Definition::Deduce(settled) = stored(&named).definition().clone() else {
+            panic!("a deduction");
+        };
+        assert!(settled.names.contains_key(name), "{told}");
+    }
+}
+
+#[dialog_common::test]
+fn it_refuses_names_that_are_none() {
+    let of = |claim: &str| format!("{{:app/greeting {claim}}}");
+    for names in [
+        "{}".to_string(),
+        "#{1}".into(),
+        "1".into(),
+        "{1 #{1}}".into(),
+        of("#{}"),
+        of("1"),
+        of(&claim("demo.app/greeting", false)),
+        of("#{{:the \"demo.app/greeting\" :many false :type \"text\"}}"),
+        of("#{{:the demo.app/greeting :many 1 :type \"text\"}}"),
+        of("#{1}"),
+        format!("{{:app/greeting* #{{{}}}}}", claim("demo.app/x", true)),
+        format!("{{\"a b\" #{{{}}}}}", claim("demo.app/x", true)),
+    ] {
+        let refused = Definition::read(&naming(TOLD, &names)).expect_err(&names);
+        let expected = matches!(
+            refused,
+            ReadError::Expected {
+                expected: Part::Names,
+                ..
+            }
+        );
+        assert!(expected, "{names}: {refused}");
+    }
+    for (claim, missing) in [
+        ("{:many false :type \"text\"}", "the"),
+        ("{:the demo.app/x :type \"text\"}", "many"),
+        ("{:the demo.app/x :many false}", "type"),
+    ] {
+        let refused = Definition::read(&naming(TOLD, &of(&format!("#{{{claim}}}"))));
+        assert!(
+            matches!(&refused, Err(ReadError::Missing { key, .. }) if *key == missing),
+            "{refused:?}"
+        );
+    }
 }

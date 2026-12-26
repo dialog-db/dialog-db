@@ -6,7 +6,7 @@ use crate::query::Application;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
-use crate::types::Any;
+use crate::types::{Any, Typed};
 use crate::{
     Cardinality, Claim, Entity, EvaluationError, Parameters, Premise, Proposition, Requirement,
     Schema, Term, try_stream,
@@ -268,9 +268,11 @@ impl OptionalAttributeQuery {
 
 impl OptionalAttributeQuery {
     /// The read that finds a value where one `is` stands for is there to be
-    /// found: of the type `is` is read as, so that a row is held against what
-    /// this read finds and not against every fact of the relation. Of no type,
-    /// any fact is one, and none has to be elected.
+    /// found: of the type `is` is read as, and of the cause and the `deduced`
+    /// this read says, so that a row is held against what this read finds and
+    /// not against every fact of the relation. A variable of either stays
+    /// blank, as the row may hold it absent. Of no type, any such fact is one,
+    /// and none has to be elected: a read elects among the facts it asks for.
     fn contradiction(&self, is: &Term<Any>) -> DynamicAttributeQuery {
         let query = &self.query;
         let (value, cardinality) = match is.kind() {
@@ -284,14 +286,23 @@ impl OptionalAttributeQuery {
             query.the().clone(),
             query.of().clone(),
             value,
-            Term::blank(),
+            said(query.cause()),
             Some(cardinality),
         )
-        .with_layer(query.layer().clone());
+        .with_layer(query.layer().clone())
+        .with_deduced(said(query.deduced()));
         match query.ranking() {
             Some(pick) if is.kind().is_some() => probe.ranked(pick.clone()),
             _ => probe,
         }
+    }
+}
+
+/// `term` where it is a constant, else a blank.
+fn said<T: Typed + Clone>(term: &Term<T>) -> Term<T> {
+    match term {
+        Term::Constant(_) => term.clone(),
+        Term::Variable { .. } => Term::blank(),
     }
 }
 
@@ -335,11 +346,14 @@ mod tests {
 
     use super::*;
     use crate::Binding;
+    use crate::attribute::query::all::CAUSE;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
     use crate::{Type, Value};
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
+    use std::collections::BTreeSet;
 
     fn optional_nickname() -> OptionalAttributeQuery {
         OptionalAttributeQuery::new(
@@ -604,6 +618,91 @@ mod tests {
                 assert_eq!(kept.len(), usize::from(absent), "{read}");
             }
         }
+        Ok(())
+    }
+
+    /// A read that says whether a fact is deduced, or its cause, finds no
+    /// other fact, so no other contradicts a claimed absence.
+    #[dialog_common::test]
+    async fn it_checks_claimed_absence_against_the_facts_it_asks_for() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (written, deduced, both) = (Entity::new()?, Entity::new()?, Entity::new()?);
+        let nickname = |of: &Entity| the!("person/nickname").of(of.clone());
+        let handle = |of: &Entity| the!("person/handle").of(of.clone());
+        branch
+            .transaction()
+            .assert(nickname(&written).is(5u32))
+            .assert(handle(&deduced).is("Ali".to_string()))
+            .assert(handle(&both).is("Ali".to_string()))
+            .assert(nickname(&both).is(5u32))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        // The nickname of a person is their handle too.
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": { "the": "person/nickname" } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": "person/handle" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(rule.compile()?)?;
+        let source = TestEnv::new(&branch, &operator, rules);
+
+        // Every fact has the one cause.
+        let causes = [Some(CAUSE.to_vec()), Some(vec![1; 32]), None];
+        let mut seen = BTreeSet::new();
+        for of in [&written, &deduced, &both] {
+            let mut row = Match::new();
+            row.bind(&Term::var("person"), Value::Entity(of.clone()))?;
+            let mut claims = row.clone();
+            claims.bind_absent(&Term::var("nickname"))?;
+            let asks = causes.iter().flat_map(|cause| {
+                [None, Some(true), Some(false)]
+                    .into_iter()
+                    .flat_map(move |whether| {
+                        [Cardinality::One, Cardinality::Many]
+                            .map(|cardinality| (cause, whether, cardinality))
+                    })
+            });
+            for (cause, whether, cardinality) in asks {
+                for is in [
+                    Term::<Any>::var("nickname"),
+                    Term::<String>::var("nickname").into(),
+                    Term::<u32>::var("nickname").into(),
+                ] {
+                    let read = OptionalAttributeQuery::new(
+                        Term::from(the!("person/nickname")),
+                        Term::<Entity>::var("person"),
+                        is,
+                        cause
+                            .clone()
+                            .map_or_else(Term::blank, |cause| Term::Constant(cause.into())),
+                        Some(cardinality),
+                    )
+                    .with_deduced(
+                        whether.map_or_else(Term::blank, |whether| Term::Constant(whether.into())),
+                    );
+                    let found: Vec<Match> =
+                        Selection::try_vec(read.clone().evaluate(&source, row.clone().seed()))
+                            .await?;
+                    let absent = found[0].absent("nickname");
+                    let kept: Vec<Match> =
+                        Selection::try_vec(read.clone().evaluate(&source, claims.clone().seed()))
+                            .await?;
+                    assert_eq!(kept.len(), usize::from(absent), "{read}");
+                    seen.insert((whether, absent));
+                }
+            }
+        }
+        assert_eq!(seen.len(), 6, "each is found and not found: {seen:?}");
         Ok(())
     }
 

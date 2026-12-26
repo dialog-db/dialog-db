@@ -270,7 +270,7 @@
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
 ; wins over `/{*model}` under the router's specificity rules.
-(induce {:when   #{({:path "/notebook" :concept tonk:notebook/index-route} entity/from ?r)}
+(induce {:when   #{({:path "/notebook" :concept tonk:notebook/index-route} entity-from ?r)}
          :assert #{(?r :route/path "/notebook" :route/concept tonk:notebook/index-route)}})
 
 ; Both notebook route models are pinned, as every route model should be. A
@@ -301,7 +301,7 @@
 ; GAP: a concept named by an entity, `tonk:notebook/route`, as above. YAML 439.
 
 ; One notebook, `/space/{repo}/notebook/{entity}`.
-(induce {:when   #{({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity/from ?r)}
+(induce {:when   #{({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity-from ?r)}
          :assert #{(?r :route/path "/notebook/{*entity}" :route/concept tonk:notebook/route)}})
 
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/route`. YAML 442.
@@ -467,7 +467,7 @@
 (deduce (?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p}))
 
-; The document's edge has a position: the empty one, which `dialog/position`
+; The document's edge has a position: the empty one, which `position`
 ; reads as an open bound. That keeps the tail rule to one rule.
 (assert (tonk:notebook/edge :block/at* ""))
 
@@ -488,14 +488,14 @@
   (?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
-  ({:member ?b :after ?lo :before ""} dialog/position ?at))
+  ({:member ?b :after ?lo :before ""} position ?at))
 
 ; Position the last new block after the inserted block it follows.
 (deduce (?b :block/inserted-at* ?at)
   (?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
-  ({:member ?b :after ?lo :before ""} dialog/position ?at))
+  ({:member ?b :after ?lo :before ""} position ?at))
 
 ; ...and every other block sits before its successor. The rule reads its own
 ; conclusion for the successor; it ends at `case:none`, which the rules above
@@ -511,7 +511,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at))
 
 ; Position a block before its inserted successor, after a placed block.
 (deduce (?b :block/inserted-at* ?at)
@@ -519,7 +519,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at))
 
 ; Position a block before its placed successor, after an inserted block.
 (deduce (?b :block/inserted-at* ?at)
@@ -527,7 +527,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at))
 
 ; Position a block before its inserted successor, after an inserted block.
 (deduce (?b :block/inserted-at* ?at)
@@ -535,7 +535,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at))
 
 ; The derived position becomes the block's entry in the sequence. YAML 835.
 
