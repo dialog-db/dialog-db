@@ -1,0 +1,252 @@
+diff --git a/rust/dialog-repository/src/repository/branch/read_deduced_tests.rs b/rust/dialog-repository/src/repository/branch/read_deduced_tests.rs
+index c725b57b5..13495b27e 100644
+--- a/rust/dialog-repository/src/repository/branch/read_deduced_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/read_deduced_tests.rs
+@@ -1647,3 +1647,77 @@ async fn it_subscribes_to_a_deduced_row_appearing_and_disappearing_on_a_filesyst
+     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+     subscription_scenario(&session, &peer).await
+ }
++
++/// Probe: one number stored in one form and retracted in another, in a
++/// layer over it.
++#[dialog_common::test]
++async fn zz_other_forms() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let durable: Entity = "memory:aside".parse()?;
++    let forms = [
++        ("uint", Value::UnsignedInt(3)),
++        ("int", Value::SignedInt(3)),
++        ("float", Value::Float(3.0)),
++    ];
++    let mut at = 0;
++    for layer in [session_layer(), durable.clone()] {
++        for ruled in [false, true] {
++            for (stored_as, stored) in &forms {
++                for (taken_as, taken) in &forms {
++                    at += 1;
++                    let _ = at;
++                    let repository = test_repo(&session, &peer).await;
++                    let branch = repository.branch("main").open().perform(&session).await?;
++                    branch
++                        .transaction()
++                        .assert(crate::LayerDeclaration::new(durable.clone(), crate::LayerType::Branch))
++                        .commit()
++                        .publish()
++                        .perform(&session)
++                        .await?;
++                    branch.refresh(&session).await?;
++                    if ruled {
++                        let descriptor: DeduceDescriptor = serde_json::from_value(json!({
++                            "when": [{
++                                "assert": { "with": { "value": { "the": SOURCE, "as": "number:" } } },
++                                "where": { "this": variable("this"), "value": variable("value") }
++                            }],
++                            "deduce": [{
++                                "attribute": { "the": DEDUCED, "as": "number:", "cardinality": "many" },
++                                "of": variable("this"),
++                                "is": variable("value")
++                            }]
++                        }))?;
++                        install(&branch, &session, &descriptor.compile()?).await?;
++                    }
++                    let said = |the: &str, is: &Value| AttributeStatement {
++                        the: relation(the),
++                        of: entity("a"),
++                        is: is.clone(),
++                        cardinality: Some(Cardinality::Many),
++                    };
++                    let the = DEDUCED;
++                    commit(&branch, &session, vec![said(the, stored)]).await?;
++                    let stack = branch.stack().perform(&session).await?;
++                    let read = || attribute_read(Cardinality::Many, Term::blank(), Term::blank());
++                    let before = stack_rows(&stack, &session, read(), &["this", "value"]).await?;
++                    let done = stack
++                        .transaction()
++                        .retract(said(the, taken).at(layer.clone()))
++                        .commit()
++                        .publish()
++                        .perform(&session)
++                        .await
++                        .map(|_| ());
++                    let after = stack_rows(&stack, &session, read(), &["this", "value"]).await?;
++                    // What a fact of the retracted form written later reads.
++                    let later = commit(&branch, &session, vec![said(the, taken)]).await.is_ok();
++                    let stack = branch.stack().perform(&session).await?;
++                    let last = stack_rows(&stack, &session, read(), &["this", "value"]).await?;
++                    println!("ZZ {layer} ruled {ruled} {stored_as} - {taken_as}: {before:?} -> {done:?} {after:?}; written later {later}: {last:?}");
++                }
++            }
++        }
++    }
++    Ok(())
++}
+diff --git a/rust/dialog-repository/src/repository/branch/transaction.rs b/rust/dialog-repository/src/repository/branch/transaction.rs
+index 700f1b09e..0bb53ba9a 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction.rs
+@@ -787,3 +787,5 @@ impl Branch {
+         .await
+     }
+ }
++
++pub(crate) static ZZ_BASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/batch.rs b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+index c7f686461..9c3d5d762 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/batch.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+@@ -2715,6 +2715,10 @@ async fn stands(
+         Term::blank(),
+         Some(Cardinality::Many),
+     );
++    let read = match super::ZZ_BASE.load(std::sync::atomic::Ordering::SeqCst) {
++        true => read.with_deduced(Term::from(true)),
++        false => read,
++    };
+     let deduced = Box::pin(Application::perform(read, view).try_vec())
+         .await
+         .map_err(|error| CommitError::Induction(error.to_string()))?;
+diff --git a/rust/dialog-repository/src/repository/branch/untriggered_effect_tests.rs b/rust/dialog-repository/src/repository/branch/untriggered_effect_tests.rs
+index 03759860c..7d1743672 100644
+--- a/rust/dialog-repository/src/repository/branch/untriggered_effect_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/untriggered_effect_tests.rs
+@@ -263,3 +263,140 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
+     }
+     Ok(())
+ }
++
++async fn zz_one<S: PeerSpace>(
++    base: bool,
++    seeded: u64,
++    order: Order,
++    what: &str,
++    layer: &str,
++    (session, peer): (Peer<S, Session>, Peer<S>),
++) -> Result<(usize, usize)> {
++    let seed = Seed::new(seeded);
++    let _entropy: entropy::Seeded = seed.entropy();
++    let (operator, profile) = seed.session_with_peer().await;
++    let repository = profile
++        .space(seed.name("untriggered"))
++        .create()
++        .with_credential(seed.signer("space").await?)
++        .perform(&operator)
++        .await?;
++    let location = Location::new(Directory::Temp, unique_name("untriggered"));
++    let site = FileSystem::open(&location).await?;
++    repository
++        .did()
++        .credential()
++        .key("self")
++        .save(dialog_credentials::Credential::Signer(
++            repository.credential().clone(),
++        ))
++        .perform(&site)
++        .await?;
++    let address = SiteAddress::Fs(FsAddress::new(location));
++    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
++    let upstream = repository.branch("main").open().perform(&operator).await?;
++    let served = remote.branch("main").open().perform(&operator).await?;
++    upstream.set_upstream(served).perform(&operator).await?;
++    let facts = (0..500)
++        .map(|at| text("plain/name", &format!("id:{at}"), &format!("{at:0>400}")))
++        .collect::<Result<Changes>>()?;
++    let mut held = upstream.transaction().integrate(facts);
++    held = held.assert(crate::LayerDeclaration::new("memory:aside".parse()?, crate::LayerType::Branch));
++    let copy = |to: &str, from: &str| -> Result<dialog_query::DeductiveRule> {
++        let var = |name: &str| json!({ "?": { "name": name } });
++        let descriptor: dialog_query::rule::DeduceDescriptor = serde_json::from_value(json!({
++            "when": [{
++                "assert": { "with": { "value": { "the": from, "as": "text:" } } },
++                "where": { "this": var("this"), "value": var("value") }
++            }],
++            "deduce": [{
++                "attribute": { "the": to, "as": "text:", "cardinality": "many" },
++                "of": var("this"), "is": var("value")
++            }]
++        }))?;
++        Ok(descriptor.compile()?)
++    };
++    for at in 0..300 {
++        held = held.assert(copy(&format!("other/d{at}"), &format!("other/s{at}"))?);
++    }
++    held = held.assert(copy("x/derived", "plain/source")?);
++    held = held.assert(copy("x/w", "x/v")?).assert(copy("x/v", "x/w")?).assert(copy("x/w", "plain/source")?);
++    held = held.integrate([text("plain/source", "id:a", "same")?, text("x/derived", "id:b", "same")?, text("x/w", "id:b", "same")?, text("x/none", "id:b", "same")?].into_iter().collect::<Changes>());
++    held.commit().publish().perform(&operator).await?;
++    upstream.push().perform(&operator).await?.context("push")?;
++
++    peer.access()
++        .save(
++            repository
++                .access()
++                .claim(&repository)
++                .delegate(peer.did())
++                .perform(&operator)
++                .await?,
++        )
++        .perform(&session)
++        .await?;
++    let replica = peer
++        .space(unique_name("replica"))
++        .open()
++        .perform(&session)
++        .await?;
++    let origin = connect("origin", address, repository.did(), &session).await?;
++    let branch = replica.branch("main").open().perform(&session).await?;
++    let tracked = origin.branch("main").open().perform(&session).await?;
++    branch.set_upstream(tracked).perform(&session).await?;
++    let env = Counting::new(session);
++    branch
++        .pull(Download::MinimalRanges)
++        .perform(&env)
++        .await?
++        .context("the replica adopts the head")?;
++
++
++    let (the, of) = match what {
++        "derived" => ("x/derived", "id:a"),
++        "held" => ("x/derived", "id:b"),
++        "nowhere" => ("x/derived", "id:c"),
++        "no rule" => ("x/none", "id:b"),
++        "cycle held" => ("x/w", "id:b"),
++        "cycle no rule" => ("x/v", "id:b"),
++        "cycle derived" => ("x/w", "id:a"),
++        _ => ("x/w", "id:c"),
++    };
++    use dialog_corpus::Statement as _;
++    let taken = dialog_query::AttributeStatement {
++        the: dialog_query::Relation::from(the.parse::<dialog_corpus::Relation>()?),
++        of: of.parse()?,
++        is: Value::String("same".into()),
++        cardinality: Some(Cardinality::Many),
++    };
++    crate::repository::branch::transaction::ZZ_BASE.store(base, std::sync::atomic::Ordering::SeqCst);
++    let layer = match layer { "session" => crate::session_layer(), layer => layer.parse()? };
++    let stack = branch.stack().perform(&env).await?;
++    let commit = stack.transaction().retract(taken.at(layer)).commit().publish();
++    let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
++    crate::repository::branch::transaction::ZZ_BASE.store(false, std::sync::atomic::Ordering::SeqCst);
++    done?;
++    Ok((rounds.len(), rounds.iter().sum::<usize>()))
++}
++
++#[dialog_common::test]
++async fn zz_trips() -> Result<()> {
++    for layer in ["session", "memory:aside"] {
++        for what in ["derived", "held", "nowhere", "no rule", "cycle held", "cycle derived", "cycle nowhere"] {
++            for order in Order::ALL {
++                let mut said = Vec::new();
++                for seeded in [1313, 1313, 1314, 1315, 1316] {
++                    let mut pair = Vec::new();
++                    for base in [true, false] {
++                        let one = zz_one(base, seeded, order, what, layer, test_session_with_peer().await).await;
++                        pair.push(one.map_or_else(|_| "refused".into(), |(trips, blocks)| format!("{trips}/{blocks}")));
++                    }
++                    said.push(pair.join(" -> "));
++                }
++                println!("TRIPS {layer} {what} {order:?}: {}", said.join(" | "));
++            }
++        }
++    }
++    Ok(())
++}
