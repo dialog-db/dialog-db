@@ -692,6 +692,15 @@ impl AttributeDescriptor {
         self
     }
 
+    /// This descriptor's relation read with no type, as [`plain`](Self::plain)
+    /// reads it: every value it holds.
+    pub(crate) fn untyped(self) -> Self {
+        Self {
+            content_type: None,
+            ..self.plain()
+        }
+    }
+
     /// Returns a relation identifier comprised of the attribute's domain and name.
     pub fn the(&self) -> &The {
         &self.the

@@ -55,7 +55,7 @@ use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
 use super::{ConceptQuery, Election};
 use crate::attribute::{Relation, The};
-use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::matching::{self, Asked};
@@ -71,7 +71,7 @@ use crate::selection::{Binding, Layers, Match, Standing};
 use crate::session::ProgramAnalysis;
 use crate::source::SelectRules;
 use crate::term::Term;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Typed};
 use crate::{Entity, Environment, Value};
 use core::fmt;
@@ -705,39 +705,97 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
     }
 }
 
-/// `occurrence` with each number field read through the type its concept
-/// declares: the table holds a number as it was stored or concluded, and
-/// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
-    for (name, declared) in number_fields(&occurrence.predicate) {
-        let Some(term) = occurrence.terms.get(&name) else {
-            continue;
-        };
-        let Some(variable) = term.name() else {
-            continue;
-        };
-        let kind = match term.kind() {
-            Some(own) => own.intersect(&declared).unwrap_or(declared),
-            None => declared,
-        };
-        let typed = Term::typed_var(variable.to_string(), kind);
-        occurrence.terms.insert(name, typed);
+/// The type `descriptor` declares for each field a read of it is typed by:
+/// each field that is a number, and the value of an attribute concept,
+/// whose rows are those of its relation, of whatever type
+/// ([`discover`]). Any other field was read as its type by the concept's own
+/// rule.
+fn typed_fields(descriptor: &ConceptDescriptor) -> Vec<(String, Kind)> {
+    match descriptor.attribute_field() {
+        Some((name, field)) => field
+            .content_type()
+            .map(|declared| (name.to_string(), Kind::from(declared)))
+            .into_iter()
+            .collect(),
+        None => number_fields(descriptor),
     }
-    occurrence
+}
+
+/// `occurrence` with each field read through the type its concept declares
+/// ([`typed_fields`]): the table holds a number as it was stored or
+/// concluded, and a relation's values of every type a read of the cycle
+/// takes, and a premise reads them as the stored scan of the field would.
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    reading_as(occurrence, |declared| declared)
 }
 
 /// `occurrence`, a field's read of its relation in the concept's own rule,
 /// with a number read as the table holds it: the row it makes holds the
 /// number stored or concluded, and is read through the field's type where it
 /// is read.
-fn reading_held(mut occurrence: ConceptQuery) -> ConceptQuery {
-    for (name, _) in number_fields(&occurrence.predicate) {
-        let held = occurrence.terms.get(&name).and_then(Term::name);
-        if let Some(held) = held.map(str::to_string) {
-            occurrence.terms.insert(name, Term::var(held));
+fn reading_held(occurrence: ConceptQuery) -> ConceptQuery {
+    reading_as(occurrence, |declared| {
+        match Kind::Primitive(Primitive::NUMBERS).includes(&declared) {
+            true => Kind::Primitive(Primitive::NUMBERS),
+            false => declared,
         }
+    })
+}
+
+/// `occurrence` with the variable of each of its [`typed_fields`] of the
+/// type `through` gives for the one declared, and of its own where it is of
+/// one that says more.
+fn reading_as(mut occurrence: ConceptQuery, through: impl Fn(Kind) -> Kind) -> ConceptQuery {
+    for (name, declared) in typed_fields(&occurrence.predicate) {
+        let Some(term @ Term::Variable { .. }) = occurrence.terms.get(&name).cloned() else {
+            continue;
+        };
+        let number = Kind::Primitive(Primitive::NUMBERS).includes(&declared);
+        let declared = through(declared);
+        let kind = match term.kind() {
+            Some(own) => match own.intersect(&declared) {
+                Some(both) => both,
+                None if number => declared,
+                None => own,
+            },
+            None => declared,
+        };
+        occurrence.terms.insert(name, term.with_kind(kind));
     }
     occurrence
+}
+
+/// The type `occurrence`, a read of an attribute concept, takes of its
+/// relation's values: that of its term and the one its field declares, both
+/// where both are of one. `None` where it takes every value.
+fn value_read(occurrence: &ConceptQuery) -> Option<Kind> {
+    let (name, field) = occurrence.predicate.attribute_field()?;
+    let declared = field.content_type().map(Kind::from);
+    let own = occurrence.terms.get(name).and_then(Term::kind);
+    let read = match (own, declared) {
+        (Some(own), Some(declared)) => own.intersect(&declared).unwrap_or(declared),
+        (own, declared) => own.or(declared)?,
+    };
+    // That it may be missing says nothing of the values.
+    let values = read.intersect(&Kind::Primitive(Primitive::ALL));
+    Some(values.unwrap_or(read))
+}
+
+/// The type an attribute concept declares its value to be. `None` where it
+/// declares none, and for a concept of another shape.
+fn value_type(descriptor: &ConceptDescriptor) -> Option<Kind> {
+    let (_, field) = descriptor.attribute_field()?;
+    field.content_type().map(Kind::from)
+}
+
+/// `descriptor`, an attribute concept, declaring no type: the one whose
+/// rows are every value its relation holds.
+fn untyped(descriptor: &ConceptDescriptor) -> ConceptDescriptor {
+    let Some((_, field)) = descriptor.attribute_field() else {
+        return descriptor.clone();
+    };
+    let descriptor = field.descriptor().clone().untyped();
+    ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(descriptor))
 }
 
 /// The rows of a component as the types `descriptor` declares read them,
@@ -745,14 +803,7 @@ fn reading_held(mut occurrence: ConceptQuery) -> ConceptQuery {
 /// ([`Answer::held`]). A row holding a number its field's type does not
 /// read is no row.
 pub(crate) fn read_out(rows: Vec<Answer>, descriptor: &ConceptDescriptor) -> Vec<Answer> {
-    let fields: Vec<(String, Kind)> = match descriptor.attribute_field() {
-        Some((name, field)) => field
-            .content_type()
-            .map(|declared| (name.to_string(), Kind::from(declared)))
-            .into_iter()
-            .collect(),
-        None => number_fields(descriptor),
-    };
+    let fields = typed_fields(descriptor);
     if fields.is_empty() {
         return rows;
     }
@@ -1143,6 +1194,12 @@ impl Iterator for Combinations {
 /// starting from the root, follow in-component premises (each embeds
 /// its target's full descriptor) and collect every member's rules,
 /// split into recursive occurrences and base premises.
+///
+/// A relation is one member however its reads are typed, so what the member
+/// holds is what every read of it in the component may take: it is of the
+/// type of the first met, the root's where that is the relation, and of
+/// none once a read takes a value which that type does not. Each read
+/// then takes the rows of its own type ([`reading_declared`], [`read_out`]).
 async fn discover<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
@@ -1162,8 +1219,14 @@ where
         if members.contains_key(&entity) || !analysis.in_same_cycle(&root_entity, &entity) {
             continue;
         }
+        let descriptor = match named.get(&entity) {
+            Some(held) if value_type(held) != value_type(&descriptor) => held.clone(),
+            _ => descriptor,
+        };
         let bundle = Provider::<SelectRules>::execute(env, descriptor.clone()).await?;
         let mut rules = Vec::new();
+        // Whether this member itself is to be discovered anew.
+        let mut again = false;
         for (at, rule) in bundle.rules().enumerate() {
             // The concept's own rule comes first.
             let stored = at == 0;
@@ -1185,6 +1248,16 @@ where
                         let held = named
                             .entry(target.clone())
                             .or_insert_with(|| query.predicate.clone());
+                        let widens = value_type(held).is_some_and(|held| {
+                            value_read(&query).is_none_or(|read| !held.includes(&read))
+                        });
+                        if widens {
+                            *held = untyped(held);
+                            // What was discovered of it is of the type it
+                            // was of.
+                            members.remove(&target);
+                            again |= target == entity;
+                        }
                         let query = query.respelled(held);
                         let query = match stored {
                             true => reading_held(query),
@@ -1214,6 +1287,10 @@ where
                 base,
                 stored,
             });
+        }
+        if again {
+            queue.push(descriptor);
+            continue;
         }
         let key_operand = descriptor
             .attribute_field()
