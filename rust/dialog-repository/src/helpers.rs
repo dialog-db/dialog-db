@@ -565,12 +565,14 @@ impl Wake for Arrival {
 /// fetch the work beside it issues meanwhile belongs to it. Polls, so
 /// what a slow machine does between two of them does not count.
 #[cfg(not(target_arch = "wasm32"))]
-const SETTLED: usize = 64;
+static SETTLED: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("SETTLED").map_or(64, |looks| looks.parse().expect("a number"))
+});
 /// How often a full round is looked at again before it is answered. Each
 /// look waits for a turn of the browser's event loop, some milliseconds, so
 /// fewer of them give the work beside the round its time.
 #[cfg(target_arch = "wasm32")]
-const SETTLED: usize = 8;
+static SETTLED: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| 8);
 
 /// Let everything else run once before the round is looked at again.
 ///
@@ -653,7 +655,7 @@ impl<'a> InRound<'a> {
                 } else {
                     (settled, joined) = (0, state.open.len());
                 }
-                if settled == SETTLED {
+                if settled >= *SETTLED {
                     state.answer();
                     return;
                 }
@@ -1704,7 +1706,7 @@ mod tests {
         let (done, waits) = oneshot::channel();
         // Answered from elsewhere, as by the thread that reads a file.
         let elsewhere = async {
-            for _ in 0..SETTLED * 4 {
+            for _ in 0..*SETTLED * 4 {
                 look_away().await;
             }
             let _ = done.send(());
