@@ -14,7 +14,6 @@
 //!   layer holds, and with `_` one elected across them. A variable in a set
 //!   keeps its name too: it is what tells its member from another, and two
 //!   members that are `_` are one.
-
 //! - `:deduced _` is left out.
 //! - A number tied to a variable by `=` stands in the place of the variable,
 //!   with the type the variable has in that place, and the `=` is left out:
