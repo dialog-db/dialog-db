@@ -2076,6 +2076,7 @@ where
 #[cfg(test)]
 mod tests {
     use dialog_corpus::tree::CorpusNode;
+    use dialog_effects::archive::ArchiveError;
     use dialog_effects::archive::Load as ArchiveLoad;
     use dialog_effects::blob::Load as BlobLoad;
     use dialog_search_tree::nodes;
@@ -2093,7 +2094,6 @@ mod tests {
     use dialog_corpus::{Changes, Entity, Selector, Value};
     use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
     use dialog_effects::archive::{Get, Put};
-    use dialog_effects::authority::AuthorityError;
     use dialog_effects::authority::Identify;
     use dialog_effects::blob::Read as BlobRead;
     use dialog_effects::memory::Resolve;
@@ -4118,6 +4118,23 @@ mod tests {
             pub dept: Dept,
             /// Their salary.
             pub salary: Salary,
+        }
+
+        /// An employee's biography (`staff/bio`).
+        #[derive(Attribute, Clone, PartialEq)]
+        #[domain("staff")]
+        pub struct Bio(pub String);
+
+        /// An employee with a salary and a biography, which is read from
+        /// the blob store where it is longer than a row holds.
+        #[derive(Concept, Debug, Clone, PartialEq)]
+        pub struct Described {
+            /// The employee entity.
+            pub this: Entity,
+            /// Their salary.
+            pub salary: Salary,
+            /// Their biography.
+            pub bio: Bio,
         }
 
         /// A depth-2 consumer of [`DeptTotal`].
@@ -6701,26 +6718,27 @@ mod tests {
     }
 
     /// A command an [`Unreliable`] env forwards, failing it when the
-    /// env says so. Only [`Identify`] ever fails: every restricted
-    /// re-derivation performs one first, so the count of them picks out
-    /// which entity's re-derivation fails.
+    /// env says so. Only a [`BlobLoad`] ever fails: over entities that each
+    /// hold one long value and no value held already, every restricted
+    /// re-derivation performs one, so the count of them picks out which
+    /// entity's re-derivation fails.
     trait Fault: Command {
         fn fault() -> Option<Self::Output> {
             None
         }
     }
 
-    impl Fault for Identify {
+    impl Fault for BlobLoad {
         fn fault() -> Option<Self::Output> {
-            Some(Err(AuthorityError::Attestation("injected".into())))
+            Some(Err(ArchiveError::Storage("injected".into())))
         }
     }
+    impl Fault for Identify {}
     impl Fault for BlobRead {}
     impl Fault for Get {}
     impl Fault for Put {}
     impl Fault for Resolve {}
     impl Fault for ArchiveLoad {}
-    impl Fault for BlobLoad {}
     impl Fault for nodes::Read<CorpusNode> {}
     impl Fault for nodes::Preload<CorpusNode> {}
     impl Fault for nodes::Write<CorpusNode> {}
@@ -6808,31 +6826,34 @@ mod tests {
     /// rows.
     #[dialog_common::test]
     async fn it_keeps_its_results_when_a_rederivation_fails() -> anyhow::Result<()> {
-        use concepts::{Dept, Salary, Staffed};
+        use crate::repository::caches::HeldCaches;
+        use concepts::{Bio, Described, Salary};
         use dialog_query::Query;
 
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let dept: Entity = "id:dept".parse()?;
         let people = (0..6)
             .map(|index| format!("id:person-{index}").parse())
             .collect::<Result<Vec<Entity>, _>>()?;
 
         let mut seed = branch.transaction();
         for person in &people {
+            // Longer than a row holds inline (4096 bytes).
+            let bio = format!("{} {person} ", branch.of()).repeat(100);
+            assert!(bio.len() > 4096, "the biography spills");
             seed = seed
-                .assert(Dept::of(person.clone()).is(dept.clone()))
+                .assert(Bio::of(person.clone()).is(bio))
                 .assert(Salary::of(person.clone()).is(100u32));
         }
         seed.commit().publish().perform(&operator).await?;
 
         for (round, window) in [1, 16].into_iter().enumerate() {
             let mut reference = branch
-                .subscribe(Query::<Staffed>::default())
+                .subscribe(Query::<Described>::default())
                 .with_window(window);
             let mut failing = branch
-                .subscribe(Query::<Staffed>::default())
+                .subscribe(Query::<Described>::default())
                 .with_window(window);
             reference.poll(&operator).await?.expect("initial");
             failing.poll(&operator).await?.expect("initial");
@@ -6845,16 +6866,16 @@ mod tests {
             }
             raise.commit().publish().perform(&operator).await?;
 
-            // How many identities a clean poll asks for before its
-            // first re-derivation: the count on a clean poll, less one
-            // per touched entity.
+            // A clean poll reads one biography for each touched entity.
+            HeldCaches::of(&operator).clear();
             let counted = Unreliable::new(operator.clone());
             let expected = reference.poll(&counted).await?.expect("covered write");
-            let before = counted.passed.load(Ordering::SeqCst) - people.len();
+            assert_eq!(counted.passed.load(Ordering::SeqCst), people.len());
 
             // Let the first two entities re-derive, then fail the third.
+            HeldCaches::of(&operator).clear();
             let unreliable = Unreliable {
-                allowed: before + 2,
+                allowed: 2,
                 ..Unreliable::new(operator.clone())
             };
             let retained = failing.results().to_vec();
