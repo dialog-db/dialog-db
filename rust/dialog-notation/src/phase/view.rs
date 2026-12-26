@@ -838,7 +838,7 @@ fn formula_result(
                 Arithmetic::Number => Bound::Number,
             })
         }
-        name if number_made(name).is_some() => word(number_made(name)?),
+        name if number_type_made(name).is_some() => word(number_type_made(name)?),
         // `text/like` gives the text it matched, not whether it did.
         "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/like" | "text/from"
         | "dialog/position" => word("text"),
@@ -850,7 +850,7 @@ fn formula_result(
 
 /// The number type Dialog-DB's formula `name` makes, whatever its input is;
 /// `None` for one that makes no number, or one of its operands' type.
-pub(crate) fn number_made(name: &str) -> Option<&'static str> {
+pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
     match name {
         "math/floor" | "math/round" | "math/truncate" => Some("integer"),
         "text/length" => Some("natural"),
@@ -863,22 +863,22 @@ pub(crate) fn number_made(name: &str) -> Option<&'static str> {
 /// value it never makes: written there, `({:of ?x} text/length "a")`, or a
 /// number tied to it, `({:of ?x} text/length ?n) (?n = 3.5)`. Said as the
 /// author wrote it, where Dialog-DB's inference would name variables of the
-/// compile. A number arithmetic does not make is [`arithmetic_mixed`]'s, and
-/// a value of another kind tied to a result is
-/// `super::resolve::read_as_disjoint_types`'s.
+/// compile. A number arithmetic does not make is [`arithmetic_mixed`]'s. A
+/// value of another kind tied to a result is
+/// `super::resolve::read_as_disjoint_types`'s where the formula must hold,
+/// and refused here where it is under `unless`, which that check does not
+/// ask.
 pub(crate) fn made_of_no_such_value(
     premises: &[Syntax],
     relations: &Relations,
 ) -> Vec<(Syntax, Error)> {
     let root = tied_classes(premises);
     let types = types_written(premises, relations);
-    let numbers: Vec<(String, &Syntax)> = premises
+    let constants: Vec<(String, &Syntax)> = premises
         .iter()
         .filter_map(|premise| match formula_parts(premise)? {
-            (Syntax::Variable(tied), "=", constant @ Syntax::Constant(value))
-            | (constant @ Syntax::Constant(value), "=", Syntax::Variable(tied))
-                if numeric(value) =>
-            {
+            (Syntax::Variable(tied), "=", constant @ Syntax::Constant(_))
+            | (constant @ Syntax::Constant(_), "=", Syntax::Variable(tied)) => {
                 Some((class_of(&root, tied), constant))
             }
             _ => None,
@@ -886,7 +886,8 @@ pub(crate) fn made_of_no_such_value(
         .collect();
     let mut found = Vec::new();
     for premise in premises {
-        let unless = (premise.applies() == Some("unless")).then(|| premise.operand());
+        let negated = premise.applies() == Some("unless");
+        let unless = negated.then(|| premise.operand());
         let formulas = match unless.flatten() {
             Some(operand) => operand.items.as_slice(),
             None => std::slice::from_ref(premise),
@@ -895,7 +896,7 @@ pub(crate) fn made_of_no_such_value(
             let Some((input, name, is)) = formula_parts(formula) else {
                 continue;
             };
-            let made = match (number_made(name), is_arithmetic(name)) {
+            let made = match (number_type_made(name), is_arithmetic(name)) {
                 (Some(word), _) => Some(word.to_string()),
                 (None, true) => Some(NUMBER.to_string()),
                 (None, false) => match formula_result(name, input, &types, true) {
@@ -920,10 +921,18 @@ pub(crate) fn made_of_no_such_value(
             };
             let given: Vec<&Syntax> = match is {
                 Syntax::Constant(_) => vec![is],
-                Syntax::Variable(result) if super::claim::number(&made) => {
+                Syntax::Variable(result) => {
                     let class = class_of(&root, result);
-                    let tied = numbers.iter().filter(|(of, _)| *of == class);
-                    tied.map(|(_, constant)| *constant).collect()
+                    let asked = |constant: &Syntax| {
+                        negated
+                            || super::claim::number(&made)
+                                && matches!(constant, Syntax::Constant(value) if numeric(value))
+                    };
+                    constants
+                        .iter()
+                        .filter(|(of, constant)| *of == class && asked(constant))
+                        .map(|(_, constant)| *constant)
+                        .collect()
                 }
                 _ => continue,
             };

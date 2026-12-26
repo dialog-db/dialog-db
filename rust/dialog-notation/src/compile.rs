@@ -3072,6 +3072,29 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
+    /// The number `is`, written `text`, at what a formula making `kind`
+    /// makes. One the type holds and the descriptor has no whole number for,
+    /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
+    /// tie stands among what must hold, where the formula is under `unless`
+    /// too, since it is of a constant.
+    fn made(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
+        let written = self.term(is, kind);
+        let held = |kind| {
+            let number = syntax::number(text).ok()?;
+            crate::phase::claim::as_number(kind, &number)
+        };
+        if written.is_ok() || kind.and_then(held).is_none() {
+            return written;
+        }
+        let place = self.fresh();
+        let number = self.term(is, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": number }
+        }));
+        Ok(variable(&place))
+    }
+
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
         for premise in &rule.when {
@@ -3604,8 +3627,8 @@ impl Scope {
                     (Some(result), None) => result.clone(),
                     // A number written out is one of the type the formula
                     // makes: the length `2.0` is `2`.
-                    (None, Some(is @ Term::Number(_))) => {
-                        self.term(is, crate::phase::view::number_made(engine))?
+                    (None, Some(is @ Term::Number(text))) => {
+                        self.made(is, text, crate::phase::view::number_type_made(engine))?
                     }
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`is:` part")),
