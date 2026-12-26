@@ -608,6 +608,104 @@ async fn it_sets_aside_a_rule_reading_what_it_helps_to_elect() -> Result<()> {
     Ok(())
 }
 
+/// Of a peer's rules that no program can hold together, the one that arrived
+/// last gives way, the elector as any other: one that reads nothing of the
+/// loop it makes unsettled is set aside when it is the last, and a rule that
+/// answered before it goes on answering. A rule arriving later changes
+/// nothing of what was set aside before.
+async fn sets_aside_the_last<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let from = |the: &str, read: &str, elect: Option<&str>| {
+        let mut write = json!({
+            "attribute": { "the": the, "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t")
+        });
+        if let Some(apply) = elect {
+            write["elect"] = json!({ "apply": apply });
+        }
+        rule(write, vec![each(read, "t")])
+    };
+    // Each program with the sets of its rules that do not stand together.
+    let programs: [(&str, Vec<DeductiveRule>, &[&[usize]]); 3] = [
+        (
+            "off the loop",
+            vec![
+                from("r/b", "r/c", None)?,
+                from("r/c", "r/b", None)?,
+                from("r/b", "e/at", Some("max"))?,
+            ],
+            &[&[0, 1, 2]],
+        ),
+        (
+            "over a rule of itself",
+            vec![
+                from("r/b", "r/b", None)?,
+                from("r/b", "r/d", Some("max"))?,
+                from("r/d", "r/b", None)?,
+            ],
+            &[&[0, 1], &[1, 2]],
+        ),
+        (
+            "beside a loop of two",
+            vec![
+                from("r/b", "r/c", None)?,
+                from("r/c", "r/b", None)?,
+                from("r/b", "e/at", Some("min"))?,
+                from("r/d", "r/b", None)?,
+            ],
+            &[&[0, 1, 2]],
+        ),
+    ];
+    for (name, rules, apart) in &programs {
+        let places: Vec<usize> = (0..rules.len()).collect();
+        for order in on_a_loop::orders(&places) {
+            let why = format!("{name}, {order:?}");
+            let branch = repo.branch(why.replace([',', ' ', '[', ']'], "-").as_str());
+            let branch = branch.open().perform(session).await?;
+            write(&branch, session, &FACTS).await?;
+            let (mut kept, mut gone) = (Vec::new(), Vec::new());
+            for at in order {
+                arriving(&branch, session, from_ref(&rules[at])).await?;
+                branch.refresh(session).await?;
+                kept.push(at);
+                if apart
+                    .iter()
+                    .any(|set| set.iter().all(|at| kept.contains(at)))
+                {
+                    kept.pop();
+                    gone.push(rules[at].this());
+                }
+                let mut aside = rules_set_aside(&branch, session).await?;
+                aside.sort();
+                gone.sort();
+                assert_eq!(aside, gone, "{why}, after {at}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_last_of_the_rules_that_do_not_stand_together() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sets_aside_the_last(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run of
+/// `it_sets_aside_the_last_of_the_rules_that_do_not_stand_together` pins the
+/// same programs there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_the_last_of_the_rules_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sets_aside_the_last(&session, &peer).await
+}
+
 /// An elector counts for a read only where the read's type reads what its
 /// rule derives: a text read of a relation whose rule derives records
 /// elects the newest text, though the rule names `max`, and an integer read

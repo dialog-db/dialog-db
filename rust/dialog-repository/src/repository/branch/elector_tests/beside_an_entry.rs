@@ -251,8 +251,9 @@ async fn ends_over_the_rule_of_every_entry<S: PeerSpace>(
 
 /// A rule that elects at each key it binds ranks every entry, one on a loop
 /// too, whether or not another entry elects by a rule of its own: a commit is
-/// refused, and of a peer's rules the one that makes the loop is set aside,
-/// in every order. With all three kept the entry had the newest.
+/// refused, and of a peer's rules the last that closes the loop is set aside:
+/// the entry's own rule or the one that elects at each key, whichever arrived
+/// after the other. With all three kept the entry had the newest.
 async fn elects_every_entry_beside_one<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -277,7 +278,10 @@ async fn elects_every_entry_beside_one<S: PeerSpace>(
         is: Value::String("x".into()),
         ..claim("p/key", 0)?
     };
-    for (at, order) in orders(&[z, itself.clone(), every]).into_iter().enumerate() {
+    for (at, order) in orders(&[z, itself.clone(), every.clone()])
+        .into_iter()
+        .enumerate()
+    {
         for arrival in ARRIVALS {
             let why = format!("{at}, {arrival:?}");
             let name = why.replace(", ", "-");
@@ -307,10 +311,20 @@ async fn elects_every_entry_beside_one<S: PeerSpace>(
                 );
                 continue;
             }
-            // The loop is the entry's own rule, which alone goes.
+            let last = order
+                .iter()
+                .map(DeductiveRule::this)
+                .rfind(|rule| [itself.this(), every.this()].contains(rule))
+                .expect("both are in every order");
+            // Left alone, the entry's own rule gives what is stored.
+            let greatest = if last == itself.this() { 9 } else { 7 };
             let aside = rules_set_aside(&branch, session).await?;
-            assert_eq!(aside, [itself.this()], "{why}");
-            assert_eq!(entries(&branch, session, "x").await?, first(9), "{why}");
+            assert_eq!(aside, [last], "{why}");
+            assert_eq!(
+                entries(&branch, session, "x").await?,
+                first(greatest),
+                "{why}"
+            );
             assert_eq!(entries(&branch, session, "z").await?, first(2), "{why}");
         }
     }

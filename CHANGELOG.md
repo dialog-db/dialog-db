@@ -341,6 +341,107 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
+### Breaking: a stored rule can say how its relation elects
+
+[#1413](https://github.com/dialog-db/dialog-db/pull/1413), for
+[#1237](https://github.com/dialog-db/dialog-db/issues/1237).
+
+A deduction's write takes `elect` beside its value: `{"apply": "max",
+"member": "at"}` elects the candidate whose record holds the greatest `at`,
+`min` the least, and without a `member` the value itself is ranked. It is
+said of the relation. Every rule concluding the relation derives its
+candidates, and a read elects among all of them, those of a rule that names
+no elector included. Every fact stored in a cell is a candidate too, in every
+layer, whichever of them would stand in a relation with no elector. In a
+keyed collection a rule says it of the entry whose key it writes, or of every
+entry where its key is a variable.
+
+In the notation the elector is written where it was, `(concept (?p
+:app/latest {:at (max ?t)}) …)`, and is stored in that definition's one rule.
+It was a pair of rules electing among that definition's own matches, so a
+second definition with no elector could answer over a greater one.
+
+What this changes for you:
+
+- `rule::write::Write` has a new public field, `elect: Option<Elect>`. A
+  `Write` built field by field needs `elect: None`.
+- `TypeError` has a new variant, `WriteElect`. An elector is refused in an
+  induction, in a retraction, beside a fold, for an aggregate other than
+  `max` and `min`, on a relation that holds every value, and by a member that
+  the value written never holds.
+- `Definition::try_from` refuses a rule that names an elector, with the new
+  `Unsayable::Elect`: the primitive form has no word for one yet.
+- In the notation, a `deduce` may name an elector in its head as a `concept`
+  does. A second definition of a relation that names another elector is
+  refused, `Error::Electors`, in one document and in a later one. To change
+  the elector, retract the rule that names it in the same document. An elector
+  on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
+  accepted, and the relation answered one record of the many its name says.
+- An elector over a value only an optional premise binds, `(concept (?p
+  :app/latest {:at (max ?y)}) … (?p :e/n (option ?y)))`, is accepted. It was
+  refused, though the same head without the elector was accepted. It answers a
+  record without the member where the value is absent, as that head does.
+- A `concept` that derives an entry of a claimed keyed collection, `(concept
+  (?p :k/e {"latest" ?t}) …)`, is still refused, and the refusal writes the
+  `deduce` that derives it. It asked for a claim that was there.
+- Two replicas that each stored a value in such a relation without having
+  seen the other's elect among both. A smaller value stored in a layer does
+  not hide a greater one in another under `max`. A write still replaces the
+  older value its own layer holds.
+- Values rank in their own order, whatever values a type lists. A record
+  without the member ranks below every one that has it, and a tie goes to
+  the newest.
+- Rules that name two electors of one relation, which a pull can bring
+  together, each elect among their own candidates. The ordinary election
+  then picks among those and the candidates of rules that name none.
+- An elector counts for a read only when the read's type reads what its rule
+  derives.
+- A commit that puts such a relation on a loop of rules is refused, for the
+  new `RuleError::ElectedRecursion`, which names the relation and the loop;
+  `CommitError::InvalidRule` names the rule. It is the rule that closes the
+  loop, or says the elector of a relation on one, or derives what such a rule
+  waited for, and the verdict is the same in whatever order the rules are
+  written. A rule that tests for what is elected (`unless`), or reads every
+  value, `app/latest*` for one, is on the loop too. Leave the elector out, or
+  read what it elects from. A rule on no loop with an elector is not looked
+  at further, and costs no read more. A loop that elects and also makes a
+  value deeper each time round is refused for the election, and not for
+  `RuleError::Deepens`.
+- Two replicas can still close one between them, and no pull is refused. Of
+  the rules that make it, the one installed last is set aside on every
+  replica, and reported under `dialog.rule/quarantined`, as one that negates
+  what it derives is. That is the rule with the elector where it came last,
+  even if it reads nothing of the loop. Until it or the elector is retracted, a
+  commit writing one more rule into that loop is refused, and any other lands.
+- A field of a concept that a rule concludes from itself is elected as a read
+  of the field's relation elects it: by `max` or `min` where a rule says so.
+- In a keyed collection with an entry on a cycle, a rule may read another
+  entry that elects, as long as that entry reads nothing of the collection's
+  cycle. Where it does, the elector's rule and one that reads the entry do not
+  stand together: the second is refused at its commit, and where a pull brings
+  them together the one installed last is set aside. So a rule that answered
+  can stop when a pull brings an elector installed before it, and it
+  is then the rule reported under `dialog.rule/quarantined`.
+
+Why: the greatest of a relation's candidates was picked by one rule among
+its own, so a second rule of the relation was not compared with it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and a rule that names no elector keeps its body and
+  its identity.
+- A concept with `max` or `min` in its head that a build between 0.5.0 and
+  this release stored has to be evaluated again. It was stored as a pair of
+  rules, one of them concluding a relation under `dialog.n.c`, and no stored
+  rule may conclude one any more: that rule is set aside and reported under
+  `dialog.rule/invalid`, and the concept answers nothing until then. No
+  release stored such a rule.
+- A rule that names one is stored in format 6. A release that does not read
+  that format, 0.5.0 included, sets the whole rule aside and reports it, so
+  the relation answers there without its candidates.
+- A peer's rule whose elector is refused here is set aside whole and reported
+  under `dialog.rule/invalid`.
+
 ### A quotient of a sized whole number is the quotient of the number
 
 [#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
@@ -449,105 +550,30 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
-### Breaking: a stored rule can say how its relation elects
+### A document's selects are read side by side
 
-[#1413](https://github.com/dialog-db/dialog-db/pull/1413), for
-[#1237](https://github.com/dialog-db/dialog-db/issues/1237).
+[#1713](https://github.com/dialog-db/dialog-db/pull/1713), for [#1682](https://github.com/dialog-db/dialog-db/issues/1682).
 
-A deduction's write takes `elect` beside its value: `{"apply": "max",
-"member": "at"}` elects the candidate whose record holds the greatest `at`,
-`min` the least, and without a `member` the value itself is ranked. It is
-said of the relation. Every rule concluding the relation derives its
-candidates, and a read elects among all of them, those of a rule that names
-no elector included. Every fact stored in a cell is a candidate too, in every
-layer, whichever of them would stand in a relation with no elector. In a
-keyed collection a rule says it of the entry whose key it writes, or of every
-entry where its key is a variable.
-
-In the notation the elector is written where it was, `(concept (?p
-:app/latest {:at (max ?t)}) …)`, and is stored in that definition's one rule.
-It was a pair of rules electing among that definition's own matches, so a
-second definition with no elector could answer over a greater one.
+The selects of a document were answered one after another, and so were the
+lists of a page that share nothing. On a replica that holds the head and none of
+the tree, each waited for its own blocks alone.
 
 What this changes for you:
 
-- `rule::write::Write` has a new public field, `elect: Option<Elect>`. A
-  `Write` built field by field needs `elect: None`.
-- `TypeError` has a new variant, `WriteElect`. An elector is refused in an
-  induction, in a retraction, beside a fold, for an aggregate other than
-  `max` and `min`, on a relation that holds every value, and by a member that
-  the value written never holds.
-- `Definition::try_from` refuses a rule that names an elector, with the new
-  `Unsayable::Elect`: the primitive form has no word for one yet.
-- In the notation, a `deduce` may name an elector in its head as a `concept`
-  does. A second definition of a relation that names another elector is
-  refused, `Error::Electors`, in one document and in a later one. To change
-  the elector, retract the rule that names it in the same document. An elector
-  on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
-  accepted, and the relation answered one record of the many its name says.
-- An elector over a value only an optional premise binds, `(concept (?p
-  :app/latest {:at (max ?y)}) … (?p :e/n (option ?y)))`, is accepted. It was
-  refused, though the same head without the elector was accepted. It answers a
-  record without the member where the value is absent, as that head does.
-- A `concept` that derives an entry of a claimed keyed collection, `(concept
-  (?p :k/e {"latest" ?t}) …)`, is still refused, and the refusal writes the
-  `deduce` that derives it. It asked for a claim that was there.
-- Two replicas that each stored a value in such a relation without having
-  seen the other's elect among both. A smaller value stored in a layer does
-  not hide a greater one in another under `max`. A write still replaces the
-  older value its own layer holds.
-- Values rank in their own order, whatever values a type lists. A record
-  without the member ranks below every one that has it, and a tie goes to
-  the newest.
-- Rules that name two electors of one relation, which a pull can bring
-  together, each elect among their own candidates. The ordinary election
-  then picks among those and the candidates of rules that name none.
-- An elector counts for a read only when the read's type reads what its rule
-  derives.
-- A commit that puts such a relation on a loop of rules is refused, for the
-  new `RuleError::ElectedRecursion`, which names the relation and the loop;
-  `CommitError::InvalidRule` names the rule. It is the rule that closes the
-  loop, or says the elector of a relation on one, or derives what such a rule
-  waited for, and the verdict is the same in whatever order the rules are
-  written. A rule that tests for what is elected (`unless`), or reads every
-  value, `app/latest*` for one, is on the loop too. Leave the elector out, or
-  read what it elects from. A rule on no loop with an elector is not looked
-  at further, and costs no read more. A loop that elects and also makes a
-  value deeper each time round is refused for the election, and not for
-  `RuleError::Deepens`.
-- Two replicas can still close one between them, and no pull is refused. Of
-  the rules that read the relation on the loop, the one installed last is set
-  aside on every replica, and reported under `dialog.rule/quarantined`, as one
-  that negates what it derives is. Until it or the elector is retracted, a
-  commit writing one more rule into that loop is refused, and any other lands.
-- A field of a concept that a rule concludes from itself is elected as a read
-  of the field's relation elects it: by `max` or `min` where a rule says so.
-- In a keyed collection with an entry on a cycle, a rule may read another
-  entry that elects, as long as that entry reads nothing of the collection's
-  cycle. Where it does, the elector's rule and one that reads the entry do not
-  stand together: the second is refused at its commit, and where a pull brings
-  them together the one installed last is set aside. So a rule that answered
-  can stop when a pull brings an elector installed before it, and it
-  is then the rule reported under `dialog.rule/quarantined`.
+- 16 selects wait for as many round trips as the slowest of them alone: 4 where
+  they waited for 17. 200 wait for 7 where they waited for 48. As many blocks
+  are asked for as before, more of them at the same time.
+- At most 64 selects of a document, and at most 16 lists of a page, are read at
+  once. Where the views of a document have more than 128 lists, each page reads
+  fewer of its own together.
+- Selects read together share the request for a block, so those that fail on the
+  store or the network are read once more, together, before the answers are
+  given: one request a link drops fails none of them. Over a link that is down
+  each is tried twice and says why it failed.
+- The answers and their order are what they were, and so is the refusal of a
+  select for what it says.
 
-Why: the greatest of a relation's candidates was picked by one rule among
-its own, so a second rule of the relation was not compared with it.
-
-#### Compatibility and migration
-
-- Nothing is rewritten, and a rule that names no elector keeps its body and
-  its identity.
-- A concept with `max` or `min` in its head that a build between 0.5.0 and
-  this release stored has to be evaluated again. It was stored as a pair of
-  rules, one of them concluding a relation under `dialog.n.c`, and no stored
-  rule may conclude one any more: that rule is set aside and reported under
-  `dialog.rule/invalid`, and the concept answers nothing until then. No
-  release stored such a rule.
-- A rule that names one is stored in format 6. A release that does not read
-  that format, 0.5.0 included, sets the whole rule aside and reports it, so
-  the relation answers there without its candidates.
-- A peer's rule whose elector is refused here is set aside whole and reported
-  under `dialog.rule/invalid`.
+Why: none of them depends on another's rows, so nothing was gained by waiting.
 
 ### A composite costs what its bytes do, however deep it nests
 
@@ -2787,6 +2813,36 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: two reads of one variable each round a number in their own way
+
+[#1779](https://github.com/dialog-db/dialog-db/pull/1779), for [#1759](https://github.com/dialog-db/dialog-db/issues/1759).
+
+Where a read of a sized number, `natural8` to `natural128`, `integer8` to
+`integer128` or a decimal of so many places, met another number type in one
+variable, both reads were given both types. A stored `1.5` read as a `float`
+was read through the `natural8` beside it, as `1`, and met the `1` that read
+gave. Tied by `=`, the answer followed the order of the premises.
+
+What this changes for you:
+
+- `(?p :a/n8 ?v) (?p :a/f ?v)`, a `natural8` and a `float`, no longer holds of
+  a stored `1.5`. It holds of a `4.0` and of a `4`. The same goes for a sized
+  number beside a `decimal` or a read of `any`, and for a `natural`, an
+  `integer` or a `float` beside a decimal of so many places.
+- It answers alike in every order, tied by `=` or not, read directly, as a
+  field of a concept or as a member of a record.
+- Two types that round a number alike still meet: a `natural8` and an
+  `integer` both read `1.5` as `1`.
+- A `float32` or a `float64` still gives its reading to the reads beside it.
+
+Why: which numbers are equal does not depend on what else a rule reads.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins two such reads no longer answers for a
+  number they read differently.
+
 ### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
 
 [#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
@@ -3935,6 +3991,35 @@ Why: the comparison was also used to narrow what is read from the store, as if
 each stored number were the float it reads as. The store is now read up to the
 float beyond the bound, and the comparison decides, as it already did for
 `float32` and `float64`.
+
+### A rule that only passes a value along is not set aside for a cycle of others
+
+[#1771](https://github.com/dialog-db/dialog-db/pull/1771), for [#1687](https://github.com/dialog-db/dialog-db/issues/1687).
+
+Where the rules of a cycle cannot be evaluated together, one is set aside. It was
+the last one installed that reads the cycle, also where the fault is between
+two others. It is now the rule that closes the cycle over those installed before
+it.
+
+What this changes for you:
+
+- A rule that passes a value along on a cycle that two others close stays,
+  and answers, whenever it was saved. Before, it was set aside where it was
+  the newest, and then one of the two as well.
+- Where an older rule makes a cycle with each of several newer ones, those are
+  set aside, as before. Where it is installed between them, it alone is.
+- Of rules saved in one document the choice is made as before: the one
+  whose loss leaves the absence test its meaning, then by identity.
+
+Why: a rule that no cycle needs is no fault, and every order of saving
+should lose no more than one has to.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. On upgrade a rule that was set aside in
+  this way answers again.
+- An older release reading the same branch still sets it aside, so until
+  every replica is upgraded two may answer differently.
 
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 

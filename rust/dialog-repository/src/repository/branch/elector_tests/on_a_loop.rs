@@ -62,7 +62,7 @@ fn waiting_greatest() -> Result<DeductiveRule> {
 }
 
 /// Every order of `items`.
-fn orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+pub(super) fn orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
     if items.is_empty() {
         return vec![Vec::new()];
     }
