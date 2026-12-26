@@ -1519,6 +1519,20 @@ fn layered_term(term: &Syntax, layer: &Syntax) -> Syntax {
     }
 }
 
+impl Shaped {
+    /// What a premise may read in place of this value, where the value
+    /// gathers what its rows read, `(count ?x)`: the same gathered in a
+    /// premise, which joins as any premise does. `None` where it gathers
+    /// nothing, and holds rows a premise has no word for.
+    pub(crate) fn instead(&self) -> Option<String> {
+        let gather = self.parts.iter().find_map(|part| part.gather)?.word();
+        Some(format!(
+            ": to join on what `({gather} ?x)` gives, write it in the premise that reads what it \
+             gathers, `(?s :domain/name* ({gather} ?n))`"
+        ))
+    }
+}
+
 /// The first relation of `shapes` that `tree` reads or writes anywhere:
 /// in a read as the engine writes one, `(app.board ?b view: ?v)`, or as
 /// a primitive fact names it, `{:the :app.board/view …}`.

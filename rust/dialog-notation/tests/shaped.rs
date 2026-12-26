@@ -8,6 +8,10 @@ use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Checked, Error, Step, answer, stage};
 use dialog_repository::Stack;
 
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -145,6 +149,60 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
         refused.steps().is_empty(),
         "a refused rule installs nothing"
     );
+    Ok(())
+}
+
+/// A concept whose head gathers is a shape too, which no premise joins on.
+/// The refusal says what to write in its place, and that is accepted and
+/// answers (#1568).
+#[dialog_common::test]
+async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
+    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
+        (claim (:k/of* any) :app.k/of)";
+    for (word, found) in [("count", ["2"]), ("distinct", ["#{1 5}"])] {
+        let gathers =
+            format!("{HELD} (concept (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) (?x :k/m* ?v))");
+        for reads in [
+            "(select (?x :k/on true) (?x :k/size {:n ?n}))",
+            "(deduce (?x :k/of* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+            "(concept (?x :k/two {:n ?n}) (?x :k/on true) (?x :k/size {:n ?n}))",
+        ] {
+            let refused = check(&Analyzer::new()?, &format!("{gathers} {reads}"));
+            let refusal = refused.refusals().find_map(|said| said.refusal.clone());
+            let instead = format!("`(?s :domain/name* ({word} ?n))`");
+            assert!(
+                matches!(&refusal, Some(Error::Unsupported(why)) if why.contains(&instead)),
+                "{reads}: {refusal:?}"
+            );
+        }
+        let instead = format!("(?x :k/on true) (?x :k/m* ({word} ?n))");
+        for (rule, select) in [
+            (String::new(), format!("(select {instead})")),
+            (
+                format!("(deduce (?x :k/of* ?n) {instead})"),
+                "(select (?x :k/of* ?n))".into(),
+            ),
+            (
+                format!("(concept (?x :k/two {{:n ?n}}) {instead})"),
+                "(select (?x :k/two {:n ?n}))".into(),
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&format!("{HELD} {rule}")).await?;
+            notebook
+                .submit(
+                    "(assert (x:1 :k/on true)) (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5))
+                     (assert (x:2 :k/on false)) (assert (x:2 :k/m* 1))",
+                )
+                .await?;
+            let (rows, _) = notebook.submit(&select).await?;
+            assert_eq!(rows.len(), 1, "{rule} {select}: {rows:?}");
+            assert!(
+                rows[0].starts_with("(x:1 ") && found.iter().all(|it| rows[0].contains(it)),
+                "{rule} {select}: {rows:?}"
+            );
+        }
+    }
     Ok(())
 }
 
