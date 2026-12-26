@@ -58,7 +58,7 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// The rows of `:syntax-origin*` of the compile: which rule about
     /// syntax concluded what of each form. Nothing where no rule about
     /// syntax was evaluated.
     #[cfg(feature = "repository")]
@@ -76,7 +76,7 @@ type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
 
 impl Checked {
     /// Which rule about syntax concluded what of each form of the
-    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// compile: the rows of `:syntax-origin*`, given by the compiler
     /// for this compile alone and held in no layer. Nothing where the
     /// text was checked with no rule about syntax evaluated.
     #[cfg(feature = "repository")]
@@ -1819,6 +1819,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
@@ -1843,6 +1844,7 @@ mod tests {
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
+            Error::DialogName(_) => "dialog-name",
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",

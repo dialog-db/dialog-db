@@ -75,8 +75,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::history::REVISION_ATTRIBUTE;
@@ -178,6 +178,27 @@ pub(crate) fn derives_keys(attribute: &ConceptDescriptor) -> Vec<Entity> {
 /// Selector for `dialog.rule/source of = <rule>` — fetches a rule's body.
 pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
     Selector::new().the(source_attr()).of(rule.clone())
+}
+
+/// [`source_selector`] for a read of a tree, which finds the body in the
+/// index by attribute. There every body lies in one region, the one a cold
+/// lookup asks for ahead (`the = dialog.rule/source`). An exact entity
+/// would be read from the index by entity, a block nobody asked for, and a
+/// cold read would wait for it once more.
+///
+/// It can give a fact of an entity whose name goes on from the rule's, which
+/// a peer may have written: a reader takes those `of` the rule alone
+/// ([`sources_of`]).
+pub(crate) fn stored_source_selector(rule: &Entity) -> Selector<Constrained> {
+    Selector::new()
+        .the(source_attr())
+        .of_starting_with(rule.to_string())
+}
+
+/// The facts of `rule` among those [`stored_source_selector`] read.
+pub(crate) fn sources_of(rule: &Entity, mut facts: Vec<Fact>) -> Vec<Fact> {
+    facts.retain(|fact| fact.of == *rule);
+    facts
 }
 
 /// Extract the rule entities from a batch of `dialog.rule/conclusion`
@@ -536,6 +557,9 @@ pub struct RuleCache {
     /// the write lock, with the change, and read without a lock by a read
     /// about to begin (see [`learned_epoch`](Self::learned_epoch)).
     learned_epoch: AtomicU64,
+    /// Whether a read here asked for every rule's body ahead, in the index
+    /// by attribute (see [`bodies_of`](Self::bodies_of)).
+    bodies_ahead: AtomicBool,
     /// How many assembled rule sets were served, so a test can tell a
     /// reuse from a rebuild.
     #[cfg(test)]
@@ -1145,6 +1169,29 @@ pub(crate) struct Selecting {
 }
 
 impl RuleCache {
+    /// Note that a read asked for every rule's body ahead, and that
+    /// something listened.
+    pub(crate) fn asked_for_bodies(&self) {
+        self.bodies_ahead.store(true, Ordering::Relaxed);
+    }
+
+    /// What finds the bodies of `rule` in a line's tree: in the index by
+    /// attribute once a read asked for that region ahead, where they are
+    /// then held, and by entity otherwise. A commit asks for nothing ahead,
+    /// and looks its own rules up by entity: it fetches blocks that hold
+    /// bodies too, and reading those bodies by attribute would fetch others.
+    /// So on a branch no read has asked on, a commit reads bodies by entity.
+    /// After such a read it reads them by attribute as well.
+    ///
+    /// A reader takes the facts [`sources_of`] the rule alone.
+    pub(crate) fn bodies_of(&self, rule: &Entity) -> Selector<Constrained> {
+        if self.bodies_ahead.load(Ordering::Relaxed) {
+            stored_source_selector(rule)
+        } else {
+            source_selector(rule)
+        }
+    }
+
     /// A fresh, empty cache.
     pub fn new() -> Self {
         Self::default()

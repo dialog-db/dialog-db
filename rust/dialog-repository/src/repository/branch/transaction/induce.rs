@@ -122,7 +122,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    source_selector, transient_attr,
+    sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -2200,8 +2200,9 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let claims = committed(&self.view, source_selector(entity), env).await?;
-        Ok(source_bodies(claims))
+        let bodies = self.view.rule_cache().bodies_of(entity);
+        let claims = committed(&self.view, bodies, env).await?;
+        Ok(source_bodies(sources_of(entity, claims)))
     }
 }
 
