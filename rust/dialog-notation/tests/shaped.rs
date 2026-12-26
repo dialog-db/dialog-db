@@ -165,7 +165,7 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
         for reads in [
             "(select (?x :k/on true) (?x :k/size {:n ?n}))",
             "(deduce (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
-            "(concept (?x :k/two {:n ?n}) (?x :k/on true) (?x :k/size {:n ?n}))",
+            "(concept (?x :k/one* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
         ] {
             let refused = check(&Analyzer::new()?, &format!("{gathers} {reads}"));
             let refusal = refused.refusals().find_map(|said| said.refusal.clone());
@@ -177,7 +177,10 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
         }
         let instead = format!("(?x :k/on true) (?x :k/m* ({word} ?n))");
         for (rule, select) in [
-            (String::new(), format!("(select {instead})")),
+            (
+                String::new(),
+                format!("(select (?x :k/m* ({word} ?n)) (?x :k/on true))"),
+            ),
             (
                 format!("(deduce (?x :k/held* ?n) {instead})"),
                 "(select (?x :k/held* ?n))".into(),
@@ -186,8 +189,16 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
                 format!("(concept (?x :k/two {{:n ?n}}) {instead})"),
                 "(select (?x :k/two {:n ?n}))".into(),
             ),
+            // The other way the refusal names, over the concept itself.
+            (
+                format!(
+                    "{gathers} (concept (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                ),
+                "(select (?x :k/two {:n ?n}))".into(),
+            ),
         ] {
             let mut notebook = Notebook::open().await?;
+            let rule = rule.trim_start_matches(HELD);
             notebook.submit(&format!("{HELD} {rule}")).await?;
             notebook
                 .submit(
