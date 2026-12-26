@@ -9,10 +9,12 @@ use anyhow::{Context as _, Result};
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::Value;
+use dialog_corpus::tree::CorpusNode;
 use dialog_effects::memory::{Cell as CellScope, Publish, Resolve};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_search_tree::{DialogSearchTreeError, nodes};
 use futures_util::future::{Either, pending, select};
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
@@ -21,7 +23,7 @@ use super::*;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
-use crate::{Download, HeldCaches};
+use crate::{CommitError, Download, HeldCaches, PublishError};
 
 const OTHER: &str = "memory:other";
 
@@ -40,7 +42,13 @@ struct Cells<P> {
     inner: P,
     log: Arc<Mutex<Vec<String>>>,
     armed: Arc<Mutex<Armed<P>>>,
+    /// Where the next write of tree nodes is to fail: what the next write of
+    /// `owed` says once it is made, and what those nodes wait for.
+    cut: Arc<Mutex<Option<Cut>>>,
 }
+
+/// See [`Cells::cut`].
+type Cut = (Option<oneshot::Sender<()>>, Option<oneshot::Receiver<()>>);
 
 impl<P> Cells<P> {
     fn new(inner: P) -> Self {
@@ -48,6 +56,7 @@ impl<P> Cells<P> {
             inner,
             log: Arc::default(),
             armed: Arc::default(),
+            cut: Arc::default(),
         }
     }
 
@@ -56,6 +65,12 @@ impl<P> Cells<P> {
         F: for<'a> FnOnce(&'a P) -> Interposed<'a> + ConditionalSend + 'static,
     {
         *self.armed.lock() = Some((cell, Box::new(action)));
+    }
+
+    /// Fail the next write of tree nodes, once `owed` has been written.
+    fn lose_nodes_after_owed(&self) {
+        let (named, wait) = oneshot::channel();
+        *self.cut.lock() = Some((Some(named), Some(wait)));
     }
 
     /// The reads and writes of the marks since last asked.
@@ -91,6 +106,16 @@ where
         let of = &input as &dyn Any;
         let read = of.downcast_ref::<Capability<Resolve>>();
         let write = of.downcast_ref::<Capability<Publish>>();
+        if of.is::<nodes::Write<CorpusNode>>()
+            && let Some(wait) = self.cut.lock().as_mut().and_then(|cut| cut.1.take())
+        {
+            return Resume::later(async move {
+                let _ = wait.await;
+                let lost: Result<(), _> = Err(DialogSearchTreeError::Node("lost".into()));
+                let lost: Box<dyn Any> = Box::new(lost);
+                *lost.downcast::<C::Output>().expect("a write's answer")
+            });
+        }
         if let Some(read) = read {
             let cell = &CellScope::of(read).cell;
             self.log.lock().push(format!("read {cell}"));
@@ -99,6 +124,15 @@ where
             return self.inner.execute(input);
         };
         self.log.lock().push(format!("write {cell}"));
+        if cell == "owed"
+            && let Some(named) = self.cut.lock().as_mut().and_then(|cut| cut.0.take())
+        {
+            return Resume::later(async move {
+                let written = self.inner.execute(input).await;
+                let _ = named.send(());
+                written
+            });
+        }
         let mut armed = self.armed.lock();
         let Some((_, action)) = armed.take_if(|(named, _)| *named == cell) else {
             return self.inner.execute(input);
@@ -131,6 +165,7 @@ macro_rules! alone {
 }
 
 mod behind;
+mod once;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
@@ -181,7 +216,7 @@ async fn fired<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Re
     Ok(rows)
 }
 
-/// Whether the branch `name` holds a cell of what is owed.
+/// Whether the branch `name` holds in its cell that anything is owed.
 async fn recorded<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
@@ -189,12 +224,12 @@ async fn recorded<S: PeerSpace>(
 ) -> Result<bool> {
     let cell = repo.branch(name).cell::<Owed>("owed");
     cell.resolve().perform(operator).await?;
-    Ok(cell.content().is_some())
+    Ok(cell.content().is_some_and(|owed| owed.owes()))
 }
 
 const NONE: [String; 0] = [];
 
-/// A commit that owes nothing writes no cell of it, and an environment
+/// A commit that wakes no rule and owes nothing writes no cell of it, and an environment
 /// reads it once for a branch, at the first commit: a handle opened again
 /// knows what the one before it knew.
 async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
@@ -225,15 +260,18 @@ async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     // What a layer receives is caught up by the commit that reads it.
     point(&branch, &operator, &minted).await?;
     stacked!(branch, &cells, note("doc:8")?);
-    assert_eq!(cells.marks(), ["read induction", "write induction"]);
+    // It woke the effect, so its head is named before it stands.
+    let woke = ["read induction", "write owed", "write induction"];
+    assert_eq!(cells.marks(), woke);
     assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
     assert!(!recorded(&repo, &operator, "main").await?);
     Ok(())
 }
 
-/// What is owed is written before the watermark moves. A writer that stops
-/// between the two leaves the watermark, and the next commit catches up
-/// from it, once.
+/// What is owed is written before the head and the watermark move. A writer
+/// that stops before the head lands nothing. One that stops between the head
+/// and the watermark leaves the watermark, and the next commit goes on from
+/// what is owed at the head, once.
 async fn stopped<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
@@ -270,7 +308,8 @@ async fn stopped<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<
         let reader = branch.query();
         let query = reader.select(note_query()?);
         let bodies: Vec<ConceptConclusion> = query.perform(&operator).try_vec().await?;
-        assert_eq!(bodies.len(), 1, "{before}: it landed");
+        let landed = usize::from(before != "owed");
+        assert_eq!(bodies.len(), landed, "{before}: whether it landed");
         alone!(branch, &operator, note("doc:8")?);
         assert_eq!(fired(&branch, &operator).await?, NONE, "{before}");
         stacked!(branch, &operator, note("doc:9")?);
@@ -292,8 +331,9 @@ fn note_query() -> Result<ConceptQuery> {
 }
 
 /// Two writers over one store: while the first, whose commit leaves the
-/// layer owed, is between its two writes, the second commits on what it
-/// landed. What the layer received fires once.
+/// layer owed, is before its head, the second commits, and the first is
+/// refused; while it is between the head and the watermark, the second
+/// commits on what it landed. What the layer received fires once.
 async fn between<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
@@ -320,8 +360,20 @@ async fn between<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<
                     *outcome.lock() = Some(committed);
                 })
             });
-            alone!(first, &cells, note("doc:7")?);
+            first.refresh(&cells).await?;
+            let transaction = first.transaction().assert(note("doc:7")?);
+            let landed = transaction.commit().publish().perform(&cells).await;
             raced.lock().take().expect("the second committed")?;
+            match before {
+                "owed" => assert!(
+                    matches!(
+                        landed,
+                        Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+                    ),
+                    "{name}: {landed:?}"
+                ),
+                _ => drop(landed?),
+            }
 
             let fires = [row("doc:1", "a")];
             let now = fired(&branch, &operator).await?;

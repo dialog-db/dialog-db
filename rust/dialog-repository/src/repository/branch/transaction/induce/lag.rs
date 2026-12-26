@@ -185,7 +185,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return Ok(Arrivals::default());
     };
-    let mark = branch.owed().beside(branch.induction_cell(), env);
+    let owed = branch.owed();
+    let mark = owed.beside(branch.induction_cell(), Some(head), env);
     let Some((watermark, owes)) = mark.await? else {
         // Never induced: adopt the head, fire-forward only.
         let now = Stand {

@@ -39,7 +39,9 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
+use crate::repository::branch::induction::{
+    Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
+};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -84,7 +86,8 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::{StreamExt as _, stream};
+use futures_util::future::try_join;
+use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -676,6 +679,7 @@ impl BatchPublish {
         let tip = snapshot.revision();
         // Where the chain left each layer the rules owe something, known
         // before the layers are settled.
+        let woke = owing.woke;
         let owing = owing.after(&tip, |layer| {
             let stood = durables.iter().find(|stood| stood.layer == *layer)?;
             let revision = stood.revision.as_ref()?;
@@ -756,7 +760,7 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                owed.record(edition, &tip, owing, env).await?;
+                owed.record(edition, &tip, owing, false, env).await?;
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
@@ -784,7 +788,19 @@ impl BatchPublish {
         // The merges the chain leaves behind are written before the head
         // that drops them.
         let dropped = &snapshot.caches().dropped;
-        dropped.save::<_, CommitError>(&bases, env).await?;
+        // And what the rules have run over: every staged commit ran them, and
+        // until the mark says so another writer finds a head they seem not to
+        // have reached. Where the head is not won, this names a revision no
+        // head is, and the next commit that writes here drops it. A commit
+        // published at once wrote it beside its blocks, and writes nothing
+        // here.
+        let standing = induction.read(|mark| mark.edition);
+        try_join(
+            dropped.save::<_, CommitError>(&bases, env),
+            owed.record(standing, &tip, owing, woke, env)
+                .map_err(CommitError::from),
+        )
+        .await?;
         head.publish(tip.clone(), env).await?;
         settle()?;
         // The memory layers take their shares only now that the primary's
@@ -818,14 +834,15 @@ impl BatchPublish {
 
         // Advance the induction watermark: every staged commit ran
         // commit-time induction, so the published head is fully induced.
-        // What the rules did not run over in a durable layer is recorded
-        // first: a crash between the two leaves the watermark, which the
-        // next inducing instant catches up from.
-        let standing = induction.read(|mark| mark.edition);
-        owed.record(standing, &tip, owing, env).await?;
+        // A process that ends before this leaves the watermark, and what was
+        // written before the head tells the next inducing instant how far the
+        // rules ran.
+        //
+        // What the rules dispatched is on its channel by then: the next
+        // instant does not run them again to dispatch it.
+        let landed = land();
         advance_watermark(&induction, &tip, base, env).await?;
-
-        land()?;
+        landed?;
         Ok(tip)
     }
 }
@@ -1014,7 +1031,13 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let batch = Box::pin(self.commit.stage(env)).await?;
+        let branch = self.commit.line;
+        let names = CellBeside {
+            owed: branch.owed(),
+            mark: branch.induction_cell(),
+            env,
+        };
+        let batch = Box::pin(self.commit.stage(Some(&names), env)).await?;
         batch.publish().perform(env).await
     }
 }
@@ -1118,7 +1141,7 @@ impl TransactionCommit<&Branch> {
             + 'static,
     {
         let branch = self.line;
-        let mut batch = Box::pin(self.stage(env)).await?;
+        let mut batch = Box::pin(self.stage(None, env)).await?;
         batch.snapshot.stage_on(branch);
         batch.read_session();
         Ok(batch)
@@ -1126,8 +1149,13 @@ impl TransactionCommit<&Branch> {
 
     /// [`perform`](Self::perform), without handing the batch its branch: a
     /// commit published at once opens no later link and reads nothing of
-    /// the batch, so it pays nothing for what only they need.
-    async fn stage<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
+    /// the batch, so it pays nothing for what only they need. `names` is as for
+    /// [`mint_link`].
+    async fn stage<Env>(
+        mut self,
+        names: Option<&dyn NameHead>,
+        env: &Env,
+    ) -> Result<TransactionBatch, CommitError>
     where
         Env: Provider<BlobSize>
             + Provider<BlobImport>
@@ -1236,6 +1264,7 @@ impl TransactionCommit<&Branch> {
             Vec::new(),
             &[],
             self.tell,
+            names,
             env,
         ))
         .await;
@@ -1408,6 +1437,7 @@ impl TransactionCommit<TransactionBatch> {
             staged,
             &asleep,
             self.tell,
+            None,
             env,
         ))
         .await;
@@ -1426,6 +1456,7 @@ impl TransactionCommit<TransactionBatch> {
         };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.woke |= owing.woke;
         if batch.stack.is_some() {
             batch.landing = Some(landing(&dispatched, &induced));
         }
@@ -1911,6 +1942,10 @@ pub(super) fn refuse_unwritable<'a>(
 ///
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
+///
+/// Where the link woke a rule, `names` is told the revision it mints beside
+/// its blocks: that of a link published at once, not of one staged, which may
+/// never be a head.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_link<Env>(
     view: View<'_>,
@@ -1924,6 +1959,7 @@ pub(super) async fn mint_link<Env>(
     staged: Vec<Stood>,
     asleep: &[Asleep],
     tell: Option<Retractions>,
+    names: Option<&dyn NameHead>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -2382,6 +2418,17 @@ where
         amend,
         told: asked.is_some().then_some(&mut told),
         rebuild: None,
+        entry: names.filter(|_| owing.woke).map(|names| Before {
+            names,
+            owing: owing.clone(),
+            wrote: durables
+                .iter()
+                .filter_map(|stood| {
+                    let revision = stood.revision.as_ref()?;
+                    Some((stood.layer.clone(), revision.tree.clone()))
+                })
+                .collect(),
+        }),
     }
     .perform(env, line)
     .await?;

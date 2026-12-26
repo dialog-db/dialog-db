@@ -734,6 +734,7 @@ where
                 {
                     continue;
                 }
+                owing.woke = true;
                 // An effect whose trigger's claim is revoked is dormant: kept,
                 // and firing on nothing (`dialog.rule/dormant` reports it).
                 if dormancy.sleeps(&rule, &dispatch.view, env).await? {

@@ -7,7 +7,6 @@ use std::ops::Range;
 use dialog_corpus::DialogCorpusError;
 
 use super::*;
-use crate::CommitError;
 
 const THIRD: &str = "memory:third";
 const LOG: &str = "memory:log";

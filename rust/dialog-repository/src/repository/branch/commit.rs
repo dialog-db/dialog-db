@@ -1,4 +1,5 @@
 use super::context::{Successor, successor};
+use super::induction::Before;
 use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
@@ -26,9 +27,10 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
+use futures_util::future::try_join;
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, TryFutureExt as _, stream};
 use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -436,6 +438,7 @@ where
             amend: None,
             told: None,
             rebuild: self.rebuild,
+            entry: None,
         }
         .perform(env, |profile, issuer| {
             branch.commit_identity(profile, issuer)
@@ -471,7 +474,12 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
-        branch.save_dropped::<_, CommitError>(env).await?;
+        let owed = branch.owed();
+        try_join(branch.save_dropped::<_, CommitError>(env), async {
+            let settled = owed.settle(branch.induction_cell(), built_on.as_ref(), env);
+            settled.await.map_err(CommitError::from)
+        })
+        .await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -480,6 +488,7 @@ where
                 (lost, _) => Err(lost.into()),
             };
         }
+        owed.pass(&revision);
 
         // Seed the memos with what was just published: the next commit's
         // skip-table walk starts at this very record, and later pulls
@@ -563,6 +572,7 @@ where
             amend: None,
             told: None,
             rebuild: self.rebuild,
+            entry: None,
         }
         .perform(env, |_, issuer| {
             (lineage.clone(), origin_of(&lineage, issuer))
@@ -611,7 +621,7 @@ where
     Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
 {
     let watermark = branch.induction_cell();
-    let mark = branch.owed().beside(watermark, env).await?;
+    let mark = branch.owed().beside(watermark, None, env).await?;
     let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
         return Ok(());
     };
@@ -620,7 +630,7 @@ where
     }
     branch
         .owed()
-        .record(Some(standing.edition), revision, owed, env)
+        .record(Some(standing.edition), revision, owed, false, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where
@@ -698,6 +708,9 @@ pub(crate) struct Mint<'a, Changes> {
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
+    /// What says beside the induction watermark that the rules ran up to the
+    /// revision this mints, written with its blocks.
+    pub(crate) entry: Option<Before<'a>>,
 }
 
 /// What a staged revision recorded about itself, for a [`Mint`] amending
@@ -1096,9 +1109,9 @@ where
         // whole flush travels as one `Import` invocation; block buffers are
         // reference-counted, so nothing is copied on the way in, and
         // providers with native batching persist it in a single round trip
-        // (one IndexedDB transaction).
-        persist(&subject, &mut delta, env).await?;
-
+        // (one IndexedDB transaction). The entry that names the revision goes
+        // beside them: it says nothing until a head is that revision, and the
+        // head waits for both.
         revision.tree = TreeReference::from(*tree.root().as_bytes());
         revision.publish_region(count);
         // Sign the head last: only now are the tree root and context
@@ -1106,7 +1119,21 @@ where
         // (the in-tree record cannot contain the root of the tree it
         // lives in). A replica adopting this head verifies it first —
         // see `Pull`.
-        revision.signature = Attest::new(revision.payload()).perform(env).await?;
+        let written = persist(&subject, &mut delta, env).map_err(CommitError::from);
+        match self.entry {
+            None => {
+                written.await?;
+                revision.signature = Attest::new(revision.payload()).perform(env).await?;
+            }
+            // Boxed, as most commits wake no rule.
+            Some(entry) => {
+                let named = Box::pin(async {
+                    revision.signature = Attest::new(revision.payload()).perform(env).await?;
+                    entry.write(revision.clone()).await
+                });
+                try_join(written, named).await?;
+            }
+        }
 
         Ok(Outcome::Minted(Box::new(Minted {
             revision,

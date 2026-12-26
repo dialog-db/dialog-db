@@ -1873,6 +1873,7 @@ impl DurableLayer {
             amend: None,
             told,
             rebuild: None,
+            entry: None,
         }
         .perform(env, |_, issuer| {
             let origin = origin_of(&lineage, issuer);
