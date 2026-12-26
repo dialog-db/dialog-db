@@ -432,7 +432,8 @@ fn constants<'a>(rule: &'a Core, parts: &Parts) -> BTreeMap<&'a str, &'a Syntax>
 
 /// The relation `premise` reads and what it asks of the value there, where a
 /// rule passes trees on by that relation and this is asked of a value: a value
-/// written out, `1`, or a type, `(integer ?n)`.
+/// written out, `1`, a type, `(integer ?n)`, or a list, a set or a record of
+/// values, `[?one ... _]`.
 fn value_passed(premise: &Syntax, survey: &Survey) -> Option<(Syntax, Syntax)> {
     if form_premise(premise).is_some() {
         return None;
@@ -441,7 +442,8 @@ fn value_passed(premise: &Syntax, survey: &Survey) -> Option<(Syntax, Syntax)> {
     let asked = test(&value).is_some()
         || (held(&value).is_none()
             && after_quote(&value).is_none()
-            && written_out(&value).is_some());
+            && (written_out(&value).is_some()
+                || matches!(value, Syntax::Tuple(_) | Syntax::Map(_))));
     (asked && survey.passes(relation.as_label()?)).then(|| (relation.clone(), value))
 }
 

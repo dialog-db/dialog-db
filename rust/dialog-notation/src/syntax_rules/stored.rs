@@ -655,6 +655,15 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
             )));
         }
     };
+    let is = data(&value.form())?;
+    // Stored, a constant is quoted, so a quoted value would be that value.
+    if !attribute.starts_with(KEPT)
+        && let Some([opens, held]) = items(&is).as_deref()
+        && word(opens) == Some(QUOTE)
+        && is_plain(held)
+    {
+        return Err(unsupported(written, "a value written after `'`"));
+    }
     let pick = if many { "claim/many" } else { "claim/one" };
     list(vec![
         symbol("_")?,
@@ -662,7 +671,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         map(vec![
             ("the", data(&Form::Label(attribute))?),
             ("of", data(&subject.form())?),
-            ("is", data(&value.form())?),
+            ("is", is),
         ])?,
     ])
 }
@@ -849,12 +858,11 @@ fn fact(value: &Value) -> Option<String> {
         return None;
     }
     let the = keyword(&the)?;
-    Some(format!(
-        "({} :{} {})",
-        text(&of)?,
-        called(the, many),
-        operand(&is)?
-    ))
+    let is = match the.starts_with(KEPT) {
+        true => tree(&is),
+        false => operand(&is),
+    };
+    Some(format!("({} :{} {})", text(&of)?, called(the, many), is?))
 }
 
 /// The text of a formula or a constraint of three parts. An `=` is stored with
@@ -893,16 +901,38 @@ fn called(the: &str, many: bool) -> String {
     }
 }
 
-/// The text of what a member names. A tree with no variable is stored as a
-/// constant, `(quote tree)`, and written after a backtick, as the driver
-/// reads a tree. `None` where a name in it would be a variable there.
-fn operand(value: &Value) -> Option<String> {
+/// The text of what a relation of syntax holds. A tree with no variable is
+/// stored as a constant, `(quote tree)`, and written after a backtick, as the
+/// driver reads a tree. `None` where a name in it would be a variable there.
+fn tree(value: &Value) -> Option<String> {
     match items(value).as_deref() {
         Some([opens, tree]) if word(opens) == Some(QUOTE) => {
             let written = text(tree).filter(|_| !holds_variable(tree))?;
             Some(format!("`{written}"))
         }
         _ => text(value),
+    }
+}
+
+/// The text of what any other member names. A constant that is a value,
+/// `[4 5]`, is written as the value: [`stored`] takes no such tree after a
+/// backtick or a quote, so a stored one is never that. One that holds a list or a name,
+/// which no value does unquoted, is a tree.
+fn operand(value: &Value) -> Option<String> {
+    match items(value).as_deref() {
+        Some([opens, held]) if word(opens) == Some(QUOTE) && is_plain(held) => text(held),
+        _ => tree(value),
+    }
+}
+
+/// Whether `value` holds no list and no name.
+fn is_plain(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) if held.is_map() => held
+            .entries()
+            .all(|(key, value)| is_plain(&key) && is_plain(&value)),
+        Value::Composite(held) => !held.is_list() && held.items().all(|item| is_plain(&item)),
+        value => word(value).is_none(),
     }
 }
 
