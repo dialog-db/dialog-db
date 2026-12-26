@@ -250,6 +250,48 @@ async fn refuses<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
+/// An effect a peer saved, new here or again, arrives while a layer it reads is
+/// away. It stops no save here, not even its own retraction, and waits as one
+/// held before does: it fires once on what stands when the layer is back.
+async fn arrives<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let mut saved = Changes::new();
+    effect(None, None)?.assert(&mut saved);
+    let mut withdrawn = Changes::new();
+    effect(None, None)?.retract(&mut withdrawn);
+    for (case, held) in [("new", vec![]), ("again", vec![effect(None, None)?])] {
+        for (then, last, fires) in [
+            ("kept", done(&["doc:2"])?, true),
+            ("retracted", withdrawn.clone(), false),
+        ] {
+            let name = format!("{case}-{then}");
+            let branch = holding(&repo, &operator, &name, held.clone(), &minted).await?;
+            let away = [(root(&minted), Fault::Away)];
+            arrive(&branch, &operator, saved.clone()).await?;
+            for changes in [note("doc:7")?, done(&["doc:1"])?, last] {
+                branch.refresh(&operator).await?;
+                let before = branch.revision();
+                commit_without(&repo, &operator, &name, &away, changes).await?;
+                branch.refresh(&operator).await?;
+                assert_ne!(branch.revision(), before, "{name}: it landed");
+            }
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: before");
+            let once = match fires {
+                true => vec![row("doc:1", "a"), row("doc:2", "a")],
+                false => vec![],
+            };
+            let then = after(&branch, &operator).await?;
+            assert_eq!(then, [once, vec![]], "{name}");
+            let waits = waiting(&repo, &operator, &name, &[]).await?;
+            assert_eq!(waits, [], "{name}: nothing waits any more");
+        }
+    }
+    Ok(())
+}
+
 /// Commits staged as one batch: an effect the first leaves waiting waits in
 /// the later ones too, and fires once on what each wrote. One that a later
 /// commit is the first to wake has nowhere to wait from, as that commit reads
@@ -296,6 +338,9 @@ async fn batched<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 }
 
 on_both_providers! {
+    arrives:
+        it_saves_after_a_peers_effect_arrives_while_a_layer_is_away_on_a_volatile_replica,
+        it_saves_after_a_peers_effect_arrives_while_a_layer_is_away_on_a_filesystem_replica;
     into_away:
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_volatile_replica,
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_filesystem_replica;

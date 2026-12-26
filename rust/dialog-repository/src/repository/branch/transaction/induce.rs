@@ -466,7 +466,10 @@ where
     // that hold it and where it stood: they do not fire in this commit, and
     // run over what it wrote once the layer reads.
     let mut postponed: BTreeMap<Entity, (Vec<Entity>, Stand)> = BTreeMap::new();
-    // Whether one of them fired in an earlier round, so the rounds run again
+    // The rules this commit installs itself: its writer is there to be told
+    // that one cannot run, so none of them waits.
+    let mut installing: BTreeSet<Entity> = BTreeSet::new();
+    // Whether one that waits fired in an earlier round, so the rounds run again
     // without it: what it derived there it would derive a second time later.
     let mut again = false;
 
@@ -718,6 +721,8 @@ where
             let reads = reads_attr();
             let derives = derives_attr();
             let mut installed: BTreeSet<Entity> = BTreeSet::new();
+            // The layers a rule's install arrived in.
+            let mut brought: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
@@ -730,6 +735,12 @@ where
                             continue;
                         }
                         installed.insert(a.of.clone());
+                        if arriving(&at) {
+                            let layers = brought.entry(a.of.clone()).or_default();
+                            layers.insert(layer.clone());
+                        } else {
+                            installing.insert(a.of.clone());
+                        }
                     }
                     Instruction::Assert(a, _) if a.the == reads => {
                         installed_deductive.insert(a.of.clone());
@@ -877,9 +888,8 @@ where
                 // wakes it here, and has to land what it derives.
                 let postponable = || {
                     let stand = pass.stand.as_ref()?;
-                    let installs = [&dispatch.held, &overlay]
-                        .iter()
-                        .any(|slice| slice.sources.contains_key(&entity));
+                    let installs =
+                        installing.contains(&entity) || dispatch.held.sources.contains_key(&entity);
                     if installs
                         || transient_head
                         || !lands(&rule, given.durables)
@@ -889,9 +899,14 @@ where
                     }
                     let lines: Vec<_> = dispatch.lines().map(|(holder, _)| holder).collect();
                     let holders = named.iter().filter_map(|at| lines.get(*at));
-                    let holders: Vec<Entity> = holders
+                    // One that is here for its install alone is held where that
+                    // arrived, and the install is after the stand.
+                    let brought = brought.get(&entity).into_iter().flatten().cloned();
+                    let holders: BTreeSet<Entity> = holders
                         .map(|holder| holder.cloned().unwrap_or_else(memory_layer))
+                        .chain(brought)
                         .collect();
+                    let holders: Vec<Entity> = holders.into_iter().collect();
                     (!holders.is_empty()).then(|| (holders, stand.clone()))
                 };
                 // One that writes into a layer that does not read waits for it,
