@@ -264,6 +264,7 @@ mod prelude_identities;
 mod premise_folds;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
