@@ -3193,7 +3193,7 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
         let mut numbers = NARROWEST_FIRST.into_iter();
         numbers.find_map(|number| held(&Kind::from(number)))
     };
-    one.and_then(&held).or_else(narrowest).unwrap_or(value)
+    one.and_then(held).or_else(narrowest).unwrap_or(value)
 }
 
 /// Whether applying `instruction` would change the view: asserting a
