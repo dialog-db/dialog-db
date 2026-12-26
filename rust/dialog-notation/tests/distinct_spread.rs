@@ -229,14 +229,14 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
 }
 
 /// A row that may lack the value stands first where it does, and moves when
-/// it gets one.
+/// it gets one. It is the element that shows the value that is left out.
 #[dialog_common::test]
 async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
     let mut notebook = notebook().await?;
     let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
-        (?v = [:ul ... {?a [:li {:key ?k} ?a]}])";
+        (?v = [:ul ... {?a [:li {:key ?k} [:b ?a]]}])";
     let mut page = Page::open(&notebook, names).await?;
-    let named = r#"<li key="b">three</li><li key="a">two</li>"#;
+    let named = r#"<li key="b"><b>three</b></li><li key="a"><b>two</b></li>"#;
     assert_eq!(
         page.after(&mut notebook, r#"(assert (t:1 :t/log {"c" t:4}))"#)
             .await?,
@@ -245,7 +245,7 @@ async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
     assert_eq!(
         page.after(&mut notebook, r#"(assert (t:4 :t/a "zero"))"#)
             .await?,
-        format!(r#"<ul>{named}<li key="c">zero</li></ul>"#)
+        format!(r#"<ul>{named}<li key="c"><b>zero</b></li></ul>"#)
     );
     Ok(())
 }

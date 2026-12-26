@@ -574,12 +574,13 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         // A handler that sends the field too sends it absent where it is:
         // the read stays optional for the row the handler is in, and the
         // element that shows the field reads it again, required, under a
-        // name of its own, so it alone is left out where the field is.
+        // name of its own, so it alone is left out where the field is. So
+        // it is where the field orders the rows that show it.
         let renamed = BTreeMap::from([(
             variable.clone(),
             Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
         )]);
-        if sends(&value, &variable)
+        if (sends(&value, &variable) || orders(&value, &variable))
             && let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed)
         {
             value = shown;
@@ -836,6 +837,22 @@ impl Touched {
     fn most(so_far: Option<Touched>, now: Touched) -> Option<Touched> {
         Some(so_far.map_or(now, |so_far| so_far.max(now)))
     }
+}
+
+/// Whether a keyed spread in `tree` stands in the order of `variable`.
+fn orders(tree: &Syntax, variable: &str) -> bool {
+    let key = spread::parts(tree).and_then(|(_, key)| key);
+    key == Some(variable)
+        || match tree {
+            Syntax::Tuple(items) => items.iter().any(|item| orders(item, variable)),
+            Syntax::Map(entries) => entries.iter().any(|(_, entry)| orders(entry, variable)),
+            Syntax::Application(_, operand) => operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .any(|item| orders(item, variable)),
+            _ => false,
+        }
 }
 
 /// Whether a handler in `tree`, an `on/<kind>` event, sends `variable`.
@@ -2656,10 +2673,7 @@ fn assign(
         // A name that nothing gives a value, one misspelled, orders nothing.
         let reads = |key: &str| {
             let binds = |premise: &&Syntax| {
-                !matches!(
-                    premise.applies(),
-                    Some("unless" | "<" | "<=" | ">" | ">=")
-                )
+                !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="))
             };
             let mut binding = parts[at].premises.iter().filter(binds);
             binding.any(|premise| names(premise).iter().any(|name| name == key))
