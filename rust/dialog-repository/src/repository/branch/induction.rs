@@ -67,6 +67,12 @@ pub(crate) struct Owed {
 
 #[cfg(test)]
 impl Owed {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.marks
+            .iter()
+            .map(|owed| format!("{:?}", owed.at.edition))
+            .collect()
+    }
     /// Whether anything is owed at a mark it names.
     pub(crate) fn owes(&self) -> bool {
         self.marks.iter().any(|owed| !owed.owes.is_empty())

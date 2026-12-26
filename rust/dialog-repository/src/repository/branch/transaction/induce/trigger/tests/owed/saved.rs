@@ -414,3 +414,69 @@ on_both_providers! {
         it_commits_over_a_note_of_effects_it_does_not_read_on_a_volatile_replica,
         it_commits_over_a_note_of_effects_it_does_not_read_on_a_filesystem_replica;
 }
+/// Probe: an effect saved on the branch alone by a writer that ends before
+/// each write, or that loses the head to another.
+async fn zz_alone<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = Arc::new(test_repo(&operator, &peer).await);
+    let mut at = 0;
+    for cell in ["alone", "owed", "revision", "induction"] {
+        for lost in ["", "quiet", "stack", "alone"] {
+            for next in ["stack", "alone", "raw"] {
+                at += 1;
+                let name = format!("z{at}");
+                let branch = layered(&repo, &operator, &name, &["doc:2"]).await?;
+                stacked!(branch, &operator, write(NOTES, "cmd/done", "doc:2", "a")?);
+                let cells = Cells::new(operator.clone());
+                let stopping = repo.branch(&name).open().perform(&cells).await?;
+                let (stop, stopped) = oneshot::channel();
+                let (there, called) = (Arc::clone(&repo), name.clone());
+                cells.before(cell, move |operator| {
+                    Box::pin(async move {
+                        if lost.is_empty() {
+                            let _ = stop.send(());
+                            return pending::<()>().await;
+                        }
+                        let other = async {
+                            let other = there.branch(&called).open().perform(operator).await?;
+                            match lost {
+                                "quiet" => alone!(other, operator, note("doc:6")?),
+                                "stack" => stacked!(other, operator, anywhere()?),
+                                _ => alone!(other, operator, anywhere()?),
+                            }
+                            Ok::<_, anyhow::Error>(())
+                        };
+                        other.await.expect("the other commits");
+                    })
+                });
+                let commit = async {
+                    let transaction = stopping.transaction().assert(anywhere()?);
+                    let done = transaction.commit().publish().perform(&cells).await;
+                    Ok::<_, anyhow::Error>(done.is_ok())
+                };
+                let said = match select(Box::pin(commit), stopped).await {
+                    Either::Left((done, _)) => format!("landed {:?}", done?),
+                    Either::Right(_) => "stopped".into(),
+                };
+                HeldCaches::of(&operator).clear();
+                let branch = repo.branch(&name).open().perform(&operator).await?;
+                match next {
+                    "stack" => stacked!(branch, &operator, note("doc:5")?),
+                    "alone" => alone!(branch, &operator, note("doc:5")?),
+                    _ => drop(crate::helpers::arrive(&branch, &operator, note("doc:5")?).await?),
+                }
+                stacked!(branch, &operator, anywhere()?);
+                let one = super::fired(&branch, &operator).await?;
+                stacked!(branch, &operator, anywhere()?);
+                let two = super::fired(&branch, &operator).await?;
+                stacked!(branch, &operator, anywhere()?);
+                let three = super::fired(&branch, &operator).await?;
+                println!(
+                    "ZZ ALONE before {cell} lost to [{lost}] ({said}) then {next}: {one:?} {two:?} {three:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+on_both_providers! { zz_alone: zz_alone_volatile, zz_alone_filesystem; }
