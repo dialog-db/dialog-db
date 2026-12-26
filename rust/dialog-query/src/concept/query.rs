@@ -50,7 +50,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, future::Either, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -1634,15 +1634,6 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
-        // Each input is answered by itself, one after another. What is written
-        // of the entities of the next ones is asked for meanwhile, as a scan
-        // does for its rows. The leaves that hold it hold what else is written
-        // of those entities, which is what a rule about them reads.
-        let written = app.written_of_entity();
-        let rows = pipelined(rows, env, move |row| {
-            let selector = written.as_ref()?.resolved_selector(row).ok()?;
-            selector.entity().is_some().then_some(selector)
-        });
         try_stream! {
                     let mut rows = Box::pin(rows);
                     let Some(first) = rows.next().await else {
@@ -1700,7 +1691,24 @@ impl ConceptQuery {
                     // as every other such input, so it is answered once.
                     let mut unconditional: Option<Vec<Candidate>> = None;
 
+                    // Each input is answered by itself, one after another. What is
+                    // written of the entities of the next ones is asked for
+                    // meanwhile, as a scan does for its rows. The leaves that hold
+                    // it hold what else is written of those entities, which is what
+                    // a rule about them reads. An input that names no entity has
+                    // nothing to ask for, and is not said to look ahead: the reads
+                    // beside this one would look less far for it.
+                    let of_entity = app.written_of_entity();
+                    let of_entity = move |row: &Match| {
+                        let selector = of_entity.as_ref()?.resolved_selector(row).ok()?;
+                        selector.entity().is_some().then_some(selector)
+                    };
+                    let ahead = of_entity(&first).is_some();
                     let rows = stream::once(async { Ok(first) }).chain(rows);
+                    let rows = match ahead {
+                        true => Either::Left(pipelined(rows, env, of_entity)),
+                        false => Either::Right(rows),
+                    };
                     for await input in rows {
                         let input = input?;
                         let written = written_out(&app.terms, &input);
