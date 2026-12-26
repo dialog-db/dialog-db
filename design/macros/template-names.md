@@ -1,7 +1,11 @@
 # What a name in a template means
 
-2026-12-26. Status: worked out, not built. It waits for the maintainer's
-answer. From finding B1 of the review of #1776.
+2026-12-26. Status: worked out, not built. From finding B1 of the review of
+#1776. The maintainer, 06:32Z: "there's no right or wrong here and perhaps it's
+should be possible to express either choice". Read so, his to overturn: a name a
+template writes is its author's (what this note builds), and a macro that is to
+use the name of its user takes the relation as a part of its form,
+`(app/greet-as :app/greeting ?who ?text)`, which works today.
 
 ## The question
 
