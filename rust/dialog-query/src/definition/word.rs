@@ -180,6 +180,22 @@ impl TypeWord {
         self.0
     }
 
+    /// Whether it is a type of numbers.
+    pub fn is_number(self) -> bool {
+        self.0.is_number()
+    }
+
+    /// The number this type has for `number`: a float the one nearest to it, and
+    /// any other type `number` alone. `None` where it has none, as `natural`
+    /// has none for `4.3` or `-4`, and a float none past its range.
+    pub(super) fn held(self, number: &Value) -> Option<Value> {
+        let seen = number.clone().viewed_as(self.0)?;
+        if seen.same_number(number) {
+            return Some(number.clone());
+        }
+        matches!(&seen, Value::Float(near) if near.is_finite()).then_some(seen)
+    }
+
     /// The type `word` names.
     pub(super) fn read(word: &str) -> Option<Self> {
         if let Some(kind) = find(&TYPES, word) {
@@ -198,6 +214,11 @@ impl fmt::Display for TypeWord {
             kind => f.write_str(name(&TYPES, kind).unwrap_or_default()),
         }
     }
+}
+
+/// Whether `value` is a number.
+pub(super) fn is_number(value: &Value) -> bool {
+    value.data_type().is_number()
 }
 
 /// The pick a symbol names.

@@ -52,6 +52,10 @@ What this changes for you:
   value: `1.0` fits `1`, and `#{1 2}` fits `#{2 1}`.
 - A pattern takes the entry of a map whatever its key, `{?key ?value}`, beside
   other entries too.
+- A part of a form that one rule passes to another by a relation is syntax and
+  no value, so a rule that reads it as one, `(?form :app/part* 1)` or
+  `(?form :app/part* (integer ?n))`, is refused. Write
+  ``(?form :app/part* ?part) (?part = `1)``.
 - What a rule may not say yet is refused where the rule is written, "not yet
   supported on the engine": a part of a set pattern that itself holds a set, a
   map with a key and `...` inside a pattern written after `...`, and

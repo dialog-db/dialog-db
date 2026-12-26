@@ -1563,7 +1563,60 @@ async fn it_quotes_the_stored_rule_a_new_one_is_refused_beside() -> Result<()> {
         quoted.contains(&format!("beside {entity}, which is (deduce")),
         "{why}"
     );
-    assert!(quoted.contains(" = 1)"), "{why}");
+    assert!(quoted.contains("part* 1)"), "{why}");
+    Ok(())
+}
+
+/// A number a stored rule ties to a variable is kept in the variable's place, so
+/// the rule is the one its author would write with the number there, with the
+/// type the variable is read by. It reads back, and tells the number from
+/// another and from a text.
+#[dialog_common::test]
+async fn it_reads_back_a_number_tied_to_a_variable() -> Result<()> {
+    let claims = trees(&[CLAIM])?;
+    let says = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/ask 1))}
+                  :assert #{(?f :app.do/part* 4)}})",
+    )?;
+    let asks = |when: &str| -> Result<SyntaxRule> {
+        Ok(stored(
+            &tree(&format!(
+                "(deduce {{:when   #{{(?f :syntax/form `(app/ask _)) {when}}}
+                           :assert #{{(?f :syntax/expansion*
+                                      `(assert (person:1 :app/greeting \"four\")))}}}})"
+            ))?,
+            &claims,
+        )?)
+    };
+    let written = asks("(?f :app.do/part* 4)")?;
+    let tied = asks("(?f :app.do/part* ?x) (?x = 4)")?;
+    assert_eq!(tied.entity(), written.entity());
+    let typed = asks("(?f :app.do/part* (integer ?x)) (?x = 4)")?;
+    assert_ne!(typed.entity(), written.entity());
+    for (rule, expands) in [
+        (tied, true),
+        (typed, true),
+        (asks("(?f :app.do/part* (integer ?x)) (?x = 5)")?, false),
+        (
+            asks("(unless (?f :app.do/part* (integer ?x))) (?x = 5)")?,
+            true,
+        ),
+        (
+            asks("(unless (?f :app.do/part* (integer ?x))) (?x = 4)")?,
+            false,
+        ),
+    ] {
+        let told = rule.value().clone();
+        let (reader, branch) = replica(vec![stored(&says, &claims)?, rule]).await?;
+        let text = format!("{NAMES}\n(app/ask 1)");
+        let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
+        assert_eq!(
+            checked.refusals().count() == 0,
+            expands,
+            "{told:?}: {:#?}",
+            checked.diagnostics()
+        );
+    }
     Ok(())
 }
 

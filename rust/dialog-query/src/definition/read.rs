@@ -149,8 +149,10 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }
             (Some(_), _) => expected(Part::Premise, value),
             (None, _) => match typed(value)? {
-                Some(term) => Ok(Premise::Typed(term)),
-                None => expected(Part::Premise, value),
+                Some(term @ (Term::Variable { .. } | Term::Blank { .. })) => {
+                    Ok(Premise::Typed(term))
+                }
+                _ => expected(Part::Premise, value),
             },
         },
         Some([layer, pick, body]) if word::pick(pick).is_some() => {
@@ -373,7 +375,7 @@ fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
     }
 }
 
-/// The term `(type ?0)` or `(type _)` is. `None` where `value` is no list
+/// The term `(type ?0)`, `(type _)` or `(integer 4)` is. `None` where `value` is no list
 /// that opens with a type.
 fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
     let parts = list(value).unwrap_or_default();
@@ -381,7 +383,17 @@ fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
     let Some(kind) = kind else {
         return Ok(None);
     };
-    match parts.get(1).filter(|_| parts.len() == 2).and_then(word) {
+    let held = parts.get(1).filter(|_| parts.len() == 2);
+    if let (Kind::Type(kind), Some(number)) = (&kind, held)
+        && kind.is_number()
+        && word::is_number(number)
+    {
+        return Ok(Some(Term::Number {
+            kind: *kind,
+            value: number.clone(),
+        }));
+    }
+    match held.and_then(word) {
         Some(word::BLANK) => Ok(Some(Term::Blank { kind: Some(kind) })),
         Some(word) if is_variable(word) => Ok(Some(Term::Variable {
             name: word[1..].to_string(),
@@ -575,7 +587,7 @@ fn rest(value: &Value, mode: Mode) -> Result<Option<Term>, ReadError> {
         (Value::Composite(_), Mode::Quoted) => None,
         _ => Some(term(value)?),
     };
-    Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_))))
+    Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_) | Term::Number { .. })))
 }
 
 fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {

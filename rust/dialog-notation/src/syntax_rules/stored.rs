@@ -463,16 +463,62 @@ pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
         return Err(unread());
     };
     let mut text = String::from("(deduce {");
-    for key in ["when", "assert"] {
+    let mut ties = Vec::new();
+    // The premises are last, so that what a number of either is tied by is
+    // among them.
+    for key in ["assert", "when"] {
         let Some(Value::Composite(members)) = body.first(&Value::String(key.into())) else {
             return Err(unread());
         };
-        let members: Option<Vec<String>> = members.items().map(|part| fact(&part)).collect();
-        let members = members.ok_or_else(unread)?.join("\n    ");
+        let mut written = Vec::new();
+        for member in members.items() {
+            let member = tied(&member, &mut ties)?;
+            written.push(fact(&member).ok_or_else(unread)?);
+        }
+        if key == "when" {
+            written.append(&mut ties);
+        }
+        let members = written.join("\n    ");
         text.push_str(&format!(":{key} #{{{members}}}\n  "));
     }
     text.push_str("})");
     one(&text)
+}
+
+/// `value`, of a member of a stored rule, with a variable of its own in the
+/// place of each number with a type, and in `ties` the premise that ties the
+/// one to the other: `(integer 4)` is `(integer ?held0)` beside
+/// `(?held0 = 4)`. The stored form alone says the two as one, and stores this
+/// as it. What is quoted is data.
+fn tied(value: &Value, ties: &mut Vec<String>) -> Result<Value, Error> {
+    let Value::Composite(held) = value else {
+        return Ok(value.clone());
+    };
+    if let Some([opens, of]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE | QUASIQUOTE) => return Ok(value.clone()),
+            Some(_) if of.data_type().is_number() => {
+                let name = format!("?held{}", ties.len());
+                let number = Syntax::Constant(of.clone()).printed()?;
+                ties.push(format!("({name} = {number})"));
+                return list(vec![opens.clone(), symbol(&name)?]);
+            }
+            _ => {}
+        }
+    }
+    if held.is_map() {
+        let entries: Result<Vec<_>, Error> = held
+            .entries()
+            .map(|(key, value)| Ok((key, tied(&value, ties)?)))
+            .collect();
+        return composite(Composite::map(entries?));
+    }
+    let parts: Result<Vec<_>, Error> = held.items().map(|part| tied(&part, ties)).collect();
+    match (held.is_list(), held.is_tuple()) {
+        (true, _) => list(parts?),
+        (_, true) => composite(Composite::tuple(parts?)),
+        _ => set(parts?),
+    }
 }
 
 /// The one form `text` says.

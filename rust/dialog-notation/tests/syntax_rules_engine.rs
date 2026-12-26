@@ -3590,6 +3590,47 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
     .await
 }
 
+/// What another rule passed on is a tree, which no value written out equals
+/// and no type is of, so a read that asks for one is refused, as the same
+/// said by `=` is. Compared with what stands after a backtick it is found.
+#[dialog_common::test]
+async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
+    let rules = |read: &str| {
+        format!(
+            "(claim (:my/part* any) :my.form/part)
+             (deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))
+             (deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `(app/a _)) {read})
+             (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))"
+        )
+    };
+    for read in [
+        "(?f :my/part* 1)",
+        "(?f :my/part* \"one\")",
+        "(?f :my/part* {:a 1})",
+        "(?f :my/part* (integer ?n))",
+        "(?f :my/part* ?n) (?n = 1)",
+        "(unless (?f :my/part* 1))",
+    ] {
+        for eval in BOTH {
+            let given = Rules::read_by(&rules(read), eval);
+            assert!(
+                matches!(given, Err(Error::Refused(_))),
+                "{read}: {:?}",
+                given.err()
+            );
+        }
+    }
+    let quoted = rules("(?f :my/part* ?p) (?p = `1)");
+    comes_to(
+        &BOTH,
+        &[
+            (&quoted, "(app/a 1)", Ok(&["(app/any)", "(app/is)"])),
+            (&quoted, "(app/a 2)", Ok(&["(app/any)"])),
+        ],
+    )
+    .await
+}
+
 /// A part another rule passed on is a tree, and is compared with what
 /// stands after a backtick or a quote.
 #[dialog_common::test]
