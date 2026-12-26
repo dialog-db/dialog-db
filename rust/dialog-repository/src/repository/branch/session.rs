@@ -6016,14 +6016,13 @@ impl<'a> QueryEnv<'a> {
                 && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
-                && let Some(covering) = source
-                    .covering(&canonical)
-                    .map_err(|error| EvaluationError::Store(format!("covering rule: {error}")))?
+                && let Some(covering) = source.covering(&canonical)
             {
                 return Ok((
                     bundle.with_exact(Exact {
                         rule: covering,
                         attributes: vec![attribute],
+                        source: source.compiled_identity().into_iter().collect(),
                     }),
                     every,
                 ));
@@ -6169,12 +6168,13 @@ impl<'a> QueryEnv<'a> {
                         }
                     };
                     let exact = match sole {
-                        Some((source, attributes)) => source
-                            .covering(descriptor)
-                            .map_err(|error| {
-                                EvaluationError::Store(format!("covering rule: {error}"))
-                            })?
-                            .map(|rule| Exact { rule, attributes }),
+                        Some((source, attributes)) => {
+                            source.covering(descriptor).map(|rule| Exact {
+                                rule,
+                                attributes,
+                                source: source.compiled_identity().into_iter().collect(),
+                            })
+                        }
                         None => None,
                     };
                     let selecting = Selecting {
@@ -10697,17 +10697,17 @@ mod transient_pattern_tests {
             .into_instructions()
             .into_iter()
             .collect();
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _)
-            | dialog_corpus::Instruction::Retract(fact) => fact.of == rule.this(),
-        }));
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _) => {
+        assert!(
+            staged
+                .iter()
+                .any(|instruction| instruction.fact().of == rule.this())
+        );
+        assert!(staged.iter().any(|instruction| {
+            instruction.asserted().is_some_and(|fact| {
                 fact.of == rule.this()
                     && fact.the == source_attr()
                     && fact.is == Value::Bytes(rule.encode())
-            }
-            dialog_corpus::Instruction::Retract(_) => false,
+            })
         }));
 
         let rows = layer.select(query).perform(&operator).try_vec().await?;
