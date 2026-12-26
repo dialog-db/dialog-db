@@ -3836,6 +3836,35 @@ each stored number were the float it reads as. The store is now read up to the
 float beyond the bound, and the comparison decides, as it already did for
 `float32` and `float64`.
 
+### A rule that only passes a value along is not set aside for a cycle of others
+
+[#1771](https://github.com/dialog-db/dialog-db/pull/1771), for [#1687](https://github.com/dialog-db/dialog-db/issues/1687).
+
+Where the rules of a cycle cannot be evaluated together, one is set aside. It was
+the last one installed that reads the cycle, also where the fault is between
+two others. It is now the rule that closes the cycle over those installed before
+it.
+
+What this changes for you:
+
+- A rule that passes a value along on a cycle that two others close stays,
+  and answers, whenever it was saved. Before, it was set aside where it was
+  the newest, and then one of the two as well.
+- Where an older rule makes a cycle with each of several newer ones, those are
+  set aside, as before. Where it is installed between them, it alone is.
+- Of rules saved in one document the choice is made as before: the one
+  whose loss leaves the absence test its meaning, then by identity.
+
+Why: a rule that no cycle needs is no fault, and every order of saving
+should lose no more than one has to.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. On upgrade a rule that was set aside in
+  this way answers again.
+- An older release reading the same branch still sets it aside, so until
+  every replica is upgraded two may answer differently.
+
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
