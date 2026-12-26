@@ -22,8 +22,7 @@ use session::Notebook;
 
 const CLAIMS: &str = r#"
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/s float32) :xyz.a/s)
-(claim (:d/s float32) :xyz.d/s)
+(claim (:d/f float) :xyz.d/f)
 (claim (:a/any any) :xyz.a/any)"#;
 
 /// The subjects of `rows`, each once.
@@ -634,31 +633,26 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
     Ok(())
 }
 
-/// The exception, for as long as there are sized floats (#1211): a number
-/// written under `float32` finds each stored number whose nearest `float32`
-/// is that of the number written. Under `float` it finds itself alone.
+/// A number written under `float` finds itself alone, not the float next to
+/// it, in what is stored and in what a rule concludes of it.
 #[dialog_common::test]
-async fn it_finds_what_a_sized_float_reads_as_the_number_written() -> Result<()> {
-    let numbers = [("x:1", 0.1), ("x:2", f64::from(0.1f32)), ("x:3", 0.2)];
-    let mut facts = Vec::new();
-    for (of, number) in numbers {
-        facts.push(("xyz.a/s", of, Value::Float(number)));
-        facts.push(("xyz.a/f", of, Value::Float(number)));
-    }
-    let mut notebook = notebook(&facts).await?;
-    let (rows, _) = notebook.submit("(select (?p :a/s 0.1))").await?;
-    assert_eq!(subjects(&rows), set(&["x:1", "x:2"]));
-    let (rows, _) = notebook.submit("(select (?p :a/f 0.1))").await?;
-    assert_eq!(subjects(&rows), set(&["x:1"]));
-    // A relation a rule concludes holds what the rule read.
-    let copied = "(deduce (?p :d/s ?v) (?p :a/s ?v))";
+async fn it_finds_the_float_written_and_none_beside_it() -> Result<()> {
+    let beside = 0.1f64.next_up();
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "x:1", Value::Float(0.1)),
+        ("xyz.a/f", "x:2", Value::Float(beside)),
+        ("xyz.a/f", "x:3", Value::Float(0.2)),
+    ])
+    .await?;
+    let copied = "(deduce (?p :d/f ?v) (?p :a/f ?v))";
     let (_, said) = notebook.submit(copied).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    for number in ["0.1", "0.10000000149011612"] {
-        let (rows, _) = notebook
-            .submit(&format!("(select (?p :d/s {number}))"))
-            .await?;
-        assert_eq!(subjects(&rows), set(&["x:1", "x:2"]), "{number}");
+    for relation in [":a/f", ":d/f"] {
+        for (number, found) in [(0.1, "x:1"), (beside, "x:2")] {
+            let read = format!("(select (?p {relation} {number:?}))");
+            let (rows, _) = notebook.submit(&read).await?;
+            assert_eq!(subjects(&rows), set(&[found]), "{read}");
+        }
     }
     Ok(())
 }
