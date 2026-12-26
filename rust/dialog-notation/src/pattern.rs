@@ -1031,11 +1031,20 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
 /// names, `(do {:effect e :when w})`: the call `(do effect: e when: w)`,
 /// as the reader makes of it. `tree` as it is where it is not such an
 /// application, or the struct says `...`. Its entries are moved, not
-/// copied, and looked over once, burning one each ([`burn`]).
+/// copied, and looked over once, burning one each ([`burn`]). A call of
+/// named parts is one already, with the part named `of:` where the reader
+/// puts it: a template of `(?w {:of ?v})` is `(todo ?v)` once `?w` is `todo`.
 pub(crate) fn called(tree: Syntax) -> Syntax {
     let Syntax::Application(_, operand) = &tree else {
         return tree;
     };
+    if operand.items.is_empty() && operand.terms.contains_key("of") {
+        let Syntax::Application(operator, operand) = tree else {
+            return tree;
+        };
+        let operand = primary(&operator, operand);
+        return Syntax::Application(operator, operand);
+    }
     let ([Syntax::Map(entries)], true) = (operand.items.as_slice(), operand.terms.is_empty())
     else {
         return tree;
@@ -1081,7 +1090,7 @@ fn relates(operator: &Syntax) -> bool {
 /// named, as it does there ([`crate::form::Form::of`]).
 fn primary(operator: &Syntax, mut parameters: Parameters) -> Parameters {
     let record = parameters.terms.len() == 1
-        && (matches!(operator, Syntax::Variable(_)) || relates(operator));
+        && (matches!(operator, Syntax::Variable(_) | Syntax::Blank) || relates(operator));
     if !record
         && parameters.items.is_empty()
         && let Some(of) = parameters.terms.remove("of")
@@ -1242,13 +1251,13 @@ pub fn matches_in<'t>(
             };
             let bindings = matches_in(operator, wanted, bindings, order)?;
             // `(?f {:of ?x})` is a fact's record of one member where `?f` is a
-            // relation, and a call of one part, `(todo ?x)`, where it is not.
-            if let (Syntax::Variable(_), [], [item]) =
+            // relation, and a call of one part, `(todo ?x)`, where it is a word.
+            if let (Syntax::Variable(_) | Syntax::Blank, [], [item]) =
                 (&**wanted, named.items.as_slice(), operand.items.as_slice())
                 && operand.terms.is_empty()
                 && named.terms.len() == 1
                 && let Some(of) = named.terms.get("of")
-                && !relates(operator)
+                && matches!(**operator, Syntax::Reference(_))
             {
                 return matches_in(item, of, bindings, order);
             }

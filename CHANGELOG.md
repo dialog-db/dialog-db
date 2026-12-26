@@ -961,6 +961,12 @@ What this changes for you:
   as `3`.
 - `(todo {:of 3})`, a call of anything but a relation, is `(todo 3)` as
   before.
+- In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
+  takes a relation's record and a word's one part, and no longer the bare
+  value of a relation, `(:app/sum 3)`: write `(?w ?v)` for it. Inside a set
+  or after `...` such a call is refused when the rule is written.
+- `(?w ... ?rest)` no longer takes `(:app/sum {:of 3})`, as it takes no
+  other record.
 
 Why: a value that is changed on its way in is found wrong only when it is
 read.
@@ -975,6 +981,11 @@ read.
   say the type, `(integer ?v)`, or the record, `{:of ?v}`.
 - The entity of a fact with no subject is derived from its value, so the
   record's is another than the bare value's.
+- A rule about syntax written with `(:app/sum {:of ?v})` or `(?w {:of ?v})`,
+  and a quoted form that holds either, is another value now, under another
+  name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
+  takes no record of a relation, so a form that writes one is refused:
+  submit the rule again and retract the old one.
 
 ### A list pattern says what each item of a list is
 

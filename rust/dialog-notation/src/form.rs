@@ -68,12 +68,12 @@ pub fn said_relation(key: &str) -> String {
 }
 
 /// Whether a call of `head` with one named part is a record of one member: of
-/// a relation it is a fact's value, and what a variable of a template stands
-/// for is not known yet.
+/// a relation it is a fact's value, and what a variable or `_` of a rule about
+/// syntax stands for is not known yet.
 fn holds_a_record(head: &Form) -> bool {
     match head {
         Form::Label(name) => crate::phase::relation_name(name),
-        Form::Variable(_) => true,
+        Form::Variable(_) | Form::Blank => true,
         _ => false,
     }
 }
