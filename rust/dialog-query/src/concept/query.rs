@@ -24,6 +24,8 @@ use std::fmt;
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::dynamic::DynamicAttributeQuery;
+use crate::attribute::query::pipelined;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
@@ -48,7 +50,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, future::Either, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -319,7 +321,7 @@ fn narrow_arc_disjunction(
 ///
 /// For each parameter in `exact`, a numeric value already read through a
 /// declared field's own lens must equal what the caller variable's narrowed
-/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:32`
+/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:`
 /// field does not silently floor to `0` when bound into a variable narrowed by
 /// a `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
 fn merge_parameters(
@@ -1689,7 +1691,24 @@ impl ConceptQuery {
                     // as every other such input, so it is answered once.
                     let mut unconditional: Option<Vec<Candidate>> = None;
 
+                    // Each input is answered by itself, one after another. What is
+                    // written of the entities of the next ones is asked for
+                    // meanwhile, as a scan does for its rows. The leaves that hold
+                    // it hold what else is written of those entities, which is what
+                    // a rule about them reads. An input that names no entity has
+                    // nothing to ask for, and is not said to look ahead: the reads
+                    // beside this one would look less far for it.
+                    let of_entity = app.written_of_entity();
+                    let of_entity = move |row: &Match| {
+                        let selector = of_entity.as_ref()?.resolved_selector(row).ok()?;
+                        selector.entity().is_some().then_some(selector)
+                    };
+                    let ahead = of_entity(&first).is_some();
                     let rows = stream::once(async { Ok(first) }).chain(rows);
+                    let rows = match ahead {
+                        true => Either::Left(pipelined(rows, env, of_entity)),
+                        false => Either::Right(rows),
+                    };
                     for await input in rows {
                         let input = input?;
                         let written = written_out(&app.terms, &input);
@@ -2077,6 +2096,24 @@ impl ConceptQuery {
                         }
                     }
                 }
+    }
+
+    /// The scan of what is written under this attribute concept's relation,
+    /// whatever its value: what a read of one entity reads first. `None` for a
+    /// keyed collection, and where the entity is no variable of an input.
+    fn written_of_entity(&self) -> Option<DynamicAttributeQuery> {
+        let (_, field) = self.predicate.attribute_field()?;
+        let The::Relation(relation) = field.the() else {
+            return None;
+        };
+        let entity = self.terms.get("this")?.name()?;
+        Some(DynamicAttributeQuery::new(
+            Term::Constant(Value::Symbol(relation.clone().into())),
+            Term::<Entity>::var(entity),
+            Term::blank(),
+            Term::blank(),
+            Some(field.cardinality()),
+        ))
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
