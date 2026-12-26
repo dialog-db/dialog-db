@@ -19,6 +19,11 @@
 //! layer is of the rest of its rules: it names the trees whose rules ran. When
 //! those go away too, it says at which mark they last ran beside.
 //!
+//! An effect a commit on the branch alone installs has met no layer. That is
+//! kept apart, in the `alone` cell, which only a commit that installs or saves
+//! an effect reads: saved again through a stack, the effect runs over what the
+//! branch alone did not show it.
+//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -279,6 +284,26 @@ pub(crate) struct Outstanding {
     pub(crate) behind: Vec<Lagging>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
+    pub(crate) alone: Alone,
+}
+
+/// What a commit does to the effects known to have met no layer.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Alone {
+    /// Those it installs on the branch alone.
+    pub(crate) installed: BTreeSet<Entity>,
+    /// Those it runs, or installs, through a stack.
+    pub(crate) met: BTreeSet<Entity>,
+}
+
+impl Alone {
+    /// Do what `next` does after this.
+    pub(crate) fn extend(&mut self, next: Self) {
+        self.met.retain(|rule| !next.installed.contains(rule));
+        self.installed.retain(|rule| !next.met.contains(rule));
+        self.installed.extend(next.installed);
+        self.met.extend(next.met);
+    }
 }
 
 impl Outstanding {
@@ -343,6 +368,8 @@ pub(crate) struct OwedCell(Arc<Held>);
 struct Held {
     cell: Cell<Owed>,
     clear: Clear,
+    /// The effects installed on the branch alone and in no stack since.
+    alone: Cell<BTreeSet<Entity>>,
 }
 
 /// The tree of the mark at which nothing is known to be owed, which spares
@@ -369,6 +396,7 @@ impl OwedCell {
     pub(crate) fn of(branch: &BranchReference, clear: Clear) -> Self {
         Self(Arc::new(Held {
             cell: branch.cell("owed"),
+            alone: branch.cell("alone"),
             clear,
         }))
     }
@@ -376,6 +404,54 @@ impl OwedCell {
     /// What the handles of the branch share.
     pub(crate) fn clear(&self) -> Clear {
         self.0.clear.clone()
+    }
+
+    /// The effects installed on the branch alone and in no stack since:
+    /// `None` where the cell is of no form this release reads, which may name
+    /// any. It is left as it is, rather than fail a commit.
+    pub(crate) async fn alone<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<BTreeSet<Entity>>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        match self.0.alone.resolve().perform(env).await {
+            Ok(_) => Ok(Some(self.0.alone.content().unwrap_or_default())),
+            Err(ResolveError::Decode(reason)) => {
+                tracing::warn!(reason, "the effects that met no layer do not decode");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Note what a commit does to those effects, `did`, which has read them.
+    /// Nothing is written where that is nothing.
+    pub(crate) async fn note<Env>(&self, did: Alone, env: &Env) -> Result<(), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve>,
+    {
+        loop {
+            let held = self.0.alone.content().unwrap_or_default();
+            let mut alone = held.clone();
+            alone.retain(|rule| !did.met.contains(rule));
+            alone.extend(did.installed.iter().cloned());
+            if alone == held {
+                return Ok(());
+            }
+            match self.0.alone.publish(alone).perform(env).await {
+                Ok(()) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    match self.0.alone.resolve().perform(env).await {
+                        Ok(_) => {}
+                        Err(ResolveError::Decode(_)) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// What is owed at `mark`. Read after the mark was, as it is written

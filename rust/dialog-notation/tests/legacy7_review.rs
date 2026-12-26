@@ -1,4 +1,4 @@
-//! Review probes of round 7 of the legacy number slice: float32
+//! Review probes of round 7 of the legacy number slice: float
 //! arithmetic answers exactly in any premise order (F1), and what
 //! arithmetic makes is written only into a field of its own number type,
 //! sized types their own (F2/F4).
@@ -21,23 +21,23 @@ const CLAIMS: &str = r#"
 (claim (:a/n8 natural8) :xyz.a/n8)
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/any any) :xyz.a/any)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/n8 natural8) :xyz.r/n8)
 (claim (:r/i integer) :xyz.r/i)
 (claim (:r/f float) :xyz.r/f)
-(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/f2 float) :xyz.r/f2)
 (claim (:a/n16 natural16) :xyz.a/n16)
 (claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:b/f32 float32) :xyz.b/f32)
+(claim (:b/f2 float) :xyz.b/f2)
 (claim (:c/n8 natural8) :xyz.c/n8)
 (claim (:c/n16 natural16) :xyz.c/n16)
 (claim (:c/n natural) :xyz.c/n)
 (claim (:c/i integer) :xyz.c/i)
 (claim (:c/i8 integer8) :xyz.c/i8)
 (claim (:c/f float) :xyz.c/f)
-(claim (:c/f32 float32) :xyz.c/f32)
+(claim (:c/f2 float) :xyz.c/f2)
 (claim (:c/n8-any any) :xyz.c/n8)
 (claim (:c/rec {:v natural8}) :xyz.c/rec)
 (claim (:c/recn {:v natural}) :xyz.c/recn)
@@ -147,9 +147,9 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
     }
 }
 
-/// The `float32` result of `op` of `a` read as `float32` and `c`, and the
-/// `float` result of `op64` of the stored `a`: the first `a` among a few
-/// where the two differ, so reading `a` as `float32` first is told.
+/// The first `a` among a few of which and `c` `op` in single floats, each
+/// operand rounded first, makes another number than `op64` does, so an
+/// answer in singles is told.
 fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option<f64> {
     (1..40_000u32)
         .map(|k| f64::from(k) / 1000.0 + 0.0001)
@@ -160,7 +160,7 @@ fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option
 }
 
 /// An infix operator, its engine name and operand cell, and it on
-/// `float32` and `float`.
+/// single and double floats.
 type Op = (
     &'static str,
     &'static str,
@@ -191,12 +191,12 @@ fn written(kind: &str, head: &str, body: &str) -> String {
     }
 }
 
-/// F1. Each `float32` operation of a `float32` read of a peer's wider
-/// float and a whole number, compared with a `float32` read, answers the
-/// row holding the `float32` result, and `unless` of it the other row:
+/// F1. Each operation of a `float` read and a whole number, compared with
+/// a `float` read, answers the row holding what it makes in doubles, and
+/// `unless` of it the row holding what it makes in singles:
 /// infix and by name, with the reads before the formula and after it.
 #[dialog_common::test]
-async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> {
+async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
     let mut wrong = Vec::new();
     for (_infix, name, cell, op, op64) in OPS {
         for c in [3.0f64, 7.0] {
@@ -206,33 +206,33 @@ async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> 
             let narrow = op(a as f32, c as f32);
             let wide = op64(a, c);
             let mut notebook = notebook(&[
-                ("xyz.a/f32", "x:1", Value::Float(a)),
-                ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
-                ("xyz.a/f32", "x:2", Value::Float(a)),
-                ("xyz.r/f32", "x:2", Value::Float(wide)),
+                ("xyz.a/f2", "x:1", Value::Float(a)),
+                ("xyz.r/f2", "x:1", Value::Float(wide)),
+                ("xyz.a/f2", "x:2", Value::Float(a)),
+                ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
             ])
             .await?;
             let c = c as u64;
             let formula = format!("({{:of ?x {cell} {c}}} {name} ?r)");
             for (read, expected) in [
                 (
-                    format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) {formula})"),
+                    format!("(select (?p :a/f2 ?x) (?p :r/f2 ?r) {formula})"),
                     ["x:1"],
                 ),
                 (
-                    format!("(select (?p :r/f32 ?r) {formula} (?p :a/f32 ?x))"),
+                    format!("(select (?p :r/f2 ?r) {formula} (?p :a/f2 ?x))"),
                     ["x:1"],
                 ),
                 (
-                    format!("(select (?p :a/f32 ?x) {formula} (?p :r/f32 ?r))"),
+                    format!("(select (?p :a/f2 ?x) {formula} (?p :r/f2 ?r))"),
                     ["x:1"],
                 ),
                 (
-                    format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) (unless {formula}))"),
+                    format!("(select (?p :a/f2 ?x) (?p :r/f2 ?r) (unless {formula}))"),
                     ["x:2"],
                 ),
                 (
-                    format!("(select (?p :r/f32 ?r) (unless {formula}) (?p :a/f32 ?x))"),
+                    format!("(select (?p :r/f2 ?r) (unless {formula}) (?p :a/f2 ?x))"),
                     ["x:2"],
                 ),
             ] {
@@ -249,11 +249,11 @@ async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> 
     Ok(())
 }
 
-/// F1. Two `float32` reads of a peer's wider floats combined, `?x op ?y`
-/// compared with a `float32` read, answer the `float32` result, in either
+/// F1. Two `float` reads combined, `?x op ?y` compared with a `float`
+/// read, answer what it makes in doubles and not in singles, in either
 /// order of the premises, and `unless` of it is its complement.
 #[dialog_common::test]
-async fn it_combines_two_float32_reads_exactly() -> Result<()> {
+async fn it_combines_two_float_reads_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     let (a, b) = (0.1f64, 0.7f64);
     for (_infix, name, cell, op, op64) in OPS {
@@ -263,26 +263,26 @@ async fn it_combines_two_float32_reads_exactly() -> Result<()> {
             continue;
         }
         let mut notebook = notebook(&[
-            ("xyz.a/f32", "x:1", Value::Float(a)),
-            ("xyz.b/f32", "x:1", Value::Float(b)),
-            ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
-            ("xyz.a/f32", "x:2", Value::Float(a)),
-            ("xyz.b/f32", "x:2", Value::Float(b)),
-            ("xyz.r/f32", "x:2", Value::Float(wide)),
+            ("xyz.a/f2", "x:1", Value::Float(a)),
+            ("xyz.b/f2", "x:1", Value::Float(b)),
+            ("xyz.r/f2", "x:1", Value::Float(wide)),
+            ("xyz.a/f2", "x:2", Value::Float(a)),
+            ("xyz.b/f2", "x:2", Value::Float(b)),
+            ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
         ])
         .await?;
         let formula = format!("({{:of ?x {cell} ?y}} {name} ?r)");
         for (read, expected) in [
             (
-                format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) {formula})"),
+                format!("(select (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) {formula})"),
                 ["x:1"],
             ),
             (
-                format!("(select (?p :r/f32 ?r) {formula} (?p :b/f32 ?y) (?p :a/f32 ?x))"),
+                format!("(select (?p :r/f2 ?r) {formula} (?p :b/f2 ?y) (?p :a/f2 ?x))"),
                 ["x:1"],
             ),
             (
-                format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) (unless {formula}))"),
+                format!("(select (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) (unless {formula}))"),
                 ["x:2"],
             ),
         ] {
@@ -302,12 +302,12 @@ async fn it_combines_two_float32_reads_exactly() -> Result<()> {
     Ok(())
 }
 
-/// F1. A chain of `float32` arithmetic, a product then a sum, compared
-/// with a `float32` read, answers the `float32` result of each step in
+/// F1. A chain of `float` arithmetic, a product then a sum, compared
+/// with a `float` read, answers what each step makes in doubles in
 /// turn: nested infix, by name through an intermediate, and by name
 /// written backwards; `unless` of the last step is its complement.
 #[dialog_common::test]
-async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
+async fn it_chains_float_arithmetic_exactly() -> Result<()> {
     let found = (1..40_000u32)
         .map(|k| f64::from(k) / 1000.0 + 0.0001)
         .find(|a| {
@@ -320,32 +320,32 @@ async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
     let narrow = (a as f32) * 3.0f32 + 1.0f32;
     let wide = a * 3.0 + 1.0;
     let mut notebook = notebook(&[
-        ("xyz.a/f32", "x:1", Value::Float(a)),
-        ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
-        ("xyz.a/f32", "x:2", Value::Float(a)),
-        ("xyz.r/f32", "x:2", Value::Float(wide)),
+        ("xyz.a/f2", "x:1", Value::Float(a)),
+        ("xyz.r/f2", "x:1", Value::Float(wide)),
+        ("xyz.a/f2", "x:2", Value::Float(a)),
+        ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
     ])
     .await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r))",
+            "(select (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r))",
             ["x:1"],
         ),
         (
-            "(select (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r) (?p :a/f32 ?x))",
+            "(select (?p :r/f2 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?t) ({:of ?t :with 1} math/sum ?r))",
+            "(select (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math/product ?t) ({:of ?t :with 1} math/sum ?r))",
             ["x:1"],
         ),
         (
-            "(select (?p :r/f32 ?r) ({:of ?t :with 1} math/sum ?r) ({:of ?x :times 3} math/product ?t) (?p :a/f32 ?x))",
+            "(select (?p :r/f2 ?r) ({:of ?t :with 1} math/sum ?r) ({:of ?x :times 3} math/product ?t) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?t) (unless ({:of ?t :with 1} math/sum ?r)))",
+            "(select (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math/product ?t) (unless ({:of ?t :with 1} math/sum ?r)))",
             ["x:2"],
         ),
     ] {
@@ -392,11 +392,11 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
         ),
         (
             "(?p :c/f ?r)",
-            "(?p :a/f32 ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :a/n ?x) ({:of ?x :times 2} math/product ?r)",
         ),
         (
-            "(?p :c/f32 ?r)",
-            "(?p :a/f ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :c/f2 ?r)",
+            "(?p :a/i8 ?x) ({:of ?x :times 2} math/product ?r)",
         ),
         ("(?p :c/i8 ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
         (
@@ -443,7 +443,7 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
 
 /// F2/F4 (nothing correct refused). What arithmetic of one type makes,
 /// written into a field of that type, is accepted in every place: sized
-/// types, a quotient into a float or a `float32`, a difference of
+/// types, a quotient into a float, a difference of
 /// naturals into an integer, a floor into an integer, anything into
 /// `any`, numbers written out alone.
 #[dialog_common::test]
@@ -463,15 +463,15 @@ fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
             "(?p :a/i8 ?x) ({:of ?x :subtract 1} math/difference ?r)",
         ),
         (
-            "(?p :c/f32 ?r)",
-            "(?p :a/f32 ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :c/f2 ?r)",
+            "(?p :a/f2 ?x) ({:of ?x :times 2} math/product ?r)",
         ),
         (
-            "(?p :c/f32 ?r)",
-            "(?p :a/f32 ?x) ({:of ?x :by 2} math/quotient ?r)",
+            "(?p :c/f2 ?r)",
+            "(?p :a/f2 ?x) ({:of ?x :by 2} math/quotient ?r)",
         ),
         (
-            "(?p :c/f32 ?r)",
+            "(?p :c/f2 ?r)",
             "(?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r)",
         ),
         (
@@ -631,22 +631,22 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
 }
 
 /// C4. A sum of `float` reads, equal by `=` to both a `float` read and a
-/// `float32` read, answers as the `float` sum it is (`0.1 + 1` is the
-/// stored `1.1`, which the `float32` read joins), or is refused: the
-/// planner's tie of a variable to a `float32` one must not round a
+/// `float` read, answers as the `float` sum it is (`0.1 + 1` is the
+/// stored `1.1`, which the `float` read joins), or is refused: the
+/// planner's tie of a variable to a `float` one must not round a
 /// `float` result.
 #[dialog_common::test]
-async fn it_keeps_a_float_sum_tied_to_a_float32_read_exact() -> Result<()> {
+async fn it_keeps_a_float_sum_tied_to_a_float_read_exact() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/f", "x:1", Value::Float(0.1)),
         ("xyz.r/f", "x:1", Value::Float(0.1 + 1.0)),
-        ("xyz.r/f32", "x:1", Value::Float(0.1 + 1.0)),
+        ("xyz.r/f2", "x:1", Value::Float(0.1 + 1.0)),
     ])
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
         "(select (?p :a/f ?x) (?p :r/f ?a) ({:of ?x :with 1} math/sum ?a))",
     ] {
         if refused_at_check(&refusals(read)) {

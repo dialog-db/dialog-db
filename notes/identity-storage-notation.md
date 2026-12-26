@@ -510,8 +510,10 @@ Types an attribute can declare, beside the stored types:
 - **`number:`** holds every number, as stored. It types an attribute or a
   slot, never a stored value or an index key.
 - **Fixed-width types**, one for each Rust number: `natural:8` to
-  `natural:128`, `integer:8` to `integer:128`, `float:32`, `float:64`. They
-  are named by kind and width rather than by Rust's names, so they read as
+  `natural:128`, `integer:8` to `integer:128`. A float has one type,
+  `float:` ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)): 0.3.0
+  to 0.5.0 had `float:32` and `float:64`, and both are read as it. They are
+  named by kind and width rather than by Rust's names, so they read as
   narrowings of the kind.
 - **`natural:`, `integer:` and `float:` stay unbounded.** They are not
   aliases of the 128- and 64-bit types, so they can hold bignums later
@@ -519,7 +521,7 @@ Types an attribute can declare, beside the stored types:
 
 A fixed-width type is a view, read as [Views read and write](#views-read-and-write)
 says: it coerces where it only loses precision (a float through `natural:8`
-truncates, a decimal through `float:32` rounds to nearest), and it leaves out
+truncates, a decimal through `float:` rounds to nearest), and it leaves out
 what it cannot hold. A write refuses a value outside the type. A view reads the one band and
 stores in it.
 
@@ -527,8 +529,7 @@ stores in it.
 `natural:32`. `usize` declares `natural:`, since its width differs between
 native and WebAssembly and an identity must not.
 
-**Every target reads a view alike.** The `float:32` view gives one NaN, and
-tests pin the bits of each view's result, run on native and in WebAssembly.
+**Every target reads a view alike.** Tests pin the bits of each view's result, run on native and in WebAssembly.
 
 **Not yet:** the query type lattice keeps `natural:`, `integer:` and `float:`
 disjoint, so `natural:` does not include `natural:8`. A slot declaring a
@@ -778,7 +779,7 @@ than through `f64`, which loses it before dialog sees it.
   of 0.3.0.
 - **Types are identified by name**, and dialog's names are its type entities.
 - **`number:` is declarable**, and fixed-width number types are named by kind
-  and width (`natural:8`, `integer:64`, `float:32`). `natural:`, `integer:` and
+  and width (`natural:8`, `integer:64`). `natural:`, `integer:` and
   `float:` stay unbounded. The derive infers the sized type from the Rust field.
 - **Identity and storage use `dialog-number`:** every number is keyed in one
   band, in the encoding identity hashes, and a tree's manifest names the band
