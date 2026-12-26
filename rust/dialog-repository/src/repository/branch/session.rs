@@ -10654,17 +10654,17 @@ mod transient_pattern_tests {
             .into_instructions()
             .into_iter()
             .collect();
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _)
-            | dialog_corpus::Instruction::Retract(fact) => fact.of == rule.this(),
-        }));
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _) => {
+        assert!(
+            staged
+                .iter()
+                .any(|instruction| instruction.fact().of == rule.this())
+        );
+        assert!(staged.iter().any(|instruction| {
+            instruction.asserted().is_some_and(|fact| {
                 fact.of == rule.this()
                     && fact.the == source_attr()
                     && fact.is == Value::Bytes(rule.encode())
-            }
-            dialog_corpus::Instruction::Retract(_) => false,
+            })
         }));
 
         let rows = layer.select(query).perform(&operator).try_vec().await?;
