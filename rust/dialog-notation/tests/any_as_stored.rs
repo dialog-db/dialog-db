@@ -77,7 +77,7 @@ async fn it_leaves_no_row_in_a_join_and_in_its_unless() -> Result<()> {
         for hidden in ["float", "natural", "integer", "natural8", "any"] {
             let claims = format!(
                 "(claim (:a/v {read}) :xyz.a/v) (claim (:u/v {hidden}) :xyz.u/v) \
-                 (claim (:d/v any) :xyz.d/v) (deduce (?p :d/v ?v) (?p :u/v ?v))"
+                 (claim (:d/v any) :xyz.d/v) (concept (?p :d/v ?v) (?p :u/v ?v))"
             );
             let facts: Vec<_> = numbers
                 .iter()
@@ -184,7 +184,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
             if !body.contains("(unless (?p :c/u") && !body.contains("(unless (?p :a/m") {
                 let (_, said) = notebook
                     .submit(&format!(
-                        "(claim (:r{at}/x any) :xyz.r{at}/x) (deduce (?p :r{at}/x ?x) {body}) \
+                        "(claim (:r{at}/x any) :xyz.r{at}/x) (concept (?p :r{at}/x ?x) {body}) \
                          (claim (:c{at}/x any) :xyz.c{at}/x) \
                          (concept (?p :c{at}/k {{:x ?x}}) {body})"
                     ))

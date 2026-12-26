@@ -101,9 +101,9 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
             document += &format!(
                 "(claim (:o/r{name} boolean) :nb.o/r{name}) (claim (:o/s{name} boolean) :nb.o/s{name})\n\
                  (claim (:o/u{name} boolean) :nb.o/u{name})\n\
-                 (deduce (?p :o/r{name} true) {is} {test})\n\
-                 (deduce (?p :o/s{name} true) {test} {is})\n\
-                 (deduce (?p :o/u{name} true) {is} (unless {test}))\n\
+                 (concept (?p :o/r{name} true) {is} {test})\n\
+                 (concept (?p :o/s{name} true) {test} {is})\n\
+                 (concept (?p :o/u{name} true) {is} (unless {test}))\n\
                  (concept (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
             );
             for (select, expected) in [

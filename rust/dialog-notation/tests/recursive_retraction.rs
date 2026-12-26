@@ -133,8 +133,8 @@ async fn a_retracted_number_leaves_a_standing_recursion() -> Result<()> {
 (claim (:n/z* {kind}) :app.n/z)
 (claim (:n/next* entity) :app.n/next)
 (claim (:h/r* {kind}) :demo.h/r)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
+(concept (?t :h/r* ?x) (?t :n/w* ?x :in _))
+(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
         ))
         .await?;
         let mut kept = replica.keep(READ)?;
@@ -168,23 +168,23 @@ async fn a_standing_recursion_of_numbers_holds_what_is_read_anew() -> Result<()>
             _ => value.to_string(),
         };
         let mut rules = vec![
-            "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))".to_string(),
+            "(concept (?t :h/r* ?x) (?t :n/w* ?x :in _))".to_string(),
             [
-                "(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))",
-                "(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))",
+                "(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))",
+                "(concept (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))",
             ][random.below(2)]
             .to_string(),
         ];
         if random.below(2) == 0 {
             rules.push(format!(
-                "(deduce (?t :h/r* {}) (?t :n/v* {} :in _))",
+                "(concept (?t :h/r* {}) (?t :n/v* {} :in _))",
                 spell(3),
                 spell(1)
             ));
         }
         if random.below(3) == 0 {
             rules.push(format!(
-                "(deduce (?t :h/r* {}) (?t :n/z* _ :in _) (unless (?t :n/v* {} :in _)))",
+                "(concept (?t :h/r* {}) (?t :n/z* _ :in _) (unless (?t :n/v* {} :in _)))",
                 spell(4),
                 spell(1)
             ));

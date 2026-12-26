@@ -550,7 +550,7 @@ const SAYS: &str = "@description \"What it is.\"";
 
 /// A rule, and the claim of what it derives.
 const WRITES_RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
-                    (deduce (?t :k400/loud ?x) (?t :k500/v ?x))";
+                    (concept (?t :k400/loud ?x) (?t :k500/v ?x))";
 
 /// The documents that write claims, each with the round trips it waits for,
 /// and those it waited for before claims were stored (commit `5a2ca088f`,

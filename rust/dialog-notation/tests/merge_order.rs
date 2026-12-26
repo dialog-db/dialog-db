@@ -158,10 +158,10 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                      (claim (:h/i{many} natural) :demo.h/i)
                      (claim (:h/j* natural) :demo.h/j)
                      (claim (:h/r* natural) :demo.h/r)
-                     (deduce (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
-                     (deduce (?a :h/j* ?x) (?a :n/w* ?x))
-                     (deduce (?a :h/r* ?x) {recursion})
-                     (deduce (?a :h/r* ?x) {base})"
+                     (deduce {{:when #{{(?a :n/{weight} ?x) (?a :n/v* (option ?y))}} :assert #{{(?a :h/i{many} ?x)}}}})
+                     (concept (?a :h/j* ?x) (?a :n/w* ?x))
+                     (concept (?a :h/r* ?x) {recursion})
+                     (concept (?a :h/r* ?x) {base})"
                 ));
             }
         }

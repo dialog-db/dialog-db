@@ -55,13 +55,13 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
     let up = "(claim (:k/up entity) :app.k/up)\n(assert (t:2 :k/up t:1))";
     for definition in [
         "(concept (?t :k/n {:left ?n}) (?t :k/n ?n))",
-        "(deduce (?t :k/n {:left ?n}) (?t :k/n ?n))",
-        "(deduce (?t :k/n [?n]) (?t :k/n ?n))",
+        "(deduce {:when #{(?t :k/n ?n)} :assert #{(?t :k/n {:left ?n})}})",
+        "(deduce {:when #{(?t :k/n ?n)} :assert #{(?t :k/n [?n])}})",
         "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/o ?o) (?t :k/n ?n))",
         "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/n ?n) (?t :k/o ?o))",
         "(concept (?t :k/n {:left ?n}) (?t :k/up ?u) (?u :k/n ?n))",
         // Read if it is there.
-        "(deduce (?t :k/n {:left (option ?n)}) (?t :k/up ?u) (?t :k/n (option ?n)))",
+        "(deduce {:when #{(?t :k/up ?u) (?t :k/n (option ?n))} :assert #{(?t :k/n {:left (option ?n)})}})",
     ] {
         refused(&[CLAIM, other, up, definition], "app.k/n").await?;
     }
@@ -83,9 +83,9 @@ async fn it_refuses_one_through_another_concept() -> Result<()> {
 async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
     let claims = "(claim (:k/y any) :app.k/y)\n(claim (:k/z any) :app.k/z)";
     let rules = [
-        "(deduce (?t :k/z {:left ?v}) (?t :k/y {:left {:left ?v}}))",
-        "(deduce (?t :k/y {:left ?v}) (?t :k/z {:left ?v}))",
-        "(deduce (?t :k/z {:left {:left ?v}}) (?t :k/y ?v))",
+        "(concept (?t :k/z {:left ?v}) (?t :k/y {:left {:left ?v}}))",
+        "(concept (?t :k/y {:left ?v}) (?t :k/z {:left ?v}))",
+        "(concept (?t :k/z {:left {:left ?v}}) (?t :k/y ?v))",
     ];
     for order in [
         [0, 1, 2],
@@ -158,9 +158,9 @@ async fn it_saves_what_ran_before() -> Result<()> {
     for text in [
         "(claim (:k/a any) :app.k/a)\n(claim (:k/b any) :app.k/b)\n\
          (claim (:k/s any) :app.k/s)\n(assert (t:1 :k/s 3))\n\
-         (deduce (?t :k/a ?v) (?t :k/s ?v))",
-        "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
-        "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
+         (concept (?t :k/a ?v) (?t :k/s ?v))",
+        "(concept (?t :k/b {:w ?v}) (?t :k/a ?v))",
+        "(concept (?t :k/a ?v) (?t :k/b {:w ?v}))",
     ] {
         book.submit(text).await?;
     }
@@ -171,7 +171,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     let mut book = Notebook::open().await?;
     book.submit(CLAIM).await?;
     book.submit("(claim (:k/i integer) :app.k/i)").await?;
-    book.submit("(deduce (?t :k/n {:left ?n}) (?t :k/n ?n) (?t :k/i ?n))")
+    book.submit("(deduce {:when #{(?t :k/n ?n) (?t :k/i ?n)} :assert #{(?t :k/n {:left ?n})}})")
         .await?;
 
     // The rule that puts a value deeper is on a loop that runs, and the
@@ -180,9 +180,9 @@ async fn it_saves_what_ran_before() -> Result<()> {
     for text in [
         "(claim (:k/s* any) :app.k/s)\n(claim (:k/i integer) :app.k/i)\n\
          (claim (:k/q any) :app.k/q)",
-        "(deduce (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
-        "(deduce (?t :k/i 1) (?t :k/s* _))",
-        "(deduce (?t :k/s* {:z 1}) (?t :k/q ?q) (unless (?t :k/i 1)))",
+        "(deduce {:when #{(?t :k/s* {:a ?x})} :assert #{(?t :k/s* {:b {:c ?x}})}})",
+        "(concept (?t :k/i 1) (?t :k/s* _))",
+        "(deduce {:when #{(?t :k/q ?q) (unless (?t :k/i 1))} :assert #{(?t :k/s* {:z 1})}})",
     ] {
         book.submit(text).await?;
     }
