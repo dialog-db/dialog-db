@@ -442,6 +442,7 @@ fn value_passed(premise: &Syntax, survey: &Survey) -> Option<(Syntax, Syntax)> {
     }
     let (_, relation, value) = phase::fact_parts(premise)?;
     let asked = test(&value).is_some()
+        || blank_test(&value).is_some_and(|kind| kind != "any")
         || (held(&value).is_none()
             && after_quote(&value).is_none()
             && (written_out(&value).is_some()

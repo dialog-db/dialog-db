@@ -956,9 +956,10 @@ fn each(
 /// [`quotes_a_value`].
 const QUOTED_VALUE: &str = "a value written after `'`";
 
-/// Whether a value stands after a quote in `value`, `'[4 5]`. A stored
-/// constant is quoted, so it would be stored as the value alone, which it does
-/// not equal.
+/// Whether a value stands after a quote in `value`, `'[4 5]`, or a form does
+/// in a part of it that names no variable, `['(a 4) 5]`. A stored constant is
+/// quoted as a whole, so the one would be stored as `[4 5]` and the other as
+/// `'[(a 4) 5]`, which they do not equal.
 fn quotes_a_value(value: &Value) -> bool {
     let Value::Composite(held) = value else {
         return false;
@@ -970,9 +971,43 @@ fn quotes_a_value(value: &Value) -> bool {
             _ => {}
         }
     }
+    parts(held).iter().any(quotes_a_value)
+        || (!held.is_list() && holds_quote(value) && !names_a_variable(value))
+}
+
+/// What `held` holds: of a map its keys as well.
+fn parts(held: &Composite) -> Vec<Value> {
     match held.is_map() {
-        true => held.entries().any(|(_, value)| quotes_a_value(&value)),
-        false => held.items().any(|part| quotes_a_value(&part)),
+        true => (held.entries())
+            .flat_map(|(key, value)| [key, value])
+            .collect(),
+        false => held.items().collect(),
+    }
+}
+
+/// What a quote or a backtick holds, with which it is.
+fn after_mark(value: &Value) -> Option<(&'static str, Value)> {
+    match items(value)?.as_slice() {
+        [opens, held] if word(opens) == Some(QUOTE) => Some((QUOTE, held.clone())),
+        [opens, held] if word(opens) == Some(QUASIQUOTE) => Some((QUASIQUOTE, held.clone())),
+        _ => None,
+    }
+}
+
+/// Whether a form stands after a quote or a backtick in `value`.
+fn holds_quote(value: &Value) -> bool {
+    after_mark(value).is_some()
+        || matches!(value, Value::Composite(held) if parts(held).iter().any(holds_quote))
+}
+
+/// Whether `value` holds a variable or a blank, and not as data after a
+/// quote.
+fn names_a_variable(value: &Value) -> bool {
+    match (after_mark(value), value) {
+        (Some((QUOTE, _)), _) => false,
+        (Some((_, held)), _) => holds_variable(&held),
+        (None, Value::Composite(held)) => parts(held).iter().any(names_a_variable),
+        (None, value) => holds_variable(value),
     }
 }
 

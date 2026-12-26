@@ -1116,7 +1116,15 @@ async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()>
         assert_eq!(there.forms[0].is_ok(), matches, "{held}, {read}, stored");
     }
     // Quoted, it is a form and no value, which has no stored form there.
-    for quoted in ["'[4 5]", "'4", "[?x '[4 5]]", "{:a '4}"] {
+    for quoted in [
+        "'[4 5]",
+        "'4",
+        "[?x '[4 5]]",
+        "{:a '4}",
+        "['(a 4) 5]",
+        "{:a '(a 4) :b 5}",
+        "[?x ['(a 4)]]",
+    ] {
         assert!(
             matches!(
                 stored(&concludes(quoted)?, &claims),
@@ -1125,6 +1133,7 @@ async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()>
             "{quoted}"
         );
     }
+    stored(&concludes("[?x '(a 4)]")?, &claims)?;
     Ok(())
 }
 

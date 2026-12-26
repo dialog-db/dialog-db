@@ -3612,6 +3612,7 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
         "(?f :my/part* [?one ... _])",
         "(?f :my/part* #{1 ... _})",
         "(?f :my/part* (integer ?n))",
+        "(?f :my/part* (integer _))",
         "(?f :my/part* ?n) (?n = 1)",
         "(unless (?f :my/part* 1))",
     ] {
