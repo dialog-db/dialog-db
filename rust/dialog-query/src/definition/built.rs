@@ -12,6 +12,11 @@
 //!   in a list is data. Of a write too: the engine builds what a write holds
 //!   by a premise of the body.
 //!
+//! A number says the type of the relation it is read from or written to, as a
+//! variable there does, and a constant that type does not have is refused. A
+//! premise that says the type of a constant is left out
+//! where the constant is of it, as it says nothing.
+//!
 //! What a rule says that the grammar does not have is refused, by a
 //! [`BuildError`] that names the premise or the write.
 
@@ -27,6 +32,7 @@ use crate::attribute::{self, Keyed, The as Read};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
+use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
@@ -199,6 +205,9 @@ impl Body {
                         if !read.contains(&premise) {
                             read.push(premise);
                         }
+                    }
+                    if read.is_empty() {
+                        return Err(refused(Unsayable::Always));
                     }
                     if read.len() > 1 {
                         return Err(refused(Unsayable::Together(relations(&read))));
@@ -431,7 +440,9 @@ impl Body {
                     output: given(output),
                 })])
             }
-            Proposition::Constraint(constraint) => constrained(constraint).map(|held| vec![held]),
+            Proposition::Constraint(constraint) => {
+                Ok(constrained(constraint)?.into_iter().collect())
+            }
         }
     }
 
@@ -874,7 +885,9 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
 
 /// Say `declared`, the type of the relation, of a term. A read sees the value
 /// through it, so it stands there in place of the type the term carries, which
-/// is given back where it says something else.
+/// is given back where it says something else. A number takes it as a variable
+/// does. A constant the type does not have is refused: a read of the relation
+/// finds none, and with the type left unsaid the form would find it.
 fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>> {
     let term = match shape {
         Shape::Term(term) => term,
@@ -884,13 +897,30 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
     let Some(declared) = declared else {
         return Ok(None);
     };
+    if let Term::Constant(value) = term {
+        let kind = type_word(declared)?;
+        let numbers = word::is_number(value) && declared.is_number();
+        let held = match numbers {
+            true => kind.held(value).is_some(),
+            // A text that names an entity is one where an entity is read.
+            false => inhabits(&declared.into(), &value.clone().conform(declared)),
+        };
+        if !held {
+            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
+        }
+        if numbers {
+            *term = Term::Number {
+                kind,
+                value: value.clone(),
+            };
+        }
+        return Ok(None);
+    }
     let other = term.clone();
     let (Term::Variable { kind, .. } | Term::Blank { kind }) = term else {
         return Ok(None);
     };
-    let word = TypeWord::new(declared);
-    let word = word.ok_or_else(|| Unsayable::Type(declared.to_string()))?;
-    let carried = kind.replace(Kind::Type(word));
+    let carried = kind.replace(Kind::Type(type_word(declared)?));
     Ok(match &carried {
         None => None,
         // `natural32` is a natural, as `natural` says.
@@ -902,6 +932,10 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         }
         Some(Kind::Type(_)) => Some(other),
     })
+}
+
+fn type_word(kind: ValueType) -> Said<TypeWord> {
+    TypeWord::new(kind).ok_or_else(|| Unsayable::Type(kind.to_string()))
 }
 
 /// Whether what is read as `declared` is of the type `carried`.
@@ -1035,9 +1069,29 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
     })])
 }
 
-fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
+/// The premise that says a type of a term, or none where it is a constant of
+/// that type.
+fn type_said(said_of: &TypeOf) -> Said<Option<Premise>> {
+    if let EngineTerm::Constant(value) = &said_of.of {
+        return match inhabits(&said_of.is, value) {
+            true => Ok(None),
+            false => Err(Unsayable::NotOfType(shown(value), said_of.is.to_string())),
+        };
+    }
+    let (Some(kind), false) = said(Some(&said_of.is))? else {
+        return Err(Unsayable::Type(said_of.is.to_string()));
+    };
+    let mut typed = bare(&said_of.of)?;
+    if let Term::Variable { kind: held, .. } | Term::Blank { kind: held } = &mut typed {
+        *held = Some(kind);
+    }
+    Ok(Some(Premise::Typed(typed)))
+}
+
+/// The premise `constraint` is, or none where it says nothing ([`type_said`]).
+fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
     let compared = |left: Shape, is: Comparison, right: Shape| {
-        Ok(Premise::Constraint(Constraint { left, is, right }))
+        Ok(Some(Premise::Constraint(Constraint { left, is, right })))
     };
     match constraint {
         EngineConstraint::Equality(held) => {
@@ -1064,30 +1118,18 @@ fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
             Comparison::StartsWith,
             value(&held.prefix)?,
         ),
-        EngineConstraint::TypeOf(held) => {
-            let (Some(kind), false) = said(Some(&held.is))? else {
-                return Err(Unsayable::Type(held.is.to_string()));
-            };
-            Ok(Premise::Typed(match bare(&held.of)? {
-                Term::Variable { name, .. } => Term::Variable {
-                    name,
-                    kind: Some(kind),
-                },
-                Term::Blank { .. } => Term::Blank { kind: Some(kind) },
-                Term::Constant(_) | Term::Number { .. } => return Err(Unsayable::TypedConstant),
-            }))
-        }
         EngineConstraint::Coalesce(held) => {
             let cell =
                 |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));
-            Ok(Premise::Formula(Formula {
+            Ok(Some(Premise::Formula(Formula {
                 input: record(vec![
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
                 name: COALESCE.to_string(),
                 output: Shape::Term(bare(&held.is)?),
-            }))
+            })))
         }
+        EngineConstraint::TypeOf(held) => type_said(held),
     }
 }

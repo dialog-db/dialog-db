@@ -4,10 +4,9 @@
 //! Each case holds a rule built with the Rust interface and its primitive
 //! form as text. The rule's definition is compared with that of the rule the
 //! notation compiles the text to, and with the text itself, read as a value.
-//! Variables are matched by where they stand, since two authors name them
-//! their own way and nothing numbers them yet (#1614).
+//! They are compared by their canonical values, since two authors name the
+//! variables their own way.
 
-use std::collections::BTreeMap;
 use std::slice::from_ref;
 
 use dialog_corpus::Composite;
@@ -89,82 +88,6 @@ fn is_set(entries: &[(Syntax, Syntax)]) -> bool {
             .all(|(key, _)| matches!(key, Syntax::Reference(name) if name.is_empty()))
 }
 
-/// The name of the variable `value` is.
-fn variable(value: &Value) -> Option<&str> {
-    match value {
-        Value::Symbol(name) => name.as_str().strip_prefix("/?"),
-        _ => None,
-    }
-}
-
-fn variables(value: &Value, names: &mut Vec<String>) {
-    if let Some(name) = variable(value) {
-        if !names.iter().any(|held| held == name) {
-            names.push(name.to_string());
-        }
-    } else if let Value::Composite(composite) = value {
-        match composite.is_map() {
-            true => composite
-                .entries()
-                .for_each(|(_, held)| variables(&held, names)),
-            false => composite.items().for_each(|held| variables(&held, names)),
-        }
-    }
-}
-
-fn renamed(value: &Value, names: &BTreeMap<&str, &str>) -> Value {
-    if let Some(name) = variable(value) {
-        return symbol(&format!("?{}", names[name]));
-    }
-    let Value::Composite(composite) = value else {
-        return value.clone();
-    };
-    let items = || composite.items().map(|held| renamed(&held, names));
-    use dialog_corpus::CompositeKind;
-    match composite.kind() {
-        CompositeKind::Map => Composite::map(
-            composite
-                .entries()
-                .map(|(key, held)| (key, renamed(&held, names))),
-        ),
-        CompositeKind::Set => Composite::set(items()),
-        CompositeKind::Tuple => Composite::tuple(items()),
-        CompositeKind::List => Composite::list(items()),
-    }
-    .expect("a composite")
-    .into()
-}
-
-/// Whether some renaming of its variables makes `left` `right`.
-fn same(left: &Value, right: &Value) -> bool {
-    fn paired<'a>(
-        left: &'a [String],
-        right: &'a [String],
-        names: &mut BTreeMap<&'a str, &'a str>,
-        found: &dyn Fn(&BTreeMap<&str, &str>) -> bool,
-    ) -> bool {
-        let Some((first, others)) = left.split_first() else {
-            return found(names);
-        };
-        right.iter().any(|name| {
-            if names.values().any(|held| *held == name) {
-                return false;
-            }
-            names.insert(first, name);
-            let matched = paired(others, right, names, found);
-            names.remove(first.as_str());
-            matched
-        })
-    }
-    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
-    variables(left, &mut ours);
-    variables(right, &mut theirs);
-    ours.len() == theirs.len()
-        && paired(&ours, &theirs, &mut BTreeMap::new(), &|names| {
-            renamed(left, names) == *right
-        })
-}
-
 /// The definition of the one rule `text` is.
 fn written(text: &str) -> Definition {
     let analyzer = Analyzer::new().expect("an analyzer");
@@ -196,10 +119,10 @@ fn form(text: &str) -> Definition {
 
 #[track_caller]
 fn agree(built: Result<Definition, BuildError>, others: &[Definition]) {
-    let built = built.expect("a definition").write().expect("a value");
+    let canonical = |definition: &Definition| definition.canonical().expect("a canonical value");
+    let built = canonical(&built.expect("a definition"));
     for other in others {
-        let other = other.write().expect("a value");
-        assert!(same(&built, &other), "built  {built:?}\nwants  {other:?}");
+        assert_eq!(built, canonical(other));
     }
 }
 
@@ -1248,12 +1171,142 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
     );
 }
 
-/// A constant has the type it has.
+/// `demo.probe/amount` of `?this`, declared of `kind`, is `amount`.
+fn amount(kind: Type, amount: Value) -> Premise {
+    let field = attribute(the!("demo.probe/amount"), Cardinality::One, Some(kind));
+    scored(
+        ConceptFieldDescriptor::required(field),
+        Term::Constant(amount),
+    )
+}
+
+/// A number is seen through the type of the relation it is read from, and
+/// says so. No other constant does, and a relation of no type gives none.
 #[dialog_common::test]
-fn it_refuses_a_type_said_of_a_constant() {
-    let said = Constraint::from(TypeOf::new(
-        Term::Constant(Value::UnsignedInt(4)),
-        Kind::from(Type::UnsignedInt),
+fn it_builds_a_number_with_the_type_of_its_relation() {
+    let four = || Value::UnsignedInt(4);
+    for (kind, number, text) in [
+        (Type::UnsignedInt, four(), "(natural 4)"),
+        (Type::SignedInt, four(), "(integer 4)"),
+        (Type::SignedInt, Value::SignedInt(-4), "(integer -4)"),
+        (Type::U8, four(), "(natural8 4)"),
+        (Type::Float, Value::Float(4.5), "(float 4.5)"),
+        (Type::String, Value::from("four".to_string()), "\"four\""),
+    ] {
+        beside_form(
+            vec![amount(kind, number)],
+            &format!("(_ claim/one {{:the :demo.probe/amount :of ?e :is {text}}})"),
+        );
+    }
+    beside(
+        read(
+            the!("demo.probe/any"),
+            "this",
+            Term::Constant(four()),
+            Cardinality::One,
+        ),
+        "(_ claim/one {:the :demo.probe/any :of ?e :is 4})",
+    );
+}
+
+/// A number written is of the type of its relation, as a variable written is.
+#[dialog_common::test]
+fn it_builds_a_written_number_with_the_type_of_its_relation() {
+    let write = |kind| {
+        let amount = attribute(the!("demo.probe/amount"), Cardinality::One, kind);
+        let write = Write::new(amount, var("this"), Term::Constant(Value::UnsignedInt(4)));
+        let rule = DeductiveRule::deduce(vec![write], vec![named()]).expect("a rule");
+        Definition::try_from(&rule)
+    };
+    let form = |is: &str| {
+        form(&format!(
+            "(deduce {{:when #{{{NAMED}}}
+                      :assert #{{(_ claim/one {{:the :demo.probe/amount :of ?e :is {is}}})}}}})"
+        ))
+    };
+    agree(write(Some(Type::SignedInt)), &[form("(integer 4)")]);
+    agree(write(None), &[form("4")]);
+}
+
+/// The canonical value of a number built in is that of a variable of the
+/// type tied to the number.
+#[dialog_common::test]
+fn it_names_a_number_as_the_variable_tied_to_it() {
+    let field = || {
+        let amount = attribute(
+            the!("demo.probe/amount"),
+            Cardinality::One,
+            Some(Type::SignedInt),
+        );
+        ConceptFieldDescriptor::required(amount)
+    };
+    let four = || Term::Constant(Value::UnsignedInt(4));
+    let canonical = |when: Vec<Premise>| {
+        let definition = deduced(out(), [vec![named()], when].concat()).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    assert_eq!(
+        canonical(vec![scored(field(), four())]),
+        canonical(vec![
+            scored(field(), var("amount")),
+            Pattern::from(var("amount")).is(four()),
+        ])
+    );
+}
+
+/// A constant its relation's type does not have is refused in a read, under
+/// `unless` and in a write, by an error that names both.
+#[dialog_common::test]
+fn it_refuses_a_constant_its_relation_does_not_have() {
+    let four = || Value::from("four".to_string());
+    for (kind, constant, shown, word) in [
+        (Type::UnsignedInt, Value::SignedInt(-4), "-4", "natural"),
+        (Type::SignedInt, Value::Float(4.5), "4.5", "integer"),
+        (Type::U8, Value::UnsignedInt(300), "300", "natural8"),
+        (Type::UnsignedInt, four(), "\"four\"", "natural"),
+        (Type::String, Value::UnsignedInt(4), "4", "text"),
+        (Type::Entity, four(), "\"four\"", "entity"),
+    ] {
+        let wants = Unsayable::NotOfType(shown.into(), word.into());
+        assert_eq!(
+            wants.to_string(),
+            format!("{shown} is not of the type {word}")
+        );
+        let read = amount(kind, constant.clone());
+        let Premise::Assert(held) = read.clone() else {
+            panic!("a premise that must hold");
+        };
+        assert_eq!(refused(held.not()), wants);
+        assert_eq!(refused(read), wants);
+        let field = attribute(the!("demo.probe/amount"), Cardinality::One, Some(kind));
+        let write = Write::new(field, var("this"), Term::Constant(constant));
+        let rule = DeductiveRule::deduce(vec![write], vec![named()]).expect("a rule");
+        match Definition::try_from(&rule) {
+            Err(BuildError::Write { why, .. }) => assert_eq!(why, wants),
+            other => panic!("a refusal: {other:?}"),
+        }
+    }
+}
+
+/// A type said of a constant says nothing where the constant is of it, and is
+/// refused where it is not. Under `unless` it is refused either way.
+#[dialog_common::test]
+fn it_builds_a_type_said_of_a_constant() {
+    let said = |kind: Type| {
+        Constraint::from(TypeOf::new(
+            Term::Constant(Value::UnsignedInt(4)),
+            Kind::from(kind),
+        ))
+    };
+    for kind in [Type::UnsignedInt, Type::SignedInt, Type::Float] {
+        beside_form(vec![said(kind).into()], "");
+    }
+    assert!(matches!(
+        refused(said(Type::String)),
+        Unsayable::NotOfType(constant, _) if constant == "4"
     ));
-    assert_eq!(refused(said), Unsayable::TypedConstant);
+    let Premise::Assert(four) = Premise::from(said(Type::UnsignedInt)) else {
+        panic!("a premise that must hold");
+    };
+    assert_eq!(refused(four.not()), Unsayable::Always);
 }

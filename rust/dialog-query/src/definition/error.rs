@@ -333,9 +333,12 @@ pub enum Unsayable {
     /// A blank of another type than its field is declared as.
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
-    /// A type said of a constant.
-    #[error("it says the type of a constant")]
-    TypedConstant,
+    /// A constant, and a type said of it or of its relation that it is not of.
+    #[error("{0} is not of the type {1}")]
+    NotOfType(String, String),
+    /// An `unless` of what holds in every match.
+    #[error("it always holds, so an `unless` of it never does")]
+    Always,
     /// The greatest or the least by an order the attribute lists.
     #[error("it takes one value by the order its attribute lists them in")]
     ListedOrder,
