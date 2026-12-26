@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
-For [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
+[#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
 
 An author writes a formula by a name with no slash, and a stored definition
 holds the full one:
