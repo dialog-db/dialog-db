@@ -56,7 +56,7 @@ async fn comes_to_by(ways: &[Eval], rules: &str, cases: &[(&str, Option<&str>)])
         for ((given, expected), expanded) in cases.iter().zip(expanded) {
             let came = match expanded {
                 Ok(expanded) => expanded.forms,
-                Err(Error::Unknown(_)) => Vec::new(),
+                Err(Error::Unknown(_) | Error::Lacking(..)) => Vec::new(),
                 Err(error) => bail!("{rules} by {eval:?}, {given}: {error}"),
             };
             let entities = |forms: &[Syntax]| -> Result<Vec<Entity>> {
@@ -133,7 +133,7 @@ fn a_part_without_dots_that_holds_a_variable_is_refused() -> Result<()> {
         );
         let said = why.to_string();
         assert!(said.contains("Write `... "), "{said}");
-        assert!(said.contains("collection/member"), "{said}");
+        assert!(said.contains("collection-member"), "{said}");
     }
     Ok(())
 }
@@ -199,7 +199,7 @@ async fn a_rest_of_a_set_spreads_in_the_sets_own_order() -> Result<()> {
     .await
 }
 
-/// A row for each member is asked for by `collection/member` over the
+/// A row for each member is asked for by `collection-member` over the
 /// rest, and the member is taken apart by an equality.
 #[dialog_common::test]
 async fn a_row_for_each_member_is_asked_for() -> Result<()> {
@@ -207,7 +207,7 @@ async fn a_row_for_each_member_is_asked_for() -> Result<()> {
         "(claim (:t/asserted* any) :app.t/asserted)
          (deduce (?f :t/asserted* ?a)
            (?f :syntax/form `(app/in #{... ?effects}))
-           (?effects collection/member ?effect)
+           (?effects collection-member ?effect)
            (?effect = `(assert ?a)))
          (deduce (?f :syntax/expansion* `(app/out #{... ?all}))
            (?f :syntax/form `(app/in ?any))
@@ -257,7 +257,7 @@ async fn what_a_part_of_a_list_took_keeps_its_order() -> Result<()> {
 fn a_collected_variable_is_used_only_under_dots() -> Result<()> {
     // By a premise.
     for premise in [
-        "(?a collection/member ?m)",
+        "(?a collection-member ?m)",
         "(?a = [?first ... _])",
         "(unless (?a = 1))",
     ] {
@@ -606,14 +606,15 @@ fn a_key_that_may_be_nothing_is_marked_so() -> Result<()> {
     Ok(())
 }
 
-/// The mark stands only as the value of a key in what is asserted: a part
-/// of a form, a member of a list, what a premise reads and what is taken
+/// The mark stands only as the value of a key, in what is asserted or in
+/// the named parts of an author's form: a part of a form with no key, a member of a list, what a premise reads and what is taken
 /// back have no key that can be left out.
 #[dialog_common::test]
 fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
     for template in [
         "(app/greet ?p (option ?nick))",
-        "(app/greet {:who ?p :nick (option ?nick)})",
+        "(app/greet {:who (?p :app/nick (option ?nick))})",
+        "(select {:who ?p :nick (option ?nick)})",
         "(assert (?p :app/name ?name :app/nicks [(option ?nick)]))",
         "(assert (?p :app/name ?name) (option ?nick))",
         "(retract (?p :app/name ?name :app/nick (option ?nick)))",
@@ -629,6 +630,72 @@ fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
             "{template}: {why:?}"
         );
     }
+    Ok(())
+}
+
+/// A macro hands what it may not have been given on to another by the same
+/// mark: the key is left out where there is nothing. Where the other needs
+/// the key, no rule of it fits, and the use is refused.
+#[dialog_common::test]
+async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
+    comes_to(
+        &rule("{:a ?x :b (option ?y)}", "(app/log ?x {:note (option ?y)})"),
+        &[
+            ("{:a 1 :b 2}", Some("(app/log 1 {:note 2})")),
+            ("{:a 1}", Some("(app/log 1 {})")),
+        ],
+    )
+    .await?;
+    comes_to(
+        &rule(
+            "{:a ?x :b (option ?y)}",
+            "(app/log {:of ?x :note (option ?y)})",
+        ),
+        &[
+            ("{:a 1 :b 2}", Some("(app/log {:of 1 :note 2})")),
+            ("{:a 1}", Some("(app/log {:of 1})")),
+        ],
+    )
+    .await?;
+    let claims = "(claim (:app/name text) :demo.app/name)\n\
+                  (claim (:app/note (option text)) :demo.app/note)\n";
+    let hand = "(deduce (?f :syntax/expansion* `(app/log ?p {:name ?n :note (option ?note)}))\n  \
+                  (?f :syntax/form `(app/person ?p {:name ?n :note (option ?note)})))\n";
+    let takes = |note: &str, writes: &str| {
+        format!(
+            "(deduce (?f :syntax/expansion* `(assert (?p :app/name ?n :app/note {writes})))\n  \
+               (?f :syntax/form `(app/log ?p {{:name ?n :note {note}}})))\n"
+        )
+    };
+    let with = "(app/person person:ada {:name \"Ada\" :note \"first\"})";
+    let without = "(app/person person:bob {:name \"Bob\"})";
+    let optional = takes("(option ?note)", "(option ?note)");
+    let (refused, analyzed) =
+        checked(&format!("{claims}{hand}{optional}{with}\n{without}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let said = analyzed.join("\n");
+    assert_eq!(said.matches(":the :demo.app/note").count(), 1, "{said}");
+    assert!(said.contains(":of person:ada :is \"first\""), "{said}");
+    assert!(said.contains(":of person:bob :is \"Bob\""), "{said}");
+    let needed = takes("?note", "?note");
+    let (refused, _) = checked(&format!("{claims}{hand}{needed}{with}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let (refused, _) = checked(&format!("{claims}{hand}{needed}{without}")).await?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Lacking(form, keys)] if form.contains("app/log") && keys == "`:note`"
+        ),
+        "{refused:?}"
+    );
+    // Through a third, which hands it on again.
+    let again = "(deduce (?f :syntax/expansion* `(app/person ?p {:name ?n :note (option ?note)}))\n  \
+                   (?f :syntax/form `(app/member ?p {:name ?n :note (option ?note)})))\n";
+    let uses = format!("{with}\n{without}").replace("app/person", "app/member");
+    let (refused, analyzed) = checked(&format!("{claims}{again}{hand}{optional}{uses}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let said = analyzed.join("\n");
+    assert_eq!(said.matches(":the :demo.app/note").count(), 1, "{said}");
     Ok(())
 }
 
@@ -782,27 +849,37 @@ async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
         format!(
             "(claim (:app/name text) :demo.app/name)\n\
              (claim (:app/nick (option text)) :demo.app/nick)\n\
+             (claim (:app/card {{:name text :nick (option text)}}) :demo.app/card)\n\
              (claim (:app/shown text) :demo.app/shown)\n\
              (deduce (?f :syntax/expansion* `(deduce (?p :app/shown ?n) {premises}))\n  \
              (?f :syntax/form `(app/show ?p ?n)))\n\
              (app/show ?who ?nick)"
         )
     };
-    let (refused, analyzed) = checked(&text("(?p :app/name _) (?p :app/nick ?n)")).await?;
-    assert!(
-        matches!(refused.as_slice(), [Error::ReadUnmarked(_)]),
-        "{refused:?}"
-    );
-    assert!(analyzed.is_empty(), "{analyzed:?}");
+    for plain in [
+        "(?p :app/name _) (?p :app/nick ?n)",
+        "(?p :app/card {:nick ?n})",
+    ] {
+        let (refused, analyzed) = checked(&text(plain)).await?;
+        assert!(
+            matches!(refused.as_slice(), [Error::ReadUnmarked(_)]),
+            "{plain}: {refused:?}"
+        );
+        assert!(analyzed.is_empty(), "{plain}: {analyzed:?}");
+    }
     let (refused, _) = checked(&text("(?p :app/nick (option ?n)) (text ?n)")).await?;
     assert!(
         matches!(refused.as_slice(), [Error::OnlyOptional(..)]),
         "{refused:?}"
     );
-    let marked = "(?p :app/name _) (?p :app/nick (option ?n)) (text ?n)";
-    let (refused, analyzed) = checked(&text(marked)).await?;
-    assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(analyzed.len(), 1, "{analyzed:?}");
+    for marked in [
+        "(?p :app/name _) (?p :app/nick (option ?n)) (text ?n)",
+        "(?p :app/card {:nick (option ?n)}) (text ?n)",
+    ] {
+        let (refused, analyzed) = checked(&text(marked)).await?;
+        assert!(refused.is_empty(), "{marked}: {refused:?}");
+        assert_eq!(analyzed.len(), 1, "{marked}: {analyzed:?}");
+    }
     Ok(())
 }
 
@@ -933,7 +1010,7 @@ async fn a_member_read_by_a_premise_is_taken_apart_with_dots() -> Result<()> {
         let rules = format!(
             "(deduce (?f :syntax/expansion* `(app/out {template}))\n  \
              (?f :syntax/form `(app/in #{{... ?s}}))\n  \
-             (?s collection/member ?m)\n  (?m = `{pattern}))"
+             (?s collection-member ?m)\n  (?m = `{pattern}))"
         );
         comes_to(&rules, &[(given, Some(expected)), ("#{5}", None)]).await?;
     }

@@ -63,10 +63,10 @@ pub const FOLLOWED: [&str; 7] = [
 ];
 
 /// The namespaces whose operators the notation gives meaning: a view of a
-/// display (`view/html`), an operator of a premise (`claim/many`,
-/// `collection/member`), a formula (`math/sum`, `text/length`) and the
-/// relations of syntax. A rule of an author's about one would take every form
-/// of it in every document of the space.
+/// display (`view/html`), the names under `dialog/`, which a name with no `/`
+/// is short for, the relations of syntax, and the namespaces the formulas were
+/// written under before. A rule of an author's about one of Dialog's would take
+/// every form of it in every document of the space.
 pub const OWN_NAMESPACES: [&str; 7] = [
     "claim",
     "collection",

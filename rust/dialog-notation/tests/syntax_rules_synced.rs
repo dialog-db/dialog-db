@@ -73,7 +73,7 @@ const DO: [&str; 3] = [
       :when   #{(?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))}
       :assert #{(?f :syntax/expansion* `(app/all #{... ?facts}))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/all #{... ?all})) (?all collection/member ?fact)}
+      :when   #{(?f :syntax/form `(app/all #{... ?all})) (?all collection-member ?fact)}
       :assert #{(?f :app.do/part* ?fact)}})",
     "(deduce {
       :when   #{(?f :app.do/part* ?fact)}
@@ -81,8 +81,9 @@ const DO: [&str; 3] = [
 ];
 
 /// Rules over a call with named parts, as a map and as they are written, and
-/// over the empty set, each named or empty in the template too.
-const PARTS: [&str; 3] = [
+/// over the empty set, each named or empty in the template too. One takes any
+/// use of its word, and one hands a key that may be missing to another.
+const PARTS: [&str; 6] = [
     "(deduce {
       :when   #{(?f :syntax/form `(app/in {:a ?x}))}
       :assert #{(?f :syntax/expansion* `(assert (?x :app/out {:b ?x})))}})",
@@ -92,16 +93,28 @@ const PARTS: [&str; 3] = [
     "(deduce {
       :when   #{(?f :syntax/form `(app/none #{} ?who))}
       :assert #{(?f :syntax/expansion* `(assert (?who :app/none #{})))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/any ... _))}
+      :assert #{(?f :syntax/expansion* `(app/greet person:7 \"any\"))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/pass ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax/expansion* `(app/take ?who {:note (option ?note)}))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/take ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/taken true :app/note (option ?note))))}})",
 ];
 
 /// Forms of each, and what they come to.
-const FORMS: [&str; 6] = [
+const FORMS: [&str; 9] = [
     "(app/greet person:1 \"hello\")",
     "(app/hail person:2)",
     "(app/do {:effect #{(assert (person:3 :app/name \"C\"))} :why \"so\"})",
     "(app/in {:a person:4})",
     "(app/by text: \"hi\" who: person:5)",
     "(app/none #{} person:6)",
+    "(app/any {:a 1})",
+    "(app/pass person:8 {:note 1})",
+    "(app/pass person:9 {})",
 ];
 
 /// A rule that reads what others conclude of a form under an `unless`, which
@@ -130,7 +143,11 @@ fn refused() -> Result<Definition> {
         let of = symbol("?f")?;
         let the = Value::Entity(format!("dialog.syntax/{the}:").parse()?);
         let body = map(vec![("the", the), ("of", of), ("is", is)])?;
-        Ok(list(vec![symbol("_")?, symbol("claim/many")?, body])?)
+        Ok(list(vec![
+            symbol("_")?,
+            symbol("dialog/claim-many")?,
+            body,
+        ])?)
     };
     let form = |word: &str| -> Result<Value> {
         let form = list(vec![symbol(word)?, symbol("?x")?])?;
@@ -974,6 +991,9 @@ async fn it_expands_a_form_by_the_rules_another_replica_stored() -> Result<()> {
             vec!["(assert (person:4 :app/out {:b person:4}))"],
             vec!["(assert (person:5 :app/greeting \"hi\"))"],
             vec!["(assert (person:6 :app/none #{}))"],
+            vec!["(assert (person:7 :app/greeting \"any\"))"],
+            vec!["(assert (person:8 :app/taken true :app/note 1))"],
+            vec!["(assert (person:9 :app/taken true))"],
         ]
     );
     Ok(())
@@ -1081,7 +1101,7 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
                   :assert #{(?f :syntax/expansion* `(app/none ?all))}})",
     )?;
     let part = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?parts collection/member ?p)}
+        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?parts collection-member ?p)}
                   :assert #{(?f :app.do/part* ?p)}})",
     )?;
     let written = [part, all, reads, other];
@@ -1331,7 +1351,7 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
         DO[1],
         DO[2],
         "(deduce {
-          :when   #{(?f :syntax/form `(app/tag ?who ... ?tags)) (?tags collection/member ?tag)}
+          :when   #{(?f :syntax/form `(app/tag ?who ... ?tags)) (?tags collection-member ?tag)}
           :assert #{(?f :app.tag/one* ?tag)}})",
         "(deduce {
           :when   #{(?f :syntax/form `(app/tag ?who ... ?tags)) (?f :app.tag/one* (count ?tag))}
@@ -1987,5 +2007,122 @@ fn it_refuses_to_store_what_it_cannot_say() -> Result<()> {
         stored(&tree(&text)?, &[]),
         Err(Error::Unsupported(_))
     ));
+    Ok(())
+}
+
+/// A rule that gives `?y` by a formula over constants.
+fn computing(input: &str, name: &str) -> String {
+    format!(
+        "(deduce {{:when   #{{(?f :syntax/form `(app/test ?x)) ({input} {name} ?y)}}
+                   :assert #{{(?f :syntax/expansion* `(app/held ?x ?y))}}}})"
+    )
+}
+
+/// What stands between two shapes in a rule about syntax is stored by its full
+/// name, however it was written, and the stored rule answers. A name in a
+/// template is syntax, and stays as it is written.
+#[dialog_common::test]
+async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result<()> {
+    for (input, name, gives) in [
+        ("{:of 1 :with 2}", "math-sum", "3"),
+        ("{:of 5 :subtract 2}", "math-difference", "3"),
+        ("{:of 6 :by 2}", "math-quotient", "3"),
+        ("\"a\"", "text-upper-case", "\"A\""),
+    ] {
+        let full = format!("dialog/{name}");
+        let short = stored(&tree(&computing(input, name))?, &[])?;
+        let named = stored(&tree(&computing(input, &full))?, &[])?;
+        assert_eq!(short.entity(), named.entity(), "{name}");
+        let Definition::Deduce(rule) = short.definition() else {
+            bail!("{name}: a deduce");
+        };
+        let holds = |member: &Member| matches!(member, Member::Holds(Premise::Formula(formula)) if formula.name == full);
+        assert!(rule.when.iter().any(holds), "{name}: {rule:?}");
+        let (reader, branch) = replica(vec![short]).await?;
+        let compiled = expand_stored(
+            &trees(&["(app/test 1)"])?,
+            &mut branch.syntax_rules(),
+            &Approvals::default(),
+            &reader,
+        )
+        .await?;
+        assert!(compiled.unread.is_empty(), "{name}: {:?}", compiled.unread);
+        let made = compiled.forms[0].as_ref().map_err(Clone::clone)?;
+        assert_eq!(
+            made.forms,
+            trees(&[&format!("(app/held 1 {gives})")])?,
+            "{name}"
+        );
+    }
+    let template = "(deduce {
+      :when   #{(?f :syntax/form `(app/add ?a ?b))}
+      :assert #{(?f :syntax/expansion* `({:of ?a :with 1} math-sum ?b))}})";
+    let [told] = told([&stored(&tree(template)?, &[])?])?
+        .try_into()
+        .map_err(|told| anyhow::anyhow!("one form: {told:?}"))?;
+    assert!(told.to_string().contains("} math-sum ?"), "{told}");
+    Ok(())
+}
+
+/// A rule a newer release wrote may use a formula this one has none of. As a
+/// peer stores it, it is set aside and said, and the others take part. Written
+/// here, it is refused at the check and nothing is stored.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<()> {
+    let symbol = |name: &str| -> Result<Value> { Ok(Value::Symbol(name.parse()?)) };
+    let plain = stored(&tree(&computing("{:of 1 :with 2}", "math-sum"))?, &[])?;
+    let value = renamed(
+        &plain.definition().write()?,
+        &symbol("dialog/math-sum")?,
+        &symbol("dialog/math-new")?,
+    )?;
+    let newer = SyntaxRule::new(&Definition::read(&value)?)?;
+    let entity = newer.entity().clone();
+    assert_ne!(&entity, plain.entity());
+
+    let (reader, branch) = replica(vec![newer, stored(&tree(GREET)?, &[])?]).await?;
+    let compiled = expand_stored(
+        &trees(&["(app/test 1)", FORMS[0]])?,
+        &mut branch.syntax_rules(),
+        &Approvals::default(),
+        &reader,
+    )
+    .await?;
+    assert_eq!(compiled.unread.keys().collect::<Vec<_>>(), [&entity]);
+    let why = &compiled.unread[&entity];
+    assert!(why.contains("math-new"), "{why}");
+    let made: Result<Vec<_>, Error> = compiled.forms.into_iter().collect();
+    let made: Vec<_> = made?.into_iter().map(|made| made.forms).collect();
+    assert_eq!(made[0], trees(&["(app/test 1)"])?);
+    assert_eq!(
+        made[1],
+        trees(&["(assert (person:1 :app/greeting \"hello\"))"])?
+    );
+
+    let origin = Origin::new().await?;
+    let (branch, writer) = (&origin.branch, &origin.writer);
+    for (name, short) in [
+        ("math-new", "math-new"),
+        ("dialog/math-new", "math-new"),
+        (concat!("math", "/sum"), concat!("math", "/sum")),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let text = computing("{:of 1 :with 2}", name);
+        let checked = check(&analyzer, branch, &text, writer).await?;
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(
+                refusals.as_slice(),
+                [Diagnostic { refusal: Some(Error::UnknownFormula(_, named, _)), .. }]
+                    if named == short
+            ),
+            "{name}: {:?}",
+            checked.diagnostics()
+        );
+        let applied = apply(&mut analyzer, branch, &checked, writer).await;
+        assert!(matches!(applied, Err(ApplyError::Refused(_))), "{name}");
+    }
+    let kept = held(branch, "dialog.rule/source", writer).await?;
+    assert!(kept.is_empty(), "{kept:?}");
     Ok(())
 }
