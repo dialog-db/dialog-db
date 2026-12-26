@@ -136,13 +136,22 @@ The premises are the ones Bob wrote. A premise in `(unless …)`, which holds wh
 Expanding is itself done by rules. A **rule about syntax** is an ordinary rule that reads a form and concludes the form it becomes. An app can define a form of its own this way:
 
 ```clj
+(claim (:app/greeting text) :demo.app/greeting)
 (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
-Beside the claim of `:app/greeting`, after this `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
 
-No order decides between rules about syntax. If two of them turn one form into two different definitions, both are kept, with a warning that names both rules (see [Metaprogramming](./metaprogramming.md#when-two-rules-expand-one-form)). Definitions that were compiled before stay as they are.
+No order decides between rules about syntax. Every one that fits a form is in force. Say Alice, on her own device, had also written a rule for `app/greet`, one that notes who was greeted:
+
+```clj
+(claim (:app/greeted text) :demo.app/greeted)
+(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))
+```
+
+After a sync, `(app/greet person:ada "Hello")` means both assertions. Neither author may have expected that, so a warning at the form names the two rules. Whoever knows that both are meant says so once, with a fact the warning spells out, and the warning is gone on every device (see [Metaprogramming](./metaprogramming.md#when-two-rules-expand-one-form)). Definitions that were compiled before stay as they are.
 
 ## Resolving
 
@@ -330,10 +339,11 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 |---|---|---|
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
 | A concept is the short way to write a `deduce` | A short `(deduce HEAD premise…)` and a `deduce*` still work | [#1625](https://github.com/dialog-db/dialog-db/issues/1625) |
+| Dialog's own words, such as `concept`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
 | Claims are stored, and names are looked up in the database | Names are looked up in the texts this program has read | [#1484](https://github.com/dialog-db/dialog-db/issues/1484) |
-| The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1614](https://github.com/dialog-db/dialog-db/issues/1614) |
-| `( )` is a list and `[ ]` a tuple | Both are a list | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
-| `1` and `1.0` are one rule where the type is `integer` | They are two | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
+| The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
+| `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
+| `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">
@@ -344,6 +354,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation). Its steps are in `src/phase/`: `read.rs`, `expand.rs` with Dialog's own rules about syntax in `prelude.clj`, `resolve.rs`, `primitive.rs` with the primitive forms, and `compile.rs`. The identity of a rule is in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-query/src/rule/canonical.rs).
+**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation). Its steps are in `src/phase/`: `read.rs`, `expand.rs` with Dialog's own words, `resolve.rs`, `primitive.rs` with the primitive forms, and `compile.rs`. An app's rules about syntax are run in `src/syntax_rules/`. The identity of a rule is in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-query/src/rule/canonical.rs).
 
 </div>

@@ -42,6 +42,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_takes.rs"]
+mod claim_takes;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -122,6 +124,8 @@ mod gaps;
 mod gathered_keys;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
 #[path = "guide_macros.rs"]
 mod guide_macros;
 #[path = "h2_review.rs"]

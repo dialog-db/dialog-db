@@ -3149,9 +3149,6 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
             matches!(field, Type::Any)
                 || number(field).is_some_and(|word| number_kind(word) == "float")
         }
-        // A list is no value of a type word, which `misfit` does not
-        // say of a list written out.
-        Bound::Written(Syntax::Tuple(_)) => matches!(field, Type::Any),
         Bound::Written(value) => field.misfit(value).is_none(),
     }
 }
