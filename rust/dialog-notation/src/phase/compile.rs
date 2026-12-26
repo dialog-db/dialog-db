@@ -363,7 +363,7 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 }
 
 /// `tree` with the variable `name` replaced by `by`.
-fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
+pub(super) fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
