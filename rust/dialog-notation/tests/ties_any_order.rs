@@ -20,7 +20,7 @@ use session::Notebook;
 
 #[path = "support/spellings.rs"]
 mod spellings;
-use spellings::{renamed, spellings};
+use spellings::{orders, renamed, spellings};
 
 /// A relation of one value and a relation a select or a rule writes, of
 /// each type, and a command of a page that takes one.
@@ -978,19 +978,113 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     )
 }
 
-/// A variable tied to two constants is refused in words that do not follow
-/// the order the ties are written in.
+/// The names an author gives, where they are those Dialog-DB is given for
+/// what a select reports, `c0` and `c1`, the other way round: the refusal
+/// says the variable the author wrote.
 #[dialog_common::test]
-fn it_says_two_constants_of_a_tie_in_one_order() -> Result<()> {
+fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
     let analyzer = analyzer()?;
-    let found = alike(
-        &analyzer,
-        SELECT,
-        &["(?c :c/f ?n)", "(?n = 5)", "(?n = 1.5)"],
-    )?;
+    let mixed = [
+        "(?c5 :c/label ?c1)",
+        "(?c2 = 1.5)",
+        "(?c5 :c/i ?c0)",
+        "({:of ?c0 :with 1} math/sum ?c3)",
+        "(?c2 = ?c3)",
+        "({:of ?c2 :with 1} math/sum ?c4)",
+    ];
+    let mut said = std::collections::BTreeSet::new();
+    for order in orders(&mixed) {
+        // The first part of a select is a fact it reports.
+        if !order[0].starts_with("(?c5 ") {
+            continue;
+        }
+        let document = format!("(select {})", order.join(" "));
+        let found = refusal(&analyzer, &document)?;
+        let Some((Error::Refused(_), message)) = found else {
+            bail!("{document}: {found:?}");
+        };
+        said.insert(message);
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
-        matches!(&found, Some((Error::Refused(why), _)) if why.contains("tied to both 1.5 and 5,")),
-        "{found:?}"
+        said.iter().all(|said| said.contains("read ?c0 as a float")),
+        "{said:?}"
     );
+    Ok(())
+}
+
+/// Variables tied to constants that are no one value are refused naming
+/// all of either, in words that do not follow the order the ties are
+/// written in: also where one more tie, or one more constant, is written
+/// after the two that clash first.
+#[dialog_common::test]
+fn it_says_every_constant_of_a_tie_in_one_order() -> Result<()> {
+    let analyzer = analyzer()?;
+    for (premises, variables, constants) in [
+        (
+            vec!["(?c :c/f ?n)", "(?n = 5)", "(?n = 1.5)"],
+            vec!["?n"],
+            "both 1.5 and 5,",
+        ),
+        (
+            vec![
+                "(?n = 5)",
+                "(?n = ?m)",
+                "(?m = 1.5)",
+                "(?m = ?d)",
+                "(?c :c/f ?d)",
+            ],
+            vec!["?d", "?m", "?n"],
+            "both 1.5 and 5,",
+        ),
+        (
+            vec!["(?n = 5)", "(?n = 6)", "(?n = 7)", "(?c :c/i ?n)"],
+            vec!["?n"],
+            "5, 6 and 7,",
+        ),
+        (
+            vec![
+                "(?n = 5)",
+                "(?m = 1.5)",
+                "(?n = ?m)",
+                "(?n = 7)",
+                "(?c :c/f ?n)",
+            ],
+            vec!["?m", "?n"],
+            "1.5, 5 and 7,",
+        ),
+        // One number, however it is written, is one constant.
+        (
+            vec!["(?n = 5)", "(?n = 5.0)", "(?n = 6)", "(?c :c/f ?n)"],
+            vec!["?n"],
+            "both 5 and 6,",
+        ),
+    ] {
+        for (document, names) in spellings(SELECT, &premises) {
+            let found = refusal(&analyzer, &document)?;
+            let Some((Error::Refused(_), message)) = found else {
+                bail!("{document}: {found:?}");
+            };
+            let back: BTreeMap<String, String> =
+                names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+            let message = renamed(&message, &back);
+            let verb = if variables.len() == 1 {
+                " is "
+            } else {
+                " are "
+            };
+            let Some((named, said)) = message.split_once(verb) else {
+                bail!("{document}: {message}");
+            };
+            // The variables are said by their names, which a renaming moves.
+            let mut named: Vec<&str> = named.split(", ").collect();
+            named.sort();
+            assert_eq!(named, variables, "{document}: {message}");
+            assert!(
+                said.starts_with(&format!("tied to {constants}")),
+                "{document}: {message}"
+            );
+        }
+    }
     Ok(())
 }

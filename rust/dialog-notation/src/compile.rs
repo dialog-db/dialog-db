@@ -4584,7 +4584,8 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
 /// author wrote it. A variable the select reports is a column of its
 /// report to Dialog-DB, `c0`, whose refusal says that name: `names` holds
 /// the name each variable went by. What the refusal quotes is left as it
-/// is.
+/// is, and so is `?c0`, which is how a variable is written: an author may
+/// call one of theirs so.
 fn as_written(error: Error, names: &BTreeMap<String, String>) -> Error {
     let Error::Refused(text) = error else {
         return error;
@@ -4605,6 +4606,11 @@ fn as_written(error: Error, names: &BTreeMap<String, String>) -> Error {
     let mut rest = text.as_str();
     while let Some(first) = rest.chars().next() {
         let length = match part_of_a_name(first) {
+            // What a text escapes, `\"`, does not end it.
+            _ if quoted && first == '\\' => rest
+                .char_indices()
+                .nth(2)
+                .map_or(rest.len(), |(after, _)| after),
             true => rest
                 .find(|char| !part_of_a_name(char))
                 .unwrap_or(rest.len()),

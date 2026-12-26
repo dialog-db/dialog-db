@@ -184,16 +184,17 @@ Why: how many rows there are is not part of the question.
 
 [#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
 
-[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave such a select
-one verdict in every order of its premises. The words of two refusals still
-followed the order.
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave a select whose
+equalities tie its variables one verdict in every order of its premises. The
+words of two refusals still followed the order.
 
 What this changes for you:
 
 - A refusal names a variable the select reports as you wrote it, `?a`, and not
   `c0`, the name of a column of the report.
-- "is tied to both 1.5 and 5" names the two constants, and the variables tied
-  to them, in one order.
+- "is tied to both 1.5 and 5" names every constant the variables are tied to
+  and every one of those variables, in one order: "is tied to 5, 6 and 7" where
+  it named two of the three.
 
 Why: a refusal that names what is not in the document cannot be acted on.
 
