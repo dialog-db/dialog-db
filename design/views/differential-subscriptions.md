@@ -202,6 +202,10 @@ say which rows there are:
    messages, and the members are empty. `(unless (?c :c/closed _))` is asked
    by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
    (?r :r/by ?o)`, each determines its owner.
+   One more way to what a list goes through leads to what the list shows, so
+   it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
+   channel is not of stands with an empty list of messages, and so does each
+   of two lists.
 
 Whether a list shows an entity or a text it holds makes no difference to any
 of the four (`tests/view.rs`,
