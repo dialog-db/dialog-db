@@ -647,7 +647,7 @@ otherwise name a rule that fired for the other. A rule cannot conclude its
 own entity (the entity is the hash of its own form), so the compiler
 supplies it.
 
-### Breaking: a range of values under one attribute fetches nothing of the others
+### Breaking: a range of values under one attribute passes over blocks that hold only the others
 
 [#1913](https://github.com/dialog-db/dialog-db/pull/1913), for [#1889](https://github.com/dialog-db/dialog-db/issues/1889).
 
