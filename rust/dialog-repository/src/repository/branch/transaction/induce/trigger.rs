@@ -439,6 +439,26 @@ impl Trigger {
             .collect()
     }
 
+    /// The relations the premises read of the entity a row of the trigger is
+    /// about.
+    pub(super) fn beside(&self) -> BTreeSet<Relation> {
+        let concepts = self.premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Concept(query)) => Some(query),
+            _ => None,
+        });
+        concepts
+            .filter(|query| {
+                let this = query.terms.get("this");
+                this.is_some_and(|this| self.reads.iter().any(|read| read.of == *this))
+            })
+            .flat_map(|query| query.predicate.with().iter())
+            .filter_map(|(_, field)| match Reach::of(field.descriptor().the()) {
+                Reach::Relation(the) => Some(the),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The rows of the trigger each premise reading it holds over `view`,
     /// in the order of `reads`.
     async fn held(

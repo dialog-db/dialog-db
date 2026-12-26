@@ -44,6 +44,7 @@ use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, TryStreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -1975,10 +1976,28 @@ where
         manifest,
         instructions,
         scope,
-        None,
+        Told::default(),
         &mut Replaced::default(),
     )
     .await
+}
+
+/// Where a batch puts what it finds of the facts it writes. It reads each to
+/// write it, so nothing is read for this.
+#[derive(Debug, Default)]
+pub struct Told<'a> {
+    /// Each fact the batch retracts, in order, with whether it was there.
+    pub retracted: Option<&'a mut Vec<(Fact, bool)>>,
+    /// Each fact asserted under cardinality one that the tree reads as
+    /// already, from a commit before this one: the batch wrote nothing for
+    /// it.
+    pub unchanged: Option<&'a mut Vec<Fact>>,
+    /// What the batch recorded of the cells of `unchanged`: each history key
+    /// with the versions superseded at it. A later pass of the batch is
+    /// handed it, and folds what it records into it, as
+    /// [`Stamp::Amend`] does into what the tree holds, without reading: the
+    /// tree holds nothing under a version the batch is the first to write.
+    pub recorded: Option<&'a mut Vec<(Key, Vec<Version>)>>,
 }
 
 /// How many instructions are held so that what they read of the tree can be
@@ -2178,7 +2197,7 @@ pub(crate) async fn write_instructions_telling<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
-    mut told: Option<&mut Vec<(Fact, bool)>>,
+    mut told: Told<'_>,
     replaced: &mut Replaced,
 ) -> Result<(W, bool), DialogCorpusError>
 where
@@ -2391,7 +2410,16 @@ where
                 // The elected claim alone is asked, and whether it is the same
                 // number, in whatever type: the integer 4 asserted over an
                 // elected 4.0 is held, over an elected 4.3 it is not (#1145).
-                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
+                if let Some(index) = elected
+                    && priors[index].2.reads_as(&fact.is)
+                {
+                    // A claim the batch made itself stands at the batch's
+                    // own version, which writing it again would not raise.
+                    if let Some(unchanged) = told.unchanged.as_deref_mut()
+                        && !version.is_some_and(|version| priors[index].1.contains(&version))
+                    {
+                        unchanged.push(fact);
+                    }
                     continue;
                 }
                 changed = true;
@@ -2514,7 +2542,7 @@ where
                 let Some(State::Added(standing)) =
                     ahead.look_up(&transient, &entity_key, storage).await?
                 else {
-                    if let Some(told) = told.as_deref_mut() {
+                    if let Some(told) = told.retracted.as_deref_mut() {
                         told.push((fact, false));
                     }
                     continue;
@@ -2561,7 +2589,7 @@ where
                 transient = transient.erase(&entity_key, storage).await?;
                 transient = transient.erase(&attribute_key, storage).await?;
                 transient = transient.erase(&value_key, storage).await?;
-                if let Some(told) = told.as_deref_mut() {
+                if let Some(told) = told.retracted.as_deref_mut() {
                     told.push((fact, true));
                 }
             }
@@ -2576,6 +2604,10 @@ where
     // the same folded lineage.
     if let Some(version) = &version {
         let mut entries = Vec::with_capacity(history_records.len() * 2);
+        // The records of an earlier pass, taken: what this one adds is noted
+        // in their place.
+        let mut recorded = told.recorded;
+        let earlier = recorded.as_deref_mut().map(take).unwrap_or_default();
         for (key, record) in history_records {
             // An amended version already has history recorded under it:
             // fold into the record at this key the way two writes of one
@@ -2586,9 +2618,22 @@ where
                     Some(State::Added(stored)) => fold_record(&stored.supersedes, record),
                     _ => record,
                 },
-                Stamp::Fresh(_) | Stamp::Unversioned => record,
+                Stamp::Fresh(_) | Stamp::Unversioned => {
+                    match earlier.iter().find(|(held, _)| *held == key) {
+                        Some((_, superseded)) => fold_record(superseded, record),
+                        None => record,
+                    }
+                }
             };
             let record = fold_record(&replaced.take(&key), record);
+            if let Some(recorded) = recorded.as_deref_mut()
+                && let Some(unchanged) = told.unchanged.as_deref()
+                && unchanged
+                    .iter()
+                    .any(|fact| fact.the == record.claim().the && fact.of == record.claim().of)
+            {
+                recorded.push((key.clone(), record.claim().cause.versions().to_vec()));
+            }
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }

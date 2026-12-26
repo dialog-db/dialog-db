@@ -105,8 +105,10 @@ use dialog_query::{
     Premise, Proposition, Term,
 };
 use futures_util::future::try_join_all;
-use futures_util::{StreamExt as _, TryStreamExt};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
 
+use super::batch::beside;
+use super::succession::{Deferred, Derives, cells_ahead, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
@@ -132,6 +134,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
@@ -150,6 +153,17 @@ pub(crate) type Induced = (
     Vec<Derived>,
     Outstanding,
 );
+
+/// How [`induce`] ended.
+pub(crate) enum Induction {
+    /// The rounds ran.
+    Ran(Box<Induced>),
+    /// A rule was about to read what the commit's writes leave, and settling
+    /// them changed what they are: nothing was fired, and the rounds start
+    /// over from the settled writes and these transients. With the rules set
+    /// aside in settling them.
+    Settled(Changes, Vec<(Entity, String)>),
+}
 
 /// Round bound for the induction loop: a cascade still emitting
 /// transients or novelty after this many rounds does not diverge. The
@@ -243,6 +257,14 @@ impl Pass {
     }
 }
 
+/// The writes an induction reacts to and adds to.
+pub(crate) struct Writes<'w, 'a> {
+    pub(crate) changes: &'w mut Changes,
+    /// Those of them still left to the tree, to be settled before a rule
+    /// reads what they leave.
+    pub(crate) deferred: Option<&'w mut Deferred<'a>>,
+}
+
 /// Run commit-time induction over `changes` + `transients`, folding
 /// durable novelty into `changes`. Transients never enter `changes`;
 /// they are visible to rule bodies for exactly one round, as rows of
@@ -266,11 +288,11 @@ impl Pass {
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
     reads: Reads<'_>,
-    changes: &mut Changes,
+    writes: Writes<'_, '_>,
     mut transients: Changes,
     layers: Option<Held<'_>>,
     env: &Env,
-) -> Result<Induced, CommitError>
+) -> Result<Induction, CommitError>
 where
     Env: Provider<BlobRead>
         + Provider<Get>
@@ -292,12 +314,20 @@ where
         + 'static,
 {
     let composite = reads.composite;
+    let Writes {
+        changes,
+        mut deferred,
+    } = writes;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
     transients.merge(dispatched);
     let dispatched = take_dispatched(changes);
     transients.merge(dispatched);
+    let start = deferred
+        .as_ref()
+        .filter(|deferred| deferred.is_open())
+        .map(|_| transients.clone());
 
     // Transients never commit, so an asset among them would be dropped:
     // refuse the commit before anything is written instead.
@@ -397,7 +427,9 @@ where
         dated,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
-        return Ok((induced, ticks, 0, aside, asserted, owing));
+        return Ok(Induction::Ran(Box::new((
+            induced, ticks, 0, aside, asserted, owing,
+        ))));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -450,6 +482,7 @@ where
     // half of the bound: what a cycle that does not settle is made of,
     // whatever its period. Noted only once a run is that long.
     let mut late: BTreeSet<Entity> = BTreeSet::new();
+    let mut derives = Derives::default();
     // What the round before this one read, and how many of its staged
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
@@ -507,6 +540,7 @@ where
             aside = Vec::new();
             unplaced.clear();
             asserted = Vec::new();
+            derives = Derives::default();
             round = 0;
             continue;
         }
@@ -621,7 +655,7 @@ where
             // until the commit has landed, so what it concludes would fire.
             let on = on_attr();
             let reads = reads_attr();
-            let derives = derives_attr();
+            let derives_key = derives_attr();
             let mut installed: BTreeSet<Entity> = BTreeSet::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
@@ -641,7 +675,7 @@ where
                     }
                     // A rule whose index row alone arrived is dated anew, and
                     // another may be set aside for it.
-                    Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
+                    Instruction::Assert(a, _) if a.the == derives_key && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
                     Instruction::Retract(Fact {
@@ -679,6 +713,10 @@ where
                     touched.insert(reach);
                 }
             }
+
+            // Which rules derive the relations the round's heads write: the
+            // view stands for the whole round.
+            derives.next_round();
 
             // Close the touched set over derivation: a base-fact write
             // reaches inductive rules premised on the derived concepts it
@@ -820,19 +858,32 @@ where
                     aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                     continue;
                 }
+                // The rule reads what the commit's writes leave: they are settled
+                // now, unless no rule concludes any of what they write. This is
+                // the first firing of the first round, so nothing was derived.
+                if let Some(deferred) = deferred.as_deref_mut()
+                    && deferred.is_open()
+                    && let Some((cells, without)) = Box::pin(deferred.settle()).await?
+                {
+                    replace(changes, cells);
+                    return Ok(Induction::Settled(start.unwrap_or_default(), without));
+                }
                 // Each firing derives apart, and each of its matches is judged
                 // apart: a match deriving what a commit would refuse is set
                 // aside whole, and the rule's other matches land.
                 let mut derived = Changes::new();
                 let mut held = Changes::new();
                 let mut emitted = Changes::new();
+                let mut without = Vec::new();
                 let mut emits = Emits {
                     rule: &entity,
                     novelty: &mut derived,
                     held_claims: &mut held,
                     transients: &mut emitted,
+                    derives: &mut derives,
                     judge,
                     aside: &mut reasons,
+                    without: &mut without,
                 };
                 match (full, &trigger) {
                     (true, None) => fire(&rule, transient_head, &view, &mut emits).await?,
@@ -864,6 +915,7 @@ where
                     }
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+                aside.extend(without);
                 if !derived.is_empty() || !emitted.is_empty() {
                     contributed.insert(entity.clone());
                 }
@@ -901,7 +953,8 @@ where
         // in it is retracted and asserted at once, and holds afterwards
         // (the old value retracted, the new one asserted, and the two
         // coincide). The assertion of a claim the view holds is no news
-        // and wrote nothing; a `retract!` head's retraction of it is
+        // and wrote nothing, unless a newer one stands over it, when it is
+        // written again; a `retract!` head's retraction of it is
         // withdrawn here, once every candidate has fired, so the claim
         // keeps the row it had and the round leaves it unchanged. That is
         // also what lets an `assert!` rule and a `retract!` rule meeting
@@ -965,7 +1018,9 @@ where
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
     owing.installed = installed_rules(changes);
-    Ok((induced, ticks, round, aside, asserted, owing))
+    Ok(Induction::Ran(Box::new((
+        induced, ticks, round, aside, asserted, owing,
+    ))))
 }
 
 /// Merge one firing's `firing` into the round's `round`. A round where
@@ -1990,10 +2045,14 @@ struct Emits<'e> {
     held_claims: &'e mut Changes,
     /// The heads landing in a channel.
     transients: &'e mut Changes,
+    /// Which rules derive the relations the round's heads write.
+    derives: &'e mut Derives,
     /// How a match is judged.
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
+    /// The deductive rules a head was settled without, each with why.
+    without: &'e mut Vec<(Entity, String)>,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -2083,7 +2142,9 @@ struct Scratch {
     novelty: Changes,
     held_claims: Changes,
     transients: Changes,
+    derives: Derives,
     aside: Vec<String>,
+    without: Vec<(Entity, String)>,
 }
 
 impl Scratch {
@@ -2093,8 +2154,10 @@ impl Scratch {
             novelty: &mut self.novelty,
             held_claims: &mut self.held_claims,
             transients: &mut self.transients,
+            derives: &mut self.derives,
             judge: Judge { held: None },
             aside: &mut self.aside,
+            without: &mut self.without,
         }
     }
 }
@@ -2157,6 +2220,22 @@ async fn foresee<Env: RuleEnv>(
     let view = QueryEnv::over(layered, Ephemeral::default(), env)
         .with_layers(once(written).chain(shares).collect())
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
+    // A premise is read once the rules concluding it are known, which may take
+    // a block of the rule index. What is stored of the entity that woke the
+    // rule is asked for beside that. Where the trigger is derived, no row says
+    // which that is: it is taken to be one the rows are about.
+    let cells = firing.iter().flat_map(|(_, _, trigger)| {
+        let seeds = match trigger.derived(&derived) {
+            true => rows.clone(),
+            false => trigger.rows(&stimulus),
+        };
+        let woken: BTreeSet<Entity> = seeds.into_iter().map(|row| row.of).collect();
+        trigger.beside().into_iter().flat_map(move |the| {
+            let cells: Vec<_> = woken.iter().map(|of| (the.clone(), of.clone())).collect();
+            cells
+        })
+    });
+    let mut stored = cells_ahead(&view, cells.collect()).fuse();
     let fired = firing.iter().map(async |(entity, rule, trigger)| {
         // Each entity's rows apart, so none waits for another's.
         let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();
@@ -2195,7 +2274,7 @@ async fn foresee<Env: RuleEnv>(
         together(emitted).await?;
         Ok(())
     });
-    together(fired).await?;
+    beside(Box::pin(together(fired)), &mut stored).await?;
     Ok(())
 }
 
@@ -2332,9 +2411,13 @@ async fn fire_seeded<'a>(
     #[cfg(test)]
     let read = oracle::rows_read();
     #[cfg(test)]
+    let raised = super::RAISED.with(|raised| raised.get());
+    #[cfg(test)]
     oracle::agrees(rule, transient_head, rows, view, before, emits).await?;
     #[cfg(test)]
     oracle::forget_rows(oracle::rows_read() - read);
+    #[cfg(test)]
+    super::RAISED.with(|count| count.set(raised));
     Ok(())
 }
 
@@ -2763,12 +2846,43 @@ async fn emit_matches<'a>(
         }
     }
 
+    let heads: Vec<_> = heads
+        .into_iter()
+        .zip(first)
+        .filter_map(|(head, first)| first.then_some(head))
+        .collect();
+    if transient_head || !view.fetches() {
+        return emit_heads(rule, transient_head, heads, view, emits).await;
+    }
+    // Each match is settled after the one before it. Once that asks a remote
+    // for a block, the cells they all write in the primary are read beside it.
+    let cells = heads
+        .iter()
+        .flatten()
+        .flatten()
+        .filter(|(.., layer)| layer.is_none())
+        .map(|(_, of, the, ..)| (the.clone(), of.clone()))
+        .collect();
+    let mut ahead = cells_ahead(view, cells).fuse();
+    beside(
+        pin!(emit_heads(rule, transient_head, heads, view, emits)),
+        &mut ahead,
+    )
+    .await
+}
+
+/// Emit the writes of `heads`, one match each, in order (see
+/// [`emit_matches`]).
+async fn emit_heads(
+    rule: &InductiveRule,
+    transient_head: bool,
+    heads: Vec<Result<WrittenHead, CommitError>>,
+    view: &QueryEnv<'_>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
     let control = channel_layer();
     let this = emits.rule;
-    for (cells, first) in heads.into_iter().zip(first) {
-        if !first {
-            continue;
-        }
+    for cells in heads {
         // A head the data binds to no layer, or to a key that names no
         // attribute, is the data's: the match is set aside.
         let cells = match cells {
@@ -2924,14 +3038,16 @@ async fn emit_matches<'a>(
         // raises sets this match aside, before any of it lands, and what
         // the store fails with fails the commit.
         let mut kept = Changes::new();
-        match Box::pin(super::succession::resolve_against(
+        let news = match Box::pin(super::succession::resolve_against(
             view,
             &mut asserted,
             &mut kept,
+            emits.derives,
+            emits.without,
         ))
         .await
         {
-            Ok(()) => {}
+            Ok(news) => news,
             Err(CommitError::Read(error)) => {
                 let cell = asserted
                     .iter()
@@ -2944,7 +3060,7 @@ async fn emit_matches<'a>(
                 continue;
             }
             Err(error) => return Err(error),
-        }
+        };
         absorb(emits.held_claims, kept);
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
@@ -2953,7 +3069,12 @@ async fn emit_matches<'a>(
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
             let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
-            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
+            // A write under one of a value the layer holds under a newer
+            // one is news, and asserts the held claim again all the same:
+            // no retraction in the round takes it out.
+            let first = novel
+                && !matches!(&instruction, Instruction::Assert(_, cardinality) if cardinality.elects());
+            note_held_claim(held_claims, Some(&layer), &instruction, first, polarity);
             if novel {
                 match instruction {
                     Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
@@ -2972,8 +3093,11 @@ async fn emit_matches<'a>(
         }
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
-                let novel = is_novel(view, &instruction).await?;
+                let again =
+                    matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact));
+                let novel = !again && is_novel(view, &instruction).await?;
                 note_held_claim(held_claims, None, &instruction, novel, polarity);
+                let novel = novel || again;
                 if novel {
                     match instruction {
                         Instruction::Assert(a, policy) => {
@@ -2991,8 +3115,8 @@ async fn emit_matches<'a>(
 }
 
 /// Note in `held_claims` what a write of `polarity` says of a claim the
-/// round view holds: an assertion of it that is no news (`novel` false)
-/// reaffirms it, and a retraction of it that an assertion under one
+/// round view holds: an assertion of it (`novel` false), written again or
+/// not, reaffirms it, and a retraction of it that an assertion under one
 /// wrote, the claim a write under one succeeds, replaces it. Every other
 /// write says nothing of a held claim the round must weigh: a retracting
 /// write's retraction is what a reaffirmation withdraws (see
@@ -3203,7 +3327,7 @@ async fn is_novel_in<'a>(
 /// tests reach, not only where a test was written for it.
 #[cfg(test)]
 mod oracle {
-    use super::{Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
+    use super::{Derives, Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
@@ -3285,8 +3409,10 @@ mod oracle {
                 novelty: &mut expected_novelty,
                 held_claims: &mut expected_held_claims,
                 transients: &mut expected_transients,
+                derives: &mut Derives::default(),
                 judge: emits.judge,
                 aside: &mut aside,
+                without: &mut Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
@@ -5759,7 +5885,10 @@ mod tests {
                 asleep: &[],
                 declarations: &super::Declarations::none(),
             },
-            &mut changes,
+            super::Writes {
+                changes: &mut changes,
+                deferred: None,
+            },
             transients,
             None,
             &operator,

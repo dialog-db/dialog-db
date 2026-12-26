@@ -19,7 +19,7 @@ mod refuse_tests;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
 mod retractions;
-mod succession;
+pub(crate) mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
@@ -28,7 +28,7 @@ pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
-pub(crate) use succession::{settle, stored_claims};
+pub(crate) use succession::{RAISED, settle, stored_claims};
 pub use transact::Transact;
 
 use crate::Channel;

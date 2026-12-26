@@ -8,7 +8,8 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn, ready};
+use std::future::{Future, pending, poll_fn, ready};
+use std::mem::take;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -323,6 +324,8 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    /// The reads of work driven by [`Counting::in_waves`].
+    waves: Arc<Mutex<Waves>>,
     gate: Arc<Gate>,
     fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     rounds: Arc<Mutex<Rounds>>,
@@ -657,6 +660,37 @@ impl Drop for InRound<'_> {
     }
 }
 
+/// The block reads of work driven by [`Counting::in_waves`], held back
+/// until the work can go no further without one.
+#[derive(Debug, Default)]
+struct Waves {
+    /// What each read held back says a remote is asked on.
+    remote: Option<crate::Routes>,
+    /// Whether reads are held back.
+    held: bool,
+    /// How many reads each wave answered.
+    answered: Vec<usize>,
+    /// The reads issued since the last wave.
+    waiting: Vec<Waker>,
+    /// Wakes the driver, for a read issued by a task of its own.
+    driver: Option<Waker>,
+}
+
+/// Notes that work it was handed to can go on.
+struct Woken {
+    /// Whether it was woken since last asked.
+    woken: AtomicBool,
+    /// Wakes the task that drives the work.
+    task: Waker,
+}
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.woken.store(true, Ordering::SeqCst);
+        self.task.wake_by_ref();
+    }
+}
+
 /// A request that is no fetch, which the round open meanwhile waits for.
 struct Beside<'a> {
     rounds: &'a Mutex<Rounds>,
@@ -706,6 +740,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            waves: Arc::default(),
             gate: Arc::default(),
             fetched: Arc::new(Mutex::new(Vec::new())),
             rounds: Arc::new(Mutex::new(Rounds::default())),
@@ -801,6 +836,84 @@ impl<P> Counting<P> {
             .filter(|(name, _)| name.contains(needle))
             .map(|(_, tally)| *tally)
             .sum()
+    }
+
+    /// Runs `work` and answers beside its output how many block reads each
+    /// of its waves took: the length is the longest chain of reads each
+    /// issued only after the one before it was answered, the round trips
+    /// `work` pays where no block is held.
+    ///
+    /// Every read waits until `work` can go no further without one, and all
+    /// that wait are answered together. So the count follows what depends on
+    /// what, never the time a read or a computation takes. Each read stands for
+    /// one of a remote, and says so ([`Routes::ask`]). The rounds of
+    /// [`Counting::in_rounds`] are of what goes to a remote alone.
+    pub async fn in_waves<F: Future>(&self, work: F) -> (F::Output, Vec<usize>)
+    where
+        P: dialog_common::Holds,
+    {
+        *self.waves.lock() = Waves {
+            held: true,
+            remote: Some(crate::Routes::of(&self.inner)),
+            ..Waves::default()
+        };
+        let mut work = Box::pin(work);
+        let output = poll_fn(|context| {
+            let woken = Arc::new(Woken {
+                woken: AtomicBool::new(false),
+                task: context.waker().clone(),
+            });
+            let waker = Waker::from(woken.clone());
+            self.waves.lock().driver = Some(waker.clone());
+            loop {
+                woken.woken.store(false, Ordering::SeqCst);
+                if let Poll::Ready(output) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+                    return Poll::Ready(output);
+                }
+                if woken.woken.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let waiting = {
+                    let mut waves = self.waves.lock();
+                    let waiting = take(&mut waves.waiting);
+                    if !waiting.is_empty() {
+                        waves.answered.push(waiting.len());
+                    }
+                    waiting
+                };
+                // Waits for something other than a block.
+                if waiting.is_empty() {
+                    return Poll::Pending;
+                }
+                waiting.into_iter().for_each(Waker::wake);
+            }
+        })
+        .await;
+        (output, take(&mut *self.waves.lock()).answered)
+    }
+
+    /// Waits for the wave that answers a read issued now, where reads are
+    /// held back.
+    async fn wave(&self) {
+        let mut issued = None;
+        poll_fn(|context| {
+            let mut waves = self.waves.lock();
+            if !waves.held || issued.is_some_and(|wave| wave < waves.answered.len()) {
+                return Poll::Ready(());
+            }
+            if issued.is_none() {
+                issued = Some(waves.answered.len());
+                if let Some(remote) = &waves.remote {
+                    remote.ask();
+                }
+                waves.waiting.push(context.waker().clone());
+                if let Some(driver) = &waves.driver {
+                    driver.wake_by_ref();
+                }
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     /// Block reads performed so far: archive `Get` executions.
@@ -966,6 +1079,9 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        if name.contains("archive::Get") {
+            self.wave().await;
+        }
         let running = self.gate.begin(fetched).await;
         let requested = &input as &dyn Any;
         let read = requested
@@ -1212,6 +1328,9 @@ pub enum Fault {
     /// The local archive does not hold the block and the remote answers
     /// bytes that are not it.
     Tampered,
+    /// The read is never answered: a remote that took the request and says
+    /// nothing.
+    Silent,
 }
 
 /// A [`Provider`] wrapper whose storage does not read some tree nodes:
@@ -1230,6 +1349,7 @@ pub struct Failing<P> {
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+    slow: Arc<Mutex<Option<crate::Routes>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1248,6 +1368,7 @@ impl<P: Clone> Clone for Failing<P> {
             nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
             asked: Arc::clone(&self.asked),
+            slow: Arc::clone(&self.slow),
         }
     }
 }
@@ -1261,12 +1382,23 @@ impl<P> Failing<P> {
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
+            slow: Arc::default(),
         }
     }
 
     /// The env this one wraps.
     pub fn inner(&self) -> &P {
         &self.inner
+    }
+
+    /// Answer every read of a tree node no sooner than the second time it is
+    /// polled, from now, and say a remote is asked: what reads one beside other
+    /// work lets that go on, as a read of a remote does.
+    pub fn slowly(&self)
+    where
+        P: dialog_common::Holds,
+    {
+        *self.slow.lock() = Some(crate::Routes::of(&self.inner));
     }
 
     /// Fail every read of the tree node `node` from now.
@@ -1319,6 +1451,7 @@ where
     P: Provider<C> + ConditionalSync,
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let read = (&input as &dyn Any).is::<nodes::Read<CorpusNode>>();
         let hit = (&input as &dyn Any)
             .downcast_ref::<nodes::Read<CorpusNode>>()
             .and_then(|read| {
@@ -1330,6 +1463,10 @@ where
             });
         if let Some((fault, local)) = hit {
             use dialog_storage::DialogStorageError;
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
                 DialogStorageError::Verification(
@@ -1339,7 +1476,9 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Absent | Fault::Silent, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
                 (Fault::Away, false) => storage(DialogStorageError::Storage(
                     "the remote did not answer".into(),
                 )),
@@ -1349,6 +1488,14 @@ where
                 self.failed.fetch_add(1, Ordering::SeqCst);
                 return Resume::now(*output);
             }
+        }
+        let slow = self.slow.lock().clone();
+        if let Some(remote) = slow.filter(|_| read) {
+            return Resume::later(async move {
+                remote.ask();
+                yield_once().await;
+                self.inner.execute(input).await
+            });
         }
         self.inner.execute(input)
     }

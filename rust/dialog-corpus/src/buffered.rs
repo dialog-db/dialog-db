@@ -46,14 +46,15 @@ use dialog_search_tree::{
 };
 use futures_util::Stream;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
+use std::future::Future;
 use std::mem::take;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::Fact;
 use crate::history::{RecordEntries, Version};
-use crate::tree::{Corpus, Replaced, Stamp, WriteScope, write_instructions_telling};
+use crate::tree::{Corpus, Replaced, Stamp, Told, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
+use tracing::{Instrument as _, info_span};
 
 /// The buffered counterpart of [`Corpus`].
 ///
@@ -473,16 +474,15 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
-        let replaced = Replaced::default();
         Self::open_batch(
             tree,
             store,
             version.into(),
-            replaced,
+            Replaced::default(),
             instructions,
             scope,
             None,
-            None,
+            Told::default(),
         )
         .await
     }
@@ -522,72 +522,36 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
-            None,
+            Told::default(),
         )
         .await
     }
 
-    /// [`apply_reusing`](Self::apply_reusing) amending `version`: `tree`
-    /// already carries writes under it (a commit being amended), and this
-    /// batch writes more under the same version.
+    /// [`apply_reusing`](Self::apply_reusing), putting what the batch finds of
+    /// the facts it writes in `told`. It reads each to write it, so nothing is
+    /// read for this.
     ///
-    /// Datums are tagged with `version` as in any versioned batch; the
-    /// history each instruction records folds into what `tree` already
-    /// records under `version` at the same history key, exactly as two
-    /// writes within one batch fold. So applying a stream in two amending
-    /// passes records what applying it in one pass records. That takes
-    /// `replaced`, what the batches that wrote `version` so far
-    /// [replaced](Self::take_replaced): without it a value that one of them
-    /// replaced for a moment can come back in a merge.
-    #[tracing::instrument(skip_all, name = "amend_batch_reusing")]
-    pub async fn amend_reusing<S, I>(
-        slot: &SpineSlot,
-        tree: &Corpus,
-        store: &S,
-        version: Version,
-        replaced: Replaced,
-        instructions: I,
-        scope: WriteScope,
-    ) -> Result<Self, DialogCorpusError>
-    where
-        S: Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + Provider<blob::Load>
-            + ConditionalSync
-            + Clone,
-        I: Stream<Item = Instruction> + ConditionalSend,
-    {
-        Self::open_batch(
-            tree,
-            store,
-            Stamp::Amend(version),
-            replaced,
-            instructions,
-            scope,
-            Some(slot.clone()),
-            None,
-        )
-        .await
-    }
-
-    /// [`apply_reusing`](Self::apply_reusing), or for [`Stamp::Amend`]
-    /// [`amend_reusing`](Self::amend_reusing), putting each fact
-    /// `instructions` retract in `told`, in order, with whether the tree
-    /// held it when it was retracted. The batch reads a fact to take it
-    /// out, so nothing is read for this. `replaced` is empty for a batch
-    /// that amends nothing.
-    #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
+    /// Under [`Stamp::Amend`], `tree` already carries writes under the version
+    /// (a commit being amended), and this batch writes more under it. Datums
+    /// are tagged with the version as in any versioned batch; the history each
+    /// instruction records folds into what `tree` already records under it at
+    /// the same history key, exactly as two writes within one batch fold. So
+    /// applying a stream in two amending passes records what applying it in
+    /// one pass records. That takes `replaced`, what the batches that wrote
+    /// the version so far [replaced](Self::take_replaced): without it a value
+    /// that one of them replaced for a moment can come back in a merge. It is
+    /// empty for a batch that amends nothing.
     #[allow(clippy::too_many_arguments)]
-    pub async fn apply_telling<S, I>(
+    pub fn apply_telling<'a, S, I>(
         slot: &SpineSlot,
-        tree: &Corpus,
-        store: &S,
+        tree: &'a Corpus,
+        store: &'a S,
         stamp: Stamp,
         replaced: Replaced,
         instructions: I,
         scope: WriteScope,
-        told: &mut Vec<(Fact, bool)>,
-    ) -> Result<Self, DialogCorpusError>
+        told: Told<'a>,
+    ) -> impl Future<Output = Result<Self, DialogCorpusError>> + use<'a, S, I>
     where
         S: Provider<nodes::Read<CorpusNode>>
             + Provider<nodes::Preload<CorpusNode>>
@@ -604,9 +568,9 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
-            Some(told),
+            told,
         )
-        .await
+        .instrument(info_span!("apply_batch_reusing"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -618,7 +582,7 @@ impl BufferedBatch {
         instructions: I,
         scope: WriteScope,
         slot: Option<SpineSlot>,
-        told: Option<&mut Vec<(Fact, bool)>>,
+        told: Told<'_>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -674,11 +638,33 @@ impl BufferedBatch {
     /// [`Application`](WriteScope::Application) scope. The batch counts as
     /// changed when either stream changed the indexes.
     pub async fn then_apply<S, I>(
+        self,
+        store: &S,
+        stamp: Stamp,
+        instructions: I,
+        scope: WriteScope,
+    ) -> Result<Self, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSync
+            + Clone,
+        I: Stream<Item = Instruction> + ConditionalSend,
+    {
+        self.then_apply_telling(store, stamp, instructions, scope, Told::default())
+            .await
+    }
+
+    /// [`then_apply`](Self::then_apply), handed what the earlier pass
+    /// [`recorded`](Told::recorded) where the two may write one cell.
+    pub async fn then_apply_telling<S, I>(
         mut self,
         store: &S,
         stamp: Stamp,
         instructions: I,
         scope: WriteScope,
+        told: Told<'_>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -698,7 +684,7 @@ impl BufferedBatch {
             &self.manifest,
             instructions,
             scope,
-            None,
+            told,
             &mut self.replaced,
         )
         .await?;
@@ -726,7 +712,7 @@ impl BufferedBatch {
     }
 
     /// Takes what the batch replaced, with what the ones it amends did: for
-    /// [`amend_reusing`](Self::amend_reusing), if its version is amended.
+    /// [`apply_telling`](Self::apply_telling), if its version is amended.
     pub fn take_replaced(&mut self) -> Replaced {
         take(&mut self.replaced)
     }
@@ -939,7 +925,7 @@ mod tests {
 
     use futures_util::{StreamExt as _, stream};
 
-    use super::{BufferedBatch, CorpusNode, HitchhikerTree, WriteScope, apply_buffered};
+    use super::{BufferedBatch, CorpusNode, HitchhikerTree, Told, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::{Corpus, CorpusExt as _};
@@ -1042,7 +1028,10 @@ mod tests {
                 Replaced::default(),
                 writes(),
                 WriteScope::Application,
-                &mut told,
+                Told {
+                    retracted: Some(&mut told),
+                    ..Told::default()
+                },
             )
             .await?;
             let telling = telling
@@ -1063,6 +1052,109 @@ mod tests {
                 ]
             );
         }
+        Ok(())
+    }
+
+    /// A batch lands afterwards what it was told it did nothing for, and
+    /// seals the tree one pass over the same writes would: the versions its
+    /// first pass withdrew of the value stay cited. Nothing is read for that,
+    /// as the tree holds nothing under a version no commit has written yet.
+    #[dialog_common::test]
+    async fn it_lands_what_it_did_nothing_for_at_no_read() -> Result<()> {
+        use super::{SpineSlot, Stamp};
+        use crate::helpers::CountingBlocks;
+        use crate::{Cardinality, ValueDataType};
+        use dialog_search_tree::helpers::Holding;
+
+        let store = CountingBlocks::new();
+        let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let count = |of: &str, is: Value| Fact {
+            the: "test/field".parse().unwrap(),
+            of: of.parse().unwrap(),
+            is,
+        };
+        // Two numbers, one of which reads as the other to two places.
+        let near = Value::Float(4.369);
+        let written = near
+            .clone()
+            .viewed_as(ValueDataType::DecimalPlaces(2))
+            .expect("a number is read to two places");
+        let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        for (edition, is) in [(1, &written), (2, &near)] {
+            let writes: Vec<_> = entities
+                .iter()
+                .map(|of| Instruction::Assert(count(of, is.clone()), Cardinality::Many))
+                .collect();
+            let writes = stream::iter(writes);
+            apply_buffered(
+                &mut tree,
+                &store,
+                &mut delta,
+                Some(version(edition)),
+                writes,
+                true,
+            )
+            .await?;
+            store.flush(&mut delta);
+        }
+
+        // Keeps the nodes read, as a replica does.
+        let held = Holding::new(&store);
+        let of = "user:300";
+        let retract = |is: &Value| Instruction::Retract(count(of, is.clone()));
+        let assert = |cardinality| Instruction::Assert(count(of, written.clone()), cardinality);
+        let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // The newest claim, 4.369, reads as the `decimal:2` 4.36 written.
+        let batch = BufferedBatch::apply_telling(
+            &SpineSlot::new(),
+            &tree,
+            &held,
+            Stamp::Fresh(version(3)),
+            Replaced::default(),
+            stream::iter(vec![retract(&written), assert(Cardinality::One)]),
+            WriteScope::Application,
+            Told {
+                unchanged: Some(&mut unchanged),
+                recorded: Some(&mut recorded),
+                ..Told::default()
+            },
+        )
+        .await?;
+        assert_eq!(unchanged, [count(of, written.clone())]);
+        store.reset();
+        let batch = batch
+            .then_apply_telling(
+                &held,
+                Stamp::Fresh(version(3)),
+                stream::iter(vec![retract(&near), assert(Cardinality::Many)]),
+                WriteScope::Application,
+                Told {
+                    recorded: Some(&mut recorded),
+                    ..Told::default()
+                },
+            )
+            .await?;
+        assert_eq!(store.reads(), 0, "the cell is read already");
+        let landed = batch.seal(&held, &mut ArchiveDelta::zero(), true).await?;
+
+        let once = BufferedBatch::apply_reusing(
+            &SpineSlot::new(),
+            &tree,
+            &held,
+            Some(version(3)),
+            stream::iter(vec![
+                retract(&written),
+                retract(&near),
+                assert(Cardinality::Many),
+            ]),
+            WriteScope::Application,
+        )
+        .await?
+        .seal(&held, &mut ArchiveDelta::zero(), true)
+        .await?;
+        assert_eq!(landed.root(), once.root());
         Ok(())
     }
 
@@ -1136,7 +1228,7 @@ mod tests {
                         stream::iter(pass),
                         WriteScope::Application,
                         Some(slot.clone()),
-                        None,
+                        Told::default(),
                     )
                     .await?;
                     replaced = batch.take_replaced();

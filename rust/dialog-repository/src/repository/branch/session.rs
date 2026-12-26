@@ -7,9 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::once;
 
+use super::context::successor;
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, History as _, Origin, Version};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
@@ -935,6 +936,9 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
+    /// The `derives` key whose rules but these are left out (see
+    /// [`only`](Self::only)).
+    only: Option<Arc<(Entity, Vec<Entity>)>>,
     /// What the query asks for ahead of reading it, shared by clones.
     ahead: Arc<Ahead>,
     /// The per-query memo rule heads share their source body's rows
@@ -1108,6 +1112,7 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
+            only: None,
             ahead: Arc::default(),
             memo: Memo::default(),
             verdict: None,
@@ -1169,13 +1174,18 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Whether any line can fetch what it lacks.
-    fn fetches(&self) -> bool {
+    pub(crate) fn fetches(&self) -> bool {
         *self.ahead.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
+            let routes = self.routes();
             self.sources
                 .iter()
                 .any(|source| routes.fetches(source.as_view().subject().did()))
         })
+    }
+
+    /// The routes the lines fetch what they lack from.
+    pub(crate) fn routes(&self) -> crate::Routes {
+        crate::Routes::of(self.env)
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving
@@ -1334,6 +1344,19 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
+    /// This environment reading `rules` as the only rules filed under the
+    /// `derives` key `on`. Every other key reads all of its own.
+    pub(crate) fn only(&self, on: &Entity, rules: &[Entity]) -> Self {
+        let mut rules = rules.to_vec();
+        rules.sort();
+        let mut only = self.clone();
+        only.only = Some(Arc::new((on.clone(), rules)));
+        // What this read leaves out is no report of the one beside it.
+        only.reporting = false;
+        only.shared = Report::default();
+        only
+    }
+
     /// This environment as a verdict on the rules `written`, a commit's
     /// staged in its layers, reads it. Of those only the first `taken`, by
     /// identity, are read, so that one environment is the rules in force
@@ -1405,6 +1428,7 @@ impl<'a> QueryEnv<'a> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
+            only: None,
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             verdict: None,
@@ -1509,7 +1533,7 @@ impl<'a> QueryEnv<'a> {
                 unshared: Vec::new(),
                 earlier: self.earlier(),
             };
-            Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
+            Box::pin(settlement.advance(&composite, &self.overlay, layer, None, self.env))
                 .await
                 .map_err(failed)?;
             let settlements: Vec<CellSettlement> = cells
@@ -1908,6 +1932,7 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
+            only: self.only.clone(),
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             env: self.env,
@@ -3160,8 +3185,8 @@ impl<'a> QueryEnv<'a> {
 
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit it is indexed since: discovery
-    /// alone, no body read. Cached per (key, head); a head move
-    /// (commit/pull) re-scans.
+    /// alone, no body read. Cached per key and rules root; a commit of rule
+    /// facts, a pull or a merge re-scans.
     async fn durable_rule_entities(
         &self,
         source: &Source,
@@ -3169,12 +3194,12 @@ impl<'a> QueryEnv<'a> {
         key: &Entity,
     ) -> Result<Vec<(Entity, Installed)>, EvaluationError> {
         let cache = source.as_view().rule_cache();
-        let head = source.revision();
-        let discovered = head.and_then(|h| match index {
-            Index::Deriving => cache.derived(key, h),
-        });
+        let rules = cache.rules_root(source.as_view().root());
+        let discovered = match index {
+            Index::Deriving => cache.derived(key, rules),
+        };
         if let Some(entities) = discovered {
-            // Served from the head's discovery, the read is still one the
+            // Served from an earlier discovery, the read is still one the
             // rule set assembled from it depends on.
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
@@ -3212,12 +3237,8 @@ impl<'a> QueryEnv<'a> {
             .into_iter()
             .map(|(claim, standing)| (claim.of, Installed::Committed(standing)))
             .collect();
-        if let Some(head) = head {
-            match index {
-                Index::Deriving => {
-                    cache.record_derived(key.clone(), head.clone(), entities.clone())
-                }
-            }
+        match index {
+            Index::Deriving => cache.record_derived(key.clone(), rules, entities.clone()),
         }
         Ok(entities)
     }
@@ -3778,6 +3799,45 @@ impl QueryEnv<'_> {
             .read_shared_route(cover, reads)
             .await
             .map_err(|error| EvaluationError::Store(format!("derives index lookup: {error:?}")))
+    }
+
+    /// Read what minting a revision under `origin` takes of the one the first
+    /// line is at: its record, and what its context says of `origin`. A commit
+    /// that writes anything reads them once it knows that it does; what fails
+    /// here fails there.
+    pub(crate) fn read_parent(&self, origin: Origin) -> Resume<'_, ()> {
+        Resume::later(async move {
+            let Some(source) = self.sources.first() else {
+                return;
+            };
+            let source = source.as_view();
+            let Some(parent) = source.revision() else {
+                return;
+            };
+            let history = source.history(self.env);
+            let version = parent.version();
+            // A head minted before the region existed has its whole context
+            // read: not for a commit that may write nothing.
+            let context = async {
+                if parent.region {
+                    let version = Version::new(origin, parent.edition.successor());
+                    let (contexts, subject) = (source.contexts(), source.subject());
+                    let store = self.env;
+                    let history = || source.history(store);
+                    let _ = successor(
+                        Some(parent),
+                        version,
+                        source.dropped(),
+                        &contexts,
+                        &subject,
+                        &store,
+                        history,
+                    )
+                    .await;
+                }
+            };
+            let _ = join(history.revision_record(&version), context).await;
+        })
     }
 
     /// The names of the `derives` keys rules are filed under, where the
@@ -4344,6 +4404,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
+            only: self.only.clone(),
             earlier: self.earlier(),
         }
     }
@@ -5293,9 +5354,14 @@ impl<'a> QueryEnv<'a> {
             staged.retain(|rule| self.admits(rule));
             rules.extend(staged);
         }
+        let only = match (index, self.only.as_deref()) {
+            (Index::Deriving, Some((on, rules))) if on == key => Some(rules),
+            _ => None,
+        };
         let mut resolved = Vec::with_capacity(rules.len());
         for rule in rules {
             match rule {
+                Ok((rule, _)) if only.is_some_and(|only| !only.contains(&rule.this())) => {}
                 Ok(rule) => resolved.push(rule),
                 Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
                     rule,
@@ -5331,6 +5397,17 @@ impl<'a> QueryEnv<'a> {
             cache.record_head(identity, on.clone(), heads.clone());
         }
         Ok(heads)
+    }
+
+    /// The rules filed under the `derives` key `on`, by the entities they
+    /// are stored under. The rules a bundle holds do not say: one that reads
+    /// a keyed collection is held as it is evaluated, which is another rule
+    /// than the one stored.
+    pub(crate) async fn rules_deriving(&self, on: &Entity) -> Result<Vec<Entity>, EvaluationError> {
+        let rules = self
+            .resolve_rules(Index::Deriving, on, &mut Vec::new())
+            .await?;
+        Ok(rules.into_iter().map(|(rule, _)| rule.this()).collect())
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.
