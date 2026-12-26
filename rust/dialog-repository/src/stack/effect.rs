@@ -56,7 +56,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::{Cardinality, Change, Changes, Entity, Fact, Relation, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Relation, Update as _, Value};
 use dialog_query::attribute::The;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{ConceptDescriptor, EvaluationError};
@@ -140,10 +140,7 @@ pub(crate) fn invoked(transients: &Changes, tick: u32) -> Changes {
     let mut marked = Changes::new();
     let mut commands = BTreeSet::new();
     for (of, the, change) in transients.iter() {
-        if matches!(change, Change::Assert(..))
-            && !is_lifecycle(the)
-            && !is_tick(of)
-            && commands.insert(of)
+        if change.asserted().is_some() && !is_lifecycle(the) && !is_tick(of) && commands.insert(of)
         {
             marked.record(
                 invoked_attr(),

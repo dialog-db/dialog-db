@@ -2,6 +2,8 @@
 pub mod adornment;
 /// Affected-entity discovery for incremental maintenance.
 pub mod affected;
+/// Dispatch of a read with its entity bound to the rules that can match.
+mod dispatch;
 /// Semi-naive fixpoint evaluation for recursive concepts.
 pub mod fixpoint;
 /// Which recursions end by themselves, and when one that may not is
@@ -22,6 +24,7 @@ pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 pub use rules::{ConceptRules, Exact, Installed};
 
 use std::fmt;
+use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::query::all::{pushes_interval, read_kind};
@@ -31,7 +34,7 @@ use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
 use crate::matching;
 use crate::pattern::{self, Pattern};
-use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -1183,14 +1186,14 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+            let mut reduced: Vec<Arc<fixpoint::Folded>> = Vec::new();
             for rule in rules.reducing() {
                 // The concept's own rule copies the facts its fields pick:
                 // a pick ties by the numbers held, and a number written out
                 // is met by them.
                 let own = ptr::eq(rule, rules.implicit());
-                let rows = reduce_rows(rule, &app.terms, env, &descent, own).await?;
-                reduced.extend(rows);
+                let rows = reduce_rows(&rules, rule, &app.terms, env, &descent, own).await?;
+                reduced.push(rows);
             }
             // All matches in the selection share the first one's binding
             // pattern (same variables bound), only the values differ.
@@ -1245,11 +1248,11 @@ impl ConceptQuery {
             // which every read holds, ranged or not.
             let each_row = elect.is_none()
                 && !widen
-                && reduced.is_empty()
+                && reduced.iter().all(|rows| rows.is_empty())
                 && Ranges::relative(ranges.as_deref())
                     .is_some_and(|ranged| app.relative_bounds(&first, ranged, &mut Vec::new()));
 
-            if reduced.is_empty() {
+            if reduced.iter().all(|rows| rows.is_empty()) {
                 let read = if each_row {
                     let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
                     app.read_each_row(rules, rows, env, ranges, narrowing, descent)
@@ -1280,7 +1283,9 @@ impl ConceptQuery {
             let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
             let rows = stream::iter([Ok(first)]).chain(selection);
 
-            let answers = reduced;
+            let answers = reduced
+                .into_iter()
+                .fold(fixpoint::Folded::none(), also_reduced);
 
             if widen {
                 // Folded rows and scanned rows both count as matches for
@@ -1636,7 +1641,7 @@ impl ConceptQuery {
     fn relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
-        reduced: Vec<fixpoint::Answer>,
+        reduced: Vec<Arc<fixpoint::Folded>>,
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
@@ -1655,6 +1660,9 @@ impl ConceptQuery {
             let first = first?;
             // The plan of the rules, made when an input first reads them.
             let mut stored: Option<Arc<Disjunction>> = None;
+            // What a read of an entity's guard attributes learned of the
+            // rules, kept for the next input (see [`dispatch`]).
+            let mut derived = dispatch::Derived::default();
             // Whether the read asks if a fact was deduced, or for its cause.
             // `None` for a read asking none.
             let reads = Reads::of(&app);
@@ -1746,23 +1754,76 @@ impl ConceptQuery {
                     Some(reads) => reads.asked(&input),
                     None => Asked::NOTHING,
                 };
-                let plan = stored.get_or_insert_with(|| {
-                    let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
-                    match (held || written.is_some(), stored_first) {
-                        (true, true) => Arc::new(plan.reading_stored()),
-                        _ => plan,
+                // The stored scan reads each number as it is stored
+                // where the winner, or a number written out, is met by it.
+                let as_stored = stored_first && (held || written.is_some());
+                // An input binding the entity evaluates the rules whose
+                // guard the entity's facts can meet, and no other (see
+                // [`dispatch`]); any other input evaluates every rule.
+                let guards = match &entity {
+                    Some(_) => rules.guards(),
+                    None => None,
+                };
+                let admitted = match (&entity, &guards) {
+                    (Some(entity), Some(guards)) => guards.admitted(entity, env, &mut derived).await?,
+                    _ => None,
+                };
+                // Under test the rules passed over are evaluated all the
+                // same, and each is checked to derive nothing.
+                #[cfg(test)]
+                let (admitted, checked) = match admitted {
+                    Some(admitted) if dispatch::tally::checking() => (None, Some(admitted)),
+                    admitted => (admitted, None),
+                };
+                let few: Vec<(Option<usize>, Conjunction)>;
+                let alternatives: Vec<(Option<usize>, &Conjunction)> = match (&admitted, &guards) {
+                    (Some(admitted), Some(guards)) => {
+                        #[cfg(test)]
+                        dispatch::tally::skipped(guards.planned() - admitted.len());
+                        few = rules
+                            .plan_admitted(&app.seeds(true), &input, guards, admitted)
+                            .into_iter()
+                            .map(|(head, plan)| {
+                                let plan = match narrowing.as_deref() {
+                                    Some(narrowing) if !narrowing.fields.is_empty() => {
+                                        plan.narrowed(&narrowing.fields)
+                                    }
+                                    _ => plan,
+                                };
+                                match head.is_none() && as_stored {
+                                    true => (head, plan.reading_stored()),
+                                    false => (head, plan),
+                                }
+                            })
+                            .collect();
+                        few.iter().map(|(head, plan)| (*head, plan)).collect()
                     }
-                });
-                let conjunctions = plan.conjunctions();
+                    _ => {
+                        let plan = stored.get_or_insert_with(|| {
+                            let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
+                            match as_stored {
+                                true => Arc::new(plan.reading_stored()),
+                                false => plan,
+                            }
+                        });
+                        // Which conjunction of the plan reads the stored
+                        // claims; each other is an installed head's, by its
+                        // place among those planned.
+                        let places = iter::repeat_n(None, usize::from(stored_first)).chain((0..).map(Some));
+                        places.zip(plan.conjunctions()).collect()
+                    }
+                };
                 let mut candidates: Vec<Candidate> = Vec::new();
-                for (index, conjunction) in conjunctions.into_iter().enumerate() {
-                    // The installed head evaluated, `None` for the stored
-                    // scan.
-                    let head = match stored_first {
-                        true => index.checked_sub(1),
-                        false => Some(index),
-                    };
-                    let head = head.map(|index| &heads[index]);
+                // Each with the installed head it evaluates, `None` for the
+                // stored scan.
+                for (at, conjunction) in alternatives {
+                    let head = at.map(|at| &heads[at]);
+                    #[cfg(test)]
+                    let before = candidates.len();
+                    #[cfg(test)]
+                    if head.is_some() {
+                        dispatch::tally::evaluated();
+                    }
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
                             if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
@@ -1873,17 +1934,24 @@ impl ConceptQuery {
                             }
                         }
                     }
+                    #[cfg(test)]
+                    if let Some(admitted) = &checked
+                        && at.is_some_and(|at| admitted.binary_search(&at).is_err())
+                    {
+                        assert_eq!(
+                            candidates.len(),
+                            before,
+                            "a rule passed over for {entity:?} by its guard derives something: {at:?}"
+                        );
+                    }
                 }
-                for folded in &reduced {
+                for folded in reduced.iter().flat_map(|rows| rows.about(entity.as_ref())) {
+                    #[cfg(test)]
+                    evaluations::note_folded_row();
                     let row = &folded.row;
                     let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
                         continue;
                     };
-                    if let Some(bound) = &entity
-                        && bound != this
-                    {
-                        continue;
-                    }
                     let layer = folded.layer();
                     if !layers.find(layer) {
                         continue;
@@ -2045,10 +2113,9 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+                let mut reduced: Vec<Arc<fixpoint::Folded>> = Vec::new();
                 for rule in rules.reducing() {
-                    let rows = reduce_rows(rule, &self.terms, env, &reading, false).await?;
-                    reduced.extend(rows);
+                    reduced.push(reduce_rows(&rules, rule, &self.terms, env, &reading, false).await?);
                 }
                 for await row in self.relation(rules, reduced, ranking, selection, env, None, reading) {
                     yield row?;
@@ -3467,17 +3534,22 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 /// full relation, never a caller-restricted slice), the [`Reduce`]
 /// fold groups by the non-reduced head fields and computes each
 /// entry, and every folded match projects to a conclusion row for
-/// the caller join. Recomputed per query — incremental maintenance
-/// is milestone A5.
+/// the caller join. The body's plan is kept with the plans of `rules`,
+/// the rule set `rule` is of. Computed once per query for the rule and the
+/// groups asked for, and remembered on the query's memo where it keeps
+/// one: what a fold reads does not depend on what its caller binds, and
+/// a premise evaluated row by row asks for the same fold once a row.
+/// Incremental maintenance is milestone A5.
 ///
 /// [`Reduce`]: crate::reduce::Reduce
 async fn reduce_rows<'a, Env>(
+    rules: &ConceptRules,
     rule: &DeductiveRule,
     terms: &Parameters,
     env: &'a Env,
     descent: &Descent<'a>,
     own: bool,
-) -> Result<Vec<fixpoint::Answer>, EvaluationError>
+) -> Result<Arc<fixpoint::Folded>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
@@ -3487,6 +3559,20 @@ where
     // The concept's own rule is read as its facts are stored, where a type
     // reads several numbers as one, and through its types once folded.
     let held = own && fixpoint::reads_several(rule.conclusion());
+    // What the fold is remembered under: the rule, as its plans are
+    // keyed, and each group the query names. A rule with no identity is
+    // folded each time.
+    let part = |key: &mut Vec<u8>, bytes: &[u8]| {
+        key.extend((bytes.len() as u64).to_be_bytes());
+        key.extend(bytes);
+    };
+    let mut key = rule.plan_key().map(|(identity, spelling)| {
+        let mut key = Vec::new();
+        part(&mut key, identity.to_string().as_bytes());
+        part(&mut key, &spelling);
+        part(&mut key, &[u8::from(held)]);
+        key
+    });
     // The groups the query names: a constant for the entity or for a
     // head field the rule does not reduce is part of every wanted
     // group's key, so the body is evaluated with it bound and only
@@ -3500,9 +3586,21 @@ where
             } else {
                 seed.bind(&Term::var(group.as_str()), value.clone())?;
             }
+            if let Some(key) = &mut key {
+                part(key, group.as_bytes());
+                part(key, &value.identity_key());
+            }
         }
     }
-    let mut plan = rule.plan(&seed.environment());
+    if let Some(rows) = key
+        .as_ref()
+        .and_then(|key| env.memo().and_then(|memo| memo.folded(key)))
+    {
+        return Ok(rows);
+    }
+    #[cfg(test)]
+    evaluations::note_fold();
+    let mut plan = rules.plan_fold(rule, &seed.environment());
     if held {
         plan = plan.reading_stored();
     }
@@ -3527,14 +3625,34 @@ where
             }
         })
         .collect();
-    Ok(match held {
+    let answers = match held {
         true => {
             let mut answers = fixpoint::read_out(answers, rule.conclusion());
             fixpoint::mark_repeats(&mut answers);
             answers
         }
         false => answers,
-    })
+    };
+    let rows = Arc::new(fixpoint::Folded::new(answers));
+    if let (Some(key), Some(memo)) = (key, env.memo()) {
+        memo.remember_folded(key, rows.clone());
+    }
+    Ok(rows)
+}
+
+/// The folded rows of the reducing rules before, and `rows`, those of
+/// one more: the one rule's rows as they are remembered where no rule
+/// came before, which is nearly always.
+fn also_reduced(
+    before: Arc<fixpoint::Folded>,
+    rows: Arc<fixpoint::Folded>,
+) -> Arc<fixpoint::Folded> {
+    if before.is_empty() {
+        return rows;
+    }
+    Arc::new(fixpoint::Folded::new(
+        before.iter().chain(rows.iter()).cloned().collect(),
+    ))
 }
 
 impl Display for ConceptQuery {

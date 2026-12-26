@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 #[path = "support/session.rs"]
 mod session;
 
-use dialog_notation::{Analyzer, Error, Mistyped, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Mistyped, Step};
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:out/r* {:a text}) :xyz.out/r)

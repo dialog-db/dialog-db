@@ -80,7 +80,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 
 /// The haiku todo list's view of a list as it was written before the
 /// split: the deduction folding the rows and the view reading them, two

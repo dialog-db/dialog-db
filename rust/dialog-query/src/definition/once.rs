@@ -7,10 +7,15 @@
 //! over the rule again: a premise is known by a sum over its variables, which
 //! one of them is taken from, and a variable by how often it is still named.
 //! So the time goes by the size of the rule.
+//!
+//! A variable in a set keeps its name. Its member is told from the others by
+//! it: `#{?0 ?1}` is a set of two, and `#{_ _}` would be a set of one.
 
 use super::settle::{premise_of, terms, terms_of};
 use super::write::{member, shape};
-use super::{Comparison, Constraint, Fact, Layer, Member, Premise, Shape, Term, WriteError};
+use super::{
+    Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Premise, Shape, Term, WriteError,
+};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
@@ -42,8 +47,11 @@ pub(super) fn once(when: &mut Vec<Member>, written: &BTreeSet<String>) -> Result
             }
             here.is_some_and(|place| !place.named)
         };
+        // A layer stays the variable it is: with `_` the read would find what
+        // rules conclude too. Its place comes before those of the terms.
+        blank(LAYER);
         let mut at = LAYER;
-        terms(premise_of(held), &mut |term| {
+        terms(premise_of(held), &mut |term, _| {
             at += 1;
             if let Term::Variable { kind, .. } = term
                 && blank(at)
@@ -150,7 +158,8 @@ impl Rule {
             rule.uses[variable].places += index;
             places.push(index);
         };
-        if let Premise::Fact(Fact { layer, .. }) = premise
+        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+            premise
             && let Layer::Variable(name) = &*layer
         {
             // This one reads the facts stored in each layer, and `_` what
@@ -159,13 +168,23 @@ impl Rule {
             *layer = Layer::Unsaid;
         }
         let mut stands = LAYER;
-        terms(premise, &mut |term| {
+        terms(premise, &mut |term, inside| {
             stands += 1;
             if let Term::Variable { name, kind } = term {
-                place(self, name, stands, true);
+                place(self, name, stands, !inside);
                 *term = Term::Blank { kind: kind.take() };
             }
         });
+        // What it gathers into is a variable, so here it has one name.
+        if let Premise::Gathered(Gathered {
+            is:
+                Fold::Count(Term::Variable { name, .. }) | Fold::Distinct(Term::Variable { name, .. }),
+            ..
+        }) = premise
+        {
+            place(self, name, stands + 1, false);
+            *name = "0".to_string();
+        }
         // Either is what a read takes that does not ask.
         if let Premise::Fact(fact) = premise
             && let Some(asked @ Term::Blank { kind }) = &fact.deduced
@@ -187,7 +206,7 @@ impl Rule {
         }) = premise
         {
             let mut first = LAYER;
-            terms_of(left, &mut |_| first += 1);
+            terms_of(left, false, &mut |_, _| first += 1);
             middle = first;
             let side = |held| -> Result<Reference, WriteError> {
                 Ok(*shape(held)?.value()?.reference().as_bytes())
