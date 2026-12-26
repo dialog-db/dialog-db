@@ -60,11 +60,11 @@ const DO_CLAIMS: &str = r#"
 const DO_RULES: [&str; 3] = [
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
@@ -355,7 +355,7 @@ const EACH_CLAIMS: &str = r#"
 const EACH_RULES: [&str; 2] = [
     r#"(deduce (?f :app.each/effect* `(assert ?fact)) :name :app.each/effect
   (?f :syntax/form `(app/assert-each #{... ?facts} ... ?premises))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     r#"(deduce (?f :syntax/expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   :name :app.each/do
   (?f :syntax/form `(app/assert-each #{... ?facts} ... ?premises))
@@ -377,7 +377,7 @@ fn each_rules() -> String {
 async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
     let form = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
         (_ :item/add! {:name ?n})
-        ({:name ?n} entity/from ?i))"#;
+        ({:name ?n} entity-from ?i))"#;
     let mut expanded = expanded(&each_rules(), &[form]).await?;
     let expanded = expanded.remove(0)?;
     assert_eq!(
@@ -389,7 +389,7 @@ async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
         bail!("{} forms", expanded.forms.len());
     };
     let expected = tree(
-        r#"(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)}
+        r#"(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)}
                     :assert #{(?i :item/name ?n) (?i :item/tag* "new")}})"#,
     )?;
     assert_eq!(normal(made)?, normal(&expected)?, "{made}");
@@ -697,7 +697,7 @@ fn guarded_rules() -> String {
 (deduce (?f :syntax/error* "an effect of app/do is (assert fact) or (retract fact)")
   :name :app.do/effects
   (?f :syntax/form `(app/do {{:effect #{{... ?effects}} ... ?keys}}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (unless (?f :app.do/known* ?effect)))"#,
         do_rules(false)
     )
@@ -1056,7 +1056,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
             let said = why.to_string();
             assert!(
                 said.contains("to take every member that fits")
-                    && said.contains("collection/member"),
+                    && said.contains("collection-member"),
                 "{said}"
             );
         }
@@ -1632,15 +1632,15 @@ const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
     r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
     r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-asserts
@@ -1665,13 +1665,13 @@ const CORE_RULES: [&str; 14] = [
     // The effect each fact of a form over `do` stands for.
     r#"(deduce (?f :app.each/effect* `(assert ?fact)) :name :app.each/assert
   (?f :syntax/form `(app/assert-each #{... ?facts} ... ?premises))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     r#"(deduce (?f :app.each/effect* `(retract ?fact)) :name :app.each/retract
   (?f :syntax/form `(app/retract-each #{... ?facts} ... ?premises))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     r#"(deduce (?f :app.each/effect* `(derive ?fact)) :name :app.each/derive
   (?f :syntax/form `(app/derive-each #{... ?facts} ... ?premises))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     // The `do` a form over it stands for: its expansion.
     r#"(deduce (?f :syntax/expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   :name :app/assert-each
@@ -1733,7 +1733,7 @@ async fn same_as_before(text: &str, form: &str) -> Result<Vec<Syntax>> {
 /// for the keyword pairs after the effects of the first.
 const ADD: &str = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#;
+  ({:name ?n} entity-from ?i))"#;
 const FRESH: &str = r#"(app/derive (?i :item/fresh ?n)
   (?i :item/name ?n)
   (?i :item/tag* "new"))"#;
@@ -1826,40 +1826,40 @@ const PORT_DO: [(&str, &str); 11] = [
         "app.do/assert",
         r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
         r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
         r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
         r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert-key
   (?f :syntax/form `(app/do {:assert #{... ?facts} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/retract-key",
         r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract-key
   (?f :syntax/form `(app/do {:retract #{... ?facts} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/deduce-key",
         r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/deduce-key
   (?f :syntax/form `(app/do {:deduce #{... ?facts} ... ?keys}))
-  (?facts collection/member ?fact))"#,
+  (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/writes-assert",
@@ -1947,13 +1947,13 @@ const PORT_FORMS: [(&str, &str); 14] = [
         "assert-each with keyword pairs",
         r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#,
+  ({:name ?n} entity-from ?i))"#,
     ),
     (
         "assert-each",
         r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#,
+  ({:name ?n} entity-from ?i))"#,
     ),
     (
         "retract-each",
@@ -2006,7 +2006,7 @@ const PORT_FORMS: [(&str, &str); 14] = [
     ),
     (
         "assert-each of one fact with keyword pairs",
-        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
+        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))"#,
     ),
 ];
 
@@ -2075,7 +2075,7 @@ async fn the_port_of_the_core_form_gives_what_the_expander_before_gave() -> Resu
 async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> {
     let form = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#;
+  ({:name ?n} entity-from ?i))"#;
     for reversed in [false, true] {
         let made = same_as_before(&port(reversed), form).await?;
         assert_eq!(made.len(), 1);
@@ -2128,7 +2128,7 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
 
 /// Adding an item, as an `app/do`.
 const ADDING: &str = r#"(app/do {:effect #{(assert (?i :item/name ?n))}
-     :when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)}})"#;
+     :when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)}})"#;
 
 /// The forms `checked` analyzed to, each named by the reference of the
 /// value it is kept as, which does not depend on the order the members
@@ -2171,7 +2171,7 @@ async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Resu
 (induce {{:when #{{(_ :item/retag! {{:item ?i :from ?a :to ?b}})}}
          :assert #{{(?i :item/tag* ?b)}}
          :retract #{{(?i :item/tag* ?a)}}}})
-(induce {{:when #{{(_ :item/add! {{:name ?n}}) ({{:name ?n}} entity/from ?i)}}
+(induce {{:when #{{(_ :item/add! {{:name ?n}}) ({{:name ?n}} entity-from ?i)}}
          :assert #{{(?i :item/name ?n)}}}})"#
     );
     let mut analyzer = Analyzer::new()?;
@@ -2706,7 +2706,7 @@ fn nth_of_the_port(run: usize, at: usize) -> String {
         0 => format!(
             r#"(app/assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
   (_ :item/add! {{:name ?n}})
-  ({{:name ?n}} entity/from ?i)
+  ({{:name ?n}} entity-from ?i)
   {batch})"#
         ),
         1 => format!(
@@ -2907,7 +2907,7 @@ fn two_words(reversed: bool) -> String {
         format!(
             r#"(deduce (?f :pair/assert* ?fact) :name :{named}/assert
   (?f :syntax/form `({word} {{:effect #{{... ?effects}} ... ?keys}}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
 (deduce (?f :syntax/induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}}))
   :name :{named}/induce
@@ -3092,7 +3092,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
         let rules = Rules::read_by(
             "(claim (:app/key* any) :app.form/key)
              (deduce (?f :app/key* ?one) (?f :syntax/form `(app/ask #{... ?w}))
-               (?w collection/member ?one) (keyword ?one))
+               (?w collection-member ?one) (keyword ?one))
              (deduce (?f :syntax/expansion* `(app/keys #{... ?keys}))
                (?f :syntax/form `(app/ask #{... ?w})) (?f :app/key* (distinct ?keys)))",
             eval,
@@ -3178,10 +3178,10 @@ async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
          (deduce (?f :syntax/expansion* `(app/not ?x))
          (?f :syntax/form `(app/ask ?x)) (?z = ?x) (unless (keyword ?z)))";
     let inner = "(deduce (?f :syntax/expansion* `(app/is))
-         (?f :syntax/form `(app/ask #{... ?all})) (?all collection/member ?one)
+         (?f :syntax/form `(app/ask #{... ?all})) (?all collection-member ?one)
          (?one = `(assert ?x)) (keyword ?x))
          (deduce (?f :syntax/expansion* `(app/not))
-         (?f :syntax/form `(app/ask #{... ?all})) (?all collection/member ?one)
+         (?f :syntax/form `(app/ask #{... ?all})) (?all collection-member ?one)
          (?one = `(assert ?x)) (unless (keyword ?x)))";
     let keys = "(deduce (?f :syntax/expansion* `(app/is ?v))
          (?f :syntax/form `(app/ask {?k ?v} 0)) (keyword ?k))
@@ -3230,12 +3230,12 @@ fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
 #[dialog_common::test]
 async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
     let each = "(deduce (?f :syntax/expansion* `(app/one ?x))
-         (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
+         (?f :syntax/form `(app/ask ... ?all)) (?all collection-member ?x))";
     let both = "(deduce (?f :syntax/expansion* `(app/one ?x ... ?all))
-         (?f :syntax/form `(app/ask ... ?all)) (?all collection/member ?x))";
+         (?f :syntax/form `(app/ask ... ?all)) (?all collection-member ?x))";
     let without = "(claim (:my/has* any) :my.form/has)
          (deduce (?f :my/has* true)
-           (?f :syntax/form `(app/ask ... ?all)) (?all collection/member 1))
+           (?f :syntax/form `(app/ask ... ?all)) (?all collection-member 1))
          (deduce (?f :syntax/expansion* `(app/one ... ?all))
            (?f :syntax/form `(app/ask ... ?all)) (unless (?f :my/has* true)))
          (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/ask ... _)))";
@@ -3438,7 +3438,7 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
         for pattern in ["[... ?xs]", "#{... ?xs}", "0 ... ?xs"] {
             let rules = format!(
                 "(deduce (?f :syntax/expansion* `(app/is))
-                 (?f :syntax/form `(app/a {pattern})) (?xs collection/member {written}))
+                 (?f :syntax/form `(app/a {pattern})) (?xs collection-member {written}))
                  (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a ... _)))"
             );
             let form = |second: &str| match pattern {
@@ -3468,7 +3468,7 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
         (
             "",
             "(app/a ?x)",
-            "({:of ?x :with 1} math/sum ?y)",
+            "({:of ?x :with 1} math-sum ?y)",
             "?x holds a part",
         ),
         ("", "(app/a ?x ?y)", "(?x > ?y)", "?x holds a part"),
@@ -3476,21 +3476,21 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
         (
             "",
             "(app/a ?x)",
-            "({:of 1 :with 1} math/sum ?z) (unless (?x = ?z))",
+            "({:of 1 :with 1} math-sum ?z) (unless (?x = ?z))",
             "what a formula gives",
         ),
         (
             "",
             "(app/a ?x)",
-            "({:of 1 :with 1} math/sum ?w) (?z = ?w) (unless (?x = ?z))",
+            "({:of 1 :with 1} math-sum ?w) (?z = ?w) (unless (?x = ?z))",
             "what a formula gives",
         ),
-        ("", "(app/a ?x)", "(?x collection/member 1)", "one part"),
+        ("", "(app/a ?x)", "(?x collection-member 1)", "one part"),
         ("", "(app/a [... ?x])", "(?x = 1)", "takes several parts"),
         (
             "",
             "(app/a [... ?x])",
-            "(unless (?x collection/member 1))",
+            "(unless (?x collection-member 1))",
             "under `unless`",
         ),
         (
@@ -3703,7 +3703,7 @@ async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
     let counts = "(claim (:my/depth* integer) :my.form/depth)
          (deduce (?f :my/depth* 0) (?f :syntax/form `(app/deep _)))
          (deduce (?f :my/depth* ?n) :name :counts-on
-           (?f :my/depth* ?m) ({:of ?m :with 1} math/sum ?n))
+           (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))
          (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/deep _)))
          (deduce (?f :syntax/expansion* `(app/three))
            (?f :syntax/form `(app/deep _)) (?f :my/depth* 3))";
