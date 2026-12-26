@@ -2,9 +2,12 @@
 //! after the other.
 
 use std::collections::HashSet;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::mem::take;
 use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Wake, Waker};
 
 use dialog_common::Blake3Hash;
 use dialog_common::time::{Duration, sleep};
@@ -13,7 +16,8 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 /// How long the program is left to run between two looks at whether it
-/// still does, and how many looks in a row must find it still.
+/// still does, and how many looks in a row must find it still: it was not
+/// woken, and no effect of its began or ended.
 const LOOK: Duration = Duration::from_millis(2);
 const STILL: usize = 3;
 
@@ -39,6 +43,21 @@ struct State {
     held: Vec<(Blake3Hash, oneshot::Sender<()>)>,
     /// The blocks answered already. One asked for again joins that answer.
     answered: HashSet<Blake3Hash>,
+}
+
+/// Wakes whoever polls the program, and notes that it was woken: it goes on,
+/// and may ask for more. A long computation that lets others run in between
+/// begins no effect for as long as it takes, and is seen by this alone.
+struct Woken {
+    noted: Arc<AtomicBool>,
+    reader: Waker,
+}
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.noted.store(true, Ordering::SeqCst);
+        self.reader.wake_by_ref();
+    }
 }
 
 /// An effect that runs, until it is dropped, answered or not.
@@ -81,8 +100,16 @@ impl Gate {
         let mut still = 0;
         let mut enough = STILL;
         let mut last = self.0.lock().moves;
+        let woken = Arc::new(AtomicBool::new(false));
         while still < enough {
-            if let Either::Left((done, _)) = select(&mut *work, pin!(sleep(LOOK))).await {
+            let program = poll_fn(|context| {
+                let waker = Waker::from(Arc::new(Woken {
+                    noted: woken.clone(),
+                    reader: context.waker().clone(),
+                }));
+                pin!(&mut *work).poll(&mut Context::from_waker(&waker))
+            });
+            if let Either::Left((done, _)) = select(program, pin!(sleep(LOOK))).await {
                 return Some(done);
             }
             let state = self.0.lock();
@@ -90,7 +117,8 @@ impl Gate {
                 0 => STILL,
                 _ => STILL_RUNNING,
             };
-            match state.moves == last && (state.running == 0 || !state.held.is_empty()) {
+            let moved = woken.swap(false, Ordering::SeqCst) || state.moves != last;
+            match !moved && (state.running == 0 || !state.held.is_empty()) {
                 true => still += 1,
                 false => still = 0,
             }
@@ -163,4 +191,46 @@ impl Order {
         Order::Alone,
         Order::LastFirstAlone,
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::future::join;
+
+    /// A program that computes for long between two reads, and lets others
+    /// run as it does, is not taken to wait: what it then asks for is of the
+    /// round that is open.
+    #[dialog_common::test]
+    async fn it_waits_for_a_program_that_computes() {
+        let gate = Gate::default();
+        let fetch = async |block: &[u8]| {
+            drop(gate.begin(Some(Blake3Hash::hash(block))).await);
+        };
+        let computes = async {
+            for _ in 0..STILL * 10 {
+                sleep(LOOK / 2).await;
+            }
+            fetch(b"after it").await;
+        };
+        let work = async {
+            join(fetch(b"at once"), computes).await;
+            fetch(b"by what they answered").await;
+        };
+        let ((), rounds) = gate.rounds(Order::Together, work).await;
+        assert_eq!(rounds, [2, 1]);
+    }
+
+    /// It ends where nothing is read, however long that takes.
+    #[dialog_common::test]
+    async fn it_counts_no_round_of_a_program_that_reads_nothing() {
+        let gate = Gate::default();
+        let computes = async {
+            for _ in 0..STILL * 10 {
+                sleep(LOOK / 2).await;
+            }
+        };
+        let ((), rounds) = gate.rounds(Order::Together, computes).await;
+        assert!(rounds.is_empty(), "{rounds:?}");
+    }
 }
