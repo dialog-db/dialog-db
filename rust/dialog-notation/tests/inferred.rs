@@ -10,9 +10,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::claim::{Cardinality, Field};
 use dialog_notation::phase::{self, Claim, Relations, Type};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error};
 
 /// The claims of a todo, and the concept of its model.
 const MODEL: &str = "(claim (:todo/title text) :app.todo/title)

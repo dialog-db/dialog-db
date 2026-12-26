@@ -674,9 +674,8 @@ fn respell(
             pattern => iter::once(("of".to_string(), write.of.clone()))
                 .chain(
                     pattern
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("is.{place}"), term.clone())),
                 )
                 .collect(),
@@ -3951,7 +3950,6 @@ mod tests {
         let before = stored_plans();
         let covering = source
             .covering(&concept)
-            .expect("covering compiles")
             .expect("the rule covers the concept's friend field");
         assert_eq!(stored_plans(), before, "a covering rule is not planned");
 
@@ -4005,7 +4003,7 @@ mod tests {
         .expect("concept parses");
         let covering = with_unplannable_spelling(|| source.covering(&concept));
         assert!(
-            matches!(&covering, Ok(Some(_))),
+            covering.is_some(),
             "a rule built for a read is not planned as one to store: {covering:?}"
         );
     }

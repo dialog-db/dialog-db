@@ -12,6 +12,11 @@
 //!   in a list is data. Of a write too: the engine builds what a write holds
 //!   by a premise of the body.
 //!
+//! A number says the type of the relation it is read from or written to, as a
+//! variable there does, and a constant that type does not have is refused. A
+//! premise that says the type of a constant is left out
+//! where the constant is of it, as it says nothing.
+//!
 //! What a rule says that the grammar does not have is refused, by a
 //! [`BuildError`] that names the premise or the write.
 
@@ -27,6 +32,7 @@ use crate::attribute::{self, Keyed, The as Read, layer};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
+use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
@@ -200,6 +206,9 @@ impl Body {
                             read.push(premise);
                         }
                     }
+                    if read.is_empty() {
+                        return Err(refused(Unsayable::Always));
+                    }
                     if read.len() > 1 {
                         return Err(refused(Unsayable::Together(relations(&read))));
                     }
@@ -253,7 +262,10 @@ impl Body {
                     self.settle(&mut constraint.left);
                     self.settle(&mut constraint.right);
                 }
-                Premise::Fact(_) | Premise::Typed(_) => {}
+                Premise::Fact(_)
+                | Premise::Typed(_)
+                | Premise::Gathered(_)
+                | Premise::Node { .. } => {}
             }
             if !once.contains(&member) {
                 once.push(member);
@@ -297,6 +309,8 @@ impl Body {
                 .first
                 .iter_mut()
                 .try_for_each(|held| self.lift_part(held, room, types)),
+            // No pattern is read as one ([`shape`]).
+            Shape::Set(_) | Shape::Spread(_) => Ok(()),
         }
     }
 
@@ -342,6 +356,7 @@ impl Body {
                 .first
                 .iter_mut()
                 .try_for_each(|held| self.lift_part(held, room, types)),
+            Shape::Set(_) | Shape::Spread(_) => Ok(()),
         }
     }
 
@@ -431,7 +446,9 @@ impl Body {
                     output: given(output),
                 })])
             }
-            Proposition::Constraint(constraint) => constrained(constraint).map(|held| vec![held]),
+            Proposition::Constraint(constraint) => {
+                Ok(constrained(constraint)?.into_iter().collect())
+            }
         }
     }
 
@@ -699,6 +716,7 @@ fn blank() -> Pattern {
 fn record(entries: Vec<(Value, Shape)>) -> Shape {
     Shape::Record {
         entries,
+        each: None,
         rest: None,
     }
 }
@@ -716,7 +734,7 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
         Premise::Fact(fact) => vec![&mut fact.is],
         Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
         Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
-        Premise::Typed(_) => Vec::new(),
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => Vec::new(),
     }
 }
 
@@ -724,11 +742,21 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
 fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
         Shape::Term(term) => see(term),
-        Shape::Record { entries, rest } => {
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
             for (_, held) in entries {
                 each_term(held, see);
             }
-            rest.iter().for_each(see);
+            if let Some((key, held)) = each.as_deref() {
+                see(key);
+                each_term(held, see);
+            }
+            if let Some(rest) = rest {
+                each_term(rest, see);
+            }
         }
         Shape::Tuple(items) => {
             for item in &items.first {
@@ -738,6 +766,8 @@ fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
         }
         // A type in a list is said beside it ([`Body::lift`]).
         Shape::List(_) => {}
+        // A set has no parts a variable takes one value from.
+        Shape::Set(_) | Shape::Spread(_) => {}
         // Absent where there is no value, so it gives its variable no type.
         Shape::Optional(_) => {}
     }
@@ -746,11 +776,21 @@ fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
 fn each_term_mut(shape: &mut Shape, change: &mut impl FnMut(&mut Term)) {
     match shape {
         Shape::Term(term) => change(term),
-        Shape::Record { entries, rest } => {
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
             for (_, held) in entries {
                 each_term_mut(held, change);
             }
-            rest.iter_mut().for_each(change);
+            if let Some((key, held)) = each.as_deref_mut() {
+                change(key);
+                each_term_mut(held, change);
+            }
+            if let Some(rest) = rest {
+                each_term_mut(rest, change);
+            }
         }
         Shape::Tuple(items) | Shape::List(items) => {
             for item in &mut items.first {
@@ -758,7 +798,10 @@ fn each_term_mut(shape: &mut Shape, change: &mut impl FnMut(&mut Term)) {
             }
             items.rest.iter_mut().for_each(change);
         }
-        Shape::Optional(held) => each_term_mut(held, change),
+        Shape::Set(parts) => parts
+            .iter_mut()
+            .for_each(|part| each_term_mut(part, change)),
+        Shape::Spread(held) | Shape::Optional(held) => each_term_mut(held, change),
     }
 }
 
@@ -857,8 +900,15 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
                 .iter()
                 .map(|(key, held)| Ok((key.clone(), shape(held)?)))
                 .collect::<Said<_>>()?,
-            rest: rest(map.rest())?,
+            each: None,
+            rest: rest(map.rest())?.map(|rest| Box::new(Shape::Term(rest))),
         },
+        // The grammar has the first items and a rest. What each of the others
+        // is, or the last of them, it says under a quasiquote alone.
+        Pattern::List(list) if list.each().is_some() || !list.after().is_empty() => {
+            return Err(Unsayable::Pattern(pattern.to_string()));
+        }
+        Pattern::Set(_) => return Err(Unsayable::Pattern(pattern.to_string())),
         Pattern::List(list) => {
             let items = Items {
                 first: list.items().iter().map(shape).collect::<Said<_>>()?,
@@ -874,7 +924,9 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
 
 /// Say `declared`, the type of the relation, of a term. A read sees the value
 /// through it, so it stands there in place of the type the term carries, which
-/// is given back where it says something else.
+/// is given back where it says something else. A number takes it as a variable
+/// does. A constant the type does not have is refused: a read of the relation
+/// finds none, and with the type left unsaid the form would find it.
 fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>> {
     let term = match shape {
         Shape::Term(term) => term,
@@ -884,13 +936,30 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
     let Some(declared) = declared else {
         return Ok(None);
     };
+    if let Term::Constant(value) = term {
+        let kind = type_word(declared)?;
+        let numbers = word::is_number(value) && declared.is_number();
+        let held = match numbers {
+            true => kind.held(value).is_some(),
+            // A text that names an entity is one where an entity is read.
+            false => inhabits(&declared.into(), &value.clone().conform(declared)),
+        };
+        if !held {
+            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
+        }
+        if numbers {
+            *term = Term::Number {
+                kind,
+                value: value.clone(),
+            };
+        }
+        return Ok(None);
+    }
     let other = term.clone();
     let (Term::Variable { kind, .. } | Term::Blank { kind }) = term else {
         return Ok(None);
     };
-    let word = TypeWord::new(declared);
-    let word = word.ok_or_else(|| Unsayable::Type(declared.to_string()))?;
-    let carried = kind.replace(Kind::Type(word));
+    let carried = kind.replace(Kind::Type(type_word(declared)?));
     Ok(match &carried {
         None => None,
         // `natural32` is a natural, as `natural` says.
@@ -902,6 +971,10 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         }
         Some(Kind::Type(_)) => Some(other),
     })
+}
+
+fn type_word(kind: ValueType) -> Said<TypeWord> {
+    TypeWord::new(kind).ok_or_else(|| Unsayable::Type(kind.to_string()))
 }
 
 /// Whether what is read as `declared` is of the type `carried`.
@@ -1034,11 +1107,32 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
     })])
 }
 
-fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
+/// The premise that says a type of a term, or none where it is a constant of
+/// that type.
+fn type_said(said_of: &TypeOf) -> Said<Option<Premise>> {
+    if let EngineTerm::Constant(value) = &said_of.of {
+        return match inhabits(&said_of.is, value) {
+            true => Ok(None),
+            false => Err(Unsayable::NotOfType(shown(value), said_of.is.to_string())),
+        };
+    }
+    let (Some(kind), false) = said(Some(&said_of.is))? else {
+        return Err(Unsayable::Type(said_of.is.to_string()));
+    };
+    let mut typed = bare(&said_of.of)?;
+    if let Term::Variable { kind: held, .. } | Term::Blank { kind: held } = &mut typed {
+        *held = Some(kind);
+    }
+    Ok(Some(Premise::Typed(typed)))
+}
+
+/// The premise `constraint` is, or none where it says nothing ([`type_said`]).
+fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
     let compared = |left: Shape, is: Comparison, right: Shape| {
-        Ok(Premise::Constraint(Constraint { left, is, right }))
+        Ok(Some(Premise::Constraint(Constraint { left, is, right })))
     };
     match constraint {
+        EngineConstraint::Partition(_) => Err(Unsayable::Pattern(constraint.to_string())),
         EngineConstraint::Equality(held) => {
             compared(shape(&held.this)?, Comparison::Equal, shape(&held.is)?)
         }
@@ -1063,30 +1157,18 @@ fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
             Comparison::StartsWith,
             value(&held.prefix)?,
         ),
-        EngineConstraint::TypeOf(held) => {
-            let (Some(kind), false) = said(Some(&held.is))? else {
-                return Err(Unsayable::Type(held.is.to_string()));
-            };
-            Ok(Premise::Typed(match bare(&held.of)? {
-                Term::Variable { name, .. } => Term::Variable {
-                    name,
-                    kind: Some(kind),
-                },
-                Term::Blank { .. } => Term::Blank { kind: Some(kind) },
-                Term::Constant(_) | Term::Number { .. } => return Err(Unsayable::TypedConstant),
-            }))
-        }
         EngineConstraint::Coalesce(held) => {
             let cell =
                 |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));
-            Ok(Premise::Formula(Formula {
+            Ok(Some(Premise::Formula(Formula {
                 input: record(vec![
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
                 name: COALESCE.to_string(),
                 output: Shape::Term(bare(&held.is)?),
-            }))
+            })))
         }
+        EngineConstraint::TypeOf(held) => type_said(held),
     }
 }
