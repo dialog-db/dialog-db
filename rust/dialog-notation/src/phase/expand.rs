@@ -142,6 +142,7 @@ const COPIED: usize = 1 << 22;
 
 /// How much budget the rules about syntax may burn on one form, matching it
 /// and filling what it becomes ([`crate::syntax_rules`]).
+#[cfg(feature = "repository")]
 pub(crate) const FORM_WORK: usize = 1 << 19;
 
 /// How many steps one form may take to its core form. Dialog's words
@@ -168,6 +169,7 @@ pub(crate) const SPARE: usize = 1024;
 /// `list` and `fact` the kind of node it is, as written (specification
 /// 001, "Premises beside the pattern"); `relation`, a relation written
 /// in full, is one the specification does not have.
+#[cfg(feature = "repository")]
 pub(crate) const SHAPES: [&str; 9] = [
     "keyword",
     "text",

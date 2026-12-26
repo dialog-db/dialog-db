@@ -219,6 +219,8 @@ mod form;
 #[cfg(feature = "repository")]
 pub mod live;
 mod parse;
+// Rules about syntax match and fill, and they are read with a repository.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod pattern;
 pub mod phase;
 mod primitive;

@@ -15,7 +15,6 @@ use crate::syntax::{Parameters, Syntax};
 // The driver of the rules about syntax is its one caller, and is not built
 // without the repository.
 pub mod collected;
-#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
 pub(crate) mod optional;
 pub(crate) mod parts;
