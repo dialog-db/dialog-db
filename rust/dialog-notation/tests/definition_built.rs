@@ -1204,18 +1204,21 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
 /// newest.
 #[dialog_common::test]
 fn it_refuses_a_rule_that_elects() {
-    let end = |apply| Elect {
-        apply,
+    let record =
+        MapPattern::new([(Value::from("at".to_string()), var("out").into())]).expect("a pattern");
+    let whole = Elect {
+        apply: Selective::Max,
         member: None,
     };
-    for (elect, named_as) in [
-        (end(Selective::Max), "max"),
-        (Elect::least("at"), "min"),
-    ] {
+    let cases: [(Elect, Option<Type>, Pattern, &str); 2] = [
+        (whole, Some(Type::String), var("out").into(), "max"),
+        (Elect::least("at"), None, Pattern::Map(record), "min"),
+    ];
+    for (elect, held, is, named_as) in cases {
         let write = Write::new(
-            attribute(the!("demo.probe/out"), Cardinality::One, Some(Type::String)),
+            attribute(the!("demo.probe/out"), Cardinality::One, held),
             var("this"),
-            var("out"),
+            is,
         );
         let rule = DeductiveRule::deduce(vec![write.electing(elect)], vec![named()]);
         assert_eq!(
