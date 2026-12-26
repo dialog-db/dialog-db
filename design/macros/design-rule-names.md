@@ -189,48 +189,55 @@ release stored stay as they are.
 
 ## Cost
 
-**Measured, and it does not hold as the code is.** The probe is
-`wip/1630-install-cost` at 870efd39f, on integration at 242bcf518: each
-deductive rule that is installed also gets its definition, its canonical value
-and that value's reference, beside all that is done today. Release build, under
-callgrind.
+**Measured by a prototype, with today's form taken out.** `wip/1630-switch` at
+da200ec35, on #1703 at a98e5fa81: with `PROBE_1630_SWITCH=1` a deductive
+rule is stored as its canonical value and read back through `Definition::read`
+and `lower`, and today's canonical spelling is not taken. Release build, under
+callgrind. Instructions outside the allocator, which the Perf gate holds within
+1%:
 
-Instructions outside the allocator, which the Perf gate holds within 1%:
-
-| scenario | today | with the new form beside it | |
+| scenario | today | the new form | |
 |---|--:|--:|--:|
-| `rule-install`, 100 rules in one commit | 107.3 M | 142.1 M | +32.5% |
-| `rule-commit`, 10 commits of one rule | 88.9 M | 92.4 M | +3.9% |
-| `rule-commit-chain` | 95.6 M | 99.1 M | +3.7% |
+| `rule-install`, 100 rules in one commit | 106.9 M | 115.4 M | +7.9% |
+| `rule-commit`, 10 commits of one rule | 88.9 M | 90.6 M | +1.9% |
+| `rule-commit-chain` | 95.6 M | 94.0 M | -1.7% |
 
-What today's form costs goes away in return. All instructions, the allocator's
-too, in millions:
+Allocations: +9.8%, +3.8%, +1.5%. The rows answered are the same. So
+`rule-install` and `rule-commit` are over the gate.
 
-| | `rule-install` | `rule-commit` |
+This has `canonical` numbering the parts of a definition in place, before its
+value is made: 27.1 M in `rule-install`, from 46.4 M. The names do not move.
+
+An earlier estimate here said +18%. It was wrong: a compile today analyses and
+plans each rule a second time because it was respelled, and that goes as well.
+
+**Where the rest is.** `canonical` is 27.0 M of 152 M, and is taken once for
+each rule installed. Reading a rule back is 28.2 M where it is 30.5 M today, so
+opening a replica takes a little less. What is left to try is the reference of
+a part without its bytes made first: three of the values `canonical` makes are
+made to be hashed alone.
+
+**Is it needed on each install?** Once for each rule that is written, and never
+for one that is read: a stored rule is its canonical value, so its reference
+says its name. A document submitted again at each start needs the names of its
+rules, as it does today, about 0.27 M instructions a rule. To know a document
+by a hash of its text would save that and needs a stored map from text to rules
+that must not go stale. Not proposed.
+
+**Not settled: some lowered rules read more rows.** The repository's tests run
+with the switch on give, for a window of facts over 512 rows:
+
+| `paging_tests` | today | lowered |
 |---|--:|--:|
-| New: definition of the rule | 1.3 | 0.4 |
-| New: `canonical` | 46.4 | 4.5 |
-| New: reference, as it is written | 5.3 | 0.5 |
-| New: read and reference, as it is read back (the same rules, estimated from one read) | 10.3 | 1.0 |
-| **New, together** | **63.3** | **6.4** |
-| Goes: `canonicalize_writes` | 21.2 | 1.0 |
-| Goes: `writes_rule`, the reference of today | 11.4 | 1.1 |
-| Goes: encode and decode of the body | 5.8 | 0.6 |
-| **Goes, together** | **38.4** | **2.7** |
-| **More** | **24.9** | **3.7** |
-| of the whole scenario | **+18%** | **+3%** |
+| over a field | 2,517 | 4,776 |
+| over a keyed collection | 919 | 1,331 |
+| over a derived list | 6,664 | 2,778 |
 
-"Goes" is the most that can go: if the engine still needs its own canonical
-order to plan, less does. Not measured: making a rule for the engine out of a
-definition that is read. A stored body grows from 156 bytes to 191 in
-`rule-commit`.
-
-**Where it is.** `canonical` is three quarters of the new cost, and two thirds
-of that is `numbered`. Its code goes over the composite value, and each step
-into a composite copies the part it steps into, so a leaf is copied once for
-each level above it. Going over the parts of the definition instead, and
-encoding once at the end, takes most of that away. How much is to be measured.
-It is a change inside `definition/canonical.rs` and changes no name.
+The cause is not looked into. It is to be found before a stored rule is read
+this way. The other failures of that run are of tests that pin today's bytes and
+names, of rules a definition does not say yet, and of effects, which the
+prototype does not switch; not each was read. The rules that read derived facts
+answer as before.
 
 ## Tests
 
@@ -250,7 +257,6 @@ It is a change inside `definition/canonical.rs` and changes no name.
 ## Order
 
 1. Measure: an install that builds the value and its reference. Done, see Cost.
-   Then `canonical` made cheaper, and measured again.
 2. `named.rs` lifted, with `(max …)` and what is taken for `unless`.
 3. The check lowers the canonical form, with the author's names in the errors.
 4. The switch: the entity, `source`, the readers, `conclusion` out.
