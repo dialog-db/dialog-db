@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule registry answers a concept by the names its reader gives
+
+[#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
+
+Two concepts of the same relations are one identity, whatever their fields are
+named. A `RuleRegistry` kept the rules of a concept by that identity, bound to
+the names of whoever asked first. So after `{x: m/a, y: m/b}`, a read of
+`{x: m/b, y: m/a}` answered with its `x` and `y` changed over, and so did one
+under `unless`.
+
+What this changes for you:
+
+- Each reader of a registry is answered by its own names. Results that had two
+  fields changed over are right now.
+- A registry keeps the rules of the last four spellings of a concept it was
+  asked for.
+- A branch and a stack answered so already. Only a query over a
+  `RuleRegistry` of your own is touched.
+
+Why: a name is the reader's, and says which of its fields a value is for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
