@@ -1,8 +1,7 @@
 //! One read for written and deduced facts: an attribute premise and a
 //! concept premise over a relation a rule deduces into give the same
-//! rows; a deduced row is in no layer, so a read naming a layer other than
-//! the primary, or binding each fact's, finds the written facts alone; a
-//! read may ask whether a fact was deduced. Each scenario runs on the volatile and the
+//! rows; a row of a rule whose head names no layer is in the primary, so a
+//! read naming another layer finds the written facts alone; a read may ask whether a fact was deduced. Each scenario runs on the volatile and the
 //! filesystem providers.
 
 #[cfg(target_arch = "wasm32")]

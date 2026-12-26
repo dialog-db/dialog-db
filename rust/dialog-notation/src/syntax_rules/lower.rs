@@ -976,7 +976,7 @@ impl Survey {
 
     /// `premise` as a rule reads it where the driver holds what it reads:
     /// a fact given of a form is in the layer of the forms ([`given`]). What
-    /// a rule concludes is in no layer, so a read of it names none; but
+    /// a rule concludes is in memory, so a read of it names no layer; but
     /// beside such a read the engine gives a fold its value over nothing and
     /// says nothing of it, so a rule that gathers, `folds`, reads it in
     /// every layer. A premise whose author names a layer is as written.

@@ -250,10 +250,9 @@ pub struct RulesUpgraded {
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
     /// The identities of the rules the upgrade wrote that are no rule
-    /// here, a deduced fact being in no layer: an earlier release's
-    /// deduction into `control:`, which concludes into the channel once
-    /// renamed, or into another layer (`memory:`, `session:`, one a
-    /// variable binds), and one concluding a relation Dialog-DB keeps or
+    /// here: an earlier release's deduction into `control:`, which concludes
+    /// into the channel once renamed, or into what is no layer, and one
+    /// concluding a relation Dialog-DB keeps or
     /// only the notation lays. Each is written under its identity, as
     /// machinery, and the branch sets it aside and reports it under
     /// `dialog.rule/invalid` and `dialog.rule/error`
@@ -709,10 +708,9 @@ impl UpgradeRules<'_> {
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
             //
-            // One that concludes into a layer, an earlier release's
-            // deduction into `control:` (now the channel) or into another
-            // layer, is no rule here (a deduced fact is in no layer), nor
-            // is one concluding a relation Dialog-DB keeps or only the
+            // One that concludes into the channel, an earlier release's
+            // deduction into `control:`, or into what is no layer, is no
+            // rule here, nor is one concluding a relation Dialog-DB keeps or only the
             // notation lays (`Reserved`). It
             // is moved or rewritten all the same, and written as
             // machinery, past the commit's check, as a peer's would

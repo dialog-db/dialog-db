@@ -318,7 +318,7 @@ impl ConceptRules {
     /// This bundle without the installed rules the program analysis
     /// quarantined: each closed a cycle through an absence test or an
     /// election, and evaluation leaves it out.
-    pub fn without(self, quarantined: &[Quarantine]) -> Self {
+    pub fn without(mut self, quarantined: &[Quarantine]) -> Self {
         if quarantined.is_empty() {
             return self;
         }

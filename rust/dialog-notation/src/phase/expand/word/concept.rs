@@ -81,7 +81,10 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
                 "deduce",
                 vec![
                     ("when", set(body.to_vec())),
-                    ("assert", set(vec![fact(subject, relation, value.clone(), layer)])),
+                    (
+                        "assert",
+                        set(vec![fact(subject, relation, value.clone(), layer)]),
+                    ),
                     ("name", relation.clone()),
                 ],
                 &attributes,

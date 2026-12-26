@@ -597,7 +597,7 @@ fn infer(
     for (at, Expanded { cores, claims }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
         // A display macro's form is a view.
-        let view = rules.walked(tree).steps.iter().any(|step| step.builtin);
+        let view = words.walked(tree).steps.iter().any(|step| step.builtin);
         for core in cores {
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, relations);
