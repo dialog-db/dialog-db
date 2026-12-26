@@ -1519,6 +1519,32 @@ fn layered_term(term: &Syntax, layer: &Syntax) -> Syntax {
     }
 }
 
+impl Shaped {
+    /// What to write to join on what this value gathers, `(count ?x)`: a
+    /// concept of the values, gathered where a premise reads it. The premise
+    /// the shape gathers in may not say it itself, where what it gathers is
+    /// a subject, a member or a key. `None` where the value itself gathers
+    /// nothing: what a row of it gathers is of the row.
+    pub(crate) fn instead(&self) -> Option<String> {
+        let gathers = self.parts.iter().filter(|part| part.parent == Some(0));
+        let words: BTreeSet<&str> = gathers
+            .filter_map(|part| Some(part.gather?.word()))
+            .collect();
+        let each = |form: &dyn Fn(&str) -> String| {
+            let forms: Vec<String> = words.iter().map(|word| form(word)).collect();
+            forms.join(" or ")
+        };
+        (!words.is_empty()).then(|| {
+            format!(
+                ": to join on what {} gives, have a concept of what it gathers, \
+                 `(concept (?s :name/each* ?x) \u{2026})`, and gather that where it is read, {}",
+                each(&|word| format!("`({word} ?x)`")),
+                each(&|word| format!("`(?s :name/each* ({word} ?n))`")),
+            )
+        })
+    }
+}
+
 /// The first relation of `shapes` that `tree` reads or writes anywhere:
 /// in a read as the engine writes one, `(app.board ?b view: ?v)`, or as
 /// a primitive fact names it, `{:the :app.board/view …}`.
