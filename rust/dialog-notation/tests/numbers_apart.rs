@@ -129,6 +129,11 @@ async fn it_meets_numbers_as_stored_whatever_type_they_are_written_into() -> Res
                 (format!("(unless (?b :b/{of} ?n))"), false),
             ] {
                 let mut premises: Vec<String> = makes.iter().map(|p| p.to_string()).collect();
+                // Nothing says which `?b` is beside an option of `any`, but
+                // what a count is made of.
+                if read.contains("option") && makes[0].contains("count") {
+                    premises.push("(?b :b/word _)".into());
+                }
                 premises.push(read);
                 for head in [None, Some("any"), Some("integer"), Some("natural")] {
                     for order in orders(&premises) {
@@ -187,25 +192,58 @@ async fn it_sees_the_number_two_reads_meet_in_through_the_claim() -> Result<()> 
     Ok(())
 }
 
-/// A read of `any` that no other premise gives keeps the type it is written
-/// into, and what is no number is never written into a claim of one, however
-/// many premises give the variable.
+/// What is no number is never written into a claim of one, and a number is
+/// written as the claim sees it, however many premises give the variable, one
+/// of them under `unless`, by a rule and by an effect, as a value and as a
+/// member of a record. Read back through a claim of `any`, which says what is
+/// stored.
 #[dialog_common::test]
 async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(assert (b:0 :b/any \"3\" :b/two \"3\")) (assert (b:1 :b/any 3.5 :b/two 3.5)) \
+            "(claim (:b/go entity) :fm.b/go) \
+             (assert (b:0 :b/any \"3\" :b/two \"3\")) (assert (b:1 :b/any 3.5 :b/two 3.5)) \
              (assert (b:2 :b/any true :b/two true))",
         )
         .await?;
-    for (at, body) in ["(?b :b/any ?n)", "(?b :b/any ?n) (?b :b/two ?n)"]
-        .into_iter()
-        .enumerate()
-    {
-        let found = concluded(&mut notebook, at, Some("integer"), body).await?;
-        assert_eq!(found, BTreeMap::from([(1, "3".to_string())]), "{body}");
+    let bodies = [
+        "(?b :b/any ?n)",
+        "(?b :b/any ?n) (?b :b/two ?n)",
+        "(?b :b/any ?n) (unless (?b :b/float ?n))",
+        "(?b :b/any ?m) (?n = ?m) (?b :b/two ?m)",
+    ];
+    for (at, body) in bodies.into_iter().enumerate() {
+        notebook
+            .submit(&format!(
+                "(claim (:d/x{at} integer) :fm.d/x{at}) (claim (:raw/d{at} any) :fm.d/x{at})
+                 (claim (:e/x{at} integer) :fm.e/x{at}) (claim (:raw/e{at} any) :fm.e/x{at})
+                 (claim (:r/x{at} {{:a integer :b text}}) :fm.r/x{at}) (claim (:raw/r{at} any) :fm.r/x{at})"
+            ))
+            .await?;
+        notebook
+            .submit(&format!(
+                "(deduce (?b :d/x{at} ?n) {body})
+                 (deduce (?b :r/x{at} {{:a ?n :b \"x\"}}) {body})
+                 (effect (_ :b/go ?b) @name :app.write/x{at} {body} (assert (?b :e/x{at} ?n)))"
+            ))
+            .await?;
+    }
+    for at in 0..3 {
+        notebook
+            .submit(&format!("(assert (go:{at} :b/go b:{at}))"))
+            .await?;
+    }
+    for (at, body) in bodies.into_iter().enumerate() {
+        for (raw, stored) in [
+            (format!(":raw/d{at}"), "3"),
+            (format!(":raw/r{at}"), "{:a 3 :b \"x\"}"),
+            (format!(":raw/e{at}"), "3"),
+        ] {
+            let rows = notebook.submit(&format!("(select (?b {raw} ?v))")).await?.0;
+            assert_eq!(rows, [format!("(b:1 {raw} {stored})")], "{body}");
+        }
     }
     Ok(())
 }

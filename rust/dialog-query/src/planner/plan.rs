@@ -6,7 +6,7 @@ use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
-use crate::error::EvaluationError;
+use crate::error::{EvaluationError, TypeError};
 use crate::formula::query::FormulaQuery;
 use crate::matching::reads_several;
 use crate::negation::Negation;
@@ -16,6 +16,7 @@ use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
+use crate::rule::deductive::rename::rename_premises;
 use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
@@ -912,6 +913,39 @@ pub(crate) const DERIVED: &str = "~derived";
 /// The suffix of the variable a formula reads a number from that two reads
 /// give in types of their own ([`viewed_inputs`]).
 const OPERAND: &str = "~operand";
+
+/// The suffix of the variable the premises of a rule meet in where its head
+/// sees the number through a type of its own ([`seen`]).
+pub(crate) const MET: &str = "~met";
+
+/// `premises`, each variable of the head whose type sees the number they meet
+/// in ([`TypeEnv::seen`]) a variable of its own among them, and beside them an
+/// equality that gives the head's what its type sees of that number, or no
+/// row where it sees none. What makes a record of the head
+/// ([`TypeEnv::makes`]) makes it of what was seen.
+pub(crate) fn seen(premises: Vec<Premise>, types: &TypeEnv) -> Result<Vec<Premise>, TypeError> {
+    if types.seen().is_empty() {
+        return Ok(premises);
+    }
+    let names = types.seen().keys();
+    let map = names
+        .map(|name| (name.clone(), format!("{name}{MET}")))
+        .collect();
+    let (makes, premises): (Vec<_>, Vec<_>) = premises
+        .into_iter()
+        .partition(|premise| types.makes(premise));
+    let mut premises = rename_premises(&premises, &map)?;
+    premises.extend(types.seen().iter().map(|(name, kind)| {
+        Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(
+                Term::typed_var(name.clone(), kind.clone()),
+                Term::var(format!("{name}{MET}")),
+            ),
+        )))
+    }));
+    premises.extend(makes);
+    Ok(premises)
+}
 
 /// `formula`, each number it is given that two reads bind, each in a way of
 /// its own ([`TypeEnv::reads_apart`]), taken in the type the rule infers. The two reads meet by value, and the variable holds the

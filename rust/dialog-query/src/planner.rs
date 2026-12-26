@@ -2,7 +2,7 @@ mod conjunction;
 mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
-mod plan;
+pub(crate) mod plan;
 mod segments;
 
 pub use conjunction::*;
@@ -105,7 +105,8 @@ impl Planner {
     /// binds is the same in every order that runs, and it is found here
     /// without choosing the cheapest. Only a body that has no order, or
     /// that holds a formula, whose outputs planning may read through a type,
-    /// is planned.
+    /// is planned, or one whose head sees what it meets in ([`TypeEnv::seen`]),
+    /// which planning gives a variable more.
     pub(crate) fn binds(
         premises: &[Premise],
         types: &Arc<TypeEnv>,
@@ -122,7 +123,7 @@ impl Planner {
                     | Premise::Unless(Negation(Proposition::Formula(_)))
             )
         });
-        if formulas {
+        if formulas || !types.seen().is_empty() {
             return planned();
         }
         let mut bound = Environment::new();
@@ -448,7 +449,7 @@ impl Planner {
                 premise => premises.push(premise),
             }
         }
-        self.premises = premises;
+        self.premises = plan::seen(premises, &types)?;
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
         if formulas {

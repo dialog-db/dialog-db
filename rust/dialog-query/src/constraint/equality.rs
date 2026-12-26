@@ -13,6 +13,7 @@ use std::fmt;
 
 use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
+use crate::planner::plan::MET;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
@@ -176,6 +177,15 @@ impl Equality {
     /// does not read is no value of the joined variable, so it equals
     /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        // What a rule concludes is what its type sees of the number its
+        // premises met in ([`plan::seen`](crate::planner::plan::seen)).
+        if is.name().is_some_and(|name| name.ends_with(MET))
+            && let Some(seen) = this.kind()
+        {
+            return seen
+                .view(is_val.clone())
+                .is_some_and(|seen| Self::holds(this_val, &seen));
+        }
         if this_val.data_type().is_number() && is_val.data_type().is_number() {
             return Self::holds(this_val, is_val);
         }

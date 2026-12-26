@@ -36,11 +36,13 @@ use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
+use crate::rule::deductive::rename::variables;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::slice;
 
 mod read;
 
@@ -157,6 +159,12 @@ pub struct TypeEnv {
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
+    /// Of those, the variables of the head that a read gives a number as it
+    /// is stored, each with the type it is concluded into ([`Self::seen`]).
+    seen: BTreeMap<String, Kind>,
+    /// The variables of the head that stand for a record or a collection it
+    /// makes, each made by an equality among the premises ([`Self::makes`]).
+    made: BTreeSet<String>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -213,29 +221,33 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &|_| false)
+        Self::infer_requiring(premises, head, &BTreeSet::new(), &|_| false)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
     /// variables `required`. One of them that only a record's optional
     /// member binds is present where another member requires it, so the
-    /// rule concludes from the rows that hold it.
+    /// rule concludes from the rows that hold it. `written` are the
+    /// variables the head names: one of them may stand for a record the head
+    /// makes ([`Self::makes`]), whose members it concludes too.
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
+        written: &BTreeSet<&str>,
         required: &dyn Fn(&str) -> bool,
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, required, Slots::AsHeld)
+        Self::infer_by(premises, head, written, required, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, required, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, written, required, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
+        written: &BTreeSet<&str>,
         required: &dyn Fn(&str) -> bool,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
@@ -536,10 +548,19 @@ impl TypeEnv {
         }
 
         Self::check_written(premises, head)?;
+        let made = Self::made(premises, written);
+        let (apart, seen) = Self::read_apart(premises, head, &made, &by_name);
+        // What is concluded is what the head's type sees, whatever the
+        // premises meet in.
+        for (name, declared) in &seen {
+            by_name.insert(name.clone(), declared.clone());
+        }
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(premises, head, &by_name),
+            apart,
+            seen,
+            made,
             by_name,
             narrowings,
             dead_optionality,
@@ -1235,6 +1256,14 @@ impl TypeEnv {
     fn numbers_made(premises: &[Premise], inferred: &HashMap<String, Kind>) -> Vec<(String, Kind)> {
         let mut made = Vec::new();
         for premise in premises {
+            // What is there, or the fallback, each as it is: a fold's count.
+            if let Premise::Assert(Proposition::Constraint(Constraint::Coalesce(coalesce))) =
+                premise
+                && let Some(name) = coalesce.is.name()
+            {
+                let given = way(coalesce.is.kind());
+                made.extend(given.map(|given| (name.to_string(), given)));
+            }
             let Premise::Assert(Proposition::Formula(formula)) = premise else {
                 continue;
             };
@@ -1257,6 +1286,24 @@ impl TypeEnv {
         made
     }
 
+    /// Those of `written`, the variables of a head, that stand for a record
+    /// or a collection the head makes: an equality binds each to its pattern,
+    /// and no other premise names it.
+    fn made(premises: &[Premise], written: &BTreeSet<&str>) -> BTreeSet<String> {
+        let mut made = BTreeSet::new();
+        for (at, premise) in premises.iter().enumerate() {
+            let Some((name, _)) = maker(premise).filter(|(name, _)| written.contains(name)) else {
+                continue;
+            };
+            let others = premises.iter().enumerate();
+            let mut others = others.filter(|(other, _)| *other != at);
+            if !others.any(|(_, other)| variables(slice::from_ref(other)).contains(name)) {
+                made.insert(name.to_string());
+            }
+        }
+        made
+    }
+
     /// The type each number of `head` is concluded into, as a way it is read.
     fn concluded(head: &[(String, Kind)]) -> impl Iterator<Item = (&str, Kind)> {
         head.iter()
@@ -1268,17 +1315,30 @@ impl TypeEnv {
     /// type `head` gives such a variable is one more way: it sees what the
     /// premises meet in, and has no say in whether they do (#1807). A read
     /// under `unless` is met with the others too. Variables an equality ties
-    /// are one.
+    /// are one. With them, those of `head` that a premise gives a number as it
+    /// is stored: what they meet in need not be of the type concluded. What
+    /// makes a record of the head, one of those `written`, gives nothing: the
+    /// typed members of its pattern are concluded.
     fn read_apart(
         premises: &[Premise],
         head: &[(String, Kind)],
+        written: &BTreeSet<String>,
         inferred: &HashMap<String, Kind>,
-    ) -> HashSet<String> {
+    ) -> (HashSet<String>, BTreeMap<String, Kind>) {
         let made = Self::numbers_made(premises, inferred);
         let made = made.iter().map(|(name, way)| (name.as_str(), way.clone()));
-        let read = premises.iter().map(|premise| match premise {
+        let (making, reads): (Vec<_>, Vec<_>) = premises
+            .iter()
+            .partition(|premise| maker(premise).is_some_and(|(name, _)| written.contains(name)));
+        let read = reads.into_iter().map(|premise| match premise {
             Premise::Assert(read) | Premise::Unless(Negation(read)) => read,
         });
+        let mut head = head.to_vec();
+        for (_, pattern) in making.into_iter().filter_map(maker) {
+            let members = pattern.terms().into_iter();
+            head.extend(members.filter_map(|term| Some((term.name()?.to_string(), term.kind()?))));
+        }
+        let head = head.as_slice();
         let given: Vec<_> = Self::number_reads(read).into_iter().chain(made).collect();
         let concluded: Vec<_> = Self::concluded(head).collect();
         if given.len() < 2
@@ -1287,7 +1347,7 @@ impl TypeEnv {
                 .chain(&concluded)
                 .any(|(_, way)| reads_several(way))
         {
-            return HashSet::new();
+            return Default::default();
         }
         let tied = Tied::by(premises);
         let mut ways: HashMap<&str, (usize, Vec<&Kind>)> = HashMap::new();
@@ -1303,11 +1363,31 @@ impl TypeEnv {
         ways.retain(|_, (given, ways)| {
             *given > 1 && ways.len() > 1 && ways.iter().any(|way| reads_several(way))
         });
-        tied.names()
+        let mut seen: BTreeMap<String, Kind> = BTreeMap::new();
+        for (name, declared) in head {
+            let as_stored = given
+                .iter()
+                .any(|(of, way)| tied.class(of) == tied.class(name) && !reads_several(way));
+            if declared.number_reading().is_none()
+                || !ways.contains_key(tied.class(name))
+                || !as_stored
+            {
+                continue;
+            }
+            let optional = inferred.get(name).is_some_and(Kind::is_optional);
+            let declared = match optional {
+                true => declared.clone().optional(),
+                false => declared.clone().required(),
+            };
+            seen.entry(name.clone()).or_insert(declared);
+        }
+        let apart = tied
+            .names()
             .chain(given.iter().map(|(name, _)| *name))
             .filter(|name| ways.contains_key(tied.class(name)))
             .map(str::to_string)
-            .collect()
+            .collect();
+        (apart, seen)
     }
 
     /// Refuse a positive equality of a variable with a number written out
@@ -1738,6 +1818,21 @@ impl TypeEnv {
         self.apart.contains(name)
     }
 
+    /// The variables of the head whose number the premises meet in as it is
+    /// stored, each with the type it is concluded into. That type sees the
+    /// number once they met, a stored `3.5` as the integer `3`, and what it
+    /// does not see, a text or a `-3` into a natural, is not concluded.
+    pub(crate) fn seen(&self) -> &BTreeMap<String, Kind> {
+        &self.seen
+    }
+
+    /// Whether `premise` makes a record or a collection of the head: what it
+    /// holds is concluded, so each number of it is what its type sees
+    /// ([`Self::seen`]).
+    pub(crate) fn makes(&self, premise: &Premise) -> bool {
+        maker(premise).is_some_and(|(name, _)| self.made.contains(name))
+    }
+
     /// The types a value of `name` may be of where a positive equality ties
     /// it to a constant, directly or through other variables: the
     /// constant's own, or every number's for a number. Unlike what a sibling
@@ -1852,6 +1947,15 @@ fn as_written(value: &Value) -> String {
         Some((_, number)) => number.to_string(),
         None => written,
     }
+}
+
+/// The variable an equality binds to a pattern, and the pattern.
+fn maker(premise: &Premise) -> Option<(&str, &Pattern)> {
+    let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise else {
+        return None;
+    };
+    let name = tie.this.as_term()?.name()?;
+    tie.is.is_composite().then_some((name, &tie.is))
 }
 
 /// The way a read of type `kind` reads a number, where it reads any.
@@ -2259,7 +2363,8 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y")?;
+            let env =
+                TypeEnv::infer_requiring(&premises, &[], &BTreeSet::new(), &|name| name == "y")?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())
