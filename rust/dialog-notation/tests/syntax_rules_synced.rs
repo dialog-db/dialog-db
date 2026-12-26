@@ -367,6 +367,34 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
     Ok(())
 }
 
+/// A name the author claims goes with the rule to another replica, which has no
+/// claim of it: a document there that claims the name as another relation, and
+/// one that does not claim it, write the author's.
+#[dialog_common::test]
+async fn it_writes_the_authors_relation_on_another_replica() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let text = format!("{NAMES}\n{GREET}\n{HAIL}");
+    run(&mut author, &origin.branch, &text, &origin.writer).await?;
+
+    let (reader, branch) = origin.replica().await?;
+    let salute = "(claim (:app/greeting text) :other.app/salute)";
+    for text in [format!("{salute}\n{}", FORMS[0]), FORMS[1].to_string()] {
+        let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
+        assert!(
+            checked.diagnostics().is_empty(),
+            "{:?}",
+            checked.diagnostics()
+        );
+    }
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:1 String(\"hello\")", "person:2 String(\"hail\")"]
+    );
+    assert!(held(&branch, "other.app/salute", &reader).await?.is_empty());
+    Ok(())
+}
+
 /// A document may define a form, use it, and use one stored before it; a rule
 /// it cannot store is refused at its form, and nothing of it is applied.
 #[dialog_common::test]
@@ -539,10 +567,13 @@ async fn it_warns_of_two_stored_rules_until_they_are_approved() -> Result<()> {
 async fn it_names_a_rule_one_way_before_and_after_it_is_stored() -> Result<()> {
     let wave = GREET.replace(":app/greeting ?what", ":app/name ?what");
     let rules = trees(&[GREET, &wave])?;
-    let entities = (rules.iter())
-        .map(|rule| Ok(stored(rule, &[])?.entity().clone()))
+    let claims: Vec<&str> = NAMES.lines().collect();
+    let claims = trees(&claims)?;
+    let rules = (rules.iter())
+        .map(|rule| Ok(stored(rule, &claims)?))
         .collect::<Result<Vec<_>>>()?;
-    assert_eq!(Rules::of(&rules)?.told(), entities);
+    let entities: Vec<Entity> = rules.iter().map(|rule| rule.entity().clone()).collect();
+    assert_eq!(Rules::of(&told(&rules)?)?.told(), entities);
 
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;

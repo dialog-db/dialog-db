@@ -2341,11 +2341,16 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
     let [warning] = checked.diagnostics() else {
         bail!("one warning: {:?}", checked.diagnostics());
     };
+    // The rules alone, with no claim beside them, say what their names mean.
+    let names = "#{(claim (:item/name text) :xyz.item/name)
+                   (claim (:item/add {:name text}) :xyz.item/add)}";
+    let meant =
+        |name: &str, text: &str| rule(name, text).replace(name, &format!("{name} :names {names}"));
     warned_of(
         &format!(
             "{}\n{}",
-            rule(":greet/hi", "hi"),
-            rule(":greet/hello", "hello")
+            meant(":greet/hi", "hi"),
+            meant(":greet/hello", "hello")
         ),
         "(app/greet ?p)",
         ["greet/hello", "greet/hi"],

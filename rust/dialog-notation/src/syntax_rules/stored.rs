@@ -20,7 +20,20 @@
 //!          :assert #{(_ claim/many {:the :app.do.form/part :of ?0 :is ?1})}})
 //! ```
 //!
-//! A pattern and a template are stored as they are written: a name in one
+//! A pattern and a template are stored as they are written. What a name in a
+//! template means is stored beside them, by the claim of the rule's author:
+//!
+//! ```clj
+//! (claim (:app/greeting text) :demo.app/greeting)
+//! (deduce {:when   #{(?f :syntax/form `(app/greet ?who ?text))}
+//!          :assert #{(?f :syntax/expansion*
+//!                        `(assert (?who :app/greeting ?text)))}})
+//! ; is stored with
+//! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
+//! ```
+//!
+//! So the rule means one thing wherever it is used, and two authors who claim
+//! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
 //! written with names, `(app/do name: ?n)`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
@@ -1079,7 +1092,7 @@ mod tests {
     /// A rule as a peer may store it: not asked whether the driver reads it.
     fn peers(text: &str) -> Result<SyntaxRule, Error> {
         let read = lower::read(&one(text)?, &phase::Words::new())?;
-        defined(&read.core, &attributes(&[]))
+        defined(&read, &attributes(&[]))
     }
 
     /// Each thing a rule may say that the engine does not take yet, one of

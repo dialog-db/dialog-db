@@ -88,12 +88,12 @@ names is known when the rule is stored, and it stands in the value.
    member of a set that holds a variable is given a place of its own in the
    graph #1696 numbers, and so is the premise that holds the set. Both are left
    out of the final numbers. No value without such a set changes.
-7. **A name in an expansion is stored as written. [mine]** `:app/greeting` in
-   the template is resolved where the form is used, as it is today for a rule
-   in the same text. A relation the rule itself reads or concludes is resolved
-   when the rule is stored. Not taken: resolving inside the template, which
-   would need the template's meaning before it is compiled. What the other
-   way takes is worked out in `template-names.md`.
+7. **A name in an expansion is stored as written, with what its author's claim
+   says of it beside it.** `:app/greeting` in the template stays in the
+   template, and the rule's `:names` keeps the relation, whether it is of many
+   values and the type. A name the author claims nowhere has no entry and is
+   resolved where the form is used. How, and what was not taken, is in
+   `template-names.md`.
 8. **The relations of syntax a rule reads are indexed, the ones it concludes are
    not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
    found by that read alone, so it is looked up with every form.
