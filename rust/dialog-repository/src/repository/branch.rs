@@ -114,6 +114,8 @@ mod set_upstream;
 pub use set_upstream::*;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -301,6 +303,8 @@ mod subscribe_number_tests;
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
+#[cfg(test)]
+mod twin_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]

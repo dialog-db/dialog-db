@@ -92,6 +92,8 @@ where
 /// same fields), so the tree tells them apart.
 ///
 /// Compared from the heads in hand, the edition first: no read, no hash.
+/// Two such replicas at unequal editions are told apart by what their heads
+/// hold (see [`twin`](super::twin)).
 pub(crate) fn rival(head: &Revision, theirs: &Revision) -> bool {
     head.edition == theirs.edition
         && head.tree != theirs.tree
@@ -104,7 +106,9 @@ pub(crate) fn rival(head: &Revision, theirs: &Revision) -> bool {
 /// context, whose answer only the ancestry walk gives.
 ///
 /// A version does not tell two revisions minted under it apart, so a
-/// caller holding the other head checks it is not a [`rival`] first.
+/// caller holding the other head checks it is not a [`rival`] first, and
+/// one that keeps or adopts a head by the answer that the two are not of two
+/// writers under one key (see [`twin`](super::twin)).
 ///
 /// A head's context holds its own version and is closed under ancestry,
 /// so this is also whether the head has seen everything `version`'s head

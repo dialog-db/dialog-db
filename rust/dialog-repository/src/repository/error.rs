@@ -876,28 +876,30 @@ pub enum PullError {
     #[error("Download after pull failed: {0}")]
     Download(#[from] DownloadError),
 
-    /// The upstream's head is another revision under the version of this
-    /// branch's own head (#705): a replica writing with this branch's key
-    /// built on the same head as this one and minted the same version over
-    /// another tree. Every context that holds one of the two claims the
-    /// other, so neither can be merged into the other without dropping a
-    /// write; the pull is refused and writes nothing (see
+    /// The upstream's head and this branch's hold different commits under one
+    /// version. Two replicas wrote with one key on one branch, a backup
+    /// restored on a second machine and its original, say, and each minted
+    /// the same versions for commits of its own: at the two heads (#705), or
+    /// below them (#1832), and then the upstream's head can be another
+    /// writer's that merged them. Every context that holds one of two such
+    /// commits claims the other, so neither head can be merged into the other
+    /// without dropping a write; the pull is refused and writes nothing (see
     /// [`PushError::WriterRacedItself`]). One key's writers must write
     /// one at a time; concurrent writers each need a key of their own.
     /// To recover, drop this head's write: pull the upstream into a
     /// replica that has not written, and write again there.
     #[error(
-        "Branch {branch}'s head {}@{} has a rival on the upstream: another replica writing as \
-         this one minted the same version over another tree (ours {:?}, theirs {:?}). One key \
-         must not write concurrently from two replicas; give each writer its own key",
-        .ours.edition, .ours.origin(), .ours.tree, .theirs.tree
+        "Branch {branch}'s head {}@{} and the upstream's {}@{} hold different commits under one \
+         version, so two replicas wrote with one key (ours {:?}, theirs {:?}). One key must not \
+         write concurrently from two replicas; give each writer its own key",
+        .ours.edition, .ours.origin(), .theirs.edition, .theirs.origin(), .ours.tree, .theirs.tree
     )]
     WriterRacedItself {
         /// The local branch whose pull was refused.
         branch: String,
         /// This branch's head.
         ours: Box<Revision>,
-        /// The upstream's head, of the same version over another tree.
+        /// The upstream's head.
         theirs: Box<Revision>,
     },
 

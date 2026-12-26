@@ -1,0 +1,544 @@
+//! Two replicas that write under one key at unequal editions (#1832).
+//!
+//! A backup restored on a second machine writes with its original's key, so
+//! both mint the same versions for commits of their own. Whatever the
+//! editions of the two heads, and whoever carried one side's commits to the
+//! other, no commit is lost without an error; and a replica that is the only
+//! one to write under its key is never refused.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
+
+use anyhow::Result;
+use dialog_capability::Subject;
+use dialog_common::helpers::entropy;
+use dialog_corpus::{Cardinality, Fact, Instruction, Selector, Value};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_peer::helpers::test_owned;
+use dialog_peer::helpers::{Seed, onboard, test_grant, test_state, test_storage, unique_name};
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_remote_fs::FsAddress;
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_storage::provider::storage::NativeSpace;
+use dialog_storage::provider::{FileSystem, Storage, storage::VolatileSpace};
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Principal as _;
+use futures_util::{TryStreamExt as _, stream};
+
+use crate::helpers::{Counting, connect};
+use crate::{
+    Branch, ConnectedBranch, Download, PullError, PushError, RepositoryExt as _, Revision,
+    SiteAddress,
+};
+
+/// A replica of one repository, on storage of its own.
+struct Replica<S: PeerSpace> {
+    session: Peer<S, Session>,
+    branch: Branch,
+    /// The branch at each remote, in the order of [`World::remotes`].
+    remotes: Vec<ConnectedBranch>,
+}
+
+/// One repository, the remotes it is synced through, and the keys its
+/// replicas write under.
+struct World {
+    seed: Seed,
+    remotes: Vec<SiteAddress>,
+}
+
+impl World {
+    async fn new(remotes: usize) -> Result<Self> {
+        let seed = Seed::new(1832);
+        let space = seed.credential("space").await?;
+        let mut addresses = Vec::new();
+        for _ in 0..remotes {
+            let location = Location::new(Directory::Temp, unique_name("twin"));
+            let site = FileSystem::open(&location).await?;
+            let credential = dialog_credentials::Credential::Signer(space.clone());
+            space
+                .did()
+                .credential()
+                .key("self")
+                .save(credential)
+                .perform(&site)
+                .await?;
+            addresses.push(SiteAddress::Fs(FsAddress::new(location)));
+        }
+        Ok(Self {
+            seed,
+            remotes: addresses,
+        })
+    }
+
+    /// A replica with nothing local, that writes as `writer`: two of one
+    /// writer mint under one origin, as a backup and its original do.
+    async fn replica<S: PeerSpace>(&self, writer: &str, disk: Disk<S>) -> Result<Replica<S>> {
+        let credential = self.seed.credential(writer).await?;
+        let peer = Peer::new(credential.clone())
+            .at(Location::new(disk.base.clone(), "home"))
+            .space(test_state(&credential.did()))
+            .with(disk.storage)
+            .grant(test_grant().await)
+            .base(disk.base)
+            .await?;
+        onboard(&peer).await?;
+        let session = peer
+            .session(b"worker")
+            .space(peer.state())
+            .allow(Subject::any())
+            .await?;
+        let repository = peer
+            .space("notes".to_string())
+            .create()
+            .with_credential(self.seed.signer("space").await?)
+            .perform(&session)
+            .await?;
+        let branch = repository.branch("main").open().perform(&session).await?;
+        let mut remotes = Vec::new();
+        for (at, address) in self.remotes.iter().enumerate() {
+            let name = format!("origin{at}");
+            let remote = connect(&name, address.clone(), repository.did(), &session).await?;
+            remotes.push(remote.branch("main").open().perform(&session).await?);
+        }
+        Ok(Replica {
+            session,
+            branch,
+            remotes,
+        })
+    }
+}
+
+fn note(of: &str) -> Result<Instruction> {
+    let fact = Fact {
+        the: "note/body".parse()?,
+        of: format!("note:{of}").parse()?,
+        is: Value::String(of.into()),
+    };
+    Ok(Instruction::Assert(fact, Cardinality::Many))
+}
+
+/// Where a replica keeps what it holds.
+struct Disk<S: Clone> {
+    storage: Storage<S>,
+    base: Directory,
+}
+
+async fn volatile() -> Result<Disk<VolatileSpace>> {
+    Ok(Disk {
+        storage: test_storage().await,
+        base: Directory::Temp,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
+    let path = root.path().join(unique_name("disk"));
+    fs::create_dir_all(&path)?;
+    Ok(Disk {
+        storage: test_owned(Storage::default()).await,
+        base: Directory::At(path.to_string_lossy().into_owned()),
+    })
+}
+
+impl<S: PeerSpace> Replica<S> {
+    async fn write(&self, of: &str) -> Result<()> {
+        self.branch
+            .commit(stream::iter(vec![note(of)?]))
+            .perform(&self.session)
+            .await?;
+        Ok(())
+    }
+
+    async fn write_all(&self, who: &str, many: usize) -> Result<Vec<String>> {
+        let mut written = Vec::new();
+        for at in 0..many {
+            let of = format!("{who}{at}");
+            self.write(&of).await?;
+            written.push(of);
+        }
+        Ok(written)
+    }
+
+    async fn pull(&self, remote: usize) -> Result<Option<Revision>, PullError> {
+        self.branch
+            .pull(Download::MinimalRanges)
+            .from(&self.remotes[remote])
+            .perform(&self.session)
+            .await
+    }
+
+    async fn push(&self, remote: usize) -> Result<Option<Revision>, PushError> {
+        self.branch
+            .push()
+            .to(&self.remotes[remote])
+            .perform(&self.session)
+            .await
+    }
+
+    /// What this replica reads.
+    async fn notes(&self) -> Result<Vec<String>> {
+        let mut notes: Vec<String> = self
+            .branch
+            .claims()
+            .select(Selector::new().the("note/body".parse()?))
+            .to_owned()
+            .perform(&self.session)
+            .await?
+            .map_ok(|fact| fact.of.to_string().replace("note:", ""))
+            .try_collect()
+            .await?;
+        notes.sort();
+        Ok(notes)
+    }
+
+    /// Pull and push `remote` as a sync loop does, both of which land.
+    async fn sync(&self, remote: usize) -> Result<()> {
+        self.pull(remote).await?;
+        self.push(remote).await?;
+        Ok(())
+    }
+
+    /// A pull of `remote` is refused as a writer racing itself, a push of it
+    /// is refused too, and neither changes this replica.
+    async fn is_refused(&self, remote: usize, case: &str) -> Result<()> {
+        let (head, tracked) = (self.branch.revision(), self.branch.tracked());
+        let pulled = self.pull(remote).await;
+        assert!(
+            matches!(
+                &pulled,
+                Err(PullError::WriterRacedItself { ours, .. }) if Some(&**ours) == head.as_ref()
+            ),
+            "{case}: the pull is refused: {pulled:?}"
+        );
+        let pushed = self.push(remote).await;
+        assert!(
+            matches!(
+                &pushed,
+                Err(PushError::WriterRacedItself { .. } | PushError::NonFastForward { .. })
+            ),
+            "{case}: the push is refused: {pushed:?}"
+        );
+        assert_eq!(self.branch.revision(), head, "{case}: the head stays");
+        assert_eq!(self.branch.tracked(), tracked, "{case}: the base stays");
+        Ok(())
+    }
+}
+
+fn all(parts: &[&[String]]) -> Vec<String> {
+    let mut all: Vec<String> = parts.iter().flat_map(|part| part.to_vec()).collect();
+    all.push("base".to_string());
+    all.sort();
+    all
+}
+
+/// How the first twin's commits reach the second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// It pushed them itself.
+    Itself,
+    /// Another writer merged them with a commit of its own.
+    Merged,
+    /// Another writer built on them.
+    BuiltOn,
+}
+
+/// Two twins write `ours` and `theirs` commits on one pushed head. The first
+/// one's reach the remote by `way`; then the second pulls and pushes.
+async fn race<S: PeerSpace>(
+    world: &World,
+    disks: [Disk<S>; 3],
+    (ours, theirs): (usize, usize),
+    way: Way,
+) -> Result<()> {
+    let case = format!("{ours} and {theirs} commits, {way:?}");
+    let [one, two, three] = disks;
+    let first = world.replica("writer", one).await?;
+    let second = world.replica("writer", two).await?;
+    let other = world.replica("other", three).await?;
+    first.write("base").await?;
+    first.push(0).await?;
+    second.pull(0).await?;
+    other.pull(0).await?;
+
+    if way == Way::Merged {
+        other.write("other").await?;
+    }
+    let pushed = first.write_all("first", ours).await?;
+    first.push(0).await?;
+    if way != Way::Itself {
+        other.pull(0).await?;
+        if way == Way::BuiltOn {
+            other.write("other").await?;
+        }
+        other.push(0).await?;
+    }
+    let kept = second.write_all("second", theirs).await?;
+    second.is_refused(0, &case).await?;
+    assert_eq!(second.notes().await?, all(&[&kept]), "{case}");
+
+    // The remote holds what it held, and its replicas go on.
+    let mut expected = all(&[&pushed]);
+    if way != Way::Itself {
+        expected.push("other".into());
+        expected.sort();
+    }
+    first.sync(0).await?;
+    assert_eq!(first.notes().await?, expected, "{case}: the first goes on");
+    first.write("after").await?;
+    first.sync(0).await?;
+    other.sync(0).await?;
+    expected.push("after".into());
+    expected.sort();
+    assert_eq!(other.notes().await?, expected, "{case}: the remote goes on");
+    second.is_refused(0, &case).await
+}
+
+/// Every count of commits up to three, by each way.
+async fn races<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> Result<()> {
+    for ours in 1..=3 {
+        for theirs in 1..=3 {
+            for way in [Way::Itself, Way::Merged, Way::BuiltOn] {
+                let world = World::new(1).await?;
+                let disks = [disk().await?, disk().await?, disk().await?];
+                race(&world, disks, (ours, theirs), way).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_twin_at_any_edition() -> Result<()> {
+    races(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_refuses_a_twin_at_any_edition` pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_twin_at_any_edition_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    races(async || directory(&root).await).await
+}
+
+/// A merge writes no claim of its own, so two merges under one version are
+/// told apart by what they merged.
+#[dialog_common::test]
+async fn it_refuses_a_twin_that_merged_something_else() -> Result<()> {
+    for more in 0..3 {
+        let world = World::new(3).await?;
+        let first = world.replica("writer", volatile().await?).await?;
+        let second = world.replica("writer", volatile().await?).await?;
+        first.write("base").await?;
+        for remote in 0..3 {
+            first.push(remote).await?;
+        }
+        second.pull(0).await?;
+        // Each merges another writer, whom the other twin never sees, with a
+        // commit of its own that both made.
+        for (twin, name, remote) in [(&first, "alice", 1), (&second, "bob", 2)] {
+            let other = world.replica(name, volatile().await?).await?;
+            other.pull(remote).await?;
+            other.write(name).await?;
+            other.push(remote).await?;
+            twin.write("same").await?;
+            twin.pull(remote).await?;
+        }
+        first.push(0).await?;
+        let kept = second.write_all("second", more).await?;
+        second
+            .is_refused(0, &format!("{more} commits after"))
+            .await?;
+        assert_eq!(
+            second.notes().await?,
+            all(&[&kept, &["bob".into(), "same".into()]])
+        );
+    }
+    Ok(())
+}
+
+/// A backup that has written nothing since takes the place of its original.
+#[dialog_common::test]
+async fn it_goes_on_from_a_restored_backup() -> Result<()> {
+    for ahead in 1..3 {
+        let world = World::new(1).await?;
+        let first = world.replica("writer", volatile().await?).await?;
+        let backup = world.replica("writer", volatile().await?).await?;
+        first.write("base").await?;
+        first.push(0).await?;
+        backup.pull(0).await?;
+        let written = first.write_all("first", ahead).await?;
+        first.push(0).await?;
+        backup.sync(0).await?;
+        assert_eq!(backup.notes().await?, all(&[&written]));
+        backup.write("more").await?;
+        backup.sync(0).await?;
+        first.sync(0).await?;
+        assert_eq!(first.notes().await?, all(&[&written, &["more".into()]]));
+    }
+    Ok(())
+}
+
+/// One writer whose commits reach it by a second way is no twin: another
+/// writer carries them from one remote to the other, whichever of the two
+/// this one asks next, and with commits on both sides since.
+#[dialog_common::test]
+async fn it_takes_its_own_commits_back_from_a_second_remote() -> Result<()> {
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let other = world.replica("other", volatile().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    writer.push(1).await?;
+    let mut expected = vec!["base".to_string()];
+    for round in 0..4 {
+        for (who, name) in [(&writer, "writer"), (&other, "other")] {
+            expected.extend(who.write_all(&format!("{name}{round}."), round + 1).await?);
+        }
+        writer.sync(round % 2).await?;
+        other.sync(round % 2).await?;
+        other.sync(1 - round % 2).await?;
+        expected.push(format!("late{round}"));
+        writer.write(&format!("late{round}")).await?;
+        writer.sync(1 - round % 2).await?;
+        writer.sync(round % 2).await?;
+        other.sync(0).await?;
+        other.sync(1).await?;
+        expected.sort();
+        assert_eq!(writer.notes().await?, expected, "round {round}");
+        assert_eq!(other.notes().await?, expected, "round {round}");
+    }
+    Ok(())
+}
+
+/// A head this writer pushed and has built on since, met by a pull that does
+/// not know the sync that pushed it.
+#[dialog_common::test]
+async fn it_takes_a_pushed_head_of_its_own_as_seen_without_a_base() -> Result<()> {
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let other = world.replica("other", volatile().await?).await?;
+    let mut written = writer.write_all("before", 3).await?;
+    writer.push(0).await?;
+    // The second remote gets the writer's own head from another replica.
+    other.pull(0).await?;
+    other.push(1).await?;
+    written.extend(writer.write_all("after", 3).await?);
+    writer.sync(1).await?;
+    other.pull(1).await?;
+    written.sort();
+    assert_eq!(writer.notes().await?, written);
+    assert_eq!(other.notes().await?, written);
+    Ok(())
+}
+
+/// A replica of another writer that holds one twin's commits is not given
+/// the other's in their place.
+#[dialog_common::test]
+async fn it_refuses_the_second_twin_at_a_third_replica() -> Result<()> {
+    for (ours, theirs) in [(1, 1), (1, 2), (2, 1), (3, 2)] {
+        for writes in [false, true] {
+            let case = format!("{ours} and {theirs}, the third writes: {writes}");
+            let world = World::new(2).await?;
+            let first = world.replica("writer", volatile().await?).await?;
+            let second = world.replica("writer", volatile().await?).await?;
+            let third = world.replica("other", volatile().await?).await?;
+            first.write("base").await?;
+            first.push(0).await?;
+            first.push(1).await?;
+            second.pull(1).await?;
+            let held = first.write_all("first", ours).await?;
+            first.push(0).await?;
+            second.write_all("second", theirs).await?;
+            second.push(1).await?;
+
+            third.pull(0).await?;
+            let mut expected = all(&[&held]);
+            if writes {
+                third.write("own").await?;
+                expected.push("own".into());
+                expected.sort();
+            }
+            third.is_refused(1, &case).await?;
+            assert_eq!(third.notes().await?, expected, "{case}");
+        }
+    }
+    Ok(())
+}
+
+/// The blocks a pull of `remote` fetches, and the round trips it takes.
+async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, u64)> {
+    let env = Counting::new(who.session.clone()).in_rounds();
+    who.branch
+        .pull(Download::MinimalRanges)
+        .from(&who.remotes[remote])
+        .perform(&env)
+        .await?;
+    Ok((env.fetched().len(), env.round_trips()))
+}
+
+/// `many` notes in one commit.
+async fn write_many(who: &Replica<VolatileSpace>, name: &str, many: usize) -> Result<()> {
+    let notes = (0..many)
+        .map(|at| note(&format!("{name}{at:05}")))
+        .collect::<Result<Vec<_>>>()?;
+    who.branch
+        .commit(stream::iter(notes))
+        .perform(&who.session)
+        .await?;
+    Ok(())
+}
+
+/// Telling two writers apart costs a pull no round trip. The bounds are what
+/// each pull took before it was asked.
+#[dialog_common::test]
+async fn it_asks_no_round_trip_of_a_pull() -> Result<()> {
+    let _entropy: entropy::Seeded = Seed::new(7).entropy();
+    let mut excess = Vec::new();
+    let mut expect = |pull: &str, took: (usize, u64), trips: u64| {
+        if took.1 > trips {
+            excess.push(format!(
+                "{pull} took {took:?}, where {trips} trips are allowed"
+            ));
+        }
+    };
+
+    // The writer meets its own commits past the base in another's merge.
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let other = world.replica("other", volatile().await?).await?;
+    write_many(&writer, "base", 1_200).await?;
+    writer.push(0).await?;
+    writer.push(1).await?;
+    other.sync(0).await?;
+    writer.write_all("one", 2).await?;
+    other.write_all("other", 5).await?;
+    writer.sync(0).await?;
+    expect("a merge", cost(&other, 0).await?, 3);
+    other.push(0).await?;
+    other.sync(1).await?;
+    writer.write("two").await?;
+    expect("its commits by a second remote", cost(&writer, 1).await?, 3);
+    writer.push(1).await?;
+    expect("a head it took in already", cost(&writer, 0).await?, 0);
+
+    // It merges a remote it has recorded no sync with.
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let other = world.replica("other", volatile().await?).await?;
+    write_many(&writer, "base", 1_200).await?;
+    writer.push(0).await?;
+    other.pull(0).await?;
+    write_many(&other, "theirs", 1_200).await?;
+    other.push(1).await?;
+    write_many(&writer, "more", 1_200).await?;
+    expect("a first merge", cost(&writer, 1).await?, 2);
+
+    assert!(excess.is_empty(), "{excess:#?}");
+    Ok(())
+}
