@@ -645,3 +645,143 @@ What was asked:
   and after a peer's commit.
 
 Not run: wasm, the filesystem store, the branch's own suites, a real network.
+
+## The engine as the default, and optional claims, at `46fdc6f06` (2026-12-26)
+
+Read: `2066d98a7`, `f65590811`, `9f597056e`. Not read closely: the origin and
+storing parts of the same branch, reviewed above.
+
+How: random macros through `Eval::Inverted` and `Eval::Engine`
+(`probes/zz_diff.rs`, cases by `probes/zz_diff_cases.py SEED N maps|sets`; 21,000
+rule texts, most with 8 forms), hand-written cases after what they showed, and
+9,008 texts of the repository's tests through `check` and `apply` with
+`SYNTAX_EVAL` each way. Every finding below was run; the causes are from reading.
+
+In each table "inversion" and "engine" are what one form becomes; `-` is
+"nothing says what … is".
+
+### E1. A map with `...` in it, written after `...`, is accepted and fits nothing
+
+``(?f :syntax/form `(app/p ?x ... {:a ?a ... _}))``, template `(app/out [... ?a])`:
+
+| Form | Inversion | Engine |
+|---|---|---|
+| `(app/p 0)` | `(app/out [])` | - |
+| `(app/p 0 {:a 1 :b 2})` | `(app/out [1])` | - |
+| `(app/p 0 {:a 1 :b 2} {:a 3 :b 4})` | `(app/out [1 3])` | - |
+
+The same in a list (`[... {:a ?a ... _}]`), with more keys, and for a call with
+named parts inside, `... (app/in ?a {:b ?b ... _})`. Without `... _` both ways
+agree. The check says nothing, which breaks "what is accepted runs"
+(`design-principles.md`); under `unless` or in a warning rule it is not seen at
+all. Section 15 of `engine-gaps.md` says the engine is right about `...`
+inside a pattern after `...`: that is so of a list, not of a map.
+
+Cause: the arm of `pattern` for a map with `...` and named keys
+(`whole.rs:2116`) makes `?entries` and says each key of it by a premise beside
+the pattern. After `...` that variable takes the entries of every part, a list
+of maps, so `collection/member` asks a list of maps for a key. `parted` refuses
+when `depth > 0`; this arm does not.
+
+### E2. A set pattern takes a map, and a map pattern takes a set
+
+| Pattern, template | Form | Inversion | Engine |
+|---|---|---|---|
+| `(app/p {:c #{... ?a}})`, `#{... ?a}` | `{:c {:b 1}}` | - | `#{1}` |
+| the same | `{:c {:b 1 :c 1}}` | - | `#{1}` |
+| `(app/p {:a (option #{... ?a}) :b ?b})`, `#{... ?a}` | `{:b 1 :a {:c 1}}` | - | `#{1}` |
+| `(app/p #{1 ... _} ?a)`, `?a` | `{:b 1} 2` | - | `2` |
+| `(app/p {... _} ?a)`, `?a` | `#{1} 2` | - | `2` |
+
+The keys are dropped with no word. An author who passes a map where the macro
+takes a set gets an expansion made of the values.
+
+Cause: a set is kept as a `map` whose entries have a blank key, and the pattern
+of a set reads the key as `_`. A variable-key entry already tells the two apart
+(`{?key ?value}` refuses `#{1}`); these do not.
+
+### E3. A run read under two optional keys loses what it took
+
+``(app/p {:b (option [... ?a]) :d (option [... ?a]) :x ?x})``, template `[... ?a]`:
+
+| Form | Inversion | Engine |
+|---|---|---|
+| `{:x 1 :b [2]}` | - | `[]` |
+| `{:x 1 :d [2]}` | - | `[]` |
+| `{:x 1 :b [2] :d []}` | - | - |
+
+`(app/p {:b (option #{true ... ?a}) :a #{... ?a}})` on `{:a #{2}}` writes `#{}`
+too, and there the second key is not optional. With one variable in place of a
+run both ways refuse, and are right.
+
+Cause: the choice in which a key is absent empties the run in the templates
+(`emptied`) and looks at the other premises, `index != *at` (`whole.rs:853`), but
+not at the rest of the premise it took the key from.
+
+### E4. The empty set is not the empty rest of a set
+
+``(app/p #{... ?a} #{9 ... ?a})`` on `(app/p #{} #{9})`: the inversion gives
+`#{}`, the engine nothing. `#{1} #{9 1}` agrees both ways, and so does
+`#{8 ... ?a} #{9 ... ?a}` on `#{8} #{9}`. The empty set is kept as one blank
+member, which a pattern of `... ?a` alone takes with it, and the partition does
+not leave it. The same under an optional key.
+
+### E5. A call with one map is no call of any parts: his to say
+
+`engine-gaps.md` lists as the engine being right that a form with a named part
+fits no pattern of positional parts. A call of one map is a call of its named
+parts, so:
+
+| Pattern | Form | Inversion | Engine |
+|---|---|---|---|
+| `(app/p ... ?x)` | `(app/p 1 {:a 1})` | fits | fits |
+| `(app/p ... ?x)` | `(app/p {:a 1})` | fits, `?x` empty | - |
+| `(app/p ... _)` | `(app/p {:a 1})` | fits | - |
+
+The inversion dropping the part is wrong. But "any form of this word",
+`(app/p ... _)`, is what an author writes for a rule about every use, and under
+`unless` it now answers the other way for a call with named parts. I found no
+word of the maintainer on it, so it is a choice to put to him and not a fault of
+the inversion alone.
+
+### E6. Two optional claims that name each other pass the check
+
+``(deduce {:when #{(?p :a/pal (option ?q)) (?q :a/pal (option ?p))} …})`` is
+accepted, and `(?p :a/pal (option ?q)) (?q :a/pal (option ?r))` is refused, as is
+`(?p :a/pal (option ?p))`. The maintainer, 2026-12-25: "optional claims MUST be
+used in conjunction with non-optional". `alone` takes the value of another
+optional premise as saying the subject, and does not ask what says that one's
+subject. What it answers is sound: the pairs that name each other. So it is the
+check that is uneven, not the answer.
+
+### E7. The table of what is refused is narrower than what is
+
+Refused by the engine, taken by the inversion, and not in the first section of
+`engine-gaps.md`, or only for a part "beside" or "inside" something:
+
+- a map with `... _`, or with an optional key, as the only part of a set:
+  `#{... {:a ?a ... _}}`, `#{... {:the ?t :b (option _)} ... (assert ?x)}`
+  (four of the notation suite's own texts are now refused for it);
+- `{... ?a}` read in two places and written as `{... ?a}`.
+
+The most common refusal in the random cases, `?r` of `... ?r` written where one form
+stands, is right: the inversion accepts the rule and writes `?r` as a new
+variable.
+
+Not listed as faults of the inversion: `[... {:v ?a}]` in a template, which it
+writes `[v 1]`, and `?x ... {:a ?a}`, a map of one key after `...`, which it never
+matches. The engine is right about both.
+
+### What held
+
+- The faults reported before, O1 to O3 and O6: tried again, fixed. O4: the rule is
+  accepted now, but a set of asserts is still no statement, which is older.
+- Optional claims in 34 hand-written texts: read under `unless`, by two
+  premises, through a chain of subjects, in a record, with a constant, in
+  `deduce` and `induce`. E6 is all that was wrong.
+- The new order of entries in `pattern/set.rs`: 102,141 members of random sets
+  against the rule for which part takes a member. None wrong
+  (`probes/set_members_fuzz.rs`).
+- 9,008 texts: 8,936 the same either way; no answer differs; six refused by the
+  engine alone, one by the inversion alone; the rest differ in the words of a
+  refusal.
