@@ -463,22 +463,22 @@ async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> R
     Ok(())
 }
 
-/// Of several constants the text gives a key, one the listing cannot hold
-/// refuses the rule, and the first by its text is named, whatever order the
-/// premises are in; a fallback is one of them. The refusal says the write as
+/// Of the constants the text gives a key, one the listing cannot hold refuses
+/// the rule, whatever order the premises are in; a fallback is one of them.
+/// A key tied to two constants is none, and is refused as that (#1849). The refusal says the write as
 /// its author wrote it, where it is written.
 #[dialog_common::test]
 async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
     let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
     let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
     for (listing, key, ties) in [
-        (":l/at*", "zz", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
-        (":l/at*", "yy", vec![r#"(?k = "zz")"#, r#"(?k = "yy")"#]),
+        (":l/at*", "", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
         (
             ":l/named*",
-            "a b",
+            "",
             vec![r#"(?k = "c d")"#, r#"(?j = "a b")"#, "(?k = ?j)"],
         ),
+        (":l/named*", "a b", vec![r#"(?j = "a b")"#, "(?k = ?j)"]),
         (":l/at*", "zz", vec!["(?t :r/key (option ?u))", coalesced]),
         // A good constant beside it does not make the fallback a key.
         (
@@ -508,6 +508,13 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
                 let said = format!("{error:#}");
                 assert!(said.contains("line 2"), "{text}: {said}");
                 let error = error.downcast::<Error>()?;
+                if key.is_empty() {
+                    assert!(
+                        matches!(&error, Error::Refused(why) if why.contains("tied to both")),
+                        "{text}: {error:?}"
+                    );
+                    continue;
+                }
                 assert!(unusable(&error, key), "{text}: {error:?}");
                 if let Error::Unpositioned(write, _) = &error {
                     assert_eq!(write, &format!("(l:1 {listing} {{?k ?t}})"));
