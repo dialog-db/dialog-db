@@ -214,8 +214,6 @@ impl OptionalAttributeQuery {
                 }
 
                 let is_term = selector.query.is().clone();
-                let claimed_absent = is_term.name().is_some_and(|name| base.absent(name));
-
                 // A cause or a `deduced:` the row binds is compared with
                 // the fact's, as a value is.
                 let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
@@ -225,10 +223,19 @@ impl OptionalAttributeQuery {
                         .into_iter()
                         .any(|term| term.name().is_some() && base.is_present(term));
 
+                // The row claims there is no fact where it holds missing what
+                // this read binds of one: its value, its layer, its cause or
+                // whether it was deduced, as another read that found nothing
+                // leaves them.
+                let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
+                let claimed_absent = [&is_term, &layer_term, &cause_term, &deduced_term]
+                    .into_iter()
+                    .filter_map(Term::name)
+                    .any(|name| base.absent(name));
+
                 let mut produced = false;
                 if claimed_absent {
-                    // The row claims the value is absent, and a value this
-                    // read finds for the entity in the layer read
+                    // A value this read finds for the entity in the layer read
                     // contradicts that claim. Where the row binds what is
                     // compared, one found contradicts it and none found is a
                     // mismatch, so nothing is asked.
@@ -264,7 +271,6 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&cause_term)?;
                     // A layer an earlier premise bound is the layer read,
                     // which found nothing there: it stays as it was bound.
-                    let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
                     if !fallback.contains(&layer_term) {
                         fallback.bind_absent(&layer_term)?;
                     }
@@ -810,22 +816,30 @@ mod tests {
                 }
             }
         }
+        // What the row holds first: nothing, one value, or one of them missing,
+        // as a third read that found nothing leaves it.
         let starts = [
             None,
-            Some(("cause", known)),
-            Some(("cause", other)),
-            Some(("deduced", Value::Boolean(true))),
-            Some(("deduced", Value::Boolean(false))),
-            Some(("layer", Value::Entity(channel))),
-            Some(("layer", Value::Entity(memory))),
+            Some(("cause", Some(known))),
+            Some(("cause", Some(other))),
+            Some(("deduced", Some(Value::Boolean(true)))),
+            Some(("deduced", Some(Value::Boolean(false)))),
+            Some(("layer", Some(Value::Entity(channel)))),
+            Some(("layer", Some(Value::Entity(memory)))),
+            Some(("nickname", None)),
+            Some(("cause", None)),
+            Some(("deduced", None)),
+            Some(("layer", None)),
         ];
         let mut seen = BTreeSet::new();
         for of in [&neither, &written, &deduced, &both] {
             for start in &starts {
                 let mut row = Match::new();
                 row.bind(&Term::var("person"), Value::Entity(of.clone()))?;
-                if let Some((name, value)) = start {
-                    row.bind(&Term::var(*name), value.clone())?;
+                match start {
+                    Some((name, Some(value))) => row.bind(&Term::var(*name), value.clone())?,
+                    Some((name, None)) => row.bind_absent(&Term::var(*name))?,
+                    None => {}
                 }
                 for (at, one) in reads.iter().enumerate() {
                     for two in &reads[at + 1..] {
