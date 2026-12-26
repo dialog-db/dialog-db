@@ -37,7 +37,7 @@ pub(crate) use staged::*;
 mod error;
 pub use error::*;
 
-mod fetch;
+pub(crate) mod fetch;
 
 mod load;
 pub use load::*;

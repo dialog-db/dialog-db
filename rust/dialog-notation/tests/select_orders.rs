@@ -156,7 +156,7 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
         "(?t != \"a\")",
         "(?t < \"b\")",
         "(text ?t)",
-        "(?t text/length ?n)",
+        "(?t text-length ?n)",
         "(unless (?p :a/n _))",
         "(unless (?t = ?w))",
     ] {

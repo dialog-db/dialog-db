@@ -10,8 +10,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, ensure};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Query, Step, check};
+use dialog_notation::{Analyzer, Query, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -99,7 +100,7 @@ const SELECTS: &[(&str, &[&str])] = &[
         &[
             "(?t :c/v* ?a)",
             "(?t :c/w* ?b)",
-            "({:of ?a :with ?b} math/sum ?n)",
+            "({:of ?a :with ?b} math-sum ?n)",
         ],
     ),
     // Premises alike but for how their variables join them.
@@ -144,8 +145,8 @@ const SELECTS: &[(&str, &[&str])] = &[
         "(select (?t :out/m (max ?v)) %)",
         &[
             "(?t :c/v* ?v) (?t :c/f* ?f)",
-            "({:of ?f :with 1} math/sum ?a)",
-            "({:of ?f :with 1.0} math/sum ?b)",
+            "({:of ?f :with 1} math-sum ?a)",
+            "({:of ?f :with 1.0} math-sum ?b)",
         ],
     ),
     (

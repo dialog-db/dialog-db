@@ -4,7 +4,7 @@
 //! ```clj
 //! (effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
 //!   (?todo :todo/status ?s)
-//!   (?s boolean/not ?next)
+//!   (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
 //!
@@ -26,11 +26,14 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Statement as _, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::apply::{Installation, Stray};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
 use dialog_repository::Branch;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -56,7 +59,7 @@ const CLAIMS: &str = r#"(claim (:todo/title text) :app.todo/title)
 /// Flips a to-do's status when it is toggled.
 const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
   (?todo :todo/status ?s)
-  (?s boolean/not ?next)
+  (?s boolean-not ?next)
   (assert (?todo :todo/status ?next)))"#;
 
 /// The entity `FLIP` was stored under while its name was part of its
@@ -66,7 +69,7 @@ const NAMED_FLIP: &str = "rule:9xTchLurCcTPnDPhY4igqNATfKvZszaVA8wE4HiPrsmM";
 /// `FLIP`, written as the core `induce` it expands to.
 const FLIP_INDUCE: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s)
-                   (?s boolean/not ?next)}
+                   (?s boolean-not ?next)}
          :assert #{(?todo :todo/status ?next)}
          :on     :todo/toggle!}
   @name :app.todo/flip)"#;
@@ -270,7 +273,7 @@ fn a_subjectless_head_is_a_trigger() -> Result<()> {
     let rule = one_induced(
         r#"(effect (:todo/toggle! {:item ?todo}) @name :app.todo/flip
              (?todo :todo/status ?s)
-             (?s boolean/not ?next)
+             (?s boolean-not ?next)
              (assert (?todo :todo/status ?next)))"#,
     )?;
     assert_eq!(rule.label(), &label("app.todo/toggle"));
@@ -285,7 +288,7 @@ fn a_subjectless_head_is_a_trigger() -> Result<()> {
 fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
     let body = r#"#{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s)
-                   (?s boolean/not ?next)}"#;
+                   (?s boolean-not ?next)}"#;
     let plain = one_induced(&format!(
         "(induce {{:when {body} :assert #{{(?todo :todo/status ?next)}}}})"
     ))?;
@@ -1156,7 +1159,7 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
             "(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
                (?todo :todo/status ?s)
                (unless (?todo :todo/seen true))
-               (?s boolean/not ?next)
+               (?s boolean-not ?next)
                (assert (?todo :todo/status ?next)))",
         )
         .await?;
@@ -1313,7 +1316,7 @@ async fn a_revoke_reports_what_is_set_aside_on_a_filesystem_branch() -> Result<(
 /// and no `:name` stored, so labeled with nothing.
 const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s :in _)
-                   (?s boolean/not ?next)}
+                   (?s boolean-not ?next)}
          :assert #{(?todo :todo/status ?next)}})"#;
 
 /// The entity `OLD_FLIP` is stored under, which the top-level `assert`
@@ -1359,22 +1362,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             "(assert ",
         ),
         (
-            "(deduce {:when   #{(expand (app/mark))}
-                      :assert #{(syntax (assert (?todo :todo/seen true)
-                                          (?c :todo/toggle! {:item ?todo})))}
-                      :name   :app/mark})
-             (app/mark)",
-            "(assert ",
-        ),
-        (
             "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
-        ),
-        (
-            "(deduce {:when   #{(expand (app/mark ?p))}
-                      :assert #{(syntax (assert (?todo :todo/seen true) ?p))}
-                      :name   :app/mark})
-             (app/mark (?c :todo/toggle! {:item ?todo}))",
             "(assert ",
         ),
     ] {
@@ -1413,6 +1401,32 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             .await?
             .is_empty()
     );
+    Ok(())
+}
+
+/// So is one a rule about syntax writes, in its template or by a premise
+/// a form of its word is given.
+#[dialog_common::test]
+async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    for text in [
+        "(deduce {:when   #{(?f :syntax-form `(app/mark))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true)
+                                      (_ :todo/toggle! {:item ?todo})))}})
+         (app/mark)",
+        "(deduce {:when   #{(?f :syntax-form `(app/mark ?todo ?p))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true) ?p))}})
+         (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
+    ] {
+        let checked = driven::check(&analyzer, text).await?;
+        let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            matches!(refused.as_slice(), [Some(Error::PremisedWrite(form))]
+                if form.starts_with("(assert ")),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1539,7 +1553,7 @@ async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result
 fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
     let warned = |text: &str| -> Result<Vec<String>> {
         let mut all = Vec::new();
-        for check in [check, dialog_notation::check_forms] {
+        for check in [check, dialog_notation::compiler::check_forms] {
             let mut analyzer = analyzer()?;
             analyzer.applied(&check(&analyzer, CLAIMS));
             let checked = check(&analyzer, text);

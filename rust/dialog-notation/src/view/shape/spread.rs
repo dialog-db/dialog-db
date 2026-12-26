@@ -21,8 +21,9 @@
 //! [`ROWS`] to the row, and to the key where it is keyed, which the shape
 //! reads as a repeat. That node is the shape's own: no text reads as it,
 //! since its operator's name holds a space, and it prints as the spread
-//! it was. A repeat written `(... ROW)`, the retired spelling, is refused
-//! where a spread is read ([`collapsed`]).
+//! it was. The reader gives `... form` as one node, the application of
+//! `...` to the form ([`crate::pattern::rest_of`]); [`collapsed`] reads
+//! the one whose form is a map of one entry as a spread of rows.
 
 use crate::syntax::{Parameters, Syntax};
 
@@ -102,11 +103,6 @@ impl Gather {
     }
 }
 
-/// Whether `tree` is `...`.
-fn dots(tree: &Syntax) -> bool {
-    matches!(tree, Syntax::Reference(name) if name == crate::pattern::REST)
-}
-
 /// Whether `tree` is the operator of a repeat node, a spread's or a
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
@@ -145,6 +141,11 @@ fn node(next: &Syntax) -> Option<Syntax> {
     let [(key, row)] = entries.as_slice() else {
         return None;
     };
+    // A row that is itself `... form` is no one row: `... #{... #{ROW}}`
+    // spreads a spread.
+    if crate::pattern::rest_of(row).is_some() {
+        return None;
+    }
     let items = match key {
         Syntax::Variable(_) => vec![row.clone(), key.clone()],
         // A set's member is under the empty name.
@@ -158,6 +159,22 @@ fn node(next: &Syntax) -> Option<Syntax> {
             terms: Default::default(),
         },
     ))
+}
+
+/// Whether `next`, a map written after `...` in a tuple, is a record
+/// each item of a list is matched by, `[... {:sku ?skus}]`, and no
+/// spread of rows: every key of it is written out, the empty record's
+/// among them.
+/// A map a variable keys and a set stay the view's, a spread of rows.
+fn each(next: &Syntax) -> bool {
+    let Syntax::Map(entries) = next else {
+        return false;
+    };
+    entries.iter().all(|(key, _)| match key {
+        Syntax::Variable(_) | Syntax::Blank => false,
+        Syntax::Reference(name) => !name.is_empty(),
+        other => crate::pattern::rest_of(other).is_none(),
+    })
 }
 
 /// The spread a repeat node is, as an author writes it: `... {?at ROW}`
@@ -177,9 +194,11 @@ pub(crate) fn said(tree: &Syntax) -> String {
 /// #{ROW}`, read as the node the shape reads; a node already read stays
 /// as it is, so reading twice is reading once. A tuple keeps a spread in
 /// its place, as one of its parts; a field's tuple that is a spread
-/// alone is that spread's vector. `...` followed by a map that is no
-/// spread of rows — one of several entries, or of one under a key that
-/// is no variable — is refused here, `ShapeError::Malformed`. A
+/// alone is that spread's vector. `...` followed by a record, a map
+/// every key of which is written out, is no spread: it is the pattern
+/// each item of a list matches ([`each`]), and stays where it is. `...`
+/// followed by any other map that is no spread of rows, one of several
+/// entries a variable keys, is refused here, `ShapeError::Malformed`. A
 /// gathering, `(distinct ?x)` or `(count ?x)`, where a value stands, a
 /// field's value or a tuple's part, is read as its node ([`Gather`]); a
 /// fact's whole value, `:is (count ?t)`, is not a field and stays as it
@@ -192,15 +211,17 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
-                if dots(item)
-                    && let Some(next) = items.get(at + 1)
+                if let Some(next) = crate::pattern::rest_of(item)
                     && matches!(next, Syntax::Map(_))
                 {
-                    let Some(rows) = node(next) else {
-                        return Err(ShapeError::Malformed(format!("... {next}")));
-                    };
-                    kept.push(collapsed_rows(&rows)?);
-                    at += 2;
+                    if let Some(rows) = node(next) {
+                        kept.push(collapsed_rows(&rows)?);
+                    } else if each(next) {
+                        kept.push(crate::pattern::rest(collapsed(next)?));
+                    } else {
+                        return Err(ShapeError::Malformed(item.to_string()));
+                    }
+                    at += 1;
                     continue;
                 }
                 kept.push(match Gather::written(item) {
@@ -298,6 +319,17 @@ mod tests {
             Some(("[:li ?title]".into(), true))
         );
         assert_eq!(said(&items[1]), "... #{[:li ?title]}");
+    }
+
+    #[test]
+    fn it_leaves_a_record_each_item_matches_where_it_is() {
+        for text in [
+            "[... {:sku ?skus}]",
+            "[?first ... {:sku ?skus :n 2}]",
+            "[... {}]",
+        ] {
+            assert_eq!(collapsed(&one(text)).unwrap(), one(text), "{text}");
+        }
     }
 
     #[test]
