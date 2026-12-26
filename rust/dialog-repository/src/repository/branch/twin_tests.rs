@@ -12,9 +12,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
 use anyhow::{Context as _, Result};
-use dialog_capability::Subject;
+use dialog_capability::{Capability, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
+use dialog_common::ConditionalSync;
 use dialog_common::helpers::entropy;
 use dialog_corpus::history::{Edition, Origin, Version, Watermark};
 use dialog_corpus::{
@@ -23,6 +27,7 @@ use dialog_corpus::{
 };
 use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
+use dialog_effects::memory::{self, MemoryError, Publish, Resolve};
 use dialog_effects::storage::{Directory, Location};
 #[cfg(not(target_arch = "wasm32"))]
 use dialog_peer::helpers::test_owned;
@@ -185,6 +190,18 @@ impl<S: PeerSpace> Replica<S> {
             .to(&self.remotes[remote])
             .perform(&self.session)
             .await
+    }
+
+    /// Open the branch again, as the next process does.
+    async fn reopen(&mut self) -> Result<()> {
+        let space = self.session.space("notes".to_string()).open();
+        let repository = space.perform(&self.session).await?;
+        self.branch = repository
+            .branch("main")
+            .open()
+            .perform(&self.session)
+            .await?;
+        Ok(())
     }
 
     /// What this replica reads.
@@ -647,6 +664,106 @@ async fn it_keeps_its_commits_on_every_pull_of_a_lying_peer() -> Result<()> {
 async fn it_keeps_its_commits_on_every_pull_of_a_lying_peer_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     goes_on_disbelieving(async || directory(&root).await).await
+}
+
+/// A session whose process ends once it has written `writes` cells more.
+#[derive(Clone)]
+struct Stopping<P> {
+    inner: P,
+    writes: Arc<AtomicUsize>,
+}
+
+#[dialog_capability::provider]
+impl<P: Provider<Publish> + ConditionalSync> Provider<Publish> for Stopping<P> {
+    async fn execute(&self, effect: Capability<Publish>) -> Result<memory::Version, MemoryError> {
+        let left = |writes: usize| writes.checked_sub(1);
+        match self.writes.fetch_update(SeqCst, SeqCst, left) {
+            Ok(_) => effect.perform(&self.inner).await,
+            Err(_) => Err(MemoryError::Storage("the process ended".into())),
+        }
+    }
+}
+
+#[dialog_capability::provider]
+impl<P: Provider<Resolve> + ConditionalSync> Provider<Resolve> for Stopping<P> {
+    async fn execute(
+        &self,
+        effect: Capability<Resolve>,
+    ) -> Result<Option<memory::Edition<Vec<u8>>>, MemoryError> {
+        effect.perform(&self.inner).await
+    }
+}
+
+/// The pull that finds the lie out ends after any of its writes, its process
+/// gone. Opened again, the writer keeps what it wrote before and since, in
+/// that pull and the next, as if it had not ended.
+async fn keeps_its_commits_after_a_stop<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for (claims, records) in [(1, 0), (3, 0), (3, 2)] {
+        for between in [0, 1] {
+            for writes in 0.. {
+                let lie = Lie { claims, records };
+                let case = format!("{lie:?}, {between} between, stopped after {writes}");
+                let world = World::new(1).await?;
+                let mut writer = world.replica("writer", disk().await?).await?;
+                let liar = world.replica("other", disk().await?).await?;
+                writer.write("base").await?;
+                writer.push(0).await?;
+                liar.pull(0).await?;
+                let mut expected = all(&[&writer.write_all("mine", 1).await?, &["theirs".into()]]);
+                let own = writer.branch.revision().context("a head")?.origin();
+                liar.write("theirs").await?;
+                liar.tell(lie, own).await?;
+                liar.push(0).await?;
+
+                let pull = writer.branch.pull(Download::MinimalRanges);
+                let pull = pull.from(&writer.remotes[0]);
+                let prepared = pull.prepare(&writer.session).await?;
+                let stopping = Stopping {
+                    inner: writer.session.clone(),
+                    writes: Arc::new(AtomicUsize::new(writes)),
+                };
+                let landed = prepared.commit(&stopping).await.is_ok();
+                writer.reopen().await?;
+
+                expected.extend(writer.write_all("more", between).await?);
+                for round in 0..2 {
+                    let theirs = format!("theirs{round}");
+                    liar.write(&theirs).await?;
+                    liar.push(0).await?;
+                    expected.push(theirs);
+                    expected.sort();
+                    writer
+                        .pull(0)
+                        .await
+                        .with_context(|| format!("{case}: pull {round}"))?;
+                    assert_eq!(writer.notes().await?, expected, "{case}: pull {round}");
+                }
+                if landed {
+                    assert!(writes >= 4, "{case}: the doubts, the head, the base twice");
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_its_commits_after_a_pull_of_a_lying_peer_that_stopped() -> Result<()> {
+    keeps_its_commits_after_a_stop(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of
+/// `it_keeps_its_commits_after_a_pull_of_a_lying_peer_that_stopped` pins the
+/// same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_its_commits_after_a_stopped_pull_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    keeps_its_commits_after_a_stop(async || directory(&root).await).await
 }
 
 /// A claim of commits the writer has yet to make is not believed either: at

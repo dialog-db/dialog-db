@@ -2299,6 +2299,14 @@ impl PreparedPull<'_> {
         // The verdict stays valid even if a commit advances the head
         // meanwhile: a newer local head's context only grows, so "nothing
         // new from this upstream" cannot be invalidated by it.
+        //
+        // What is not to be believed of the head merged is on record before
+        // anything says that it was.
+        if let (Some(doubts), Some(tree)) = (&doubts, sync.tree()) {
+            let target = sync.target();
+            let doubting = branch.doubt_base::<_, PullError>(&target, tree, doubts, env);
+            Box::pin(doubting).await?;
+        }
         if branch.revision().as_ref() != Some(&new_revision) {
             branch.save_dropped::<_, PullError>(env).await?;
             head.publish(new_revision.clone(), env).await?;
