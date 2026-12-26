@@ -494,7 +494,7 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `... #{X}`, is one rule whose head holds
+/// A view whose markup repeats, `... (distinct X)`, is one rule whose head holds
 /// its markup (`prelude.clj`, `repeat`; the list end to end is
 /// `tests/lists.rs`), each handler in it the event a page posts, and the
 /// analyzer keeps it as the shape of its value. A view whose subject only
@@ -511,8 +511,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view/html (?item :grocery/listing ?view)
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
-                                         ?name]}}]))"#
+                 (?view = [:ul ... (distinct [:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
+                                         ?name])]))"#
         )
     };
     let view = listing("(?item :grocery/done _)");
@@ -528,8 +528,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! item: ?item)}]
-                                                    ?name]}]})}
+                              {:html [:ul ... (distinct [:li [:button {:on/click (grocery/toggle! item: ?item)}]
+                                                    ?name])]})}
                   :name   :grocery/listing})"#
         )
         .to_string()]
@@ -559,7 +559,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul ... #{[:li ?name]}])}
+                    (?view = [:ul ... (distinct [:li ?name])])}
           :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(

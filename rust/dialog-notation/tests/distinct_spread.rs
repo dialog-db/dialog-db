@@ -7,6 +7,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context, Result};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::live::Live;
+use dialog_notation::phase::expand_all;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
@@ -148,6 +149,28 @@ fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
             written.iter().all(|step| step.starts_with("Claim")),
             "{written:?}"
         );
+    }
+    Ok(())
+}
+
+/// What a view's definition comes to is written with `distinct`, in either
+/// spelling, so it is one that will still be read when `#{ROW}` is not.
+#[dialog_common::test]
+fn it_writes_a_set_of_rows_with_distinct() -> Result<()> {
+    for row in ["[:li ?g]", "{:tag ?g :of ?p}", "?g"] {
+        for spread in [format!("#{{{row}}}"), format!("(distinct {row})")] {
+            let view = format!(
+                "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {spread}]))"
+            );
+            let read = dialog_notation::parse(&view)?.remove(0);
+            let core = expand_all(&read).map_err(|(_, error)| error)?;
+            let written = core[0].form().to_string();
+            let spelled = format!("... (distinct {row})");
+            assert!(written.contains(&spelled), "{written}");
+            let again = dialog_notation::parse(&written)?.remove(0);
+            let again = again.form().to_string();
+            assert!(again.contains(&spelled), "{again}");
+        }
     }
     Ok(())
 }
