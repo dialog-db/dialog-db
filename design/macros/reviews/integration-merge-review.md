@@ -927,8 +927,8 @@ What the lead suggested trying:
 
 What was run:
 
-- 4,418 rules of constants in an own relation, every one of 46 heads against 67
-  reads, `=` and `unless`; 206 of `option` and types; the 965 of before; 94 of blanks
+- 4,418 rules of constants in an own relation, 47 heads, each read in 94
+  ways, with `=` and `unless`; 206 of `option` and types; the 965 of before; 94 of blanks
   and quotes. Written and stored differ silently in 8, all F1.
 - 15,000 random rule texts: no answer changed since `f84e45d97`. Stored and read
   back, every one that is accepted both ways answers the same; three did not
