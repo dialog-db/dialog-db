@@ -4,10 +4,10 @@ use dialog_capability::{Capability, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::{
-    LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt, SaveCredentialExt,
-    SaveSecretExt,
+    CreateCredentialExt, LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt,
+    SaveCredentialExt, SaveSecretExt,
 };
-use dialog_effects::credential::{CredentialError, Load, Retract, Save, Secret};
+use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save, Secret};
 use dialog_varsig::Principal;
 
 use super::Volatile;
@@ -37,6 +37,36 @@ where
                 .map_err(|e| CredentialError::Corrupted(e.to_string())),
             None => Err(CredentialError::NotFound(key)),
         }
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Create<Credential>> for Volatile
+where
+    Self: ConditionalSend + ConditionalSync,
+{
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+        let key = self.scoped_key(&format!("key/{}", input.address()));
+        let credential = input.credential();
+
+        let export = credential
+            .export()
+            .await
+            .map_err(|e| CredentialError::Storage(e.to_string()))?;
+
+        let did = credential.did();
+        // Looked for and kept under one lock. Load finds a key in whichever
+        // session holds it, so a key in any of them is one kept.
+        let mut sessions = self.sessions.write();
+        if sessions
+            .values()
+            .any(|session| session.credentials.contains_key(&key))
+        {
+            return Err(CredentialError::AlreadyExists(key));
+        }
+        let session = sessions.entry(did).or_default();
+        session.credentials.insert(key, export);
+        Ok(())
     }
 }
 

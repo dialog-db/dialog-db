@@ -833,6 +833,31 @@ impl DynamicAttributeQuery {
         Some(name)
     }
 
+    /// This read of the entries whose key is in the interval `key` states
+    /// ([`The::entries_within`]): the range a comparison of the key with a
+    /// constant proved. `None` for a read of no collection's entries, and
+    /// where `key` gives no range.
+    pub(crate) fn within_keys(&self, key: &Kind) -> Option<Self> {
+        self.entry_variable()?;
+        let (collection, _) = self.collection()?;
+        let entries = collection.entries_within(self.the().kind()?, key)?;
+        Some(self.clone().with_subject_kinds(Some(entries), None))
+    }
+
+    /// Whether this read, made with `bound` bound, scans the range of
+    /// entries its attribute variable states
+    /// ([`within_keys`](Self::within_keys)).
+    pub(crate) fn takes_key_range(&self, bound: &Environment) -> bool {
+        let ranged = |kind: Kind| {
+            kind.refinement()
+                .is_some_and(|kind| kind.interval.is_some())
+        };
+        self.entry_variable()
+            .is_some_and(|name| !bound.contains(name))
+            && !self.is().is_bound(bound)
+            && self.the().kind().is_some_and(ranged)
+    }
+
     /// Whether `range` bounds the entry this read binds its attribute
     /// variable to ([`entry_variable`](Self::entry_variable)): a
     /// comparison of the collection's key, restated over the attribute

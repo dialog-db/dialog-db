@@ -18,7 +18,7 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use serde_json::json;
 
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -27,11 +27,15 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The cards upstream holds, each in one of three states.
 const CARDS: usize = 2_000;
 
-/// How many rows a read of every card's state answers, how many blocks it
-/// fetches and the longest run of fetches one after another, over a replica
-/// that adopted a head of [`CARDS`] cards and holds none of its tree.
-/// `states` is the listing the read is typed by, none for a bare read.
-async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
+/// How many rows a read of every card's state answers, and how many blocks
+/// each of its round trips fetches where the fetches are answered in
+/// `order`, over a replica that adopted a head of [`CARDS`] cards and holds
+/// none of its tree. `states` is the listing the read is typed by, none for
+/// a bare read.
+///
+/// A block that several reads wait for at once is one fetch, and how many
+/// wait for it is a matter of timing, so the readers are not counted.
+async fn cold_read(states: Option<&[&str]>, order: Order) -> Result<(usize, Vec<usize>)> {
     let (session, peer) = test_session_with_peer().await;
     // One seed for every read, so that each is over a tree of one shape.
     let seed = Seed::new(1311);
@@ -124,8 +128,8 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
     terms.insert("this".into(), Term::var("this"));
     terms.insert("state".into(), state);
     env.reset();
-    let rows = branch
-        .query()
+    let query = branch.query();
+    let read = query
         .select(ConceptQuery {
             predicate: serde_json::from_value(json!({ "with": {
                 "state": { "the": "card/state", "as": "entity:" }
@@ -133,30 +137,28 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
             terms,
         })
         .perform(&env)
-        .try_vec()
-        .await?;
-    Ok((
-        rows.len(),
-        env.count("Hydrate"),
-        env.longest_serial_fetch_run(),
-    ))
+        .try_vec();
+    let (rows, rounds) = env.rounds(order, read).await;
+    Ok((rows?.len(), rounds))
 }
 
 #[dialog_common::test]
 async fn it_fetches_for_a_listing_what_a_bare_read_fetches() -> Result<()> {
-    let (rows, fetched, serial) = cold_read(None).await?;
-    assert_eq!(rows, CARDS);
-    assert!(fetched > 1, "the read is cold: {fetched} blocks");
-    for (states, expected) in [
-        (&["todo:"][..], CARDS.div_ceil(3)),
-        (&["todo:", "doing:", "done:"][..], CARDS),
-        (&["gone:"][..], 0),
-    ] {
-        assert_eq!(
-            cold_read(Some(states)).await?,
-            (expected, fetched, serial),
-            "{states:?}: rows, blocks fetched, fetches one after another"
-        );
+    for order in Order::ALL {
+        let (rows, rounds) = cold_read(None, order).await?;
+        assert_eq!(rows, CARDS);
+        assert!(rounds.len() > 1, "the read is cold: {rounds:?}");
+        for (states, expected) in [
+            (&["todo:"][..], CARDS.div_ceil(3)),
+            (&["todo:", "doing:", "done:"][..], CARDS),
+            (&["gone:"][..], 0),
+        ] {
+            assert_eq!(
+                cold_read(Some(states), order).await?,
+                (expected, rounds.clone()),
+                "{states:?}, answered {order:?}: rows, blocks fetched by round trip"
+            );
+        }
     }
     Ok(())
 }

@@ -1971,7 +1971,7 @@ mod prefetch_tests {
                 .try_collect()
                 .await?;
             assert_eq!(after.len(), scanned.len(), "{first} to {last}");
-            assert_eq!(backend.read_log(), vec![], "{first} to {last}");
+            assert!(backend.read_log().is_empty(), "{first} to {last}");
         }
         Ok(())
     }
