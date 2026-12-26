@@ -14,6 +14,7 @@ const CLAIMS: &str = "
     (claim (:n/int integer) :xyz.n/int)
     (claim (:n/nat natural) :xyz.n/nat)
     (claim (:n/t text) :xyz.n/t)
+    (claim (:n/any any) :xyz.n/any)
     (claim (:n/s [:a :b]) :xyz.n/s)
     (claim (:out/f* any) :xyz.out/f)";
 
@@ -126,10 +127,32 @@ fn it_refuses_an_unless_that_leaves_nothing_out() -> Result<()> {
     )
 }
 
+/// So is one whose variable has a type written on it, by what its claim holds,
+/// and a subject tied to what is no entity.
+#[dialog_common::test]
+fn it_refuses_a_typed_read_or_a_subject_no_tied_value_is() -> Result<()> {
+    for (unless, constant, why) in [
+        ("(?n :n/nat (natural ?k))", "3.5", "`3.5` is no natural"),
+        ("(?n :n/int (natural ?k))", "3.5", "`3.5` is no integer"),
+        ("(?k :n/nat _)", "4", "`4` is no entity"),
+        ("(?k :n/nat _)", "\"a\"", "`\"a\"` is no entity"),
+    ] {
+        let unless = format!("(unless {unless})");
+        assert_refused(&[&unless, &format!("(?k = {constant})")], &[why])?;
+        let tie = format!("({constant} = ?j)");
+        assert_refused(&[&unless, "(?j = ?k)", &tie], &[why])?;
+    }
+    Ok(())
+}
+
 /// An `unless` that may match is accepted.
 #[dialog_common::test]
 fn it_accepts_an_unless_that_may_match() -> Result<()> {
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3)"])?;
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3.0)"])?;
-    assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])
+    assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])?;
+    // A type asked of what an `any` claim holds, whatever the constant is.
+    assert_accepted(&["(unless (?n :n/any (natural ?k)))", "(?k = 3.0)"])?;
+    assert_accepted(&["(unless (?n :n/any (text ?k)))", "(?k = 3)"])?;
+    assert_accepted(&["(unless (?k :n/nat _))", "(?k = x:1)"])
 }

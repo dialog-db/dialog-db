@@ -4278,15 +4278,26 @@ pub(crate) fn tied_to_what_no_unless_holds(
                 return None;
             };
             let name = relation.as_label()?;
+            let entity = matches!(constant, Syntax::Constant(Value::Entity(_)));
+            if !entity && matches!(subject, Syntax::Variable(of) if class(of) == held) {
+                return Some(format!(
+                    "`{constant}` is tied to what `:{name}` is read of under `unless`, and \
+                     `{constant}` is no entity: the read would leave nothing out"
+                ));
+            }
             let claim = relations.fitting(name, subject, &value, false).ok()?;
             let mut names = Vec::new();
             value.variables(&mut names);
             let tied = names.into_iter().find(|name| class(name) == held)?;
-            let written = super::compile::substitute(&value, &tied, constant);
+            // The claim is asked of the constant alone: a type written on the
+            // variable, `(natural ?k)`, hides it otherwise. The type itself
+            // may be none of the constant's: `(text ?k)` of what an `any`
+            // claim holds asks whether it is text, and refuses nothing.
+            let bare = super::compile::substitute(&untyped(&value), &tied, constant);
+            let misfit = claim.value.misfit(&bare)?;
             Some(format!(
-                "`{constant}` is tied to what `:{name}` reads under `unless`, and {}: the \
-                 `unless` would leave nothing out",
-                claim.value.misfit(&written)?
+                "`{constant}` is tied to what `:{name}` reads under `unless`, and {misfit}: the \
+                 read would leave nothing out"
             ))
         });
         if let Some(why) = misread.min() {
@@ -4294,6 +4305,33 @@ pub(crate) fn tied_to_what_no_unless_holds(
         }
     }
     refused
+}
+
+/// `value` with each type written on a variable left out, `?k` for
+/// `(natural ?k)`, wherever in it.
+fn untyped(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Application(operator, operand) => {
+            if let (Syntax::Reference(word), [variable @ Syntax::Variable(_)]) =
+                (operator.as_ref(), operand.items.as_slice())
+                && super::is_type_word(word)
+            {
+                return variable.clone();
+            }
+            let mut operand = operand.clone();
+            operand.items = operand.items.iter().map(untyped).collect();
+            operand.terms.values_mut().for_each(|it| *it = untyped(it));
+            Syntax::Application(operator.clone(), operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, held)| (key.clone(), untyped(held)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(untyped).collect()),
+        other => other.clone(),
+    }
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
