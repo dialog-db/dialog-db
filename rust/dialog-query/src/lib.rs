@@ -143,6 +143,10 @@ mod type_name_tests;
 #[cfg(test)]
 mod succession_tests;
 
+/// Typing a rule ends for every rule, pinned as tests.
+#[cfg(test)]
+mod typing_ends_tests;
+
 /// The order `max` and `min` pick numbers in, pinned as tests.
 #[cfg(test)]
 mod pick_order_tests;

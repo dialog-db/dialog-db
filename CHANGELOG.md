@@ -2120,6 +2120,55 @@ Why: one body means one thing wherever it is written.
   before, so the two may derive differently from the same facts until both are
   upgraded.
 
+### Breaking: typing a rule ends for every rule, and bounds of two number types meet by value
+
+[#1826](https://github.com/dialog-db/dialog-db/pull/1826), for [#1813](https://github.com/dialog-db/dialog-db/issues/1813).
+
+Compiling a rule that ties two variables with `=` and bounds them by numbers
+of different types, `(?a = ?b) (?a < 4) (?b <= -4)`, never returned. Variables
+that are tied share their types, bounds included, and a bound by a natural and
+a bound by an integer met in no bound at all: each variable kept its own,
+differed from what the tie said, and was typed again. They meet by value now,
+so the two above are bounded by `-4`, and typing each rule ends: a round only
+narrows types, and there are finitely many to narrow to.
+
+What this changes for you:
+
+- A rule or a query with such bounds compiles, and answers what its premises
+  say. Where no number is within them it answers nothing, as two bounds of one
+  type that cross do.
+- `Interval::value_type` is gone. Each `IntervalBound` has a `value_type`, that
+  of the literal it was written as, and the two bounds of one interval may be
+  numbers of different types. `IntervalBound::value` reads the literal.
+- `Type::with_interval` keeps a bound of another number type than the one a
+  type already has, where it dropped both. A rule holding a type bounded by a
+  fraction and by a whole number that no float is exactly is refused when it
+  compiles, `TypeError::UnencodableConstant`: no stored body can say it.
+- A few rules that compiled are refused. Their typing stopped before a type
+  reached the premise it does not fit. An integer `?a` and a `decimal(2)` `?c`
+  with `(?c = ?b) (?a = ?b) (?a > 0) (?a > (integer -4)) (?b > 4.0)`, where
+  `?b` is the `math/quotient` of `4.0` by `0`, is refused with
+  `TypeError::TypeInference`: `math/quotient` makes no decimal, and
+  `decimal/quotient` does. The same rule without its last bound was refused
+  before too.
+
+Why: a rule arrives from a peer already written, and one that never finishes
+compiling hangs every replica that reads it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no stored rule's identity changes, and there is
+  nothing to run. A stored rule with bounds of two number types on tied
+  variables answers here. 0.5.0 compiles such a rule as well; earlier builds of
+  0.6 hang on it.
+- A replica that holds one of the few rules now refused sets it aside when it
+  opens after the upgrade: the rule answers nothing, a query of
+  `dialog.rule/invalid` gives the reason, and every other rule and fact answers
+  as before. None of tonk's 121 rules is one, nor any of the 397 others kept
+  from 0.5.0 to test the upgrade that this release reads.
+- A rule built in Rust with a type that `with_interval` bounds by numbers of two
+  types is another rule than before, as the type keeps its bounds.
+
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
 [#1179](https://github.com/dialog-db/dialog-db/pull/1179). The milestone
