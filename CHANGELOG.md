@@ -1371,9 +1371,10 @@ all of them.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, and no rule's identity moves. An older release
-  that syncs a rule with such an entry under `unless` does not compile it: it sets
-  the rule aside and reports it, and its other rules and facts answer as before.
+- Nothing stored is rewritten, and no rule's identity moves. A rule with such an
+  entry under `unless` is stored in body format 6, as every rule is now. No 0.5
+  release pulls a branch this one has written to
+  ([#1545](https://github.com/dialog-db/dialog-db/pull/1545)), so none meets one.
 
 ### A select may start with a fact that may be missing
 
