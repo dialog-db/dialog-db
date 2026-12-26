@@ -26,7 +26,7 @@ use async_stream::try_stream;
 use dialog_capability::{Provider, Subject};
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
-use futures_util::future::{join, join_all};
+use futures_util::future::{Either, join, join_all, select};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{StreamExt, poll};
 use rkyv::{
@@ -43,7 +43,8 @@ use std::{
     marker::PhantomData,
     mem,
     ops::{Bound, RangeBounds, RangeInclusive},
-    pin::Pin,
+    pin::{Pin, pin},
+    sync::atomic::{AtomicBool, Ordering},
     task::Poll,
 };
 
@@ -889,7 +890,7 @@ where
     /// persisted, leaving the original tree untouched. The caller seals a
     /// successful integration with [`persist`](Self::persist).
     pub async fn integrate<Env, Changes>(
-        mut self,
+        self,
         changes: Changes,
         storage: &Env,
     ) -> Result<Self, DialogSearchTreeError>
@@ -901,14 +902,101 @@ where
         Value: PartialEq,
     {
         futures_util::pin_mut!(changes);
-        // The window and the changes it is joined with late, both kept from
-        // one opening to the next for the room they hold.
+        let (window, mut late) = (Window::default(), VecDeque::new());
+        self.apply(window, &mut late, changes, storage).await
+    }
+
+    /// Integrates the changes of `first` and then those of `second`, as
+    /// [`integrate`](Self::integrate) does those of the two chained.
+    ///
+    /// Where `first` has to be waited for, the first window of `second` is
+    /// taken meanwhile, and the nodes its changes land in are opened: they
+    /// depend on nothing `first` brings. They are the ones the changes read
+    /// when their turn comes, so no other node is read for it, and what
+    /// `first` waits for and what `second` lands in share their round trips.
+    /// Where nothing is waited for, `second` is not touched before its turn.
+    pub async fn integrate_in_turn<Env, First, Second>(
+        self,
+        first: First,
+        second: Second,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        First: Differential<Key, Value>,
+        Second: Differential<Key, Value>,
+        Value: PartialEq,
+    {
+        // Either may end with the first window, and is asked again then.
+        let (first, second) = (first.fuse(), second.fuse());
+        futures_util::pin_mut!(first, second);
         let (mut window, mut late) = (Window::default(), VecDeque::new());
+        let begun = AtomicBool::new(false);
+        let ahead = {
+            let opening = self.open_window(&mut window, &mut late, first.as_mut(), storage);
+            let ahead = async {
+                begun.store(true, Ordering::Relaxed);
+                let (mut window, mut late) = (Window::default(), VecDeque::new());
+                self.open_window(&mut window, &mut late, second.as_mut(), storage)
+                    .await?;
+                Ok::<_, DialogSearchTreeError>(window)
+            };
+            futures_util::pin_mut!(opening, ahead);
+            // The first is polled first, so the other begins as that waits.
+            match select(opening, ahead).await {
+                Either::Left((opened, ahead)) => {
+                    opened?;
+                    match begun.load(Ordering::Relaxed) {
+                        true => Some(ahead.await),
+                        false => None,
+                    }
+                }
+                Either::Right((ahead, opening)) => {
+                    opening.await?;
+                    Some(ahead)
+                }
+            }
+        };
+        let Some(ahead) = ahead else {
+            // What is applied narrows the windows after it, as more nodes are
+            // told apart then: `second` joins the first window while nothing
+            // is.
+            if window.ended {
+                self.extend_window(&mut window, &mut late, second.as_mut(), storage)
+                    .await?;
+            }
+            window.ended = false;
+            let changes = first.chain(second);
+            return self.apply(window, &mut late, pin!(changes), storage).await;
+        };
+        let tree = self.apply(window, &mut late, first, storage).await?;
+        tree.apply(ahead?, &mut late, second, storage).await
+    }
+
+    /// Apply the changes of `window`, whose nodes are open, and then those
+    /// of `changes`, a window at a time. `late` is empty, and kept from one
+    /// opening to the next for the room it holds, as the window is.
+    async fn apply<Env, Changes>(
+        mut self,
+        mut window: Window<Key, Value>,
+        late: &mut VecDeque<Change<Key, Value>>,
+        mut changes: Pin<&mut Changes>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+        Value: PartialEq,
+    {
         loop {
             // The next window opens when every change of the last one has
             // been applied.
             if window.changes.is_empty() && !window.ended {
-                self.open_window(&mut window, &mut late, changes.as_mut(), storage)
+                self.open_window(&mut window, late, changes.as_mut(), storage)
                     .await?;
             }
             let Some(change) = window.changes.pop_front() else {
@@ -980,7 +1068,7 @@ where
         &self,
         window: &mut Window<Key, Value>,
         late: &mut VecDeque<Change<Key, Value>>,
-        mut changes: Pin<&mut Changes>,
+        changes: Pin<&mut Changes>,
         storage: &Env,
     ) -> Result<(), DialogSearchTreeError>
     where
@@ -990,6 +1078,27 @@ where
         Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
     {
         window.reset();
+        self.extend_window(window, late, changes, storage).await
+    }
+
+    /// Add to `window` from `changes` until it is full or they end, and open
+    /// it for what is added, as [`open_window`](Self::open_window) does for
+    /// the whole.
+    async fn extend_window<Env, Changes>(
+        &self,
+        window: &mut Window<Key, Value>,
+        late: &mut VecDeque<Change<Key, Value>>,
+        mut changes: Pin<&mut Changes>,
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+    {
+        window.ended = false;
+        let open = window.changes.len();
         let whole = loop {
             if window.is_full() {
                 break true;
@@ -1004,26 +1113,41 @@ where
             }
         };
         if whole {
-            self.open_pending(window.changes.iter(), storage).await;
+            self.open_pending(window.changes.range(open..), storage)
+                .await;
             return Ok(());
         }
 
         let mut rest = window.continued(mem::take(late));
         let rest = async {
-            while !rest.is_full() {
-                match changes.next().await {
-                    Some(change) => self.admit(&mut rest, change?),
-                    None => {
-                        rest.ended = true;
-                        break;
-                    }
-                }
-            }
+            self.fill(&mut rest, changes).await?;
             self.open_pending(rest.changes.iter(), storage).await;
             Ok::<_, DialogSearchTreeError>(rest)
         };
-        let (rest, ()) = join(rest, self.open_pending(window.changes.iter(), storage)).await;
+        let opening = self.open_pending(window.changes.range(open..), storage);
+        let (rest, ()) = join(rest, opening).await;
         *late = window.join(rest?);
+        Ok(())
+    }
+
+    /// Take `changes` into `window` until it is full or they end.
+    async fn fill<Changes>(
+        &self,
+        window: &mut Window<Key, Value>,
+        mut changes: Pin<&mut Changes>,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+    {
+        while !window.is_full() {
+            match changes.next().await {
+                Some(change) => self.admit(window, change?),
+                None => {
+                    window.ended = true;
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -13943,6 +14067,7 @@ mod buffer_edit_interaction_tests {
 mod replay_tests {
     use std::collections::HashSet;
     use std::future::poll_fn;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Poll;
 
     use anyhow::{Context as _, Result};
@@ -14688,6 +14813,84 @@ mod replay_tests {
                 merged.get(&unheld(cluster), &cold).await?,
                 Some(vec![7; 24])
             );
+        }
+        Ok(())
+    }
+
+    /// Of two streams integrated in turn, the nodes the second lands in are
+    /// read while the first is waited for: the same ones, each once, as when
+    /// the two are chained, and to the same tree.
+    #[dialog_common::test]
+    async fn it_opens_what_comes_second_while_it_waits_for_what_comes_first() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [_, two]) = two_runs(&storage).await?;
+        storage.reset();
+        let both = [1, 2].map(|cluster| Ok(add(unheld(cluster))));
+        let chained = tree
+            .edit()
+            .integrate(stream::iter(both), &Holding::new(&storage))
+            .await?
+            .persist(&mut Delta::zero())?;
+        let serial: HashSet<_> = storage.read_log().into_iter().collect();
+        storage.reset();
+
+        let mut waited = 0;
+        let first = poll_fn(|context| {
+            let read = storage.read_log();
+            if two.iter().all(|piece| read.contains(piece)) {
+                return Poll::Ready(Ok(add(unheld(1))));
+            }
+            waited += 1;
+            if waited > 10_000 {
+                return Poll::Ready(Err(DialogSearchTreeError::Operation(
+                    "nothing was read while the first change was awaited".into(),
+                )));
+            }
+            context.waker().wake_by_ref();
+            Poll::Pending
+        });
+        let second = stream::iter([Ok(add(unheld(2)))]);
+        let merged = tree
+            .edit()
+            .integrate_in_turn(stream::once(first), second, &Holding::new(&storage))
+            .await?
+            .persist(&mut Delta::zero())?;
+        assert_eq!(merged.root(), chained.root());
+        let read = storage.read_log();
+        assert_eq!(read.iter().cloned().collect::<HashSet<_>>(), serial);
+        assert_eq!(read.len(), serial.len(), "no node is read twice");
+        Ok(())
+    }
+
+    /// A stream that waits for nothing is applied before the one after it is
+    /// asked for a change, and an error of either ends the integration.
+    #[dialog_common::test]
+    async fn it_leaves_what_comes_second_until_its_turn_where_nothing_waits() -> Result<()> {
+        let storage = Blocks::new();
+        let empty = || {
+            let subject = crate::helpers::test_subject();
+            TransientTree::<TreeKey, Vec<u8>>::empty_with_manifest(subject, Manifest::default())
+        };
+        let asked = AtomicUsize::new(0);
+        let first = stream::iter((0..1_000).map(|at| {
+            assert_eq!(asked.load(Ordering::Relaxed), 0, "asked too early");
+            Ok(add(key(1, 1, at)))
+        }));
+        let second = stream::iter((0..1_000).map(|at| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Ok(add(key(2, 1, at)))
+        }));
+        let merged = empty().integrate_in_turn(first, second, &storage).await?;
+        for at in [key(1, 1, 999), key(2, 1, 999)] {
+            assert!(merged.get(&at, &storage).await?.is_some());
+        }
+
+        let failed = || Err(DialogSearchTreeError::Operation("it fails".into()));
+        let one = || Ok(add(key(1, 1, 1)));
+        for (first, second) in [(one(), failed()), (failed(), one())] {
+            let (first, second) = (stream::iter([first]), stream::iter([second]));
+            let refused = empty().integrate_in_turn(first, second, &storage).await;
+            assert!(matches!(refused, Err(DialogSearchTreeError::Operation(_))));
         }
         Ok(())
     }

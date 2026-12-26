@@ -18,9 +18,9 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult,
+    TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -784,18 +784,53 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
+        self.compare_within(
+            other,
+            scope,
+            self_storage,
+            other_storage,
+            prefetch,
+            Wanted::Difference,
+        )
+    }
+
+    /// The changes [`differentiate_within_with`](Self::differentiate_within_with)
+    /// streams, or, of `wanted` [`Additions`](Wanted::Additions), those that
+    /// add what `other` holds to this tree. One function, so a caller that
+    /// is asked for either has one stream of them.
+    pub fn compare_within<'a, Env>(
+        &'a self,
+        other: &'a Self,
+        scope: &'a [core::ops::RangeInclusive<Key>],
+        self_storage: &'a Env,
+        other_storage: &'a Env,
+        prefetch: Prefetch,
+        wanted: Wanted,
+    ) -> impl Differential<Key, Value> + ConditionalSend + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Key: ConditionalSync,
+        Value: PartialEq + ConditionalSync,
+        D: ConditionalSync,
+    {
         async_stream::try_stream! {
-            let difference = TreeDifference::compute_within_with(
+            let difference = TreeDifference::compute_wanted(
                 self,
                 other,
-                self_storage,
-                other_storage,
+                (self_storage, other_storage),
                 scope,
                 prefetch,
+                wanted,
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                yield change?;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
+                }
             }
         }
     }

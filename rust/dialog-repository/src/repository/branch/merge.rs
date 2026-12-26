@@ -211,13 +211,9 @@ where
         context.clone(),
     );
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(
-        merged
-            .edit()
-            .integrate(futures_util::StreamExt::chain(history, data), &tree_store),
-    )
-    .await?
-    .persist(delta.nodes())?;
+    merged = Box::pin(merged.edit().integrate_in_turn(history, data, &tree_store))
+        .await?
+        .persist(delta.nodes())?;
 
     // The merged tree started as theirs, so its context region is what
     // theirs held.

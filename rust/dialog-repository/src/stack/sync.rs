@@ -6,6 +6,7 @@ use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
+use futures_util::{StreamExt as _, stream};
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
@@ -14,8 +15,12 @@ use crate::stack::durable::merge;
 
 use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
-    StackEnv,
+    StackEnv, Upstream,
 };
+
+/// How many layers a sync merges at once. A peer may declare any number of
+/// them, and each merge holds what it reads until it ends.
+const MERGED_TOGETHER: usize = 32;
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
 /// dispatch needs, and what a pull and a push need.
@@ -188,7 +193,6 @@ impl SyncStack<'_> {
                 return Err(error.into());
             }
         }
-        let mut merged = Changes::new();
         // Where the primary points the layers now. A layer its claims
         // contest is merged whether or not this pull moved the primary:
         // a plain pull, or a sync that failed after its pull, leaves the
@@ -225,6 +229,7 @@ impl SyncStack<'_> {
                 stack.schedule_poll();
             }
         }
+        let mut merging = Vec::new();
         for (at, layer) in layers.iter().enumerate() {
             let claims = after
                 .contested
@@ -249,8 +254,19 @@ impl SyncStack<'_> {
             if claims.is_empty() || blocked {
                 continue;
             }
-            let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
-            merged.merge(Box::pin(merging).await?);
+            merging.push(Box::pin(async {
+                let ours = ours;
+                merge(&durables, layer, claims, unread, ours.as_ref(), env).await
+            }));
+        }
+        // Each layer is merged beside the others: none reads what another
+        // writes, and one that waits for a block would keep the rest waiting.
+        // All are waited for, and the first of the layers that fails is the
+        // failure, whichever answers first.
+        let mut merged = Changes::new();
+        let merging = stream::iter(merging).buffered(MERGED_TOGETHER);
+        for pointers in merging.collect::<Vec<_>>().await {
+            merged.merge(pointers?);
         }
         stack.repoint(env).await?;
         // One dispatch writes the merged pointers and records, in
@@ -262,7 +278,21 @@ impl SyncStack<'_> {
             Box::pin(stack.pointing(merged).perform(env)).await?;
         }
         if !primary.pushes().is_empty() {
-            Box::pin(primary.push().having_served(served.as_ref()).perform(env)).await?;
+            let push = primary.push().having_served(served.as_ref());
+            // The pull asked where each upstream it pulls from stands, so
+            // the push does not ask those again. One that moved meanwhile
+            // refuses the head, as it does whenever one moves after it was
+            // asked.
+            let pulls = primary.pulls();
+            let known = |upstream: &Upstream| {
+                let pulled = pulls.iter().any(|from| from.target() == upstream.target());
+                served.is_some() && pulled
+            };
+            let push = match primary.pushes().iter().all(known) {
+                true => push.assuming_upstream(),
+                false => push,
+            };
+            Box::pin(push.perform(env)).await?;
         }
         if stack.unrecorded() {
             Box::pin(stack.invocation().perform(env)).await?;

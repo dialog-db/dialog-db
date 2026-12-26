@@ -1,0 +1,611 @@
+//! What a sync fetches to merge a durable layer that both sides moved goes
+//! by what they wrote, whatever the layer holds.
+
+use std::future::Future;
+use std::ops::Range;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Subject;
+use dialog_common::Blake3Hash;
+use dialog_common::helpers::entropy;
+use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{ArchiveDelta, Index};
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
+use dialog_credentials::{Credential, SignerCredential};
+use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::Relation as QueryRelation;
+use dialog_query::attribute::statement::AttributeStatement;
+use dialog_query::query::Output as _;
+use dialog_query::{AttributeQuery, Claim, Term};
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+
+use super::merge_history_tests::notes;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{Counting, Interposing, Under, connect};
+use crate::stack::durable::context_of;
+use crate::{
+    Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
+    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, erased, integrate,
+};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Write the note `id` into the layer, long enough that few share a node.
+fn note(changes: &mut Changes, id: &str) {
+    AttributeStatement {
+        the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
+        of: format!("doc:{id}").parse().unwrap(),
+        is: Value::String(format!("{id:0>400}")),
+        cardinality: Some(Cardinality::One),
+    }
+    .at(notes())
+    .assert(changes);
+}
+
+/// The notes `ids`.
+fn noted(ids: impl IntoIterator<Item = String>) -> Changes {
+    let mut changes = Changes::new();
+    for id in ids {
+        note(&mut changes, &id);
+    }
+    changes
+}
+
+/// The notes numbered `ids` of those the layer holds before the sides part.
+fn many(ids: Range<usize>) -> Changes {
+    noted(ids.map(|id| format!("held-{id}")))
+}
+
+/// The notes numbered `ids`, in the primary.
+fn plain(ids: Range<usize>) -> Changes {
+    saying(ids, "")
+}
+
+/// The notes numbered `ids`, in the primary, each a text that ends so.
+fn saying(ids: impl IntoIterator<Item = usize>, end: &str) -> Changes {
+    let mut changes = Changes::new();
+    for id in ids {
+        AttributeStatement {
+            the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
+            of: format!("doc:held-{id}").parse().unwrap(),
+            is: Value::String(format!("{id:0>400}{end}")),
+            cardinality: Some(Cardinality::One),
+        }
+        .assert(&mut changes);
+    }
+    changes
+}
+
+/// Commit `changes` to `branch` and push it.
+async fn commit<S: PeerSpace>(
+    branch: &Branch,
+    changes: Changes,
+    operator: &Peer<S, Session>,
+) -> Result<()> {
+    branch
+        .transaction()
+        .integrate(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    branch.push().perform(operator).await?.context("push")?;
+    Ok(())
+}
+
+/// Write `changes` to the stack of `branch` and push it.
+async fn write<S: PeerSpace>(
+    branch: &Branch,
+    changes: Changes,
+    operator: &Peer<S, Session>,
+) -> Result<()> {
+    let stack = branch.stack().perform(operator).await?;
+    stack
+        .transaction()
+        .integrate(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    branch.push().perform(operator).await?.context("push")?;
+    Ok(())
+}
+
+/// A repository served by one remote, with the session that writes it.
+struct Served {
+    repository: Repository<SignerCredential>,
+    operator: Peer<VolatileSpace, Session>,
+    address: SiteAddress,
+    remote: ConnectedReplica,
+}
+
+impl Served {
+    async fn new(seed: &Seed) -> Result<Self> {
+        let (operator, profile) = seed.session_with_peer().await;
+        let repository = profile
+            .space(seed.name("cold-layer"))
+            .create()
+            .with_credential(seed.signer("space").await?)
+            .perform(&operator)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("cold-layer"));
+        let site = FileSystem::open(&location).await?;
+        repository
+            .did()
+            .credential()
+            .key("self")
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+        Ok(Self {
+            repository,
+            operator,
+            address,
+            remote,
+        })
+    }
+
+    /// A branch of the repository, pushing to the remote's of its name.
+    async fn branch(&self, name: &str) -> Result<Branch> {
+        let branch = self
+            .repository
+            .branch(name)
+            .open()
+            .perform(&self.operator)
+            .await?;
+        let served = self
+            .remote
+            .branch(name)
+            .open()
+            .perform(&self.operator)
+            .await?;
+        branch.set_upstream(served).perform(&self.operator).await?;
+        Ok(branch)
+    }
+
+    /// Let `peer` reach the repository, and answer its `main` branch, which
+    /// tracks the remote's and holds nothing.
+    async fn joined<S: PeerSpace>(
+        &self,
+        session: &Peer<S, Session>,
+        peer: &Peer<S>,
+    ) -> Result<Branch> {
+        peer.access()
+            .save(
+                self.repository
+                    .access()
+                    .claim(&self.repository)
+                    .delegate(peer.did())
+                    .perform(&self.operator)
+                    .await?,
+            )
+            .perform(session)
+            .await?;
+        let replica = peer
+            .space(unique_name("replica"))
+            .open()
+            .perform(session)
+            .await?;
+        let did = self.repository.did();
+        let origin = connect("origin", self.address.clone(), did, session).await?;
+        let branch = replica.branch("main").open().perform(session).await?;
+        let tracked = origin.branch("main").open().perform(session).await?;
+        branch.set_upstream(tracked).perform(session).await?;
+        Ok(branch)
+    }
+}
+
+/// Sync a cold replica that wrote one note into a layer of `size` notes
+/// with an upstream that wrote another since, and answer the blocks fetched
+/// and the round trips that took.
+async fn sync_over<S: PeerSpace>(
+    size: usize,
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<(u64, u64)> {
+    let seed = Seed::new(1578);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    upstream
+        .transaction()
+        .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    upstream.refresh(operator).await?;
+    write(&upstream, many(0..size), operator).await?;
+
+    let branch = served.joined(&session, &peer).await?;
+    let env = Counting::new(session).in_rounds();
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    let stack = branch.stack().perform(&env).await?;
+    stack
+        .transaction()
+        .integrate(noted(["ours".into()]))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    write(&upstream, noted(["theirs".into()]), operator).await?;
+
+    env.reset();
+    stack.sync(Download::MinimalRanges).perform(&env).await?;
+    let (blocks, _) = env.fetched_blocks();
+    let took = (blocks, env.round_trips());
+    assert_eq!(read(&stack, &env).await?, size + 2, "{size} notes");
+    Ok(took)
+}
+
+/// How many notes a read of the layer finds.
+async fn read<S: PeerSpace>(stack: &Stack, env: &Counting<Peer<S, Session>>) -> Result<usize> {
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>()?))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(notes())));
+    let claims: Vec<Claim> = stack.query().select(query).perform(env).try_vec().await?;
+    Ok(claims.len())
+}
+
+/// The sizes a layer is merged at: about 1, 3 and 20 blocks an ordering.
+const SIZES: [usize; 3] = [60, 200, 2_000];
+
+/// A sync whose layer both sides moved fetches the blocks where theirs
+/// differs from ours, a path or two, however much the layer holds: one that
+/// reads the whole of theirs fetches 73 blocks of the largest, in 7 trips.
+/// Where the paths part goes by the keys the replica was given, which gives
+/// a block to or fro.
+async fn cost_of_syncs<S, Make, Made>(peers: Make) -> Result<()>
+where
+    S: PeerSpace,
+    Make: Fn() -> Made,
+    Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
+{
+    let mut took = Vec::new();
+    for size in SIZES {
+        took.push(sync_over(size, peers().await?).await?);
+    }
+    assert!(
+        took.iter()
+            .all(|(blocks, trips)| *blocks <= 5 && *trips <= 4),
+        "blocks and round trips at {SIZES:?} notes: {took:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_merges_a_layer_by_the_blocks_that_differ() -> Result<()> {
+    cost_of_syncs(|| async { Ok(test_session_with_peer().await) }).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// `it_merges_a_layer_by_the_blocks_that_differ` pins the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    cost_of_syncs(|| filesystem_session_with_peer(root.path())).await
+}
+
+/// The round trips of a cold replica's first four syncs over `count` layers
+/// of 60 notes, where both sides wrote over another held note of each layer
+/// before every one.
+async fn trips_over(count: usize) -> Result<Vec<u64>> {
+    let seed = Seed::new(1655);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    let layers = (0..count)
+        .map(|at| Ok(format!("memory:notes-{at}").parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = upstream.transaction();
+    for layer in &layers {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(operator).await?;
+    upstream.refresh(operator).await?;
+    let each = |ids: Range<usize>, end: &str| {
+        let mut changes = Changes::new();
+        for layer in &layers {
+            for id in ids.clone() {
+                AttributeStatement {
+                    the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
+                    of: format!("doc:held-{id}").parse().unwrap(),
+                    is: Value::String(format!("{id:0>400}{end}")),
+                    cardinality: Some(Cardinality::One),
+                }
+                .at(layer.clone())
+                .assert(&mut changes);
+            }
+        }
+        changes
+    };
+    write(&upstream, each(0..60, ""), operator).await?;
+
+    let (session, peer) = test_session_with_peer().await;
+    let branch = served.joined(&session, &peer).await?;
+    let env = Counting::new(session).in_rounds();
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    let stack = branch.stack().perform(&env).await?;
+    let mut took = Vec::new();
+    for round in 0..4 {
+        let (ours, theirs) = ((round * 17 + 5) % 60, (round * 23 + 41) % 60);
+        stack
+            .transaction()
+            .integrate(each(ours..ours + 1, "ours"))
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        upstream
+            .pull(Download::Everything)
+            .perform(operator)
+            .await?;
+        let other = upstream.stack().perform(operator).await?;
+        other.sync(Download::Everything).perform(operator).await?;
+        write(&upstream, each(theirs..theirs + 1, "theirs"), operator).await?;
+        env.reset();
+        stack.sync(Download::MinimalRanges).perform(&env).await?;
+        took.push(env.round_trips());
+    }
+    Ok(took)
+}
+
+/// Layers that each lack a block their merge reads are waited for together: a
+/// sync takes 3 round trips at first and 2 later, 4 where its blocks part so,
+/// with one layer as with ten. Merged one after another, ten layers took 12 at
+/// the first.
+#[dialog_common::test]
+async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
+    let mut took = Vec::new();
+    for count in [1, 3, 10] {
+        took.push(trips_over(count).await?);
+    }
+    assert!(
+        took.iter().flatten().all(|trips| *trips <= 4),
+        "round trips of each sync over 1, 3 and 10 layers: {took:?}"
+    );
+    Ok(())
+}
+
+/// The two revisions of a merge, each by the root of its tree and its
+/// context.
+type Sides = [(Blake3Hash, Arc<Context>); 2];
+
+/// What merging `theirs` into `ours` fetches on a replica that holds
+/// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
+/// blocks and the round trips. `whole` merges as from the empty tree.
+async fn merge_cold(
+    served: &Served,
+    [(ours, own), (theirs, _)]: &Sides,
+    whole: bool,
+    rooted: bool,
+) -> Result<(Blake3Hash, (u64, u64))> {
+    let (session, peer) = test_session_with_peer().await;
+    let replica = served.joined(&session, &peer).await?;
+    let env = Counting::new(session).in_rounds();
+    let subject = replica.subject();
+    let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
+    let nothing = whole.then(|| Index::empty_in(subject.clone()));
+    if rooted {
+        let store = erased(&env);
+        ours.format_manifest(&store, &ArchiveDelta::zero()).await?;
+        env.reset();
+    }
+    let merged = integrate::<CommitError>(
+        (nothing.as_ref(), &theirs, ours),
+        own.clone(),
+        false,
+        ArchiveScope::new(subject),
+        erased(&env),
+    )
+    .await?;
+    let took = (env.fetched_blocks().0, env.round_trips());
+    Ok((merged.merged.root().clone(), took))
+}
+
+/// The two sides of a merge as [`merge_cold`] takes them.
+async fn sides_of(served: &Served, branches: [&Branch; 2]) -> Result<Sides> {
+    let subject = Subject::from(served.repository.did());
+    let mut sides = Vec::new();
+    for branch in branches {
+        let revision = branch.revision().context("a head")?;
+        let contexts = ContextCache::default();
+        sides.push((
+            Blake3Hash::from(*revision.tree.hash()),
+            context_of(&revision, &contexts, &subject, erased(&served.operator)).await?,
+        ));
+    }
+    sides.try_into().ok().context("two sides")
+}
+
+/// Where both sides wrote over notes that lie apart, the nodes their writes
+/// reach are asked for together: the merge takes no more trips than one that
+/// reads theirs whole. A small commit stays in buffers near the root, so the
+/// nodes it reaches are the same in both trees, and each side that reads one
+/// has to ask for it: ours, which this replica holds in part, looks for it
+/// here alone, and theirs is fetched.
+#[dialog_common::test]
+async fn it_waits_no_longer_where_the_sides_wrote_apart() -> Result<()> {
+    let mut took = Vec::new();
+    for size in SIZES {
+        for writes in [1, 5, 20] {
+            let seed = Seed::new(1578);
+            let _entropy: entropy::Seeded = seed.entropy();
+            let served = Served::new(&seed).await?;
+            let operator = &served.operator;
+            let (one, other) = (served.branch("main").await?, served.branch("other").await?);
+            commit(&one, plain(0..size), operator).await?;
+            other
+                .pull(Download::MinimalRanges)
+                .from(&one)
+                .perform(operator)
+                .await?;
+            other.refresh(operator).await?;
+            let apart = |from: usize| (0..writes).map(move |at| (from + at * 97) % size);
+            commit(&one, saying(apart(3), "one"), operator).await?;
+            commit(&other, saying(apart(41), "other"), operator).await?;
+
+            let sides = sides_of(&served, [&one, &other]).await?;
+            let (before, whole) = merge_cold(&served, &sides, true, true).await?;
+            let (after, differing) = merge_cold(&served, &sides, false, true).await?;
+            assert_eq!(before, after, "{size} notes, {writes} written: the tree");
+            took.push((size, writes, whole, differing));
+        }
+    }
+    assert!(
+        took.iter()
+            .all(|(_, _, whole, differing)| differing.0 <= whole.0 && differing.1 <= whole.1),
+        "notes, written, whole and differing (blocks, trips): {took:?}"
+    );
+    Ok(())
+}
+
+/// Where our side holds much that theirs lacks and this replica never
+/// fetched it, none of that is fetched to compare the sides: the merge
+/// takes no more blocks and no more trips than one that reads theirs whole,
+/// and leaves the same tree. The other way round it takes no more either.
+#[dialog_common::test]
+async fn it_fetches_nothing_more_where_one_side_holds_much_more() -> Result<()> {
+    let mut dearer = Vec::new();
+    for few in [1, 20, 200] {
+        for size in SIZES {
+            let seed = Seed::new(1578);
+            let _entropy: entropy::Seeded = seed.entropy();
+            let served = Served::new(&seed).await?;
+            let operator = &served.operator;
+            let (small, large) = (served.branch("main").await?, served.branch("large").await?);
+            commit(&small, plain(0..few), operator).await?;
+            large
+                .pull(Download::MinimalRanges)
+                .from(&small)
+                .perform(operator)
+                .await?;
+            large.refresh(operator).await?;
+            commit(&large, plain(few..few + size), operator).await?;
+            commit(&small, plain(few + size..few + size + 1), operator).await?;
+
+            let sides = sides_of(&served, [&large, &small]).await?;
+            for held in ["ours", "theirs"] {
+                let sides: Sides = match held {
+                    "ours" => [sides[0].clone(), sides[1].clone()],
+                    _ => [sides[1].clone(), sides[0].clone()],
+                };
+                let (before, whole) = merge_cold(&served, &sides, true, false).await?;
+                let (after, took) = merge_cold(&served, &sides, false, false).await?;
+                assert_eq!(
+                    before, after,
+                    "{few} notes, {size} more on {held}: the tree"
+                );
+                if took.0 > whole.0 || took.1 > whole.1 {
+                    dearer.push((few, size, held, whole, took));
+                }
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:?}");
+    Ok(())
+}
+
+/// Another replica publishes while this one syncs, wherever in the sync it
+/// does so: the sync brings what it published, or fails with
+/// [`PushError::NonFastForward`] and leaves the remote at what the other
+/// published. The next sync lands, and neither write is lost. The push asks
+/// nobody where the remote stands, since the pull just did, so it is the
+/// remote that refuses it.
+#[dialog_common::test]
+async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
+    let (mut refused, mut landed) = (0, 0);
+    for at in (1..).step_by(4) {
+        let seed = Seed::new(1578);
+        let _entropy: entropy::Seeded = seed.entropy();
+        let served = Served::new(&seed).await?;
+        let (upstream, operator) = (served.branch("main").await?, &served.operator);
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        upstream.refresh(operator).await?;
+        write(&upstream, many(0..60), operator).await?;
+
+        let (session, peer) = test_session_with_peer().await;
+        let branch = served.joined(&session, &peer).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&session)
+            .await?;
+        let stack = branch.stack().perform(&session).await?;
+        stack
+            .transaction()
+            .integrate(noted(["ours".into()]))
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        write(&upstream, noted(["theirs".into()]), operator).await?;
+
+        let env = Interposing::new(session.clone());
+        let (racing, writer) = (upstream.clone(), operator.clone());
+        env.under(Under::NodeRead, at, move |_| {
+            Box::pin(async move {
+                write(&racing, noted(["racing".into()]), &writer)
+                    .await
+                    .expect("the other replica publishes");
+            })
+        });
+        let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
+        if !env.fired() {
+            break;
+        }
+        match synced {
+            Ok(()) => landed += 1,
+            Err(SyncError::Push(PushError::NonFastForward { .. })) => {
+                refused += 1;
+                let tracked = served
+                    .remote
+                    .branch("main")
+                    .open()
+                    .perform(operator)
+                    .await?;
+                tracked.fetch().perform(operator).await?;
+                assert_eq!(
+                    tracked.revision(),
+                    upstream.revision(),
+                    "read {at}: the remote stands where the other replica left it"
+                );
+            }
+            Err(error) => panic!("read {at}: {error:?}"),
+        }
+        stack
+            .sync(Download::MinimalRanges)
+            .perform(&session)
+            .await?;
+        let env = Counting::new(session);
+        assert_eq!(read(&stack, &env).await?, 63, "read {at}: every note");
+    }
+    assert!(
+        refused > 0 && landed > 0,
+        "the write lands before the pull asks and after: {refused} refused, {landed} landed"
+    );
+    Ok(())
+}
