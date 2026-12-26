@@ -14,7 +14,7 @@
 //! - **A send as data.** A send's entity is derived in its `:when`
 //!   ([`super::claim::invocation`]); where that derivation is all a
 //!   write's premises are and it derives from constants alone, the
-//!   entity is worked out here by the engine's own `entity/from`
+//!   entity is worked out here by the engine's own `entity-from`
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
@@ -231,7 +231,7 @@ pub(crate) fn compiled_with(
 
 /// `definition`, where it is a send as data, with the entity of each
 /// write worked out: its premises are each the derivation of an entity,
-/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
+/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity-from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
     if definition.when.is_empty() || !definition.writes_once() {
@@ -352,11 +352,11 @@ fn repeated(tree: &Syntax) -> Option<Syntax> {
 }
 
 /// The entity the derivation `premise` gives, where it derives from
-/// constants alone: what the engine's `entity/from` gives the record
+/// constants alone: what the engine's `entity-from` gives the record
 /// (`dialog_query::formula::entity::record`).
 pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
     match primitive::premise(&engine_premise(premise)?)? {
-        primitive::Premise::Formula(formula) if formula.name == "entity/from" => {
+        primitive::Premise::Formula(formula) if formula.name == "entity-from" => {
             match &formula.subject {
                 Some(subject) => Ok(crate::compile::value(subject, None)?
                     .as_ref()
@@ -663,7 +663,7 @@ pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 
 /// A position written where a positional relation's key goes: text that
 /// is a fractional position (`dialog_corpus::position`), as the
-/// `dialog/position` formula makes one. Anything else is refused where it
+/// `position` formula makes one. Anything else is refused where it
 /// is written, so no write stores a member at a key no read orders.
 pub(crate) fn position(key: &Syntax) -> Option<String> {
     match key {
@@ -880,7 +880,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean/not ?f)` is `(:boolean/not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);
@@ -933,14 +933,14 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
-            // `({:of ?effects :by [:assert _]} collection/partition {:match
+            // `({:of ?effects :by [:assert _]} collection-partition {:match
             // ?asserts :rest ?others})`: the engine's partition, its
             // cells the members of the two records.
             crate::compile::PARTITION => {
                 let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
                     return Err(Error::Refused(format!(
                         "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
-                         PATTERN}} collection/partition {{:match ?fitting :rest ?others}})`"
+                         PATTERN}} collection-partition {{:match ?fitting :rest ?others}})`"
                     )));
                 };
                 let mut terms = BTreeMap::new();
@@ -1002,10 +1002,10 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     .collect()
             };
             match name.as_str() {
-                // The engine's `entity/from`, of the record as written: its
+                // The engine's `entity-from`, of the record as written: its
                 // keys are names, which hold no `/` or `.`.
-                "entity/from" => {
-                    let record = record("`entity/from`")?;
+                "entity-from" => {
+                    let record = record("`entity-from`")?;
                     if let Some((key, _)) = record.iter().find(|(key, _)| key.contains(['/', '.']))
                     {
                         return Err(Error::Unsupported(format!(
@@ -1014,7 +1014,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         )));
                     }
                     Ok(application(
-                        label("entity/from")?,
+                        label("entity-from")?,
                         vec![input.clone()],
                         BTreeMap::from([("is".into(), output.clone())]),
                     ))
@@ -1045,7 +1045,7 @@ mod tests {
     use crate::parse::parse;
 
     /// The notation and the engine derive one entity from one record: a
-    /// send's invocation worked out here and the engine's `entity/from`
+    /// send's invocation worked out here and the engine's `entity-from`
     /// a rule runs (`dialog_query::formula::entity::record`) name the
     /// same entity, so a command the host sends and a rule that reads it
     /// agree.
@@ -1059,7 +1059,7 @@ mod tests {
         ] {
             let premise = Premise::Formula {
                 input: parse(record)?.remove(0),
-                name: "entity/from".into(),
+                name: "entity-from".into(),
                 output: Syntax::Variable("e".into()),
             };
             let sent = derived(&premise)?.expect("an entity from constants");

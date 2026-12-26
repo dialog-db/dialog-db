@@ -325,6 +325,29 @@ pub mod value {
 }
 
 impl Error {
+    /// That `form` applies `name`, which is no formula.
+    pub(crate) fn unknown_formula(form: &str, name: &str) -> Error {
+        use dialog_query::formula::name::renamed;
+        let pick = name
+            .strip_prefix("claim/")
+            .map(|pick| format!("claim-{pick}"))
+            .filter(|pick| phase::primitive::Selector::of(pick).is_some());
+        let instead = match pick.or_else(|| renamed(name).map(str::to_string)) {
+            Some(short) => format!("it is written `{short}`, short for `dialog/{short}`"),
+            None => format!(
+                "the formulas are {}",
+                phase::primitive::CONSTRAINTS
+                    .into_iter()
+                    .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
+                    .chain(["entity-from"])
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        Error::UnknownFormula(form.into(), name.into(), instead)
+    }
+
     /// The same error with every text it says passed through `say`: what
     /// puts a form the compiler rewrote back as its author wrote it.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Error {
@@ -364,6 +387,10 @@ impl Error {
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
             Error::Sent(a) => Error::Sent(say(&a)),
             Error::UnknownLayer(a, layer) => Error::UnknownLayer(say(&a), layer),
+            // The name is the author's, and what is said of it ours.
+            Error::UnknownFormula(a, name, instead) => {
+                Error::UnknownFormula(say(&a), name, instead)
+            }
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
@@ -968,13 +995,13 @@ pub enum Error {
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
     /// payload derives, or it writes into a layer other than `:channel`
-    /// or through a selector other than `claim/one`. A handler changed
+    /// or through a selector other than `claim-one`. A handler changed
     /// after the rule built it is not sent under an entity, or into a
     /// layer, of the changer's choosing.
     #[error(
         "{0} is a send whose entity is not the one its relation and payload derive, or that is \
          no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
-         `:channel` through `claim/one`"
+         `:channel` through `claim-one`"
     )]
     Forged(String),
     /// A deduction would hold a channel fact for as long as its premises hold.
@@ -1058,6 +1085,14 @@ pub enum Error {
          `:channel`, or a name under one, `memory:notes`"
     )]
     UnknownLayer(String, String),
+    /// A premise written as a formula, `(input name output)`, whose name is
+    /// that of none: the premise as written, the name, and what to write
+    /// instead. A name with no slash is short for the same name under
+    /// `dialog/`, so `math-sum` is `dialog/math-sum`. A name with another
+    /// namespace is the author's own, as is the spelling with a slash that
+    /// releases before 0.6 had.
+    #[error("{0} applies `{1}`, which is no formula: {2}")]
+    UnknownFormula(String, String, String),
     /// A write of a keyed concept that binds no key: the form, and the
     /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
@@ -1067,7 +1102,7 @@ pub enum Error {
     /// the key it was given.
     #[error(
         "{0} keys a member of a positional relation by {1}: a position is the text \
-         `dialog/position` makes, `({{:member ?x :after \"\" :before \"\"}} dialog/position ?at)`, \
+         `position` makes, `({{:member ?x :after \"\" :before \"\"}} position ?at)`, \
          or a variable bound to one"
     )]
     Unpositioned(String, String),

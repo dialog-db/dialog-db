@@ -7,7 +7,7 @@
 //! ```clj
 //! (deduce (?f :app.do/assert* ?fact)
 //!   (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-//!   (?effects collection/member ?effect)
+//!   (?effects collection-member ?effect)
 //!   (?effect = `(assert ?fact)))
 //! ```
 //!
@@ -48,7 +48,7 @@
 //! of the rule it compiles in its place ([`origin`]).
 //!
 //! A run the rule reads only member by member,
-//! `(?facts collection/member ?fact)`, is kept as a fact a member and
+//! `(?facts collection-member ?fact)`, is kept as a fact a member and
 //! not as a list, and that premise is a read of those facts
 //! ([`Pattern::members`]): the matcher has the members in hand, and the
 //! engine takes no list apart.
@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
+use dialog_query::formula::name::engine;
 
 use super::mark::{Mark, marks};
 use super::names;
@@ -78,6 +79,7 @@ use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
 use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
+use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -571,7 +573,7 @@ pub const BESIDE: &str = "beside";
 const STARLESS: &str = "syntax/expansion";
 
 /// The formula that reads each member of a collection.
-const MEMBER: &str = "collection/member";
+const MEMBER: &str = "collection-member";
 
 /// The words a premise gathers the values of a relation by.
 pub(super) const FOLDS: [&str; 2] = ["distinct", "count"];
@@ -1121,6 +1123,17 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     if let Some(error) = phase::resolve::unread_by_syntax(&core) {
         return Err(error);
     }
+    // A formula there is none of is refused as one of any rule is. A rule of
+    // a newer release may have one, and is set aside by this.
+    for member in core.when.iter().chain(&core.unless) {
+        if let Some((_, name, _)) = phase::formula_parts(&member.form)
+            && !CONSTRAINTS.contains(&name)
+            && name != "count"
+            && engine(name).is_none()
+        {
+            return Err(Error::unknown_formula(&member.form.to_string(), name));
+        }
+    }
     // A set pattern whose parts do not say which of them holds a
     // member is refused here, where the rule is written.
     for member in core.when.iter().chain(&core.unless) {
@@ -1316,7 +1329,7 @@ pub struct Pattern {
     /// Those of [`Pattern::kept`] the rule reads only member by member:
     /// a run, named once in the pattern and elsewhere only as what a
     /// premise outside `unless` reads a member of,
-    /// `(?facts collection/member ?fact)`. The matcher holds its
+    /// `(?facts collection-member ?fact)`. The matcher holds its
     /// members already, so each is kept as a fact of its own under the
     /// variable's relation, the list is not kept, and the premise is
     /// lowered to a read of that relation: the engine is asked for no
@@ -1512,7 +1525,7 @@ pub(super) fn taken_apart(premise: &Syntax) -> Option<(&str, &Syntax)> {
 ///
 /// ```text
 /// (?f :syntax/form `(app/do {:effect #{... ?effects}}))
-/// (?effects collection/member ?effect)
+/// (?effects collection-member ?effect)
 /// (?effect = `(assert ?fact))
 /// ```
 ///
@@ -1652,7 +1665,7 @@ fn member_run(node: &mut Syntax, set: &str, run: &Syntax) -> bool {
 }
 
 /// Whether `premise` reads a member of what the variable `name` holds:
-/// `(?name collection/member anything)`.
+/// `(?name collection-member anything)`.
 fn reads_member_of(premise: &Syntax, name: &str) -> bool {
     let Syntax::Application(input, operand) = premise else {
         return false;
@@ -1666,10 +1679,10 @@ fn reads_member_of(premise: &Syntax, name: &str) -> bool {
 }
 
 /// The variable a formula over a collection is asked of, `?xs` of
-/// `(?xs collection/member ?x)`.
+/// `(?xs collection-member ?x)`.
 fn over_collection(premise: &Syntax) -> Option<&String> {
     match phase::formula_parts(premise)? {
-        (Syntax::Variable(name), formula, _) if formula.starts_with("collection/") => Some(name),
+        (Syntax::Variable(name), formula, _) if formula.starts_with("collection-") => Some(name),
         _ => None,
     }
 }
@@ -3007,7 +3020,7 @@ mod tests {
            (?f :syntax/form `(app/old ?x)))"#,
         "(deduce (?f :app.do/assert* ?fact)
            (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-           (?effects collection/member ?effect)
+           (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))",
     ];
 
