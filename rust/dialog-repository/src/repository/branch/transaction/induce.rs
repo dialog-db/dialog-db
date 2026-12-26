@@ -393,6 +393,7 @@ where
         rules,
         turns,
         settled,
+        met,
         mut owing,
         dated,
     } = {
@@ -835,6 +836,18 @@ where
                     installed_deductive.append(&mut redated);
                 }
             }
+            // The deductions an upgrade moved that this commit installs, where
+            // nothing they read came since the earlier release ran them.
+            let mut quiet: BTreeSet<Entity> = BTreeSet::new();
+            if let Some(met) = met.as_ref().filter(|_| round == 1 && pass.own.is_none()) {
+                let moved = met.rules.intersection(&installed_deductive);
+                quiet.extend(moved.cloned());
+                if !quiet.is_empty() {
+                    let came = met.came.iter().cloned().map(Reach::Relation);
+                    let woken = Box::pin(dispatch.reading(came.collect(), &overlay, env)).await?;
+                    quiet.retain(|rule| !woken.contains(rule));
+                }
+            }
             // What changed derivedly this round: every attribute a
             // deductive rule concludes from something touched, or that a
             // deductive rule installed this round concludes, whether or
@@ -843,7 +856,7 @@ where
             let mut derived: BTreeSet<Reach> = BTreeSet::new();
             let mut bodies = Vec::new();
             let unnamed = Named::default();
-            for entity in &installed_deductive {
+            for entity in installed_deductive.difference(&quiet) {
                 let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
                 bodies.extend(deductive.await?);
             }
@@ -869,6 +882,27 @@ where
             dispatch
                 .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
                 .await?;
+            // What changed but for the quiet ones: to a rule that ran with
+            // them, all that did.
+            let mut unquiet: Option<(BTreeSet<Reach>, BTreeSet<Reach>)> = None;
+            if !quiet.is_empty() {
+                unquiet = Some((touched.clone(), derived.clone()));
+                for entity in &quiet {
+                    let deductive = dispatch.deductive(entity, &unnamed, &overlay, env);
+                    for (_, field) in deductive
+                        .await?
+                        .iter()
+                        .flat_map(|body| body.conclusion().with().iter())
+                    {
+                        let reach = Reach::of(field.descriptor().the());
+                        derived.insert(reach.clone());
+                        touched.insert(reach);
+                    }
+                }
+                dispatch
+                    .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
+                    .await?;
+            }
 
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
@@ -945,8 +979,33 @@ where
             // from another attribute) is found only in full.
             let expanded = derived;
 
+            // The rules that ran with the quiet ones. One a layer holds too ran
+            // there without them.
+            let mut ran: BTreeSet<Entity> = BTreeSet::new();
+            if let Some(met) = met.as_ref().filter(|_| unquiet.is_some()) {
+                let mut effects = BTreeMap::new();
+                for (entity, named) in &candidates {
+                    if installed.contains(entity)
+                        || named.iter().any(|at| *at != 0)
+                        || dispatch.held.sources.contains_key(entity)
+                    {
+                        continue;
+                    }
+                    if let Some(rule) = dispatch.load(entity, named, &overlay, env).await? {
+                        effects.insert(entity.clone(), rule.encode());
+                    }
+                }
+                if !effects.is_empty() {
+                    ran = Box::pin(met.held(&dispatch.view, &effects, env)).await?;
+                }
+            }
+
             let mut woken = Vec::new();
             for (entity, named) in candidates {
+                let expanded = match &unquiet {
+                    Some((_, derived)) if ran.contains(&entity) => derived,
+                    _ => &expanded,
+                };
                 if unsettled.contains(&entity) {
                     continue;
                 }
@@ -962,7 +1021,7 @@ where
                     false => Trigger::of(&rule),
                 };
                 if let Some(trigger) = &trigger
-                    && !trigger.wakes(&assert_rows, &expanded)
+                    && !trigger.wakes(&assert_rows, expanded)
                 {
                     continue;
                 }
@@ -985,6 +1044,10 @@ where
             let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
             for ((entity, rule, trigger), transient_head) in woken.into_iter().zip(transient_heads)
             {
+                let (touched, expanded) = match &unquiet {
+                    Some((touched, derived)) if ran.contains(&entity) => (touched, derived),
+                    _ => (&touched, &expanded),
+                };
                 // A rule needing a relation derived that no rule here
                 // derives, a fold rule a peer removed, is set aside rather
                 // than fired as if the relation held nothing, and says so.
@@ -1029,7 +1092,7 @@ where
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
                 let full = match &trigger {
-                    Some(trigger) => trigger.in_full(&direct, &expanded),
+                    Some(trigger) => trigger.in_full(&direct, expanded),
                     None => {
                         installed.contains(&entity)
                             || expanded.iter().any(|a| {
@@ -1087,7 +1150,7 @@ where
                     }
                     (true, None) => fire(&rule, transient_head, &view, &mut emits).await?,
                     (true, Some(trigger)) => {
-                        let before = trigger.derived(&expanded).then(|| match &previous {
+                        let before = trigger.derived(expanded).then(|| match &previous {
                             Some((view, landing)) => before(view, *landing),
                             None => {
                                 arrivals_undone(&view, composite, stimulus.placed(arrived), dated)
@@ -1900,6 +1963,21 @@ impl<'a> Dispatch<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The deductive rules that read what `touched` reaches.
+    async fn reading<Env: RuleEnv>(
+        &self,
+        mut touched: BTreeSet<Reach>,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<BTreeSet<Entity>, CommitError> {
+        let mut derived = BTreeSet::new();
+        self.expand_through_deduction(&mut touched, &mut derived, overlay, env)
+            .await?;
+        let probes = touched.iter().flat_map(Reach::probes);
+        let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
+        Ok(readers.into_keys().collect())
     }
 
     /// Hydrate a deductive body: content-addressed cache, then overlay

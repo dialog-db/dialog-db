@@ -26,7 +26,7 @@ use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
-    Fact, Instruction, Key, KeyViewConstruct, State, Value,
+    Fact, Instruction, Key, KeyViewConstruct, Relation, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
@@ -78,6 +78,8 @@ pub(super) struct Arrivals<'a> {
     /// entities whose bodies it moved to them: their rows install and
     /// withdraw nothing.
     pub(super) settled: BTreeSet<Entity>,
+    /// The rules this commit gives the turn an upgrade's have, where it does.
+    pub(super) met: Option<Met>,
     /// What the rules do not run over in this commit.
     pub(super) owing: Outstanding,
 }
@@ -109,6 +111,31 @@ pub(super) struct Turn {
     /// Where the turn is of rules an upgrade moved: those, and the entities
     /// they left.
     pub(super) moved: BTreeSet<Entity>,
+}
+
+/// Rules an upgrade moved that arrive in one commit. A rule moved before them
+/// ran with them where the earlier release stopped, so what they derive of what
+/// held there is no news to it.
+pub(super) struct Met {
+    /// The tree the earlier release stopped at.
+    at: TreeReference,
+    pub(super) rules: BTreeSet<Entity>,
+    /// The relations of what came since.
+    pub(super) came: BTreeSet<Relation>,
+}
+
+impl Met {
+    /// Those of `effects` the earlier release held too, by their bodies.
+    /// None where that is not told.
+    pub(super) async fn held<Env: RuleEnv>(
+        &self,
+        view: &View<'_>,
+        effects: &BTreeMap<Entity, Vec<u8>>,
+        env: &Env,
+    ) -> Result<BTreeSet<Entity>, CommitError> {
+        let held = told_moves(view, &self.at, effects, &Moves::new(), env).await?;
+        Ok(held.unwrap_or_default().into_keys().collect())
+    }
 }
 
 /// What entered or left the durable layers.
@@ -308,6 +335,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         dated: entered.dated,
         turns: Vec::new(),
         settled: BTreeSet::new(),
+        met: None,
         owing: Outstanding {
             layers: entered.owing,
             ..Outstanding::default()
@@ -1012,6 +1040,30 @@ pub(super) async fn upgraded<Env: RuleEnv>(
             }
         }
     };
+    // A deduction moved by a commit since is among what came, and derives for
+    // these what it did where the earlier release stopped.
+    let mut before: BTreeMap<&Entity, &Vec<u8>> = BTreeMap::new();
+    let mut derives: BTreeSet<&Entity> = BTreeSet::new();
+    let index = reads_attr();
+    for row in &since.rows {
+        match row {
+            Instruction::Assert(fact, _) if fact.the == index => {
+                derives.insert(&fact.of);
+            }
+            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut before),
+            _ => {}
+        }
+    }
+    before.retain(|rule, _| derives.contains(rule) && !rules.contains(*rule));
+    if !before.is_empty()
+        && let Some(at) = &then
+    {
+        let before = before.into_iter();
+        let before = before.map(|(rule, body)| (rule.clone(), body.clone()));
+        let (before, none) = (before.collect(), Moves::new());
+        let told = Box::pin(told_moves(view, at, &before, &none, env)).await?;
+        entities.extend(told.unwrap_or_default().into_keys());
+    }
     let mut dated: Vec<Install> = within(&primary, installs(from_ref(&since))).collect();
     let mut rows = vec![(primary.clone(), since.rows)];
     // A rule moved again starts anew.
@@ -1050,6 +1102,15 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     } else {
         Vec::new()
     };
+    if let Some(at) = then {
+        let came = rows.iter().flat_map(|(_, rows)| rows);
+        let came = came.map(|row| row.fact().the.clone());
+        arrivals.met = Some(Met {
+            at,
+            rules: rules.clone(),
+            came: came.collect(),
+        });
+    }
     arrivals.owing.moved.push((rules.clone(), owing));
     arrivals.turns.push(Turn {
         own: Asleep {

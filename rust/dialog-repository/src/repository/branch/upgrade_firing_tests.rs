@@ -1040,6 +1040,77 @@ async fn derived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// An application installs a rule that derives and one that fires on what it
+/// derives, each by a commit of its own and in either order, before it
+/// upgrades. The earlier release ran the two together, so neither order fires
+/// one over what held then, and what came since fires it once both are here.
+async fn installed_apart_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const DERIVES: &str = "rule:22222222222222222222222222222222";
+    let derives: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": { "alias": { "the": "user/alias", "as": "text:" } } },
+        "when": [read("user/name", "text:", "name", "alias")]
+    }))?;
+    let fires: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
+        "when": [read("user/alias", "text:", "alias", "label")]
+    }))?;
+    let source = source_attr().to_string();
+    for case in 0..16 {
+        let [stacked, meanwhile, effect_first, came] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+        let told = format!(
+            "stacked {stacked}, a commit before {meanwhile}, the effect first {effect_first}, \
+             a name between {came}"
+        );
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let facts = [
+            (source.as_str(), DERIVES, Value::Bytes(derives.encode())),
+            ("user/name", "id:ann", text("Ann")),
+            ("out/label", "id:ann", text("Edited")),
+        ];
+        stored(&branch, session, &fires, &facts).await?;
+        if meanwhile {
+            commits(&branch, session, "before").await?;
+        }
+        for effect in [effect_first, !effect_first] {
+            let mut rule = Changes::new();
+            match effect {
+                true => fires.clone().assert(&mut rule),
+                false => derives.clone().assert(&mut rule),
+            }
+            if stacked {
+                let stack = branch.stack().perform(session).await?;
+                let installs = stack.transaction().assert(rule);
+                installs.commit().publish().perform(session).await?;
+            } else {
+                let installs = branch.transaction().assert(rule);
+                installs.commit().publish().perform(session).await?;
+            }
+            branch.refresh(session).await?;
+            if came && effect == effect_first {
+                writes(&branch, session, "user/name", "id:bob", text("Bob")).await?;
+            }
+        }
+        if !came {
+            assert_eq!(
+                values(&branch, session, "out/label", "id:ann").await?,
+                vec![text("Edited")],
+                "{told}: what the earlier release met"
+            );
+            writes(&branch, session, "user/name", "id:bob", text("Bob")).await?;
+        }
+        assert_eq!(
+            values(&branch, session, "out/label", "id:bob").await?,
+            vec![text("Bob")],
+            "{told}: a name that came since"
+        );
+    }
+    Ok(())
+}
+
 /// The smallest order that fired a rule twice: a peer on the earlier release
 /// installs the rule again after the upgrade, and the upgrade runs again.
 async fn again_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -1477,6 +1548,24 @@ async fn it_fires_no_rule_an_application_installs_before_the_upgrade_on_a_filesy
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     Box::pin(installed_before_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_installed_apart_from_what_it_reads_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(installed_apart_scenario(&session, &peer)).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_installed_apart_from_what_it_reads_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_installed_apart_from_what_it_reads_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    Box::pin(installed_apart_scenario(&session, &peer)).await
 }
 
 #[dialog_common::test]
