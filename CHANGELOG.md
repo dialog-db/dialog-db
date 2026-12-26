@@ -330,6 +330,25 @@ document that defines it is refused when it is read again. An effect stored
 while the concept was there goes on firing for what the concept answers, and
 storing it again under its name does not replace it.
 
+### A cold join waits no longer where the local store is slow
+
+[#1707](https://github.com/dialog-db/dialog-db/pull/1707), for [#1699](https://github.com/dialog-db/dialog-db/issues/1699).
+
+While a join looks one row up, it asks for the lookups of the rows after it.
+It took only the rows that were there when the lookup began. One that came a
+moment later, because the local store or one of several answers was slow, had
+its own lookup asked for once the first was answered: a round trip more. Rows
+that come while a lookup waits are taken at once now.
+
+What this changes for you:
+
+- On a replica that holds part of a space, a join takes as many round trips
+  over a slow local store as over a fast one. One of two fields took 7 or 8
+  where 6 are needed.
+- Answers do not change.
+
+Why: how fast the disk is should not add a wait for the network.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
