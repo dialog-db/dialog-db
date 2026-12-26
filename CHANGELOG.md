@@ -3636,6 +3636,24 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### A row that says a field is missing is held to the facts the read asks for
+
+[#1860](https://github.com/dialog-db/dialog-db/pull/1860) · [#1830](https://github.com/dialog-db/dialog-db/issues/1830)
+
+An `OptionalAttributeQuery` with a constant `deduced`, or a constant `cause`,
+reads only the facts that are of it. A row that said the value is missing was
+still dropped where the relation had any other fact.
+
+What this changes for you:
+
+- Such a row is kept where the read finds nothing: over a written fact with
+  `deduced: true`, over a deduced one with `deduced: false`, and under a cause
+  that no fact has.
+- A read that names neither, or a variable for either, answers as before.
+
+Why: a row that says nothing of the value learned that it is missing, so
+which premise ran first decided whether there was an answer.
+
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
 [#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
