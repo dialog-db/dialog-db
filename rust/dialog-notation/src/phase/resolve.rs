@@ -87,7 +87,7 @@ use super::compile::key_name;
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{
-    Refusal, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
+    Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
 };
 
@@ -218,43 +218,85 @@ impl Unmarked {
 
 /// Resolve `core` through the claims `relations` declares: a fact it
 /// writes with no subject is given its entity first ([`super::subject`]).
+///
+/// Of a core form with several problems this is the refusal of the one
+/// written first; a check of a document says each.
 pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    resolve_whole(core, relations, Judged::Whole).map_err(Refusals::first)
+}
+
+/// What of a core form is judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Judged {
+    /// Each part, and what they say together.
+    Whole,
+    /// Each part by itself: of a view whose handlers are refused, as what
+    /// its premises say together is what a handler is refused for.
+    Parts,
+}
+
+/// [`resolve`], a core form with several problems being refused with each
+/// of them, the same ones in every order its parts are written in
+/// ([`Refusals`]).
+pub(crate) fn resolve_whole(
+    core: &Core,
+    relations: &Relations,
+    judged: Judged,
+) -> Result<Resolved, Refusals> {
     let given = super::subject::given(core);
-    resolve_given(&given.core, relations)
+    resolve_given(&given.core, relations, judged)
         .and_then(|mut resolved| {
             if core.kind.once() {
                 super::subject::settle(&mut resolved.primitive, core)?;
             }
             Ok(resolved)
         })
-        .map_err(|(at, error)| (at, given.said(error)))
+        .map_err(|refusals| refusals.said(&|error| given.said(error)))
 }
 
 /// [`resolve`] of what an author wrote, which says which of the values it
 /// reads and writes may be missing ([`super::optional`]). A rule the
 /// notation makes for a fold reads what is there, and says nothing of it.
+///
+/// Of a core form with several problems this is the refusal of the one
+/// written first; a check of a document says each.
 pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    resolve_written_whole(core, relations, Judged::Whole).map_err(Refusals::first)
+}
+
+/// [`resolve_written`], a core form with several problems being refused with
+/// each of them ([`Refusals`]).
+pub(crate) fn resolve_written_whole(
+    core: &Core,
+    relations: &Relations,
+    judged: Judged,
+) -> Result<Resolved, Refusals> {
     let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
-    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
-        return Err((core.when[at].written(&[]), error));
+    let premise = |(at, error): (usize, Error)| (core.when[at].written(&[]), error);
+    let written = |(at, error): (usize, Error)| {
+        let value = core.assert[at].written(&[Segment::Item(1)]);
+        (value, error)
+    };
+    let unsaid = super::optional::unsaid(&premises, relations);
+    let unfit = super::optional::unfit(core, relations);
+    let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
+    said.extend(unfit.into_iter().map(written));
+    let present = &super::optional::present(core);
+    let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
+    if judged == Judged::Whole {
+        let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+        let unbound = super::optional::unbound(&premises, &keys);
+        let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
+        if let Some(error) = super::optional::writes_nothing(present) {
+            refused.push((present.assert[0].written(&[]), error));
+        }
+        Refusals::gathered(refused)?;
     }
-    if let Some((at, error)) = super::optional::unfit(core, relations) {
-        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
-    }
-    let core = &super::optional::present(core);
-    let resolved = resolve(core, relations)?;
-    if let Some(error) = super::optional::writes_nothing(core) {
-        return Err((core.assert[0].written(&[]), error));
-    }
-    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
-    match super::optional::unbound(&premises, &keys) {
-        Some((at, error)) => Err((core.when[at].written(&[]), error)),
-        None => Ok(resolved),
-    }
+    Ok(resolved)
 }
 
 /// [`resolve`], where every fact `core` asserts names its entity.
-fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
     let mut uses = Vec::new();
     let mut primitive = Definition {
         kind: core.kind,
@@ -283,11 +325,13 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
     };
+    // Each premise is read by itself, so each refused is said.
+    let mut refused: Vec<Refusal> = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
         ("unless", &core.unless, &mut primitive.unless),
     ] {
-        for (at, member) in members.iter().enumerate() {
+        let mut read = |at: usize, member: &Member| -> Result<Premise, Refusal> {
             let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
                 form,
                 ..member.clone()
@@ -299,10 +343,6 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                     .map_err(|error| (member.written(&[]), error))?,
                 _ => premise,
             };
-            if let Some(mut used) = used {
-                used.produced = (set.into(), at);
-                uses.push(used);
-            }
             let (premise, sent) = sends(premise, member, relations)?;
             if !sent.is_empty() && set == "unless" {
                 return Err((
@@ -314,14 +354,73 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                     )),
                 ));
             }
-            for mut used in sent {
+            for mut used in used.into_iter().chain(sent) {
                 used.produced = (set.into(), at);
                 uses.push(used);
             }
-            into.push(premise);
+            Ok(premise)
+        };
+        for (at, member) in members.iter().enumerate() {
+            match read(at, member) {
+                Ok(premise) => into.push(premise),
+                Err(refusal) => refused.push(refusal),
+            }
         }
     }
-    if let Some(on) = trigger(core, &primitive.when)? {
+    // What the premises say together is judged once each stands: what a
+    // premise refused would have bound is not said to be missing. What is
+    // written is read by itself, as a premise is.
+    let role = match core.kind {
+        Kind::Deduce => Role::Conclude,
+        Kind::Induce | Kind::Assert | Kind::Retract => Role::Write,
+    };
+    let judged = match refused.is_empty() && judge == Judged::Whole {
+        true => match together(core, &mut primitive, relations) {
+            Ok(()) => written_misfits(core, &primitive.when, relations),
+            Err(refusals) => refusals,
+        },
+        false => Vec::new(),
+    };
+    for (set, members, into) in [
+        ("assert", &core.assert, &mut primitive.assert),
+        ("retract", &core.retract, &mut primitive.retract),
+    ] {
+        for (at, member) in members.iter().enumerate() {
+            match concluded(core, set, member, role, relations, unmarked) {
+                Ok((fact, used)) => {
+                    uses.extend(used.map(|used| Use {
+                        produced: (set.into(), at),
+                        ..used
+                    }));
+                    into.push(fact);
+                }
+                // What is wrong with one fact written is said once.
+                Err(_) if judged.iter().any(|(said, _)| member.holds(said)) => {}
+                Err(refusal) => refused.push(refusal),
+            }
+        }
+    }
+    refused.extend(judged);
+    Refusals::gathered(refused)?;
+    Ok(Resolved {
+        primitive,
+        uses,
+        warnings: unmet(core, relations),
+    })
+}
+
+/// What is wrong with the parts of `core` taken together, each of its
+/// premises being one that is read: `primitive` holds them resolved, and
+/// is given the trigger as the attribute it reads.
+/// The checks are made one after another, and what the first to refuse
+/// refuses is said, each premise of it: what a later one would say may only
+/// follow from that.
+fn together(
+    core: &Core,
+    primitive: &mut Definition,
+    relations: &Relations,
+) -> Result<(), Vec<Refusal>> {
+    if let Some(on) = trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
         for (key, value) in &mut primitive.keys {
             if key == "on" {
                 *value = on.clone();
@@ -333,15 +432,11 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         && core.kind == Kind::Deduce
     {
         let error = Error::Unnamed("name".into(), name.to_string());
-        return Err((Vec::new(), error));
+        return Err(vec![(Vec::new(), error)]);
     }
     if let Some(unread) = unread(&primitive.keys, !primitive.writes_once()) {
-        return Err((Vec::new(), unread));
+        return Err(vec![(Vec::new(), unread)]);
     }
-    let role = match core.kind {
-        Kind::Deduce => Role::Conclude,
-        Kind::Induce | Kind::Assert | Kind::Retract => Role::Write,
-    };
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, whatever its result flows into.
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
@@ -350,16 +445,29 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         .iter()
         .map(|member| member.form.clone())
         .collect();
-    if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, &unless, relations) {
-        let at = core
-            .when
-            .iter()
-            .chain(&core.unless)
-            .find(|member| member.form == formula)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
+    // Each at the member it is of.
+    let at_members = |found: Vec<(Syntax, Error)>| -> Result<(), Vec<Refusal>> {
+        let refused: Vec<Refusal> = found
+            .into_iter()
+            .map(|(form, error)| {
+                let at = core
+                    .when
+                    .iter()
+                    .chain(&core.unless)
+                    .find(|member| member.form == form)
+                    .map(|member| member.written(&[]))
+                    .unwrap_or_default();
+                (at, error)
+            })
+            .collect();
+        match refused.is_empty() {
+            true => Ok(()),
+            false => Err(refused),
+        }
+    };
+    at_members(super::view::arithmetic_misfit(
+        &premises, &unless, relations,
+    ))?;
     // What must not hold is asked too: a hole read under `unless` is one
     // a tied number cannot be read through (`tied_across_number_types`).
     let asked: Vec<Syntax> = premises
@@ -375,59 +483,53 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             )
         }))
         .collect();
-    if let Some((tie, error)) = tied_across_number_types(&asked, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == tie)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == tie)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    if let Some((read, error)) = read_as_disjoint_types(&premises, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == read)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    // A listed type says which cases it lists, so a write of what it
-    // does not list is refused so, before a write of another type.
-    if let Some(refused) = unlisted(&core.assert, &primitive.when, &premises, relations) {
-        return Err(refused);
-    }
-    for (written, retracted) in [(&core.assert, false), (&core.retract, true)] {
-        if let Some(refused) = mistyped(written, &core.when, retracted, relations) {
-            return Err(refused);
-        }
-    }
-    if core.kind != Kind::Deduce {
-        for member in core.assert.iter().chain(&core.retract) {
-            if let Some(error) = unusable_key(member, &premises, relations) {
-                return Err((member.written(&[Segment::Item(1)]), error));
+    at_members(tied_across_number_types(&asked, relations))?;
+    at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
+    at_members(read_as_disjoint_types(&premises, relations))
+}
+
+/// What `core` writes that its premises, `when` once resolved, give no
+/// value its claim takes, each fact of it said by itself; and arithmetic
+/// not of one number type.
+fn written_misfits(core: &Core, when: &[Premise], relations: &Relations) -> Vec<Refusal> {
+    let forms = |members: &[Member]| -> Vec<Syntax> {
+        members.iter().map(|member| member.form.clone()).collect()
+    };
+    let premises = forms(&core.when);
+    let unless = forms(&core.unless);
+    let mut refused = Vec::new();
+    for (members, retracted) in [(&core.assert, false), (&core.retract, true)] {
+        for member in members {
+            let one = std::slice::from_ref(member);
+            // A listed type says which cases it lists, so a write of what
+            // it does not list is refused so, before a write of another
+            // type.
+            let misfit = match retracted {
+                true => None,
+                false => unlisted(one, when, &premises, relations),
             }
+            .or_else(|| mistyped(one, &core.when, retracted, relations))
+            .or_else(|| match core.kind {
+                Kind::Deduce => None,
+                _ => unusable_key(member, &premises, relations)
+                    .map(|error| (member.written(&[Segment::Item(1)]), error)),
+            });
+            refused.extend(misfit);
         }
     }
-    // Arithmetic not of one number type is refused once what the rule
-    // writes is checked, so a write refused before is refused as it was.
+    // Arithmetic not of one number type is refused where the writes
+    // stand: what it makes is often what a write refused is refused for,
+    // and one problem is said once.
+    if !refused.is_empty() {
+        return refused;
+    }
     let writes: Vec<Syntax> = core
         .assert
         .iter()
         .chain(&core.retract)
         .map(|member| member.form.clone())
         .collect();
-    if let Some((formula, error)) =
+    for (formula, error) in
         super::view::arithmetic_mixed(&premises, &unless, &writes, &[], relations)
     {
         let at = core
@@ -439,72 +541,69 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             .find(|member| member.form == formula)
             .map(|member| member.written(&[]))
             .unwrap_or_default();
-        return Err((at, error));
+        refused.push((at, error));
     }
-    for (set, members, into) in [
-        ("assert", &core.assert, &mut primitive.assert),
-        ("retract", &core.retract, &mut primitive.retract),
-    ] {
-        for (at, member) in members.iter().enumerate() {
-            if let Some(fact) = primitive_fact(member)? {
-                if matches!(role, Role::Write | Role::Retract)
-                    && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
-                {
-                    return Err((
-                        member.written(&[Segment::Operator]),
-                        Error::Unplaced(member.form.to_string()),
-                    ));
-                }
-                placed(&fact, member)?;
-                if set == "assert" {
-                    conclusion_layer(&fact, member, core.kind)?;
-                }
-                // A primitive fact names the attribute it writes in full:
-                // one a concept derives into is refused as a write
-                // through its claim is. Its retract is let through: it is
-                // how a fact an older release stored under the attribute
-                // is taken away.
-                if matches!(role, Role::Write)
-                    && set == "assert"
-                    && let super::primitive::The::Attribute(attribute) = &fact.the
-                    && let Some(error) = relations.derived_write(attribute, &member.form)
-                {
-                    return Err((member.written(&[]), error));
-                }
-                into.push(fact);
-                continue;
-            }
-            if !is_fact(&member.form) {
-                return Err((
-                    member.written(&[]),
-                    Error::Refused(format!(
-                        "{} is no fact: what a rule writes is written `(subject :relation value)`",
-                        member.form
-                    )),
-                ));
-            }
-            let role = match (role, set) {
-                (Role::Write, "retract") => Role::Retract,
-                (role, _) => role,
-            };
-            let (mut fact, mut used, claim) = resolved(member, relations, role, unmarked)?;
-            if role == Role::Write {
-                fact.is = through(fact.is, &claim.value);
-            }
-            placed(&fact, member)?;
-            if set == "assert" {
-                conclusion_layer(&fact, member, core.kind)?;
-            }
-            used.produced = (set.into(), at);
-            uses.push(used);
-            into.push(fact);
+    refused
+}
+
+/// `member`, of the `set` of facts `core` writes, resolved, with the use
+/// of the relation it names, where it names one by its claim.
+fn concluded(
+    core: &Core,
+    set: &str,
+    member: &Member,
+    role: Role,
+    relations: &Relations,
+    unmarked: Unmarked,
+) -> Result<(Fact, Option<Use>), Refusal> {
+    if let Some(fact) = primitive_fact(member)? {
+        if role == Role::Write
+            && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
+        {
+            return Err((
+                member.written(&[Segment::Operator]),
+                Error::Unplaced(member.form.to_string()),
+            ));
         }
+        placed(&fact, member)?;
+        if set == "assert" {
+            conclusion_layer(&fact, member, core.kind)?;
+        }
+        // A primitive fact names the attribute it writes in full: one a
+        // concept derives into is refused as a write through its claim
+        // is. Its retract is let through: it is how a fact an older
+        // release stored under the attribute is taken away.
+        if role == Role::Write
+            && set == "assert"
+            && let super::primitive::The::Attribute(attribute) = &fact.the
+            && let Some(error) = relations.derived_write(attribute, &member.form)
+        {
+            return Err((member.written(&[]), error));
+        }
+        return Ok((fact, None));
     }
-    Ok(Resolved {
-        primitive,
-        uses,
-        warnings: unmet(core, relations),
-    })
+    if !is_fact(&member.form) {
+        return Err((
+            member.written(&[]),
+            Error::Refused(format!(
+                "{} is no fact: what a rule writes is written `(subject :relation value)`",
+                member.form
+            )),
+        ));
+    }
+    let role = match (role, set) {
+        (Role::Write, "retract") => Role::Retract,
+        (role, _) => role,
+    };
+    let (mut fact, used, claim) = resolved(member, relations, role, unmarked)?;
+    if role == Role::Write {
+        fact.is = through(fact.is, &claim.value);
+    }
+    placed(&fact, member)?;
+    if set == "assert" {
+        conclusion_layer(&fact, member, core.kind)?;
+    }
+    Ok((fact, Some(used)))
 }
 
 /// The trigger `core` is written with, `:on :todo/toggle!`, as the
@@ -3675,7 +3774,7 @@ pub(crate) fn any_reads(
 pub(crate) fn tied_across_number_types(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -3703,7 +3802,7 @@ pub(crate) fn tied_across_number_types(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     if !tied.iter().any(|(_, _, is)| numeric(is)) {
-        return None;
+        return Vec::new();
     }
     let kinds = number_reads(&written, relations);
     // The variables a read of a relation claimed as `any` reads: holes.
@@ -3742,6 +3841,7 @@ pub(crate) fn tied_across_number_types(
             }
         }
     }
+    let mut refused = Vec::new();
     for (premise, this, constant) in &tied {
         if !numeric(constant) {
             continue;
@@ -3779,7 +3879,7 @@ pub(crate) fn tied_across_number_types(
             && super::claim::number(word)
             && super::claim::as_number(word, value).is_none()
         {
-            return Some((
+            refused.push((
                 (*premise).clone(),
                 Error::Refused(format!(
                     "{premise} ties {constant} to ?{this}, which a claim of {word} reads, and \
@@ -3788,6 +3888,7 @@ pub(crate) fn tied_across_number_types(
                      that holds {constant}"
                 )),
             ));
+            continue;
         }
         // A read of `any` gives each number as it is stored (#1081), so a
         // number tied to a hole beside a `float` is found by its exact
@@ -3804,13 +3905,13 @@ pub(crate) fn tied_across_number_types(
         }
         if read.len() > 1 {
             let read: Vec<Type> = read.into_iter().cloned().collect();
-            return Some((
+            refused.push((
                 (*premise).clone(),
                 tie_refused(premise, &format!("?{this}"), constant, &read),
             ));
         }
     }
-    None
+    refused
 }
 
 /// The first premise of `premises` that must hold and reads one value
@@ -3842,7 +3943,7 @@ pub(crate) fn tied_across_number_types(
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
         let mut at = name.to_string();
         while let Some(up) = root.get(&at).filter(|up| **up != at) {
@@ -3875,7 +3976,10 @@ pub(crate) fn read_as_disjoint_types(
             }
         }
     }
-    for mut reads in listed.into_values() {
+    // Each value is refused once.
+    let mut refused = Vec::new();
+    let mut done: std::collections::BTreeSet<String> = Default::default();
+    for (value, mut reads) in listed {
         let kinds: Vec<Type> = reads.iter().map(|(_, _, kind, _)| kind.clone()).collect();
         if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
             continue;
@@ -3888,8 +3992,10 @@ pub(crate) fn read_as_disjoint_types(
             .collect();
         said.sort();
         said.dedup();
-        let (read, name, _, at) = reads.into_iter().next()?;
-        return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
+        if let Some((read, name, _, at)) = reads.into_iter().next() {
+            refused.push((premises[at].clone(), Error::Disjoint(read, name, said)));
+            done.insert(value);
+        }
     }
     // A value only facts whose value may be missing read may be missing in
     // every read, also under several names an `=` ties: missing matches
@@ -3972,23 +4078,30 @@ pub(crate) fn read_as_disjoint_types(
         let other = |there: usize| premises.get(there).filter(|_| there != at);
         for (name, word, optional) in reads {
             let value = find(&root, &name);
-            if missing(&value) {
+            if missing(&value) || done.contains(&value) {
                 continue;
             }
             let Some(read) = primitives(&word) else {
                 continue;
             };
             let number = numbers.get(&value);
-            let (may, reads) = met.entry(value).or_insert_with(|| (read, Vec::new()));
+            let (may, reads) = met
+                .entry(value.clone())
+                .or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
-                let (first, was, _, there, _) = reads
+                let Some((first, was, _, there, _)) = reads
                     .iter()
                     .find(|(_, _, earlier, _, _)| meet_values(*earlier, read).is_none())
-                    .or(reads.last())?;
+                    .or(reads.last())
+                else {
+                    continue;
+                };
                 let error = disjoint_refused(premise, &name, &word, first, was, other(*there));
-                return Some((premise.clone(), error));
+                refused.push((premise.clone(), error));
+                done.insert(value);
+                continue;
             };
             // A fact whose value may be missing, read as a number type
             // another read of the value does not hold, meets it only where
@@ -4005,13 +4118,15 @@ pub(crate) fn read_as_disjoint_types(
             {
                 let error =
                     optional_across_refused(premise, &name, &word, first, was, other(*there));
-                return Some((premise.clone(), error));
+                refused.push((premise.clone(), error));
+                done.insert(value);
+                continue;
             }
             *may = both;
             reads.push((name, word, read, at, optional));
         }
     }
-    None
+    refused
 }
 
 /// The variable `premise` binds to the greatest or the least of a relation,
@@ -4150,7 +4265,7 @@ pub(super) fn typed_reads(
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let number = |value: &Syntax| match value {
         Syntax::Constant(
             value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
@@ -4173,7 +4288,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         })
         .collect();
     if pinned.is_empty() {
-        return None;
+        return Vec::new();
     }
     let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
     let written: Vec<Member> = premises
@@ -4181,6 +4296,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     let reads = typed_reads(&written, relations);
+    let mut refused = Vec::new();
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
         let mut class: Vec<&str> = vec![variable];
@@ -4206,7 +4322,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 true => String::new(),
                 false => format!(", which ?{variable} is tied to,"),
             };
-            return Some((
+            refused.push((
                 premise.clone(),
                 Error::Refused(format!(
                     "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
@@ -4215,7 +4331,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
             ));
         }
     }
-    None
+    refused
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`

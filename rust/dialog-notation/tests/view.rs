@@ -1514,7 +1514,12 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
         let forms = dialog_notation::parse(&text)?.len();
         let compiled: std::collections::BTreeSet<usize> =
             checked.step_forms().iter().copied().collect();
-        Ok((forms, checked.refusals().count(), compiled.len()))
+        // A form refused for several problems is one form.
+        let refused: std::collections::BTreeSet<_> = checked
+            .refusals()
+            .map(|refused| refused.path.first().cloned())
+            .collect();
+        Ok((forms, refused.len(), compiled.len()))
     };
     assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
     assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));

@@ -94,6 +94,8 @@ mod engine_rules;
 mod equalities;
 #[path = "every_place.rs"]
 mod every_place;
+#[path = "every_problem.rs"]
+mod every_problem;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
