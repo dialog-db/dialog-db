@@ -24,6 +24,8 @@ use std::fmt;
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::dynamic::DynamicAttributeQuery;
+use crate::attribute::query::pipelined;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
@@ -1632,6 +1634,15 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
+        // Each input is answered by itself, one after another. What is written
+        // of the entities of the next ones is asked for meanwhile, as a scan
+        // does for its rows. The leaves that hold it hold what else is written
+        // of those entities, which is what a rule about them reads.
+        let written = app.written_of_entity();
+        let rows = pipelined(rows, env, move |row| {
+            let selector = written.as_ref()?.resolved_selector(row).ok()?;
+            selector.entity().is_some().then_some(selector)
+        });
         try_stream! {
                     let mut rows = Box::pin(rows);
                     let Some(first) = rows.next().await else {
@@ -2077,6 +2088,24 @@ impl ConceptQuery {
                         }
                     }
                 }
+    }
+
+    /// The scan of what is written under this attribute concept's relation,
+    /// whatever its value: what a read of one entity reads first. `None` for a
+    /// keyed collection, and where the entity is no variable of an input.
+    fn written_of_entity(&self) -> Option<DynamicAttributeQuery> {
+        let (_, field) = self.predicate.attribute_field()?;
+        let The::Relation(relation) = field.the() else {
+            return None;
+        };
+        let entity = self.terms.get("this")?.name()?;
+        Some(DynamicAttributeQuery::new(
+            Term::Constant(Value::Symbol(relation.clone().into())),
+            Term::<Entity>::var(entity),
+            Term::blank(),
+            Term::blank(),
+            Some(field.cardinality()),
+        ))
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
