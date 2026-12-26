@@ -169,11 +169,16 @@ fn said(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
 }
 
 async fn space() -> Result<Space<impl Writer>> {
+    space_with(&["memory:a", "memory:b"]).await
+}
+
+/// A stack with the durable layers named.
+async fn space_with(layers: &[&str]) -> Result<Space<impl Writer>> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut declared = branch.transaction();
-    for name in ["memory:a", "memory:b"] {
+    for name in layers {
         declared = declared.assert(LayerDeclaration::new(name.parse()?, LayerType::Branch));
     }
     declared.commit().publish().perform(&env).await?;
@@ -332,6 +337,48 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
             assert_eq!(found, rows, "{primary} in the primary: {read}");
         }
     }
+    Ok(())
+}
+
+/// A layer beside the primary that holds nothing of the cell a write changes
+/// costs the poll after that write nothing. Something always stands beside
+/// it, a notation query's own rules on the session overlay, so what a poll
+/// counts on both sides for it, every poll pays: 68 rows here, and not 51.
+#[dialog_common::test]
+async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Result<()> {
+    let rules = r#"(concept (?i :o/row* {:k ?k :b ?b})
+        (w:1 :w/pre ?p) (?i :i/hide "h") (?i :i/key ?k) (?i :i/body ?b))"#;
+    let mut read = Vec::new();
+    for (layers, beside) in [
+        (&[][..], None),
+        (&[], Some(r#"(assert (w:9 :w/lo 1 :in :session))"#)),
+        (
+            &["memory:a"],
+            Some(r#"(assert (w:9 :w/lo 1 :in memory:a))"#),
+        ),
+    ] {
+        let mut space = space_with(layers).await?;
+        space.submit(rules).await?;
+        if let Some(fact) = beside {
+            space.submit(fact).await?;
+        }
+        let checked = check(&space.analyzer, SELECT);
+        let query = (checked.steps().iter())
+            .find_map(|step| match step {
+                Step::Query(query) => Some(&**query),
+                _ => None,
+            })
+            .expect("a select");
+        let mut kept = space.stack.subscription(query.select.clone()).counting();
+        kept.poll(&space.env).await?;
+        assert_eq!(kept.results().len(), 4);
+        let before = kept.rows_read();
+        space.submit(r#"(assert (w:1 :w/pre "dim"))"#).await?;
+        kept.poll(&space.env).await?;
+        assert_eq!(kept.results().len(), 4);
+        read.push((kept.rows_read()).zip(before).map(|(now, then)| now - then));
+    }
+    assert_eq!(read, [Some(51); 3]);
     Ok(())
 }
 
