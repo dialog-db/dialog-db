@@ -245,7 +245,7 @@ impl SyntaxRule {
     }
 
     fn of(named: NamedDefinition) -> Result<SyntaxRule, SyntaxRuleError> {
-        let Definition::Deduce(Deduce { when, assert }) = named.definition() else {
+        let Definition::Deduce(Deduce { when, assert, .. }) = named.definition() else {
             return Err(SyntaxRuleError::NotAboutSyntax);
         };
         let mut about = false;

@@ -3489,6 +3489,12 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     if !operand.items.is_empty() {
         return Err(refused());
     }
+    // What a page posts is read later, with the claims of the document it is
+    // posted to, so a name only a macro's author claims would be lost.
+    #[cfg(feature = "repository")]
+    if crate::syntax_rules::is_marked(command) {
+        return Err(Error::Posted(format!(":{command}"), String::new()));
+    }
     for (label, term) in &operand.terms {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}

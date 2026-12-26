@@ -14,6 +14,62 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a relation named in a macro means what the macro's author claims
+
+[#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
+
+```clj
+; one document
+(claim (:app/greeting text) :demo.app/greeting)
+(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax/form `(app/greet ?who ?text)))
+
+; another, on another replica
+(claim (:app/greeting text) :other.app/salute)
+(app/greet person:ada "Hello") ; writes demo.app/greeting
+```
+
+The name in the template used to mean what the document that used the macro
+claimed, so this wrote `other.app/salute`, and was refused where the document
+claimed no such name. The stored rule now carries what the names of its
+templates mean.
+
+What this changes for you:
+
+- A document that uses a macro needs no claim of the names the macro writes.
+- To write a relation of the user's, take it as a part of the form,
+  `(app/greet-as ?rel ?who ?text)`: a name the form is given means what the
+  document that gives it says.
+- `dialog_query::definition::Deduce` has a field, `names`, and there are
+  `definition::{Claimed, Names}`. `syntax_rules::stored` fills it from the
+  claims it is given, and `syntax_rules::told` says it as `:names`.
+- A form that holds one name as two relations, where a rule about the form says
+  that name in its pattern, is refused, `Error::TwoMeanings`. One the document
+  and the author claim alike is one relation.
+- A template that names a relation its author claims nowhere is refused where
+  the macro is written, `Error::Unclaimed`: write the claim beside the macro. The
+  name of a concept needs one too, and the command a page's handler posts. A
+  keyword that may be data, as a value or as a part of another macro's form, is
+  not refused.
+- Markup a macro writes that posts a command its author claims is refused,
+  `Error::Posted`, where the document that uses it does not claim the command
+  as the author does: a page posts text, which that document's claims read.
+- A template that writes the relation of approvals under a name its author
+  claims is refused where the rule is written, `Error::Approves`.
+
+Why: a macro is shared by syncing it, and its author cannot know what other
+documents call their relations. A rule that wrote another relation for each
+reader was no one rule.
+
+#### Compatibility and migration
+
+- A stored rule about syntax whose templates name a relation its author claims
+  has one more key, `:names`, so its entity differs from the one a build of
+  this branch gave it. No release stored such a rule, so nothing is migrated: a
+  rule stored by such a build keeps its entity and its old meaning, and the
+  text submitted again is another rule.
+- An older release expands nothing by a stored rule, with this key or without.
+
 ### Breaking: a number is written through its claim's type
 
 [#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -3655,6 +3711,24 @@ R48 agreed claims lose `:in`).
   several relations takes no `:in`: split it into one fact a relation.
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
+
+### A row that says a field is missing is held to the facts the read asks for
+
+[#1860](https://github.com/dialog-db/dialog-db/pull/1860) · [#1830](https://github.com/dialog-db/dialog-db/issues/1830)
+
+An `OptionalAttributeQuery` with a constant `deduced`, or a constant `cause`,
+reads only the facts that are of it. A row that said the value is missing was
+still dropped where the relation had any other fact.
+
+What this changes for you:
+
+- Such a row is kept where the read finds nothing: over a written fact with
+  `deduced: true`, over a deduced one with `deduced: false`, and under a cause
+  that no fact has.
+- A read that names neither, or a variable for either, answers as before.
+
+Why: a row that says nothing of the value learned that it is missing, so
+which premise ran first decided whether there was an answer.
 
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
