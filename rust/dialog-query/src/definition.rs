@@ -60,10 +60,9 @@
 //!
 //! A definition read is well formed. Whether its variables are bound, its
 //! types agree and its formulas are known is for what lowers it to the
-//! engine's premises. Which of several spellings of one rule is the canonical
-//! one is not decided here either: `[1]` is a tuple with a constant in it and
-//! `'[1]` a constant, two definitions, and so are two that name a variable
-//! differently.
+//! engine's premises. `[1]`, a tuple with a constant in it, and
+//! `'[1]`, a constant, are two definitions, and so are two that name a variable
+//! differently. [`Definition::canonical`] is the one value of such a rule.
 //!
 //! The members of a set and the entries of a record have no order, though a
 //! `Vec` holds them in one. Two [`Definition`]s are equal where their values
@@ -78,14 +77,19 @@ use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
 
+mod built;
+mod canonical;
 mod error;
+mod number;
+mod once;
 mod read;
+mod settle;
 #[cfg(test)]
 mod tests;
 mod word;
 mod write;
 
-pub use error::{Part, ReadError, WriteError};
+pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use word::TypeWord;
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
