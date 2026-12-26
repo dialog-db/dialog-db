@@ -121,9 +121,9 @@ What this changes for you:
 
 - Such a select answers a row for each subject the other premises find. A
   subject without the fact is a row that says only the subject, `(x:2)`.
-- A select that reads nothing but facts that may be missing, and names no
-  subject, is still refused: nothing says which subjects to list. The refusal
-  now says that, and what to write.
+- A select in which every fact read of a subject may be missing is still
+  refused, unless it names the subject: nothing says which ones to list. The
+  refusal now says that of the subject, `?p`, and what to write.
 - A select of one named subject, `(select (x:2 :a/n (option ?n)))`, answers.
 
 Why: which premise is written first says what a select reports, not whether it

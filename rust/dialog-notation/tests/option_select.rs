@@ -214,23 +214,30 @@ async fn it_reports_a_first_read_that_may_be_missing() -> Result<()> {
     Ok(())
 }
 
-/// A select of nothing but facts that may be missing names no subject to
-/// list, and is refused in those words.
+/// A select in which every fact read of a subject may be missing says
+/// nothing of which subjects to list, whatever stands beside them, and is
+/// refused in words that name the subject.
 #[dialog_common::test]
-fn it_refuses_a_select_whose_every_read_may_be_missing() -> Result<()> {
+fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
-    for select in [
-        "(select (?p :a/n (option ?n)))",
-        "(select (?p :a/n (option ?n) :a/b (option ?b)))",
-        "(select (?p :a/n (option ?n)) (?p :a/b (option ?b)))",
+    for (select, subject) in [
+        ("(select (?p :a/n (option ?n)))", "?p"),
+        ("(select (?p :a/n (option ?n) :a/b (option ?b)))", "?p"),
+        ("(select (?p :a/n (option ?n)) (?p :a/b (option ?b)))", "?p"),
+        ("(select (?p :a/n (option ?n)) (?q :a/t ?t))", "?p"),
+        ("(select (?q :a/t ?t) (?p :a/n (option ?n)))", "?p"),
+        (
+            "(select (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "?p",
+        ),
     ] {
         let checked = check(&analyzer, select);
         let refused = checked.refusals().next().map(|said| said.refusal.clone());
+        let words = format!("nothing says which {subject} to list");
         assert!(
-            matches!(&refused, Some(Some(Error::Refused(why)))
-                if why.contains("which subjects to list")),
+            matches!(&refused, Some(Some(Error::Refused(why))) if why.starts_with(&words)),
             "{select}: {refused:?}"
         );
     }
