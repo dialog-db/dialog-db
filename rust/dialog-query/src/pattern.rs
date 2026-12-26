@@ -29,6 +29,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use crate::concept::query::growth::{largest, outgrown, weight};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -493,7 +494,89 @@ impl Pattern {
     /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
-        let leaf = |term: &Term<Any>| match term {
+        self.build_within(row, &mut largest(false)).ok().flatten()
+    }
+
+    /// [`build`](Self::build), for a row of a rule on a cycle that makes
+    /// values: `Err` where the value is too large or nests too deep, which
+    /// ends the recursion. For any other row it makes no value there either.
+    pub(crate) fn make(&self, row: &Match) -> Result<Option<Value>, EvaluationError> {
+        match self.build_within(row, &mut largest(row.is_bounded())) {
+            Err(error) if row.is_bounded() => Err(error),
+            made => Ok(made.ok().flatten()),
+        }
+    }
+
+    /// [`build`](Self::build), of parts that weigh no more than `room`.
+    /// `Err` where they weigh more, or where the value nests too deep.
+    fn build_within(
+        &self,
+        row: &Match,
+        room: &mut usize,
+    ) -> Result<Option<Value>, EvaluationError> {
+        let made = |made: Result<Composite, CompositeError>| match made {
+            Ok(made) => Ok(Some(Value::Composite(made))),
+            Err(CompositeError::TooDeep | CompositeError::TooLarge) => Err(outgrown()),
+            Err(_) => Ok(None),
+        };
+        let leaf = |term: &Term<Any>, room: &mut usize| {
+            let value = Self::leaf(term, row);
+            if let Some(value) = &value {
+                *room = room.checked_sub(weight(value)).ok_or_else(outgrown)?;
+            }
+            Ok::<_, EvaluationError>(value)
+        };
+        match self {
+            Pattern::Term(term) => leaf(term, room),
+            Pattern::Map(map) => {
+                let mut entries = Vec::with_capacity(map.entries.len());
+                for (key, pattern) in &map.entries {
+                    // A member whose variable is absent, and may be, is
+                    // left out: the record does not hold it.
+                    if pattern.absent_member(row) {
+                        continue;
+                    }
+                    let Some(value) = pattern.build_within(row, room)? else {
+                        return Ok(None);
+                    };
+                    entries.push((key.clone(), value));
+                }
+                if let Some(rest) = map.rest.as_deref() {
+                    let Some(Value::Composite(others)) = leaf(rest, room)? else {
+                        return Ok(None);
+                    };
+                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
+                        return Ok(None);
+                    }
+                    return made(others.with(entries));
+                }
+                made(Composite::map(entries))
+            }
+            Pattern::List(list) => {
+                let mut items = Vec::with_capacity(list.items.len());
+                for pattern in &list.items {
+                    let Some(value) = pattern.build_within(row, room)? else {
+                        return Ok(None);
+                    };
+                    items.push(value);
+                }
+                if let Some(run) = list.run.as_deref() {
+                    let Some(Value::Composite(others)) = leaf(run, room)? else {
+                        return Ok(None);
+                    };
+                    if others.kind() != list.kind() {
+                        return Ok(None);
+                    }
+                    return made(others.preceded_by(items));
+                }
+                made(list.holding(items))
+            }
+        }
+    }
+
+    /// The value `term` is under `row`.
+    fn leaf(term: &Term<Any>, row: &Match) -> Option<Value> {
+        match term {
             Term::Constant(value) => Some(value.clone()),
             Term::Variable {
                 name: Some(name), ..
@@ -505,50 +588,7 @@ impl Pattern {
                 }
             }
             Term::Variable { name: None, .. } => None,
-        };
-        let composite = match self {
-            Pattern::Term(term) => return leaf(term),
-            Pattern::Map(map) => {
-                let mut entries = Vec::with_capacity(map.entries.len());
-                for (key, pattern) in &map.entries {
-                    // A member whose variable is absent, and may be, is
-                    // left out: the record does not hold it.
-                    if pattern.absent_member(row) {
-                        continue;
-                    }
-                    entries.push((key.clone(), pattern.build(row)?));
-                }
-                if let Some(rest) = map.rest.as_deref() {
-                    let Value::Composite(others) = leaf(rest)? else {
-                        return None;
-                    };
-                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
-                        return None;
-                    }
-                    others.with(entries).ok()?
-                } else {
-                    Composite::map(entries).ok()?
-                }
-            }
-            Pattern::List(list) => {
-                let mut items = Vec::with_capacity(list.items.len());
-                for pattern in &list.items {
-                    items.push(pattern.build(row)?);
-                }
-                if let Some(run) = list.run.as_deref() {
-                    let Value::Composite(others) = leaf(run)? else {
-                        return None;
-                    };
-                    if others.kind() != list.kind() {
-                        return None;
-                    }
-                    others.preceded_by(items).ok()?
-                } else {
-                    list.holding(items).ok()?
-                }
-            }
-        };
-        Some(Value::Composite(composite))
+        }
     }
 
     /// The value this pattern is, when it holds no variable.
@@ -1266,7 +1306,7 @@ pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl 
                 if row.contains(&shape.whole) {
                     continue;
                 }
-                if let Some(value) = shape.pattern.build(&row) {
+                if let Some(value) = shape.pattern.make(&row)? {
                     row.bind(&shape.whole, value)?;
                 }
             }
