@@ -710,7 +710,10 @@ async fn cycle_tombstone_scenario<S: PeerSpace>(
             .await?;
         branch.refresh(session).await?;
         for (the, from) in [(DEDUCED, SOURCE), (SOURCE, DEDUCED)] {
-            let when = vec![field_read(from, "this", "value")];
+            let when = vec![json!({
+                "assert": { "with": { "value": { "the": from, "as": "text:" } } },
+                "where": { "this": variable("this"), "value": variable("value") }
+            })];
             install(&branch, session, &deduce_from(the, when, vec![])?).await?;
         }
         let said = |the: &str, of: &str, is: &str| claim(the, &entity(of), is, Cardinality::Many);
