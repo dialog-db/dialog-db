@@ -3255,6 +3255,35 @@ and not in another.
 - A rule a development build of 0.6 stored under a sized float answers nothing
   until `Branch::upgrade_rules` is run.
 
+### A head and an older snapshot, read in turn, keep a rule set each
+
+[#1875](https://github.com/dialog-db/dialog-db/pull/1875), for [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+
+A branch kept one assembled rule set for each spelling of a concept, so a read
+of a snapshot took the place of the head's, and the next read of the head
+assembled it again, with every rule read and, for the rules left out, every
+name. A state read again after a newer one took its place now keeps its set
+beside the newer one's.
+
+What this changes for you:
+
+- Reads that go back and forth between a branch and one snapshot of it cost
+  what reads of one of them do, once the first of the two was read a second
+  time. When the branch's rules change, the snapshot read last before keeps its
+  set. More than two states read in turn assemble the rules at every read, as
+  before.
+- While two states are read in turn, a branch holds a second assembled rule
+  set for each spelling of a concept: about 6 KiB for each rule of the concept,
+  and 1 KiB for each rule left out (6 MiB for 1,000 rules). It goes
+  at the second change of the branch's rules after the snapshot was last read. A
+  branch read at its head alone holds one, as before.
+
+Why: a read should cost what it has to read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### A fact can be retracted from a layer where rules derive its relation on a cycle
 
 [#1846](https://github.com/dialog-db/dialog-db/pull/1846), for [#1835](https://github.com/dialog-db/dialog-db/issues/1835).
