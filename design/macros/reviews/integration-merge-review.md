@@ -498,3 +498,90 @@ Not covered: a cycle through an `unless` or a fold is refused at the commit (124
 rules here), so two replicas that each store a half of one were not tried.
 Not run: wasm, the filesystem store, the branch's own suites, what the extra
 reads cost.
+
+## Marked keys, and a member in both groups, at `75ddb1375`
+
+Reviewed against Irakli's answers of 2026-12-25 ("in both groups", 21:07Z; the
+mark `(option ?nick)` written where it is asserted, 22:10Z). Programs:
+`probes/set-members-in-both.rs` (a test for `pattern/set_tests.rs`),
+`probes/set-parts-by-order.rs`, `probes/marked-keys.rs`,
+`probes/marked-keys-on-a-branch.rs`.
+
+`(option ?n)` in a rule that a macro writes comes through as written, in
+`deduce`, `induce` and `concept`. The rule has the entity of the same rule
+written by hand, and the same answers. A plain `?nick` is refused and the key is
+named; the mark into a claim that is not optional is refused, inside a record
+too. Both evaluators agree outside the engine's known gaps.
+
+- **O1, must fix** (ran, `probes/set-parts-by-order.rs`): an answer depends on
+  the order the parts of a set are written in. `{:from ?x :to ?x ...}` and
+  `{:by ?y :from 1 :to ?y ...}` both hold `{:by 1 :from 1 :to 1}`. Written in
+  this order the member is in both groups (`#{1}` and `#{1}`); with the parts
+  swapped it is in the second alone (`#{}` and `#{1}`). `SetPattern::new` says
+  that the pattern is the same in either order, so the rule has two identities
+  as well.
+  - Cause: `maps` in `pattern/set.rs` notes a variable as met while it walks the
+    keys of `this`, and the keys only `other` has come after. Whether a variable
+    of `other` is met `again` then depends on which pattern is `this`.
+  - Before `1bddf02ff` the same comparison accepted one order and refused the
+    other. `SetPattern::order` is built on it too, so a rule about syntax may
+    still be accepted in one order only (from reading).
+  - In 6,000 random patterns: 7, each with a variable written twice in a part.
+- **O2, must fix** (ran): "optional into non-optional" is not refused where the
+  pattern always binds the variable. `(assert (?p :app/name (option ?name)))`
+  into `(claim (:app/name text) …)` is accepted and writes. As a member of a
+  record, `{:nick (option ?name)}`, the rule is accepted and then every use of
+  it is refused as not supported yet.
+- **O3** (ran): the mark into a many-valued claim, `:app/tags* (option ?nick)`,
+  is refused with the reason that the claim says it always has a value. A `*`
+  relation with no value is ordinary, so the reason is false, and the refusal
+  may be wrong too.
+- **O4, small** (ran): `` `#{(assert (?p :app/name ?name)) (assert (?p :app/nick (option ?nick)))} ``
+  is refused as asserting only what may be left out, though the name is asserted
+  beside it.
+- **O5, a question** (ran): an optional cannot be handed to another macro:
+  `(app/other {:who ?p :nick (option ?nick)})` is refused. A macro over one with
+  k optional keys needs 2^k rules.
+- **O6, a question** (ran): `induce` with `(?t :app/x (option ?n))` into a claim
+  that is not optional is accepted, and writes where there is a value. His
+  answer was about a macro; whether it holds for every rule is not said.
+- **O7, a question of meaning** (ran): a key where one part has a constant and
+  the other a variable met before counts as said more by the constant. So
+  `{:a ?x :c ?x ...}` beside `{:a ?y :b 1 :c 1 ...}` gives a member with
+  `a = b = c = 1` to the second alone, though neither part holds all that the
+  other does. The comment on `specificity` says so for lists. By "in both
+  groups" a reader may expect both. 198 of 1,495 random patterns with a variable
+  written twice part a member otherwise than what their parts hold.
+
+Where no part writes a variable twice, the build is right: 102,141 members of
+random patterns of 2 to 4 parts (keys that are free, optional, constant or
+absent, with a rest or without) are each in every part that holds them and that
+no narrower part does. 10,604 of them are in two or more. 715 patterns are
+refused, and in each two parts do hold the same.
+
+## The old expander removed (#1788), at `21e8231d2`
+
+`compiler::check` and the full check, each with what is applied and answered,
+over 9,008 documents, at the base `18a3d2b1f` and at the head: the documents of
+the Rust tests, the guide, the design notes and the CHANGELOG, and generated
+`concept`, `effect` and short `deduce` forms. Programs in
+`probes/expander-removed/`.
+
+- **Nothing accepted changed, but for two documents.** 698 documents that the
+  full check accepts at the base give the same steps, the same entities, the
+  same warnings and the same answers. No panic.
+- The two are refused now: a template that writes a name of the notation's own
+  (`:dialog.n/x`). The CHANGELOG says so.
+- **Refusals that read otherwise**: 291 with other words, 3 at another place, 2
+  of another variant. 286 are a key said twice, which quoted the macro's
+  template (`{:when #{... ?premise} …} says the key description twice`) and now
+  quotes the author's form. None of the rest is worse to read.
+- `compiler::check` alone, without the driver, refuses a rule about syntax as
+  unsupported. It is behind the feature `inspect`, and the CHANGELOG says so.
+
+No finding. What this does not show: only 109 of the 5,067 generated forms are
+accepted, so the evidence for accepted forms is mostly the repository's own
+documents. A concept with several definitions, or `max` and `min` over bound
+lists, is covered as far as those have it.
+
+Not run for either: wasm, the filesystem store, the branches' own suites, cost.
