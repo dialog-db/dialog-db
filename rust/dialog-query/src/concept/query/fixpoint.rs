@@ -160,7 +160,7 @@ pub struct Answer {
     pub read: Option<LayersRead>,
     /// Whether a rule that reads nothing of the recursion gives the row. It
     /// is there without the recursion, which did not make it.
-    pub(super) given: bool,
+    pub given: bool,
     /// The newest standing of each operand's own fact among the row's
     /// derivations, in the order of `row`, for a row of a concept of several
     /// fields: a field stands as its own fact does, not as a newer one
