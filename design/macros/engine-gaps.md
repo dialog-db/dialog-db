@@ -2179,10 +2179,19 @@ Calls taken, to confirm:
 4. A fold, `(count ?t)`, reads what is there and is written as before.
 5. A record or a collection is not `(option …)` whole.
 
-Open, for the maintainer: a member of a record typed `(option text)`, read by
-a plain variable, `(?p :app/card {:nick ?n})`, still skips the records without
-it. By the same words it would need the mark. It was accepted before there
-were optional claims, so refusing it would refuse documents that work.
+A member of a record typed `(option text)` needs the mark too,
+`(?p :app/card {:nick (option ?n)})` (#1878). The maintainer, 2026-12-26: "Yes,
+the same rule everywhere". It was accepted before there were optional claims,
+so documents that read one plainly are refused when they are checked again.
+What is stored runs on. The messages that say how to write a record by its
+members, or how to give a claim a member it requires, name the type premise.
+
+6. To confirm: a concept that no claim is written for is read as before. What
+   it may leave out is found from its definitions, and a definition that
+   arrives later may leave out more, so refusing a plain read of it would
+   refuse a document by the order its definitions arrive in, for something
+   nobody wrote. Under "you always have a claim" (#1848) this has to be asked
+   again.
 
 ### A member in two parts
 

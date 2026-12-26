@@ -51,8 +51,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
-    order_bytes, selector_admits_key, sort_key,
+    KeyViewConstruct, Relation, Selector, Settled, SortKey, Standing, Statement, Update, Value,
+    ValueDataType, fact_index_keys, order_bytes, selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -137,15 +137,15 @@ impl Row {
     }
 }
 
-/// The row a read of `rows`, all of one cell, returns, by index: the
-/// newest.
-fn newest(rows: &[Row]) -> Option<usize> {
+/// What a write of `asserted` under cardinality one, through the number type
+/// `lens` if any, does to `rows`, all of its cell.
+fn settle(rows: &[Row], asserted: &Value, lens: Option<ValueDataType>) -> Settled {
     let standings: Vec<Standing> = rows.iter().map(Row::standing).collect();
-    Cardinality::One.elect(
-        rows.iter()
-            .zip(&standings)
-            .map(|(row, standing)| (&row.fact.is, Some(standing))),
-    )
+    let claims = rows
+        .iter()
+        .zip(&standings)
+        .map(|(row, standing)| (&row.fact.is, Some(standing)));
+    Cardinality::settle(claims, asserted, lens)
 }
 
 /// How a line holds one fact: stored in it, hidden beneath it by a
@@ -831,20 +831,23 @@ impl Frozen {
     }
 
     fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
+        let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
             // A write under cardinality one: the row a read of its type
             // returns gives way to the value, as in the tree.
-            Instruction::Assert(fact, Cardinality::One) => {
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let rivals = self.facts.rivals(&fact);
-                if let Some(newest) = newest(&rivals).map(|index| &rivals[index].fact) {
+                match settle(&rivals, &fact.is, lens) {
                     // The cell reads as the value already, as an integer 4
                     // written over a held 4.3: nothing is written, as in the
                     // tree, and the row keeps its number.
-                    if newest.is.reads_as(&fact.is) {
-                        return;
+                    Settled::Held(_) => return,
+                    Settled::Succeeds(newest) => {
+                        if let Some(newest) = newest {
+                            self.remove(&rivals[newest].fact, delta);
+                        }
                     }
-                    self.remove(newest, delta);
                 }
                 self.write(fact, delta);
             }
@@ -1284,23 +1287,46 @@ impl Ephemeral {
         before: &EphemeralRevision,
         relations: &BTreeSet<Relation>,
     ) -> bool {
-        let state = self.state.read();
-        if state.now.revision() == *before {
+        self.touched_between(before, &self.revision(), relations)
+    }
+
+    /// [`touched_since`](Self::touched_since), of what the instants after
+    /// `before` up to `after` changed and none that followed: also `true`
+    /// where `after` is no revision this line remembers.
+    pub(crate) fn touched_between(
+        &self,
+        before: &EphemeralRevision,
+        after: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        if before == after {
             return false;
         }
+        let state = self.state.read();
         let started = EphemeralRevision {
             sequence: 0,
             hash: Blake3Hash::from([0; 32]),
         };
+        let at = |instant: &Instant, revision: &EphemeralRevision| {
+            instant.sequence == revision.sequence && instant.hash == revision.hash
+        };
         let mut log = state.log.iter();
         // The instants after `before`, which the log holds or began with.
         let known = (*before == started && log.clone().next().is_some_and(|at| at.sequence == 1))
-            || log.any(|at| at.sequence == before.sequence && at.hash == before.hash);
-        !known
-            || log.any(|instant| {
-                let moved = instant.asserted.iter().chain(&instant.retracted);
-                moved.into_iter().any(|fact| relations.contains(&fact.the))
-            })
+            || log.any(|instant| at(instant, before));
+        if !known {
+            return true;
+        }
+        for instant in log {
+            let mut moved = instant.asserted.iter().chain(&instant.retracted);
+            if moved.any(|fact| relations.contains(&fact.the)) {
+                return true;
+            }
+            if at(instant, after) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Sort keys of every fact this line hides beneath it, keyed under
@@ -1366,6 +1392,18 @@ impl Ephemeral {
 /// The reads of a line, answered from the state they read: the live
 /// line reads its current one, under its lock, and a [`Frozen`] value
 /// the one it was taken at. See the matching methods of [`Ephemeral`].
+impl From<Frozen> for Ephemeral {
+    /// A line of its own that stands as `line` did, at its revision and
+    /// with none of its instants: a write into the line `line` was taken of
+    /// never reaches it.
+    fn from(line: Frozen) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(State::from(line))),
+            guarded: false,
+        }
+    }
+}
+
 impl Frozen {
     /// The line's identity as of this value.
     pub fn revision(&self) -> EphemeralRevision {
