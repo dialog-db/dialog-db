@@ -1064,19 +1064,20 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
     Ok(())
 }
 
-/// A rule that counts without end is fine to read, and a peer may store one.
+/// A rule that wraps a value again without end is fine to read, and a peer may
+/// store one.
 /// It takes no part, with a warning, and the form comes to what the other
 /// rules say of it. In a text of its own it is refused where it is written.
 #[dialog_common::test]
 async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
-    let claims = trees(&["(claim (:my/depth* integer) :my.app/depth)"])?;
+    let claims = trees(&["(claim (:my/depth* any) :my.app/depth)"])?;
     let written = trees(&[
         "(deduce {:when   #{(?f :syntax/form `(app/deep _))}
                   :assert #{(?f :my/depth* 3)}})",
         "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* 3)}
                   :assert #{(?f :syntax/expansion* `(app/three))}})",
-        "(deduce {:when   #{(?f :my/depth* ?m) ({:of ?m :with 1} math/sum ?n)}
-                  :assert #{(?f :my/depth* ?n)}})",
+        "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* ?m)}
+                  :assert #{(?f :my/depth* [?m])}})",
     ])?;
     let kept = (written.iter())
         .map(|rule| Ok(stored(rule, &claims)?))
@@ -1111,7 +1112,7 @@ async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
         bail!("{refusals:?}");
     };
     assert!(
-        matches!(&refusal.refusal, Some(Error::Unsettled(rule, _)) if *rule == counts),
+        matches!(&refusal.refusal, Some(Error::Refused(why)) if why.contains("give it a condition that ends it")),
         "{refusal:?}"
     );
     assert_eq!(refusal.path, vec![Segment::Item(3)]);

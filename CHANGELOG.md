@@ -86,6 +86,10 @@ What this changes for you:
   map with a key and `...` inside a pattern written after `...`, and
   `(option PATTERN)` of several variables under a key of a form inside the form. A stored rule of a peer that says one is left
   out and reported, and the others are read.
+- A stored rule about syntax that makes values without end about a form of the
+  document takes no part, with a warning, and the other rules answer. One the
+  document writes is refused where it is written. `Rules::expand` gives
+  `Error::Unsettled`.
 - Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching
   written rules. `phase::Words` holds Dialog's words and the built-in macros,
   and `Words::with_macro` adds one, as `Analyzer::with_macro` still does.
