@@ -291,31 +291,42 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 }
 
 /// The rules of these concepts are the ones stored without this change:
-/// only what they answer changed.
+/// only what they answer changed. A premise that names no layer is stored
+/// with `:memory`, and one `:in _` with no layer, so each has an identity.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
-    for (concept, recorded) in [
+    for (concept, in_memory, in_every_layer) in [
         (
-            "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))",
+            "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}@))",
+            "rule:FTZBfeF1tSNPqsncbZ9LrRnvzsx5wNwWCYREwrpcphfe",
             "rule:9UPxrrUdCo4PdgNeKFvREauFJwsr12kHo1sn81CYFeVj",
         ),
         (
-            "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))",
+            "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}@))",
+            "rule:GVxawXtc5gGU7keRFpBVGZoGb4UU6cfz8nTERt1Z2ZNC",
             "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
         ),
-        (DIRECT, "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK"),
+        (
+            "(concept (?t :c/read {:x ?x :y ?y})
+                (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
+            "rule:EsqjkTq4uq6XicN3RiyMLBnwrNiNPwzDhLe7axcEEZCG",
+            "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK",
+        ),
     ] {
-        let analyzer = Analyzer::new()?;
-        let checked = check(&analyzer, &format!("{DEFINED}\n{concept}"));
-        let last = checked
-            .steps()
-            .iter()
-            .filter_map(|step| match step {
-                Step::Deduce(rule) => Some(rule.this().to_string()),
-                _ => None,
-            })
-            .next_back();
-        assert_eq!(last.as_deref(), Some(recorded), "{concept}");
+        for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
+            let concept = concept.replace('@', layer);
+            let analyzer = Analyzer::new()?;
+            let checked = check(&analyzer, &format!("{DEFINED}\n{concept}"));
+            let last = checked
+                .steps()
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this().to_string()),
+                    _ => None,
+                })
+                .next_back();
+            assert_eq!(last.as_deref(), Some(recorded), "{concept}");
+        }
     }
     Ok(())
 }

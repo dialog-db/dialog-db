@@ -8,7 +8,7 @@
 //! member   ::= premise | (unless premise)
 //! premise  ::= fact | formula | constraint
 //! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
-//! layer    ::= entity | _ | * | ?name
+//! layer    ::= entity | _ | ?name
 //! selector ::= claim/one | claim/many | claim/max | claim/min
 //! relation ::= keyword | {:domain keyword :name term} | ?name
 //! value    ::= term | (option term) | record
@@ -17,10 +17,9 @@
 //! constraint ::= (term name term)
 //! ```
 //!
-//! A read's layer `_` says nothing of it: the read is in the layer its
-//! definition is read in. `*` is every layer, one value elected across
-//! them, whatever layer the definition is read in: a premise an author
-//! writes `:in _`.
+//! A read's layer `_` is every layer, one value elected across them: a
+//! premise an author writes `:in _`. One written with no layer reads the
+//! primary, `:memory`.
 //!
 //! `{:domain :app.list.item :name ?k}` is an entry of a keyed
 //! collection (the first of the two spellings the chapter proposes;
@@ -164,12 +163,6 @@ pub struct Fact {
     pub deduced: Option<Syntax>,
 }
 
-/// The layer of a read of every layer, `*`: what a premise of a
-/// definition written `:in _` reads (see the module).
-pub fn every() -> Syntax {
-    Syntax::Reference("*".into())
-}
-
 impl Fact {
     /// The fact as written.
     pub fn form(&self) -> Syntax {
@@ -211,11 +204,10 @@ impl Fact {
         if !matches!(
             &**layer,
             Syntax::Constant(Value::Entity(_)) | Syntax::Blank | Syntax::Variable(_)
-        ) && **layer != every()
-        {
+        ) {
             return Err(Error::Refused(format!(
-                "{written} is in the layer {layer}: a layer is an entity, `:memory`, `_` where \
-                 none is said, `*` for every one, or a variable"
+                "{written} is in the layer {layer}: a layer is an entity, `:memory`, `_` for \
+                 every one, or a variable"
             )));
         }
         let mut the = None;

@@ -392,6 +392,7 @@ fn word(error: &Error) -> &str {
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
         Error::ClaimLayer(..) => "claim-layer",
+        Error::InNoLayer(..) => "in-no-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",

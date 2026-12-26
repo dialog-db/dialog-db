@@ -43,7 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well.
+What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well, and so do `:in :memory` and `:in _`. A read that names any other layer finds stored facts only.
+
+A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself: `(select (?t :todo/open {:title ?x} :in :session))` is refused where `:todo/open` is a concept, and says so.
 
 An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
@@ -141,7 +143,9 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 <div class="aside">
 
-**What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). The code also gives what a rule derives the layer its premises were read from: a fact derived from the session is found by a read `:in :session`, and `:in ?layer` answers `:session` for it. By the design it is in no layer. Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+**What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
 
 </div>
 

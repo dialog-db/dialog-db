@@ -585,18 +585,19 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 
 /// A rule that reads a concept's value, whole, compared with a number, or
 /// as a record's member, is the rule an earlier release installed: these
-/// are the entities it had before #1165 was fixed.
+/// are the entities it had before #1165 was fixed, when a member naming no
+/// layer was stored as one written `:in _` is now.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
-            "(concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (deduce (?t :out/yes true) (?t :k/w ?v) (?v > 1))
-             (concept (?x :k/f ?v) (?x :c/f ?v))
-             (deduce (?t :out/yes true) (?t :k/f ?v))
-             (deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
-             (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
-             (deduce (?t :out/yes true) (?t :k/r {:m ?v}))
+            "(concept (?x :k/w ?v) (?x :c/v* (max ?v) :in _))
+             (deduce (?t :out/yes true) (?t :k/w ?v :in _) (?v > 1))
+             (concept (?x :k/f ?v) (?x :c/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/f ?v :in _) (?v > 0.1))
+             (concept (?t :k/r {:m ?v}) (?t :k/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/r {:m ?v} :in _))
              (effect (?t :k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![

@@ -1,8 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::layer::by_place;
-use crate::attribute::query::pipelined;
+use crate::attribute::query::Pipelined;
 use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -25,6 +24,7 @@ use dialog_corpus::{
     CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
     memory_layer,
 };
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -323,12 +323,6 @@ impl AttributeQueryAll {
         self.bound_layer().is_some()
     }
 
-    /// Whether this scan answers a fact once for each layer that holds it
-    /// ([`each_place`](crate::attribute::layer::each_place)).
-    pub(crate) fn by_place(&self) -> bool {
-        self.held_layer().is_some_and(by_place)
-    }
-
     /// The named layer term a scan that [binds each row's
     /// layer](Self::binds_layer) binds it to: the variable a row's `in`
     /// is read back from.
@@ -473,7 +467,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version).within(layer);
+        let standing = Standing::new(version);
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -709,7 +703,7 @@ impl AttributeQueryAll {
         viewed: Option<Value>,
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
-        let standing = Standing::new(version).within(layer);
+        let standing = Standing::new(version);
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
@@ -980,12 +974,12 @@ impl AttributeQueryAll {
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let selection = Box::pin(pipelined(selection, env, move |base| {
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
             if hinted.absent_blocked(base) {
                 return None;
             }
             hinted.selecting(&hinted.resolve(base), base).ok()
-        }));
+        });
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -995,8 +989,7 @@ impl AttributeQueryAll {
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
         Box::pin(try_stream! {
-            for await candidate in selection {
-                let mut base = candidate?;
+            while let Some(mut base) = selection.next().await? {
                 // Every row this one extends into shares its bindings.
                 base.share();
 
@@ -1006,30 +999,30 @@ impl AttributeQueryAll {
                     continue;
                 }
 
-                let selection = selector.resolve(&base);
-                if selection.matches_none() {
+                let resolved = selector.resolve(&base);
+                if resolved.matches_none() {
                     continue;
                 }
-                let input = selector.selecting(&selection, &base)?;
-                let reading = selector.reading(&selection, &base);
+                let input = selector.selecting(&resolved, &base)?;
+                let reading = selector.reading(&resolved, &base);
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
                 // came from, in a stream of its own (see
-                // `extend_layered`), and so does one answering a fact
-                // once for each layer that holds it. Any other scan reads its rows bare,
+                // `extend_layered`). Any other scan reads its rows bare,
                 // and pays nothing for the layer: with `in` a constant
                 // the selector reads that layer alone, so every row is
                 // its.
-                if selection.binds_layer() || selection.by_place() {
-                    let layered = Box::pin(reading.extend_layered(env, &base, input));
-                    for await extension in layered {
+                if resolved.binds_layer() {
+                    let mut layered = Box::pin(reading.extend_layered(env, &base, input));
+                    while let Some(extension) = selection.during(layered.next()).await {
                         yield extension?;
                     }
                 } else {
-                    let pinned = selection.pinned_layer();
-                    let stream = Provider::<Select<'_>>::execute(env, input).await?;
-                    for await fact in stream {
+                    let pinned = resolved.pinned_layer();
+                    let opening = Provider::<Select<'_>>::execute(env, input);
+                    let mut stream = selection.during(opening).await?;
+                    while let Some(fact) = selection.during(stream.next()).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }

@@ -1091,11 +1091,12 @@ pub enum EvaluationError {
         cycle: Vec<crate::Entity>,
     },
 
-    /// A recursion that makes new values, through a formula say, went on
-    /// making them about the same things, and would do so without end or
-    /// past the bound its rules compare them with
-    /// ([`growth`](crate::concept::query::growth)). One that only passes on
-    /// the values facts hold ends by itself, and is never refused.
+    /// A recursion that makes new values, through a formula say, made or
+    /// joined more rows than a read may
+    /// ([`growth`](crate::concept::query::growth)), and which of its rules to
+    /// leave out cannot be told, as one that makes values is none the store
+    /// names. One that only passes on the values facts hold ends by itself,
+    /// and is never refused.
     #[error("Fixpoint for {concept} did not converge after {rounds} rounds")]
     FixpointDivergence {
         /// The queried recursive concept.
@@ -1115,19 +1116,6 @@ pub enum EvaluationError {
         /// The rule's entity.
         rule: String,
         /// Why it is no rule, as the store says it.
-        reason: String,
-    },
-
-    /// A rule deriving a concept read `:in` a layer could not be
-    /// evaluated within that layer (`DeductiveRule::within_layer`): the
-    /// read fails rather than answer with the rule evaluated across every
-    /// layer, which is another answer.
-    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
-    UnlayeredRule {
-        /// The rule's entity, or its concept's for a rule with no
-        /// identity.
-        rule: String,
-        /// Why its rewriting failed.
         reason: String,
     },
 }
